@@ -28,7 +28,7 @@ from infra.database_migrations import MIGRATIONS
 from infra.migration_96_to_97_key_store import migrate_96_to_97
 from infra.migration_106_to_107_key_store_credentials import _add_value_ref
 from infra.schema import SCHEMA_VERSION
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.conductor_api_policy import off_limits
 from tools.corsia_api import CorsiaApiTool
 
@@ -42,7 +42,7 @@ def conductor(isolated_db, tmp_path, monkeypatch):
     monkeypatch.setattr("infra.config.STATE_ROOT", root)
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     db = get_db()
-    thread_id = make_session(db, prefix="conductor")
+    thread_id = make_thread(db, prefix="conductor")
     assert set_corsia_agent(thread_id, db=db)
     return thread_id
 
@@ -96,7 +96,7 @@ async def test_every_value_route_is_off_limits(conductor, method, path, body):
 
 
 def test_the_key_store_step_is_registered_at_96_on_the_current_ladder():
-    assert SCHEMA_VERSION == 222
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[96] is migrate_96_to_97
 
 

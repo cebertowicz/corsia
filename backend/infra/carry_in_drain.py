@@ -36,7 +36,6 @@ from infra import carry_in_action, carry_in_capacity as capacity
 from infra.carry_in_arm import (
     Arm as _Arm,
     arms as _arms,
-    sample_prompt,
     turn_input as _turn_input,
 )
 from infra.db_async import run_in_db, run_off_db

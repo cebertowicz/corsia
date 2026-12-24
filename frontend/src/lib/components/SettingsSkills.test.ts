@@ -160,7 +160,7 @@ describe('SettingsSkills', () => {
 		});
 
 		it('a failed lookup says so instead of claiming there is no thread, and Retry asks again', async () => {
-			const FAILED = "Couldn't find where to open these.";
+			const FAILED = "Couldn’t find where to open these.";
 			const base = (globalThis.fetch as unknown as (input: RequestInfo | URL) => Promise<unknown>);
 			let conductorOk = false;
 			vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

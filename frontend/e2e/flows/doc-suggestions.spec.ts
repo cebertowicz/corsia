@@ -370,7 +370,7 @@ test('@flow:document-suggestions a document opens after the text a decided sugge
 	});
 	await expect(editor).toContainText('The first line stays.');
 	await expect(editor).not.toContainText('The last line');
-	await expect(page.getByText(/^Couldn't open /)).toHaveCount(0);
+	await expect(page.getByText(/^Couldn’t open /)).toHaveCount(0);
 	await expect(page.locator('.cm-suggestion-del').filter({ hasText: 'stays' })).toHaveCount(1);
 	// The decided suggestion is closed, so it is neither counted open nor reported as a comment without a place.
 	const pill = page.getByRole('button', { name: /^1 comment\b/ });

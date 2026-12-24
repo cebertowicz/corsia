@@ -8,7 +8,7 @@ from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
@@ -55,7 +55,7 @@ def _project_api_projection(project, *, db) -> dict:
 @router.get("")
 async def list_projects(token: str, status: str = "active"):
     """List the project catalog, filtered by status ("all" for every project)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -80,7 +80,7 @@ async def list_projects(token: str, status: str = "active"):
 @router.get("/{project_id}")
 async def get_project(token: str, project_id: str):
     """Get project details with recent conversations."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -126,7 +126,7 @@ async def get_project(token: str, project_id: str):
 @router.post("")
 async def create_project(token: str, body: ProjectCreate):
     """Create a project row, workspace scaffold, and registered doc roots."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -195,7 +195,7 @@ def _notify_project_update(user_id, renamed, updated_at):
         from infra import state
         thread_id, title = renamed
         state.broadcast_event(thread_id, user_id, {
-            'type': 'session_updated', 'thread_id': thread_id, 'title': title,
+            'type': 'thread_updated', 'thread_id': thread_id, 'title': title,
             'updated_at': updated_at,
         })
 
@@ -203,7 +203,7 @@ def _notify_project_update(user_id, renamed, updated_at):
 @router.patch("/{project_id}")
 async def update_project(token: str, project_id: str, body: ProjectUpdate):
     """Update project fields."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -286,7 +286,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
 @router.post("/{project_id}/transition")
 async def transition_project(token: str, project_id: str, body: ProjectTransition):
     """Transition a project through its lifecycle stages."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

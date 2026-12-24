@@ -47,7 +47,7 @@ export type MeasurementCost = {
 };
 export type CostState = { loading: boolean; error: string | null; data: MeasurementCost | null; scopeKey: string | null; grain: MeasurementGrain | null };
 
-const COST_LOAD_ERROR = 'Could not load Cost.';
+const COST_LOAD_ERROR = 'Couldn’t load Cost.';
 const scopeKey = (scope: MeasurementScope) => `${scope.project}:${scope.agent ?? 'none'}`;
 let controller: AbortController | null = null;
 

@@ -18,10 +18,11 @@ exclude_globs = [
     "tools/antipatterns/tests/fixtures/**",
 ]
 
+# No `**/*_test.py`: no test here is named that way, and the one file that is,
+# backend/api/provider_test.py, is product code on the provider-check request path.
 test_path_globs = [
     "**/tests/**",
     "**/test_*.py",
-    "**/*_test.py",
     "**/conftest.py",
     "**/qa/**",
     "**/e2e/**",
@@ -40,6 +41,74 @@ config_path_globs = [
     "**/*.json",
     "**/fixtures/**",
     "**/test_fixtures/**",
+]
+
+[rules.blocking-work-in-async]
+enabled = true
+severity = "error"
+# Only harness is exempted per file: these run a script or an eval, not a request,
+# so a blocking call in one is the point. Product code is baselined per call in
+# `allow_calls` in this section, keyed by (file, qualified scope, call), so a new
+# blocking call in a file that already has one is still flagged.
+allow_files = [
+    # Eval script: runs its own screen-eval pass end to end.
+    "scripts/email_screen_eval.py",
+    # Benchmark harness: starts and stops a disposable process on purpose.
+    "benchmarks/harbor/disposable.py",
+    # Eval stubs: stand in for a filesystem and a workspace, so they do both.
+    "backend/eval/fixtures/stub_filesystem.py",
+    "backend/eval/fixtures/stub_workspace.py",
+]
+
+# Every product call that blocks the loop today, one entry per
+# [file, qualified scope, call]; the scope is `Class.method` where the call sits
+# in a class. An entry exempts that one call in that one scope and nothing else,
+# so a new call anywhere else in the file, or a new kind of call in the same
+# scope, is still flagged. This list is debt, not approval, and it may only
+# shrink: moving a call to a worker and deleting its entry is that call's owner's
+# job, and `test_every_baseline_entry_still_matches_a_call` fails a leftover
+# entry. One limit, stated rather than hidden: a second call of a callee already
+# listed for that scope is not flagged, so `startup_recover` calls `get_db` twice
+# under one entry.
+allow_calls = [
+    ["backend/api/connected_apps.py", "approve_server", "_db"],  # audit actor
+    ["backend/api/connected_apps.py", "decline_server", "_db"],  # audit actor
+    ["backend/api/discovered_models.py", "list_all_models_for_settings", "_settings_inventory"],
+    ["backend/api/settings_restart.py", "_launch_settings_restart", "open"],  # pid file
+    ["backend/api/thread_cache_warm.py", "_prove_warm_target", "get_db"],  # admission check
+    ["backend/api/thread_cache_warm.py", "_start_warm_owner", "_admission_check"],
+    ["backend/api/thread_cache_warm.py", "warm_thread_cache", "_load_warm_target"],
+    ["backend/api/thread_runtime.py", "active_turn_state", "get_db"],
+    ["backend/api/uploads.py", "serve_upload", "_canonical_upload_path"],
+    ["backend/api/uploads.py", "upload_file", "_thread_upload_root"],
+    ["backend/automation/continuation/recovery.py", "recover_dispatched", "get_db"],
+    ["backend/automation/continuation/recovery.py", "startup_recover", "get_db"],
+    ["backend/core/attachment_notes.py", "member_notes_async", "member_notes"],
+    ["backend/core/fork_cc.py", "_invoke_fork", "_snapshot"],
+    ["backend/core/fork_cc.py", "capture_or_refusal", "_registered_identity"],
+    ["backend/host_access/browser_chrome.py", "ChromeProcess.close", "shutil.rmtree"],
+    ["backend/host_access/browser_chrome.py", "ChromeProcess.launch", "shutil.rmtree"],
+    ["backend/host_access/browser_download.py", "install", "_failed_attempt"],
+    ["backend/host_access/browser_download.py", "install", "cached_chrome"],
+    ["backend/host_access/browser_file_chooser.py", "attach", "shutil.rmtree"],
+    ["backend/host_access/processes.py", "ProcessOwner._signal_owned_group", "self._assert_group_binding"],
+    ["backend/host_access/processes.py", "ProcessOwner._terminate_owned_marker_processes", "self._signal_owned_marker_process"],
+    ["backend/infra/host_resources.py", "check_can_load", "model_room_bytes"],
+    ["backend/infra/host_resources.py", "get_host_resources", "psutil.virtual_memory"],
+    ["backend/infra/thread_execution.py", "_request_active_boundary", "connection.execute"],
+    ["backend/infra/thread_execution.py", "_request_active_boundary", "get_db"],
+    ["backend/subagents/cc_event_tool_settlement.py", "settle_committed_tool_result", "get_db"],
+    ["backend/subagents/cc_feed_transition.py", "replace_if_required", "_replacement_reason"],
+    ["backend/subagents/cc_runtime_resume.py", "start_cc_for_row", "get_db"],
+    ["backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"],
+    ["backend/subagents/cc_spawn.py", "spawn", "get_db"],
+    ["backend/subagents/codex_process.py", "CodexProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
+    ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"],
+    ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"],
+    ["backend/tools/delegation.py", "DelegateCreateThreadTool.execute", "_require_context"],  # both tool methods
+    ["backend/tools/delegation.py", "DelegateStatusTool.execute", "_require_context"],  # both tool methods
+    ["backend/tools/tool_results.py", "ReadToolResultTool.execute", "get_db"],
+    ["backend/ws/browser_stream.py", "browser_stream_endpoint", "_user_owns_thread"],
 ]
 
 [rules.silent-error-swallow]

@@ -11,14 +11,14 @@ from events.connectors import github_pr_notice as notices
 from events.identity import resolve_identity
 from infra.db_async import run_in_db
 from infra.settings import get_setting
-from tests.event_routing_helpers import mk_session, pr_payload, register_pr
+from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 
 @pytest.fixture
 def owned(isolated_db):
     notices._owned_cache.clear()
     notices._last_poll_notice.clear()
-    owner = mk_session("notice-owner")
+    owner = mk_thread("notice-owner")
     register_pr("o/r", 1, owner)
     identity = resolve_identity("webhook.github.pr_opened", pr_payload("o/r", 1))
     assert identity is not None

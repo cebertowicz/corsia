@@ -355,7 +355,7 @@ def make_ws_send(
                 ):
                     ws_closed[0] = True
                     logger.info(
-                        f"WS disconnected during turn for session {thread_id}, turn continues in background"
+                        f"WS disconnected during turn for thread {thread_id}, turn continues in background"
                     )
                 else:
                     raise

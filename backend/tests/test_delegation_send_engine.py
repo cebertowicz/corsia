@@ -285,7 +285,7 @@ class TestSendEngineTurns:
         assert r.status_code == 200
 
         # Native driver (turn engine): the model-bound text is framed with the
-        # envelope; the reply id is the sender session, not the spoofed label.
+        # envelope; the reply id is the sender thread, not the spoofed label.
         content = execute_mock.call_args.kwargs["content"]
         assert content.startswith(
             "CORSIA is delivering 2 queued inbound inputs together."

@@ -231,7 +231,7 @@ describe('G8 FUTURE REPRESENTATION, independent of proposed observation attribut
   for (const state of ['ambiguous', 'failed', 'cancelled'] as const) it(`SOURCE-EXPECTED RED collapsed ${state} warning`, async () => {
     const c = settledCases().find(c => c.name.includes(state))!; assertStructure(c);
     const delivery = deliveryPresentation(c.rows[0] as Message, true)!; expect(delivery).toBeTruthy(); expect(delivery.label).not.toContain('Delivered');
-    const shown = needsWakeRetry(c.rows[0]) ? "Couldn't deliver" : delivery.label;
+    const shown = needsWakeRetry(c.rows[0]) ? "Couldn’t deliver" : delivery.label;
     await render(c); expect(host.textContent).toContain(shown); assertExistingMarkerCount(c);
     expandWork(); expect(host.textContent).toContain(shown); assertExpandedOrder(c, chain(c));
   });

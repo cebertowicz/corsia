@@ -19,7 +19,7 @@ from infra.thread_driver import (
 )
 from infra.thread_recovery import recover_threads
 from plans import admission, public, service, turn_admission
-from tests.test_clean_turn_terminal import _db, _running_turn, _session
+from tests.test_clean_turn_terminal import _db, _running_turn, _insert_thread
 from tests.test_plan_turn_terminal_settlement import (
     THREAD,
     _attempt,
@@ -87,7 +87,7 @@ def test_boot_recovery_settles_an_orphaned_dispatch_without_a_hold() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         _plan, task, attempt_id = _selected_task(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "turn-1")
@@ -128,7 +128,7 @@ def test_idle_input_plan_failure_ends_the_exact_accepted_prefix(monkeypatch) -> 
 
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         accept_thread_input(
             THREAD,
             role="system",
@@ -187,7 +187,7 @@ async def test_direct_send_broadcasts_its_committed_plan_failure(monkeypatch) ->
     broadcasts = []
     receipts = []
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         thread_row = db.execute(
             "SELECT * FROM threads WHERE id=?", (THREAD,),
         ).fetchone()
@@ -265,7 +265,7 @@ async def test_direct_send_does_not_report_an_earlier_epoch_failure_as_its_own(
     broadcasts = []
     switch_drives = []
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         accept_thread_input(
             THREAD, role="user", content="source", intent="apply_now",
             message_id="source-input", db=db,
@@ -323,7 +323,7 @@ def test_finish_turn_settles_before_a_plan_admission_failure(monkeypatch, caplog
 
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "turn-1")
         _queue_next_input(db, THREAD)
@@ -386,7 +386,7 @@ def test_startup_recovery_isolates_plan_admission_failure(monkeypatch, caplog) -
     db = _db()
     try:
         for thread_id in ("good-plan-thread", "bad-plan-thread"):
-            _session(db, thread_id)
+            _insert_thread(db, thread_id)
             accept_thread_input(
                 thread_id,
                 role="user",
@@ -477,10 +477,10 @@ def test_startup_recovery_propagates_non_plan_admission_failures(monkeypatch) ->
 
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "stale-turn")
-        _session(db, "bad-runtime-thread")
+        _insert_thread(db, "bad-runtime-thread")
         accept_thread_input(
             "bad-runtime-thread",
             role="user",
@@ -523,7 +523,7 @@ def test_finish_turn_propagates_non_plan_admission_failures(monkeypatch) -> None
     """Only PlanError is recoverable; other successor-admission errors stay loud."""
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "turn-1")
         _queue_next_input(db, THREAD)
@@ -559,7 +559,7 @@ def test_terminal_settlement_leaves_existing_uncertain_effect_rows_untouched() -
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan = service.ensure_plan("thread", THREAD, db=db)
         held = _task(db, plan.id, "Uncertain effect blocked work", 0)
         current = _task(db, plan.id, "Current work", 1)

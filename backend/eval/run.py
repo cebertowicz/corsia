@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -200,6 +199,9 @@ __all__ = ["main", "DEFAULT_INSPECT_LOG_DIR"]
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())
 
 

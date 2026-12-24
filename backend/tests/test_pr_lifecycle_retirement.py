@@ -14,7 +14,7 @@ import pytest
 
 from infra.database import get_db
 from registry import models, pinning, pr_lifecycle, view
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -67,8 +67,8 @@ def _merge(db, number: int):
 
 
 def test_merge_retires_every_thread_that_tracked_the_pull_request(db):
-    owner = make_session(db, prefix="pr-end-owner")
-    other = make_session(db, prefix="pr-end-other")
+    owner = make_thread(db, prefix="pr-end-owner")
+    other = make_thread(db, prefix="pr-end-other")
     pr = _register_pr(db, owner, 101)
     _register_pr(db, other, 101)
     db.commit()
@@ -84,7 +84,7 @@ def test_merge_retires_every_thread_that_tracked_the_pull_request(db):
 
 
 def test_close_without_merge_also_retires_the_row(db):
-    owner = make_session(db, prefix="pr-end-closed")
+    owner = make_thread(db, prefix="pr-end-closed")
     pr = _register_pr(db, owner, 102)
     db.commit()
 
@@ -99,7 +99,7 @@ def test_close_without_merge_also_retires_the_row(db):
 
 
 def test_pinned_at_merge_stays_until_unpinned_then_retires(db):
-    owner = make_session(db, prefix="pr-end-pinned")
+    owner = make_thread(db, prefix="pr-end-pinned")
     pr = _register_pr(db, owner, 103)
     pinning.update_pinned(pr["id"], pinned=True, parent_thread_id=owner, db=db)
 
@@ -115,7 +115,7 @@ def test_pinned_at_merge_stays_until_unpinned_then_retires(db):
 
 
 def test_pinning_after_merge_shows_the_row_and_unpinning_retires_it_again(db):
-    owner = make_session(db, prefix="pr-end-pin-after")
+    owner = make_thread(db, prefix="pr-end-pin-after")
     pr = _register_pr(db, owner, 107)
     db.commit()
     _merge(db, 107)
@@ -130,7 +130,7 @@ def test_pinning_after_merge_shows_the_row_and_unpinning_retires_it_again(db):
 
 
 def test_a_user_quieted_row_keeps_its_surfacing(db):
-    owner = make_session(db, prefix="pr-end-quiet")
+    owner = make_thread(db, prefix="pr-end-quiet")
     pr = _register_pr(db, owner, 108)
     db.execute(
         "UPDATE artifact_registrations SET surfacing='quiet' WHERE artifact_id=?",
@@ -145,7 +145,7 @@ def test_a_user_quieted_row_keeps_its_surfacing(db):
 
 
 def test_replaying_the_same_merge_settles_nothing_twice(db):
-    owner = make_session(db, prefix="pr-end-replay")
+    owner = make_thread(db, prefix="pr-end-replay")
     pr = _register_pr(db, owner, 104)
     db.commit()
 
@@ -172,7 +172,7 @@ def test_a_non_terminal_state_is_rejected(db):
 
 
 def test_the_merge_nudges_and_counts_like_node_settlement(db):
-    owner = make_session(db, prefix="pr-end-signal")
+    owner = make_thread(db, prefix="pr-end-signal")
     pr = _register_pr(db, owner, 109)
     db.commit()
     nudges: list[dict] = []
@@ -195,7 +195,7 @@ def test_the_merge_nudges_and_counts_like_node_settlement(db):
 
 
 def test_the_merged_row_leaves_the_pane(db):
-    owner = make_session(db, prefix="pr-end-pane")
+    owner = make_thread(db, prefix="pr-end-pane")
     pr = _register_pr(db, owner, 106)
     db.commit()
     before = {n["id"] for n in view.pane_for_thread(owner)["nodes"]}

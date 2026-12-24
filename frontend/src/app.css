@@ -19,20 +19,23 @@ button, [role="button"] {
   -webkit-user-select: none;
 }
 
-button:not(:disabled):active,
+/* No press feedback on a control that is unavailable, whether it is disabled or aria-disabled (kept
+   focusable so the keyboard still reaches it). The aria-disabled test sits in :where() so these rules
+   keep the specificity components already override them with. */
+button:not(:disabled):where(:not([aria-disabled="true"])):active,
 [role="button"]:not([aria-disabled="true"]):active,
-.pressable:active {
+.pressable:where(:not([aria-disabled="true"])):active {
   scale: var(--press-scale);
   transition-duration: 0s;
 }
-button.press-tint:not(:disabled):active,
+button.press-tint:not(:disabled):where(:not([aria-disabled="true"])):active,
 [role="button"].press-tint:not([aria-disabled="true"]):active,
-.press-tint:active {
+.press-tint:where(:not([aria-disabled="true"])):active {
   scale: none;
   background: var(--press-bg) !important;
   transition-duration: 0s;
 }
-.pressable-row:active {
+.pressable-row:where(:not([aria-disabled="true"])):active {
   background: var(--press-bg) !important;
   transition-duration: 0s;
 }
@@ -170,7 +173,7 @@ body { max-width: 100vw; }
 	border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
 	padding: 10px 12px;
 }
-.mermaid-error__label { color: var(--red); font-weight: var(--fw-semibold); font-size: var(--text-footnote); margin-bottom: 4px; }
+.mermaid-error__label { color: var(--red-text); font-weight: var(--fw-semibold); font-size: var(--text-footnote); margin-bottom: 4px; }
 .mermaid-error__msg { color: var(--text-secondary); font-size: var(--text-footnote); margin-bottom: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mermaid-error__src { color: var(--text-tertiary); font-family: var(--font-mono); font-size: var(--text-caption); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 

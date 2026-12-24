@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from llm.locality import locality_refusal
+from llm.locality import cloud_off_project_ids, locality_cause, project_cloud_models_off
 from prompts.cloud_off import thread_local_only_text
 
 LOCAL_ONLY_REFUSAL_CODE = "local_only_requires_local_model"
@@ -143,7 +144,6 @@ def add_local_only_payload_fields(rows: list[dict], *, db: sqlite3.Connection) -
     # a parent holds it there, by the same walk that refuses turning it off.
     inherited = local_only_sources([str(row["id"]) for row in rows], db=db)
 
-    from llm.locality import cloud_off_project_ids, locality_cause
 
     cloud_off_projects = cloud_off_project_ids(db=db)
     for row in rows:
@@ -180,7 +180,6 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
     decides over the current model, because queued inputs run on it.
     """
     from infra.database import get_db
-    from llm.locality import project_cloud_models_off
 
     if not sender.get("local_only") and not sender.get("project_id"):
         return False
@@ -212,4 +211,4 @@ def send_held_text(name: str, what: str, alternative: str) -> str:
 def _emit(action: str, thread_id: str | None, properties: dict) -> None:
     from infra.product_events import emit_product_event
 
-    emit_product_event("session", action, thread_id=thread_id, properties=properties)
+    emit_product_event("thread", action, thread_id=thread_id, properties=properties)

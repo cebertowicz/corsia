@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { contrastBothThemes, countFit, settled, shoot } from '../support/comment-count-probe';
 
 const repo = path.resolve(process.cwd(), '..');
@@ -17,9 +17,9 @@ for (const width of [1440, 900, 393]) test(`comment task counts and dismissal at
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	if (!workspace || !state || !python || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Requires disposable mock environment');
 	const title = `Comment task ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const unreadTitle = `Unread only ${Date.now()}`;
-	const unreadThreadId = await createSession(request, unreadTitle);
+	const unreadThreadId = await createThread(request, unreadTitle);
 	const folder = path.join(workspace, 'comment-task-evidence');
 	mkdirSync(folder, { recursive: true });
 	const docFolder = path.join(folder, String(width));

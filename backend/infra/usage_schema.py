@@ -7,6 +7,14 @@ from infra.node_usage_schema import NODE_USAGE_SQL
 from infra.usage_rollup_schema import USAGE_ROLLUP_SQL
 
 LLM_USAGE_TURN_INDEX = "CREATE INDEX IF NOT EXISTS idx_llm_usage_turn ON llm_usage(turn_id) WHERE turn_id IS NOT NULL"
+#: Every column the per-task usage read takes from the ledger, so its probe answers from the index
+#: and never fetches a row (migration 226 -> 227; ``api.measurement_model_cost.MODEL_GROUPS_SQL``).
+#: Declared once: the migration creates this text, and the schema test compares the two.
+LLM_USAGE_NODE_COVERING_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_llm_usage_node_usage ON llm_usage(plan_node_id,model,"
+    "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
+    "WHERE plan_node_id IS NOT NULL"
+)
 
 USAGE_SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS model_pricing (
@@ -49,6 +57,10 @@ USAGE_SCHEMA_SQL = """
         created_at TEXT NOT NULL,
         context_manifest_id TEXT,
         reasoning_effort TEXT,
+        -- Claude's 5m/1h prompt-cache write split, as the vendor reported it;
+        -- NULL means it reported none that adds up to cache_creation_tokens.
+        cache_creation_5m_tokens INTEGER,
+        cache_creation_1h_tokens INTEGER,
         CHECK (
             (plan_id IS NULL AND plan_node_id IS NULL AND plan_attempt_id IS NULL
              AND plan_commitment_id IS NULL AND plan_usage_role IS NULL)
@@ -59,7 +71,7 @@ USAGE_SCHEMA_SQL = """
         )
     );
     """ + LLM_USAGE_TURN_INDEX + """;
-    CREATE INDEX IF NOT EXISTS idx_llm_usage_session
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_thread
         ON llm_usage(thread_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_llm_usage_commitment
         ON llm_usage(plan_commitment_id, created_at);
@@ -69,6 +81,7 @@ USAGE_SCHEMA_SQL = """
         ON llm_usage(source, created_at);
     CREATE INDEX IF NOT EXISTS idx_llm_usage_plan_node
         ON llm_usage(plan_node_id) WHERE plan_node_id IS NOT NULL;
+    """ + LLM_USAGE_NODE_COVERING_INDEX + """;
     CREATE INDEX IF NOT EXISTS idx_active_turns_plan_node
         ON active_turns(plan_node_id) WHERE plan_node_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_llm_usage_context_manifest

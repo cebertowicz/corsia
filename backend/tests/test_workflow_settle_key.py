@@ -58,7 +58,7 @@ async def test_settle_reaches_the_step_node_from_a_real_skill(isolated_db, tmp_p
     from infra.database import get_db
     from infra.db_fts import _init_messages_fts
     from infra.input_admission import accept_thread_input
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.plan_execution_helpers import execute_as, open_turn, registry_of
     from tools import workflow_task_fields
     from tools.plans import PlanReadTool, PlanUpdateTool
@@ -80,7 +80,7 @@ async def test_settle_reaches_the_step_node_from_a_real_skill(isolated_db, tmp_p
         cwd=workspace, check=True,
     )
     monkeypatch.setattr(workflow_task_fields.config, "WORKSPACE", workspace)
-    thread_id = mk_session("settle-key")
+    thread_id = mk_thread("settle-key")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)

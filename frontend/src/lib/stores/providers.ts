@@ -60,7 +60,7 @@ export async function updateProvider(
 			if (data?.detail !== undefined) console.error('[providers] update rejected', data.detail);
 			return {
 				ok: false,
-				error: plainErrorText(data?.detail, 'Could not save this provider. Try again.'),
+				error: plainErrorText(data?.detail, 'Couldn’t save this provider. Try again.'),
 			};
 		}
 		await loadProviders();

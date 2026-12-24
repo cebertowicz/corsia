@@ -1,7 +1,7 @@
-"""Session list, creation, and system-message endpoints.
+"""Thread list, creation, and system-message endpoints.
 
 Message routes live in thread_messages.py.
-Session metadata, model-selection, and deletion routes are in thread_mutations.py.
+Thread metadata, model-selection, and deletion routes are in thread_mutations.py.
 Runtime-state routes (KV-cache warm, active-turn snapshot) are in
 thread_runtime.py.
 """
@@ -13,7 +13,7 @@ from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.chat_comment_answers import strip_answer_tags
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
@@ -65,7 +65,7 @@ _LIST_INTERNAL_COLUMNS = (
 @router.get("/threads")
 async def list_threads(token: str, archived: int = 0):
     """Return visible chat threads for the authenticated user."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     def _query():
@@ -125,7 +125,7 @@ async def list_threads(token: str, archived: int = 0):
 @router.post("/threads")
 async def create_thread(token: str, body: dict):
     """Create a visible fresh chat thread."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     now = utc_now_iso()
@@ -148,7 +148,7 @@ async def create_thread(token: str, body: dict):
         raise HTTPException(400, str(exc)) from exc
     thread_id = thread_row["id"]
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"project_id": project_id},
     )
@@ -157,8 +157,8 @@ async def create_thread(token: str, body: dict):
 
 @router.post("/threads/{thread_id}/system-message")
 async def add_system_message(thread_id: str, token: str, body: dict):
-    """Insert a system message (e.g. model switch log) into a session."""
-    user = authenticate(token)
+    """Insert a system message (e.g. model switch log) into a thread."""
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     content = body.get("content", "")

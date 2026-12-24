@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
 
-import { chatComposer, createSession, openAppPastLanding, openSettings, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
+import { chatComposer, createThread, openAppPastLanding, openSettings, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
 
 test.use({ video: 'on' });
 
@@ -71,7 +71,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await openSystem(page, cell.theme, cell.width);
 			const card = page.locator('[data-settings-anchor="update"]');
 			await expect(card.getByText('Schedules stay visible')).toBeVisible();
-			await expect(card.getByText('CORSIA restarts for about a minute; 2 working agents pause and pick up where they left off.')).toBeVisible();
+			await expect(card.getByText('The restart usually takes a minute; 2 working agents pause and pick up where they left off.')).toBeVisible();
 			await expect(card.getByRole('button', { name: 'Update now' })).toBeVisible();
 			await expect(card.getByRole('button', { name: 'Tonight at 3:00 AM' })).toBeVisible();
 			await expect(card.getByText('Keep CORSIA up to date automatically')).toBeVisible();
@@ -85,7 +85,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await openSystem(page, cell.theme, cell.width);
 			await expect(page.getByLabel('Automatic update time')).toHaveValue('03:30');
 			await page.getByRole('button', { name: 'Automatically install updates overnight' }).click();
-			await expect(page.getByText("Couldn't save the schedule")).toBeVisible();
+			await expect(page.getByText("Couldn’t save the schedule")).toBeVisible();
 			await expect(page.getByLabel('Automatic update time')).toHaveValue('03:30');
 			await saveEvidenceScreenshot(page, testInfo, `retry-toast-${cell.suffix}`);
 		}
@@ -102,7 +102,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await page.setViewportSize({ width: viewport.width, height: viewport.width === 393 ? 852 : 1000 });
 			// A saved chat gives Back something to return to: "New chat" opens an unsaved draft that Back does not return to.
 			const title = `e2e scheduled updates back ${Date.now()}`;
-			await createSession(request, title);
+			await createThread(request, title);
 			await openAppPastLanding(page);
 			if (viewport.width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await sidebarThread(page, title).click();

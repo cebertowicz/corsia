@@ -212,11 +212,11 @@ async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp
     client = BackendClient(backend, "codex")
     (backend.workspace / "restart-probe.txt").write_text("restart dispatcher payload")
     try:
-        existing = await client.create_session("existing restart conversation")
+        existing = await client.create_thread("existing restart conversation")
         before = await _read_probe(client, existing, "before-restart")
         await asyncio.to_thread(backend.stop)
         await asyncio.to_thread(backend.boot)
-        fresh = await client.create_session("fresh post-restart conversation")
+        fresh = await client.create_thread("fresh post-restart conversation")
         after = []
         for label, thread_id in (("existing", existing), ("fresh", fresh)):
             await client.seed_replies([{"content": "CHAT_WORKS", "finish_reason": "stop"}])
@@ -250,11 +250,11 @@ async def test_unmatched_tool_receipts_fail_visibly_after_restart(tmp_path, monk
     client = BackendClient(backend, "codex")
     (backend.workspace / "restart-probe.txt").write_text("restart dispatcher payload")
     try:
-        existing = await client.create_session("existing failure conversation")
+        existing = await client.create_thread("existing failure conversation")
         await _read_probe(client, existing, "seed")
         await asyncio.to_thread(backend.stop)
         await asyncio.to_thread(backend.boot)
-        fresh = await client.create_session("fresh failure conversation")
+        fresh = await client.create_thread("fresh failure conversation")
         for thread_id in (existing, fresh):
             await _fail_on_stale_receipt(client, backend, thread_id)
             await _read_probe(client, thread_id, "after-failure")
@@ -278,7 +278,7 @@ async def test_post_failure_probe_receipt_is_not_held_to_the_stale_budget(tmp_pa
     client = BackendClient(backend, "codex")
     (backend.workspace / "restart-probe.txt").write_text("restart dispatcher payload")
     try:
-        existing = await client.create_session("existing failure conversation")
+        existing = await client.create_thread("existing failure conversation")
         await _read_probe(client, existing, "seed")
         await _fail_on_stale_receipt(client, backend, existing)
         # The probe's receipt only becomes visible after 0.5s -- above the

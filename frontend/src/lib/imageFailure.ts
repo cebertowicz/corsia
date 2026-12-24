@@ -1,7 +1,7 @@
 export const MISSING_IMAGE = 'Image not found';
 export const UNAVAILABLE_IMAGE = 'Image not available here';
 export const NOT_AN_IMAGE = 'Not an image';
-export const FAILED_IMAGE = "Couldn't load this image";
+export const FAILED_IMAGE = "Couldn’t load this image";
 
 /**
  * Why an image did not load, from the server's answer to the same request: the file is missing (404), refused

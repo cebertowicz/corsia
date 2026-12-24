@@ -231,9 +231,9 @@ def test_the_spawn_tools_describe_effort_and_the_model_list_names_where_levels_a
 
     for tool in (DelegateTaskTool(), DelegateCreateThreadTool()):
         field = tool.parameters["properties"]["effort"]
-        assert "capabilities.reasoning_config.values" in field["description"]
+        assert "listed in its model_catalog row at effort." in field["description"]
         assert "effort" not in tool.parameters.get("required", [])
-    assert "capabilities.reasoning_config gives the effort levels a model takes" in ModelCatalogTool().description
+    assert "effort lists the levels the model takes" in ModelCatalogTool().description
 
 
 # ---- dispatch ---------------------------------------------------------------------------------------

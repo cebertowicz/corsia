@@ -145,7 +145,7 @@ describe('projects catalog load ownership', () => {
 		await loadProjects();
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		expect(get(projectLoadStatus)).toBe('error');
-		expect(get(projectLoadError)).toBe('Could not load projects');
+		expect(get(projectLoadError)).toBe('Couldn’t load projects');
 
 		await loadProjects();
 		expect(fetchMock).toHaveBeenCalledTimes(2);

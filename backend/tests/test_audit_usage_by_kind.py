@@ -30,9 +30,9 @@ def usage_audit(isolated_db, monkeypatch):
         db.execute("UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id='archived'")
 
     def read(since=START, until=END):
-        from api.audit_usage_by_kind import read_usage_by_kind
+        from api.audit_metric_readers import READERS
         return audit_reads.read_audit_metric("caller", "owner", "usage_by_kind", since=since, until=until,
-                                             usage_by_kind_reader=read_usage_by_kind)
+                                             readers=READERS)
 
     return isolated_db, read
 
@@ -200,6 +200,18 @@ def test_dollars_priced_unpriced_and_local(usage_audit):
     assert row["unpriced_calls"] == 2
     assert (rows["temporary_worker"]["dollars"], rows["temporary_worker"]["unpriced_calls"]) == (None, 1)
     assert row["dollars"] is not None and row["dollars"] > 0
+
+
+def test_document_review_calls_with_cache_tokens_show_dollars(usage_audit):
+    path, read = usage_audit
+    with sqlite3.connect(path) as db:
+        add_raw(db, "d1", "caller", "artifact_review", cache_creation=3_000, cache_read=5_000)
+    rows = {row["kind"]: row for row in read()["rows"]}
+    row = rows["document_review"]
+    assert row["calls"] == 1
+    # A review call's cached tokens are admitted, so a priced model prices the call.
+    assert row["dollars"] is not None and row["dollars"] > 0
+    assert row["unpriced_calls"] == 0
 
 
 def test_a_call_is_priced_by_the_model_its_turn_ran_not_its_raw_selector(usage_audit):

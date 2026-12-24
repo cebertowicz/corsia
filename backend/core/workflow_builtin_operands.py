@@ -7,7 +7,8 @@ import json
 import sqlite3
 from typing import Any, Iterable, NamedTuple
 
-from core.correction_attribution import attributed_facts, workflow_run_of
+from core.correction_attribution import (SERVED_STEP, attributed_facts, run_parents, run_roots, served_cte,
+                                         served_step_sql, workflow_run_of)
 from core.cost_identity import IdentityResolver
 from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_usage_sql
 from core.measurement_scope import MeasurementScope, scope_cte
@@ -46,9 +47,11 @@ class Prepared(NamedTuple):
     pricing: tuple[Any, Any] | None  # (identity resolver, endpoint listings) when cost_usd is read
 
 
-#: Every column of a ``scoped_runs`` row that names another plan node. The read selects them and
-#: the bounded read closes over them, so a link added here reaches both at once.
-_NODE_LINKS = ("parent_id", "follow_up_of")
+#: Every field of a ``scoped_runs`` row that names another plan node, with the SQL that reads it from
+#: node ``n``. The read selects them and the bounded read closes over them, so a link added here reaches
+#: both at once. The whole-scope read takes ``served_step`` from ``served_cte`` instead: the same answer,
+#: worked out once per plan.
+_NODE_LINKS = {"parent_id": "n.parent_id", "follow_up_of": "n.follow_up_of", "served_step": served_step_sql("n")}
 
 #: ``:above`` (a JSON list of node ids) and every node reachable from it along ``_NODE_LINKS``.
 _REACHABLE = f"""
@@ -56,7 +59,7 @@ _REACHABLE = f"""
           SELECT value FROM json_each(:above)
           UNION
           SELECT link.value FROM reachable r JOIN plan_nodes n ON n.id=r.id,
-            json_each(json_array({",".join(f"n.{link}" for link in _NODE_LINKS)})) link
+            json_each(json_array({",".join(_NODE_LINKS.values())})) link
           WHERE link.value IS NOT NULL
         )
 """
@@ -73,14 +76,16 @@ def scoped_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope, *
     tasks' runs passes them, so its read grows with those tasks, their depth and their follow-up
     history, never with every node the scope has ever had.
     """
-    from core.workflow_verdict_read import run_roots  # imports api.*, which imports this module
-
-    chains, bound, params = "", "", scope.params(user_id)
-    if above is not None:
-        chains, bound = _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
+    params = scope.params(user_id)
+    if above is None:
+        links, bound = {**_NODE_LINKS, "served_step": SERVED_STEP}, ""
+        chains = "," + served_cte("SELECT id FROM plans WHERE owner_kind='thread'"
+                                  " AND owner_id IN (SELECT id FROM scope_threads)")
+    else:
+        links, chains, bound = _NODE_LINKS, _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
         params = {**params, "above": json.dumps(sorted(set(above)))}
     rows = fetch_all(db, scope_cte() + chains + f"""
-        SELECT n.id,{",".join(f"n.{link}" for link in _NODE_LINKS)},n.workflow_ref,n.workflow_version,n.created_at
+        SELECT n.id,{",".join(f"{sql} AS {name}" for name, sql in links.items())},n.workflow_ref,n.workflow_version,n.created_at
         FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
         WHERE p.owner_kind='thread' AND p.owner_id IN (SELECT id FROM scope_threads)
     """ + bound, params)
@@ -95,7 +100,7 @@ def prepare_builtin(db: sqlite3.Connection, workflow: str, user_id: str, scope: 
     rows, roots = scoped if scoped is not None else scoped_runs(db, user_id, scope)
     nodes = [row for row in roots if row['workflow_ref'] == workflow]
     root_ids = {row['id'] for row in roots}
-    parents = {row['id']: row['parent_id'] for row in rows}
+    parents = run_parents(rows)
     wanted = {row['id'] for row in nodes}
     membership = {row['id']: run for row in rows
                   if (run := workflow_run_of(row['id'], parents, root_ids)) in wanted}

@@ -17,7 +17,7 @@ import pytest
 from core.turn_core import TurnIdentity
 
 from shared_send_fixtures import _install_fake_native_context_agent
-from tests.event_routing_helpers import mk_session as _mk_session
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import pr_payload as _pr_payload
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route
@@ -126,7 +126,7 @@ class TestIdentity:
 class TestRouting:
     @pytest.mark.asyncio
     async def test_routes_to_registered_owning_thread(self, isolated_db):
-        owner = _mk_session("own-1")
+        owner = _mk_thread("own-1")
         _register_pr("o/r", 42, owner)
 
         with patch("events.router.delivery.deliver_to_thread",
@@ -142,7 +142,7 @@ class TestRouting:
     async def test_check_suite_delivery_identity_and_provenance_reach_owner(
         self, isolated_db
     ):
-        owner = _mk_session("own-check-delivery")
+        owner = _mk_thread("own-check-delivery")
         _register_pr("o/r", 1140, owner)
         payload = {
             "action": "completed",
@@ -193,7 +193,7 @@ class TestRouting:
         identity, end to end through the register tool + routing lookup."""
         from tools.artifacts import ArtifactRegisterTool
 
-        owner = _mk_session("own-674")
+        owner = _mk_thread("own-674")
         result = await ArtifactRegisterTool().execute(
             integration="github",
             type="pull_request",
@@ -223,7 +223,7 @@ class TestRouting:
     async def test_bare_number_external_id_rejected_loud(self, isolated_db):
         from tools.artifacts import ArtifactRegisterTool
 
-        owner = _mk_session("own-bare-num")
+        owner = _mk_thread("own-bare-num")
         result = await ArtifactRegisterTool().execute(
             integration="github",
             type="pull_request",
@@ -237,7 +237,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_merged_records_artifact_projection_fact(self, isolated_db):
-        owner = _mk_session("own-pr-merged")
+        owner = _mk_thread("own-pr-merged")
         _register_pr("o/r", 88, owner)
         payload = _pr_payload("o/r", 88, action="closed")
         payload["pull_request"]["merged"] = True
@@ -260,7 +260,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_closed_without_merge_retires_artifact_before_delivery(self, isolated_db):
-        owner = _mk_session("own-pr-closed")
+        owner = _mk_thread("own-pr-closed")
         _register_pr("o/r", 91, owner)
         payload = _pr_payload("o/r", 91, action="closed")
         payload["pull_request"]["merged"] = False
@@ -279,7 +279,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_closed_source_fact_requires_unmerged_payload(self, isolated_db):
-        owner = _mk_session("own-pr-closed-mismatch")
+        owner = _mk_thread("own-pr-closed-mismatch")
         _register_pr("o/r", 92, owner)
         payload = _pr_payload("o/r", 92, action="closed")
         payload["pull_request"]["merged"] = True
@@ -294,7 +294,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_merged_source_fact_requires_merged_payload(self, isolated_db):
-        owner = _mk_session("own-pr-not-merged")
+        owner = _mk_thread("own-pr-not-merged")
         _register_pr("o/r", 89, owner)
         payload = _pr_payload("o/r", 89, action="closed")
         payload["pull_request"]["merged"] = False
@@ -309,7 +309,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_merged_source_fact_survives_self_suppression(self, isolated_db):
-        owner = _mk_session("own-pr-merged-bot")
+        owner = _mk_thread("own-pr-merged-bot")
         _register_pr("o/r", 90, owner)
         payload = _pr_payload(
             "o/r", 90, action="closed", author="corsia[bot]", author_type="Bot"
@@ -339,7 +339,7 @@ class TestRouting:
     @pytest.mark.asyncio
     async def test_routes_live_codex_owner_as_delivered(self, isolated_db):
         from subagents import codex_runtime
-        owner = _mk_session(
+        owner = _mk_thread(
             "codex-own-1", spawned_by="parent", model="codex/gpt-5-codex",
         )
         _register_pr("o/r", 43, owner)
@@ -361,7 +361,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_no_owner_does_not_fall_back_to_workspace_conductor(self, isolated_db):
-        conductor_thread = _mk_session("cond-1")
+        conductor_thread = _mk_thread("cond-1")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -376,7 +376,7 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_unroutable_dead_letters_never_misdelivers(self, isolated_db):
-        _mk_session("bystander")
+        _mk_thread("bystander")
 
         with patch("events.router.delivery.deliver_to_thread") as mock_deliver:
             res = await _route("webhook.github.pr_opened", _pr_payload("o/r", 99))
@@ -393,9 +393,9 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_archived_owner_dead_letters_without_workspace_guess(self, isolated_db):
-        owner = _mk_session("own-arch")
+        owner = _mk_thread("own-arch")
         _register_pr("o/r", 5, owner)
-        conductor_thread = _mk_session("cond-2")
+        conductor_thread = _mk_thread("cond-2")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -512,14 +512,14 @@ class TestGithubEventClassDerivation:
     so a future disposition consumer digests informational events (pr.merged)."""
 
     def test_pr_merged_is_informational(self):
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
         merged = {"action": "closed", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1, "merged": True}}
         assert _github_event_class(merged) == "informational"
 
     def test_pr_closed_without_merge_is_informational(self):
         from events.connectors.github import MANIFEST
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
 
         closed = {"action": "closed", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1, "merged": False}}
@@ -527,7 +527,7 @@ class TestGithubEventClassDerivation:
         assert _github_event_class(closed) == "informational"
 
     def test_pr_opened_and_check_are_actionable(self):
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
         opened = {"action": "opened", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1}}
         check = {"action": "completed", "repository": {"full_name": "o/r"},

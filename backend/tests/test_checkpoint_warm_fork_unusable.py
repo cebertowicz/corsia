@@ -187,6 +187,48 @@ async def test_native_warm_fork_correction_uses_canonical_refusal_log(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("correctable", (True, False))
+async def test_a_claude_code_prefix_changed_before_launch_corrects_to_cold_only_when_the_row_can(
+        monkeypatch, tmp_path, correctable):
+    """The launch's prefix check refuses before the process starts, so a pressure row with a cold builder
+    corrects once to cold; a row without one keeps the failure."""
+    import hashlib
+
+    from core import checkpoint_cold_fallback as fallback
+    from core import fork_cc
+    from core.fork_types import WARM_PREFIX_CHANGED
+
+    async def fake_run_in_db(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(fallback, "run_in_db", fake_run_in_db)
+    transcript = tmp_path / "session.jsonl"
+    prefix = b'{"type":"user","n":1}\n'
+    source = fork_cc.CCWarmSource("thread-1", None, "session", str(transcript), len(prefix),
+                                  hashlib.sha256(prefix).hexdigest(), None, None)
+    transcript.write_bytes(b'{"type":"user","n":9}\n')  # the frozen prefix no longer matches
+    builder = (lambda: _cold_admission(target=_target("claude-code"))) if correctable else None
+    request = replace(_warm_request("claude-code", cold_builder=builder), warm_source=source)
+    calls = []
+
+    async def invoke(request, _cancel):
+        calls.append(request)
+        if request.warm_source is not None:
+            fork_cc._snapshot(request.warm_source)
+        return ProviderForkResult("cold body", None)
+
+    if correctable:
+        result = await fallback.invoke_with_cold_correction(request, asyncio.Event(), invoke)
+        assert result.raw_body == "cold body"
+        assert [call.warm_source is None for call in calls] == [False, True]
+    else:
+        with pytest.raises(WarmForkUnusable) as refused:
+            await fallback.invoke_with_cold_correction(request, asyncio.Event(), invoke)
+        assert refused.value.reason == WARM_PREFIX_CHANGED
+        assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cold_builder", (None,))
 async def test_warm_only_admission_keeps_the_existing_failure(cold_builder):
     """Manual and idle carry no cold builder, so behavior is unchanged."""

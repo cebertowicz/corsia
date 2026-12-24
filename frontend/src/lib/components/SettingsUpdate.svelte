@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import { Spinner, Toggle } from '$lib/components/ui';
+	import { tickingClock } from '$lib/time';
 	import { saveUpdateSchedule } from '$lib/update/schedule';
 	import { updateScreenView } from '$lib/update/screenStore';
 	import { updateFailureVerdict, updateInFlight, updateOperation, updateServerClockOffsetMs, updateStatus, updateUnreachable } from '$lib/update/store';
@@ -10,9 +10,7 @@
 	import SettingsUpdateLast from './SettingsUpdateLast.svelte';
 	import SettingsUpdateOffer from './SettingsUpdateOffer.svelte';
 
-	let now = $state(Date.now());
-	const tick = setInterval(() => { now = Date.now(); }, 1_000);
-	onDestroy(() => clearInterval(tick));
+	const now = tickingClock(1_000);
 
 	const operation = $derived(currentOperation($updateOperation, $updateStatus));
 	const running = $derived($updateInFlight);
@@ -28,7 +26,7 @@
 	);
 	const targetVersion = $derived($updateStatus?.target_version ?? operation?.target_version);
 	const offered = $derived(!running && !copy && Boolean($updateStatus?.available));
-	const installedAt = $derived(operation?.status === 'complete' && operation.settled_at ? formatInstalledAt(operation.settled_at, now) : null);
+	const installedAt = $derived(operation?.status === 'complete' && operation.settled_at ? formatInstalledAt(operation.settled_at, $now) : null);
 	const overnight = $derived(operation?.trigger === 'tonight' || operation?.trigger === 'automatic');
 	const doneChanges = $derived(operation?.status === 'complete' ? (releaseNotesFor(operation, $updateStatus)?.changes ?? null) : null);
 	const doneNotes = $derived(changeList(doneChanges));
@@ -38,7 +36,7 @@
 		if (!overnight) return `Installed ${installedAt}`;
 		return installedAt.startsWith('today ') ? `Updated overnight ${installedAt.slice(6)}` : `Updated overnight, ${installedAt}`;
 	});
-	const elapsed = $derived(formatElapsed(elapsedSeconds(operation, now, $updateServerClockOffsetMs)));
+	const elapsed = $derived(formatElapsed(elapsedSeconds(operation, $now, $updateServerClockOffsetMs)));
 	const schedule = $derived($updateStatus?.schedule);
 	const scheduledTonight = $derived(Boolean(schedule?.tonight_at));
 	let scheduleSaving = $state(false);
@@ -70,7 +68,7 @@
 	{#if offered}<SettingsUpdateOffer saving={scheduleSaving} {saveSchedule} />{/if}
 
 	{#if doneNotes}
-		<div class="notes"><SettingsUpdateChanges heading={completedVersion ? `${doneNotes.heading} in ${completedVersion}` : doneNotes.heading} items={doneNotes.items} total={doneTotal} /></div>
+		<div class="notes"><SettingsUpdateChanges heading={completedVersion ? `${doneNotes.heading} in ${completedVersion}` : doneNotes.heading} items={doneNotes.items} total={doneTotal} fullListUrl={doneChanges?.full_list_url} /></div>
 	{/if}
 
 	{#if copy && failure}<SettingsUpdateLast {copy} {failure} />{/if}

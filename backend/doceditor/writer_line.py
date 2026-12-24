@@ -31,7 +31,7 @@ from typing import Any
 
 from loguru import logger
 
-from doceditor import comments as store, live_events, writer_turns
+from doceditor import comments as store, health_records, live_events, writer_turns
 from doceditor.note_names import document_name
 from doceditor.writer_line_count import publish_after_commit
 from doceditor.writer_line_text import TURN_ENDED, describe, wake_text
@@ -173,12 +173,16 @@ def section_woken(db, thread_id: str, artifact_id: str | None = None) -> bool:
                       (thread_id, *([artifact_id] if artifact_id is not None else []))).fetchone() is not None
 
 
-def settle(db, row, outcome: str) -> None:
-    """The one end of a saved row: posted as is, rewritten, or dropped. The row is deleted."""
+def settle(db, row, outcome: str, result: str = "done") -> None:
+    """The one end of a saved row: posted as is, rewritten, or dropped. The row is deleted.
+
+    ``result`` is the word the health event records: how the row ended, not what the agent is told.
+    """
     db.execute("DELETE FROM doc_comment_writer_line WHERE id=?", (row["id"],))
     waited = (datetime.now(timezone.utc) - datetime.fromisoformat(str(row["saved_at"]))).total_seconds()
     _event(db, outcome, root_id=str(row["root_id"]), artifact_id=str(row["artifact_id"]), line_id=str(row["id"]),
            wakes=int(row["wakes"]), waited_seconds=round(waited, 3))
+    health_records.writer_line_ended(db, row, result, round(waited / 60, 6))
     publish_after_commit(db, str(row["root_id"]), str(row["artifact_id"]))
 
 
@@ -230,10 +234,10 @@ def serve(db, root_id: str) -> list[str]:
         head = woken or line[0]
         heading = writer_turns.section_heading(root_id)
         if gone := _gone(db, head, heading):
-            _drop(db, head, gone)
+            _drop(db, head, gone, "refused")
             continue
         if reason := _unable(db, head):
-            _drop(db, head, reason)
+            _drop(db, head, reason, "refused")
             continue
         if woken is not None:
             return []
@@ -254,7 +258,7 @@ def serve(db, root_id: str) -> list[str]:
                 )
         except (ValueError, SendRejected) as error:
             logger.warning("writer line {} could not wake {}: {}", head["id"], head["agent_thread_id"], error)
-            _drop(db, head, "your thread could not be woken")
+            _drop(db, head, "your thread could not be woken", "failed")
             continue
         _event(db, "woken", root_id=root_id, artifact_id=str(head["artifact_id"]), line_id=str(head["id"]), wakes=wakes)
         publish_after_commit(db, root_id, head["artifact_id"])
@@ -308,12 +312,15 @@ def settle_turn_end(db, thread_id: str, turn_id: str | None) -> list[str]:
 def _settle_ended(db, row, turn_id: str | None) -> list[str]:
     if row["delivery_state"] == "queued":
         if reason := _unable(db, row):
-            _drop(db, row, reason)
+            _drop(db, row, reason, "refused")
             return serve(db, str(row["root_id"]))
         return []
     if row["active_turn_id"] != turn_id and row["turn_status"] in ("running", "waiting_retry"):
         return []
-    _drop(db, row, _unable(db, row) or TURN_ENDED)
+    if reason := _unable(db, row):
+        _drop(db, row, reason, "refused")
+    else:
+        _drop(db, row, TURN_ENDED, "turn_ended")
     return serve(db, str(row["root_id"]))
 
 
@@ -343,7 +350,8 @@ def _drop_head(db, root_id: str, reference: str) -> list[str]:
     line = active(db, root_id)
     if line:
         head = next((row for row in line if row["state"] == "woken"), line[0])
-        _drop(db, head, f"an error stopped it (reference {reference}); write it again if it still applies")
+        _drop(db, head, f"an error stopped it (reference {reference}); write it again if it still applies",
+              "failed")
     return []
 
 
@@ -368,8 +376,13 @@ def recover(db) -> list[str]:
     return drives
 
 
-def _drop(db, row, reason: str) -> None:
-    """Drop a row out of line and tell its agent what it had saved; a deleted agent has no one to tell."""
+def _drop(db, row, reason: str, kind: str) -> None:
+    """Drop a row out of line and tell its agent what it had saved; a deleted agent has no one to tell.
+
+    ``kind`` is the health word for why it ended without posting: ``refused`` when the write is stale or
+    its section is gone, ``failed`` when our own side could not do it, and ``turn_ended`` when the agent's
+    turn ended without posting. ``reason`` stays the sentence the agent is told.
+    """
     if db.execute("SELECT 1 FROM threads WHERE id=?", (row["agent_thread_id"],)).fetchone() is not None:
         from doceditor.doc_sections import name
 
@@ -384,4 +397,4 @@ def _drop(db, row, reason: str) -> None:
                      f"not posted: {reason}. What you had saved:\n{drafts}"),
             details={**details, "artifact_id": row["artifact_id"]},
         )
-    settle(db, row, "dropped")
+    settle(db, row, "dropped", kind)

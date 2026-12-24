@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_project_repo_lock_recovery import _lock as _index_lock, _set_lsof as _fake_lsof
 
 SKILL_BODY = """---
@@ -66,7 +66,7 @@ def history_scope(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
 
     db = get_db()
-    thread_id = make_session(db, title="History Tester", prefix="ghist")
+    thread_id = make_thread(db, title="History Tester", prefix="ghist")
     db.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         ("workspace_context", '{"bootloader_files":["context/demo.md","context/shell.md","context/private.md"]}', "now"),
@@ -177,7 +177,7 @@ def test_context_files_the_loaders_load_are_guidance(history_scope):
         assert classify_guidance_path(guide, workspace=workspace, db=db) == "context, agent scope"
         db.execute("UPDATE threads SET archived_at=CURRENT_TIMESTAMP WHERE id=?", (thread_id,))
         db.commit()
-        from core.context_source_paths import configured_source_paths
+        from core.workspace_facts import configured_source_paths
 
         assert guide not in configured_source_paths(workspace, db)
     finally:
@@ -937,7 +937,6 @@ def test_forty_save_burst_reports_lock_wait_p95(history_scope, monkeypatch):
 # --- Document editor (integration) ----------------------------------------
 
 
-@pytest.mark.integration
 def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, integration_workspace):
     """The doc-editor PUT commits one guidance save authored by the user."""
     from auth_fixtures import OWNER_TOKEN
@@ -946,9 +945,9 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     _git(["init", "--quiet"], cwd=workspace)  # history home for this test
     auth = "?" + "token=" + OWNER_TOKEN
 
-    session = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
-    assert session.status_code == 200, session.text
-    thread_id = session.json()["thread_id"]
+    response = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
 
     skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
     body = {"path": str(skill), "text": SKILL_BODY, "thread_id": thread_id, "create": True}
@@ -970,7 +969,6 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     assert _git(["show", "--name-only", "--format=", sha], cwd=workspace).split() == [relative]
 
 
-@pytest.mark.integration
 def test_a_rejected_editor_save_never_reaches_guidance_history(integration_client, integration_workspace, monkeypatch):
     """Every editor rejection occurs before the history/Git path, without depending on shared root state."""
     from auth_fixtures import OWNER_TOKEN

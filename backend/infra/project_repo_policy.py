@@ -17,7 +17,6 @@ from infra.config import WORKSPACE
 from infra.database import get_db
 from infra.git_state_cache import cached_current_branch, cached_layout_error
 from infra.project_repo_binding import (
-    persisted_repo_path as _persisted_repo_path,
     source_binding_error,
     valid_repo_name as _valid_repo_name,
 )
@@ -26,6 +25,7 @@ from infra.project_repo_policy_writes import (
     clear_repo_policy as clear_repo_policy,
     register_prepared_repo_policy as register_prepared_repo_policy,
 )
+from infra import repo_branch_identity as branch_identity
 
 
 @dataclass(frozen=True)
@@ -337,18 +337,9 @@ def _run_git(
 def current_repo_branch(repo_path: Path) -> str:
     """Return the checkout's current named local branch."""
     repo = repo_path.expanduser().resolve(strict=False)
-    result = _run_git(
-        repo, ["symbolic-ref", "--quiet", "--short", "HEAD"],
-        operation="current branch read", timeout=5,
+    return branch_identity.read_current_branch(
+        lambda args: _run_git(repo, args, operation="current branch read", timeout=5)
     )
-    branch = result.stdout.strip()
-    if result.returncode != 0 or not branch:
-        detail = (result.stderr or result.stdout).strip()[:160]
-        raise ValueError(
-            "repository must be on a local branch"
-            + (f": {detail}" if detail else "")
-        )
-    return branch
 
 
 def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
@@ -358,6 +349,14 @@ def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
         detail = (result.stderr or result.stdout).strip()[:240]
         raise ValueError(f"{operation} failed: {detail or 'git failed'}")
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def short_form_pin_branch(repo: Path, pinned: str) -> str | None:
+    """Return the exact branch a pin saved in Git's short form names (#1000), else None."""
+    return branch_identity.short_form_pin_branch(
+        pinned, current_repo_branch(repo),
+        lambda args: _git_lines(repo, args, operation="short-form pin read"),
+    )
 
 
 def _branch_inventory(
@@ -611,10 +610,10 @@ def fast_forward_repo(
         return lines[0]
 
     def _branch() -> str:
-        return _one(
-            ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        return branch_identity.branch_from_head_ref(_one(
+            ["symbolic-ref", "--quiet", "HEAD"],
             operation="current branch verification",
-        )
+        ))
 
     def _clean() -> bool:
         return not _query(

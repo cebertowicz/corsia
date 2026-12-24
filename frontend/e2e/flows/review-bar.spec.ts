@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { closeComments, expectCommentsShown, openComments } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { raiseAsk } from '../support/reviewAsk';
+import { addPersonStep } from '../support/personStep';
 import { expectSenders, headerSend, labelLines, leaveUnsent, shownHeaderSend } from '../support/heldComments';
 import { closeDetails, expectTouchTargets, openDetails } from '../support/documentBar';
 import { type AskForm, askFormOf, expectAskPlacement } from '../support/askPlacement';
@@ -19,34 +20,6 @@ import { journey, type Case, seed, type Doc, seedImage, comment, type Mode, WIDT
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const backendDir = path.join(repoRoot, 'backend');
 const python = () => process.env.CORSIA_E2E_BACKEND_PYTHON ?? path.join(repoRoot, '.venv/bin/python');
-
-function addPersonStep(threadId: string, artifactId: string): void {
-	const state = process.env.CORSIA_E2E_STATE_DIR;
-	if (process.env.CORSIA_E2E_MOCK !== '1' || !state) throw new Error('The person-step fixture requires isolated E2E mock state');
-	execFileSync(python(), ['-c', [
-		'import sys, uuid',
-		'from infra.database import get_db',
-		'from plans import service',
-		'from plans.boundary import PlanActor, mutate',
-		'from infra.db_fts import _init_messages_fts',
-		'from infra.input_admission import accept_thread_input',
-		'thread, artifact = sys.argv[1:]',
-		'db = get_db()',
-		'user = db.execute("SELECT user_id FROM threads WHERE id=?", (thread,)).fetchone()["user_id"]',
-		'intent = "Set up the workspace from the instructions."',
-		'if db.execute("SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=\'messages_fts\'").fetchone() is None: _init_messages_fts(db)',
-		'message_id, turn_id = uuid.uuid4().hex, uuid.uuid4().hex',
-		'accept_thread_input(thread, role="user", content=intent, intent="apply_now", message_id=message_id, db=db)',
-		'db.execute("UPDATE messages SET active_turn_id=? WHERE id=?", (turn_id, message_id))',
-		'plan = service.ensure_plan("thread", thread, db=db)',
-		'params = {"kind": "task", "title": "Set up the workspace", "acceptance_criteria": "It is ready.", "size": "unknown", "assignee": "user", "description": "Follow the document. Already tried: I opened the instructions.", "instructions_artifact_id": artifact, "intent": intent}',
-		'mutate(plan.id, "add", params, actor=PlanActor(thread, user, None, turn_id=turn_id), provenance="e2e.person_step", mutation_id=uuid.uuid4().hex, db=db)',
-		'db.commit()',
-	].join('\n'), threadId, artifactId], {
-		cwd: backendDir, encoding: 'utf8',
-		env: { ...process.env, CORSIA_TEST_MODE: '1', CORSIA_STATE_DIR: state, CORSIA_WORKSPACE: process.env.CORSIA_E2E_WORKSPACE ?? '' },
-	});
-}
 
 /** The live-placement path derives orphaning from the shown text; make every fixture comment's quote unavailable before the UI reads it. */
 function orphanComments(artifactId: string): void {
@@ -524,7 +497,7 @@ test.describe('375px review sheet', () => {
 	test('@surface:review-bar suggestion actions fit the bar at 375px and the sheet holds none of them', async ({ page, request }) => {
 		const doc = await seed(request, 'Review sheet suggestion actions');
 		raiseAsk(doc.threadId, doc.artifactId, 'Check the rollout.');
-		const reviewer = await createSession(request, 'Sheet suggester');
+		const reviewer = await createThread(request, 'Sheet suggester');
 		for (const step of [1, 2]) {
 			const result = await request.post('/api/delegation/docs/comments', { params: { token: TEST_TOKEN }, data: { artifact_id: doc.artifactId, quote: `Step ${step}: the rollout`, replacement: `Phase ${step}: the rollout`, body: 'Use phase.', as_session_id: reviewer } });
 			expect(result.ok()).toBeTruthy();

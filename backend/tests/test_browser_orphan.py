@@ -1,6 +1,7 @@
 """Saved-profile recovery never signals another browser."""
 import logging
 import os
+import signal
 import socket
 import subprocess
 import threading
@@ -195,6 +196,63 @@ def test_denied_identity_lookup_is_not_checked(monkeypatch, tmp_path):
                         Mock(side_effect=browser_orphan.identity.BrowserIdentityError('denied')))
     with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
         browser_orphan.close_orphans(profile, frozenset())
+
+
+@pytest.mark.parametrize('method', ['uids', 'create_time', 'exe', 'ppid', 'is_running', 'cmdline'])
+def test_system_error_on_an_identity_read_is_not_checked_never_clean(monkeypatch, tmp_path, method):
+    """A process that exits mid-read (psutil SystemError) is an unknown read: not checked, never clean."""
+    process = Process(12, '')
+    monkeypatch.setattr(process, method, Mock(side_effect=SystemError('process exited mid-read')))
+    profile = hold(monkeypatch, tmp_path, process)
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    stop = Mock()
+    monkeypatch.setattr(processes, 'stop_orphan_group', stop)
+    with pytest.raises(browser_orphan.BrowserProfileInUse, match='process 12'):
+        browser_orphan.close_orphans(profile, frozenset())
+    stop.assert_not_called()
+    if method == 'cmdline':
+        assert browser_orphan._headless_mode(process, profile) == browser_orphan._REFUSED
+    assert browser_orphan._chrome_is_ours(12, process.birth, profile) is None
+
+
+def test_sweep_skips_a_process_that_exits_mid_read_and_handles_the_others(monkeypatch, tmp_path):
+    """One pid whose identity read raises SystemError is skipped; the sweep still settles the others."""
+    root = tmp_path / 'sockets'
+    root.mkdir()
+    directory = root / 'owner-dir'
+    directory.mkdir()
+    directory.chmod(0o700)
+    (directory / 'owner.lock').write_text('')
+    (directory / 'session-aa.pid').write_text('21\n')  # exits mid-read
+    (directory / 'session-bb.pid').write_text('22\n')  # a healthy daemon of this owner
+    own = tmp_path / 'own'
+    own.mkdir()
+    dying = Process(21, '')
+    monkeypatch.setattr(dying, 'create_time', Mock(side_effect=SystemError('process exited mid-read')))
+    healthy = Process(22, '', ppid=1)
+    monkeypatch.setattr(healthy, 'exe', lambda: '/usr/local/bin/agent-browser')
+    monkeypatch.setattr(healthy, 'environ', lambda: {
+        'AGENT_BROWSER_DAEMON': '1', 'AGENT_BROWSER_SESSION': 'session-bb',
+        'AGENT_BROWSER_SOCKET_DIR': str(directory.resolve())}, raising=False)
+    by_pid = {21: dying, 22: healthy}
+
+    def lookup(pid):
+        if pid not in by_pid:
+            raise browser_orphan.identity.BrowserPidAbsent
+        return by_pid[pid]
+    monkeypatch.setattr(browser_orphan.identity, 'process_for_identity', lookup)
+    monkeypatch.setattr(psutil, 'process_iter', Mock(side_effect=AssertionError('scanned every process')))
+    monkeypatch.setattr(os, 'getpgid', lambda pid: pid)
+    group = {22: (22,)}
+    monkeypatch.setattr(processes, '_group_pids', lambda pgid, **_: group.get(pgid, ()))
+    signals = []
+
+    def killpg(pgid, selected):
+        signals.append((pgid, selected))
+        group.pop(pgid, None)
+    monkeypatch.setattr(os, 'killpg', killpg)
+    browser_orphan.close_dead_sessions(own, root=root)
+    assert signals == [(22, signal.SIGTERM)]  # the healthy daemon was verified and stopped; pid 21 got no signal
 
 
 def sandbox(monkeypatch, process):

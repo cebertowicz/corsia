@@ -233,6 +233,7 @@ class TestArtifactRegistration:
         self, child_db, fake_claude, fake_claude_home, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
         import connections.models as cm
         # Closing the child emits a parent wake. This registry/resume test
         # must not launch parent inference beyond its fake child transport.
@@ -248,7 +249,7 @@ class TestArtifactRegistration:
             "parent", "task", binary=fake_claude,
             model="opus",
             claude_dir=fake_claude_home, broadcast=lambda s, m: None)
-        assert await rt._close_live(child_id) is True
+        assert await cc_runtime_lifecycle.retire_live(child_id) is True
         assert not rt.is_live(child_id)
         # Resume needs the transcript in the root the launch resumes from.
         transcript = Path(fake_claude_home) / "projects" / "-child" / f"{child_id}.jsonl"
@@ -519,10 +520,10 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
 
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert fingerprint is not None
@@ -534,7 +535,7 @@ class TestContextUsage:
 
             live.provider_context_untrusted = True
             assert (
-                cc_runtime.trusted_handle_fingerprint("occupancy-session")
+                cc_runtime.trusted_handle_fingerprint("occupancy-thread")
                 is None
             )
         finally:
@@ -559,9 +560,9 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session"
+                "occupancy-thread"
             )
             assert fingerprint is not None
             assert fingerprint.provider_session_id == "provider-session"
@@ -593,18 +594,18 @@ class TestContextUsage:
         cc_runtime._LIVE.reset()
         try:
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("11111111-1111-4111-8111-111111111111"),
             )
             original = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("22222222-2222-4222-8222-222222222222"),
             )
             replacement = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert original is not None
@@ -618,8 +619,8 @@ class TestContextUsage:
                 "33333333-3333-4333-8333-333333333333",
                 "ctx-b",
             )
-            cc_runtime._LIVE.put("occupancy-session", changed_context)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed_context)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)
@@ -627,8 +628,8 @@ class TestContextUsage:
 
             changed = live("33333333-3333-4333-8333-333333333333")
             changed.session.session_id = "different-provider-session"
-            cc_runtime._LIVE.put("occupancy-session", changed)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)
@@ -1470,7 +1471,7 @@ class TestContextUsage:
         from infra.thread_driver import admit_input
         from infra.time import utc_now_iso
         from subagents import cc_event_context, cc_event_result, cc_stream_control
-        from subagents.cc_runtime import _accept_reconstructed_input
+        from subagents.cc_accept import accept_reconstructed_input as _accept_reconstructed_input
         from subagents.cc_runtime_events import _make_on_event
         from subagents.cc_runtime_state import _Live
 
@@ -3349,3 +3350,98 @@ class TestContextUsage:
             (thread_id,),
         ).fetchone()[0] == 1
         rt._LIVE.reset()
+
+
+class TestLaunchManifestRebind:
+    @pytest.mark.asyncio
+    async def test_turn_id_travels_from_feed_to_launch(
+        self, child_db, fake_claude, tmp_path, monkeypatch,
+    ):
+        """The admitted Turn's id reaches the launch, and the cold launch's
+        rebinding names exactly the list the dispatch recorded."""
+        from core.guidance_manifest import (
+            ManifestHeader,
+            record_dispatch_manifest,
+        )
+        from subagents import cc_destination, cc_feed_transition, cc_runtime as rt
+        from subagents import cc_runtime_resume
+
+        _seed_parent(child_db, sid="travel", user="steve")
+        working_dir = lambda *_a: str(tmp_path.resolve())
+        monkeypatch.setattr(cc_destination, "_main_working_dir", working_dir)
+        monkeypatch.setattr(cc_feed_transition, "_main_working_dir", working_dir)
+        monkeypatch.setattr(
+            "subagents.cc_runtime_helpers._validate_working_dir", lambda *_a: None)
+        monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
+        target = cc_target("sonnet")
+        prepared = await prepared_cc_input("travel", "carry on", target)
+        listed = record_dispatch_manifest(
+            "travel", "turn-travel",
+            SimpleNamespace(
+                thread_id="travel", turn_id="turn-travel",
+                prepared_context=prepared, target=target,
+            ),
+        )
+        assert listed is not None
+
+        captured = []
+        real = cc_runtime_resume.record_cc_startup_context
+
+        def spy(thread_id, context, *, db):
+            captured.append(context)
+            return real(thread_id, context, db=db)
+
+        monkeypatch.setattr(cc_runtime_resume, "record_cc_startup_context", spy)
+        assert await ensure_live_with_persisted_input(
+            "travel", "carry on", target=target, turn_id="turn-travel",
+            binary=fake_claude, prepared_context=prepared,
+        ) is not None
+
+        assert len(captured) == 1
+        rebind = captured[0].manifest_rebind
+        assert rebind is not None
+        assert rebind.turn_id == "turn-travel"
+        assert rebind.header == ManifestHeader.from_target(target)
+        assert rebind.prepared is prepared
+        bound = child_db.execute(
+            "SELECT context_manifest_id FROM active_turns WHERE id='turn-travel'"
+        ).fetchone()[0]
+        assert bound == listed
+        await rt.retire("travel")
+        rt._LIVE.reset()
+
+    @pytest.mark.asyncio
+    async def test_continuing_identity_turn_id_wins_for_same_turn_launch(
+        self, child_db, tmp_path, monkeypatch,
+    ):
+        """A same-Turn replacement launch rebinds to its own Turn, not the
+        Turn id threaded in from the feed."""
+        from core.turn_core import TurnIdentity
+        from subagents import cc_runtime_resume
+
+        _seed_parent(child_db, sid="identity", user="steve")
+        captured: dict = {}
+
+        def fake_build(thread_id, current_user_text, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace()
+
+        async def fake_launch(*args, **kwargs):
+            return SimpleNamespace()
+
+        monkeypatch.setattr(cc_runtime_resume, "build_cc_startup_context", fake_build)
+        monkeypatch.setattr(
+            cc_runtime_resume, "record_cc_startup_context",
+            lambda *_args, **_kwargs: ("seed", []),
+        )
+        monkeypatch.setattr(cc_runtime_resume, "launch_cc_process", fake_launch)
+        await cc_runtime_resume.start_cc_for_row(
+            "identity", target=cc_target("sonnet"),
+            current_user_text="carry on", claude_dir=str(tmp_path),
+            broadcast=lambda *_args: None,
+            surface_exit_error_fn=lambda *_args: None,
+            finalize_fn=lambda *_args: None, held_lock=asyncio.Lock(),
+            turn_id="turn-feed",
+            continuing_identity=TurnIdentity("turn-identity", 1),
+        )
+        assert captured["manifest_turn_id"] == "turn-identity"

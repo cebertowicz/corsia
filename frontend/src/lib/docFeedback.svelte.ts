@@ -210,7 +210,7 @@ export class DocFeedback {
 			// Keep the lane busy until its owning reader settles any overlapping mutation.
 			if (this.artifactId === id) await this.refresh?.();
 		} catch {
-			toasts.show("Couldn't send your comments — try again", 'error');
+			toasts.show("Couldn’t send your comments — try again", 'error');
 		} finally {
 			if (this.sendingLane === lane && shown) this.sendingLane = null;
 		}
@@ -243,7 +243,7 @@ export class DocFeedback {
 			this.applyResult(id, lane, result, revision);
 			this.reportDelivered(id, lane, result);
 		} catch {
-			toasts.show("Couldn't send your comments — try again", 'error');
+			toasts.show("Couldn’t send your comments — try again", 'error');
 		} finally {
 			if (this.retryingLane === lane) this.retryingLane = null;
 		}

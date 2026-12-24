@@ -10,7 +10,6 @@ from them, and the recorder builds each value from a source that already satisfi
 from __future__ import annotations
 
 USAGE_EVENT = "corsia.usage.install_week"
-WEEK_FORMAT = "<ISO year>-W<ISO week>"
 # Full-match patterns. ASCII digits only: a bare ``\d`` also matches other scripts' digits.
 WEEK_PATTERN = r"[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])"
 DEV_RELEASE = "dev"

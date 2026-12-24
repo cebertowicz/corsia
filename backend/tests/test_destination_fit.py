@@ -485,7 +485,7 @@ async def test_unledgered_custom_model_switch_attaches_once_at_full_window(
         RenderedDestinationPayload,
     )
     from core.destination_fit import UNPROVEN_WINDOW_FALLBACK_TOKENS
-    from thread import model_projection as session_model
+    from thread import model_projection
 
     target = SimpleNamespace(
         harness="codex",
@@ -526,7 +526,7 @@ async def test_unledgered_custom_model_switch_attaches_once_at_full_window(
         lambda _model, fallback: 8_192,
     )
 
-    result = await session_model._render_model_switch_projection(
+    result = await model_projection._render_model_switch_projection(
         renderer=AsyncMock(return_value=prepared),
         thread_id="thread-1",
         source_model="codex/source",
@@ -553,7 +553,7 @@ async def test_preledgered_model_switch_preserves_exact_ledger_identity(monkeypa
     from core import destination_preflight
     from core.context_payload import PreparedContextPayload
     from core.destination_preflight import attach_destination_fit_ledger
-    from thread import model_projection as session_model
+    from thread import model_projection
 
     target = SimpleNamespace(
         harness="native",
@@ -586,7 +586,7 @@ async def test_preledgered_model_switch_preserves_exact_ledger_identity(monkeypa
     attach = MagicMock(wraps=destination_preflight.attach_destination_fit_ledger)
     monkeypatch.setattr(destination_preflight, "attach_destination_fit_ledger", attach)
 
-    result = await session_model._render_model_switch_projection(
+    result = await model_projection._render_model_switch_projection(
         renderer=AsyncMock(return_value=prepared),
         thread_id="thread-1",
         source_model="native/source",

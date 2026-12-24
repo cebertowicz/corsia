@@ -55,6 +55,7 @@ from core.onnx_child import OnnxChild
 from core.corrections_recording import ClassifierVersion, CorrectionCandidate
 from infra.db_async import run_in_db
 from jobs.corrections_activation import activate_after_backfill, retry_pending_activation_notice
+from jobs.corrections_activation import measurement_window_start
 from jobs.corrections_assets import AssetSelectionError, asset_root, installed as _installed, select_manifest
 from jobs.corrections_recording import candidate_for_source, record_classification, record_unreadable, unreadable_facts
 from jobs.corrections_runtime import ClassificationOutcome, classify, drop_child
@@ -88,7 +89,6 @@ class CorrectionsWorker:
         self.failed_versions: dict[str, str] = {}
         # A present version was already noticed; a positive value is its active retry deadline.
         self.load_crash_retry_at: dict[str, float] = {}
-        self.failure_notice_tasks: set[asyncio.Task] = set()
         self.scan = "idle"
         self.held_reason: str | None = None
         self.dropped_arrivals = 0
@@ -169,14 +169,12 @@ class CorrectionsWorker:
         version = failure_version or "unknown"
         reason = self.reason or "classifier asset failed"
         reader = self.reader_reason or reason
-        tell_corrections_classifier_failure_detached(
-            str(version), reason, reader, tasks=self.failure_notice_tasks,
-        )
+        tell_corrections_classifier_failure_detached(str(version), reason, reader)
 
     def _notice_load_crash(self, version: str) -> None:
         from automation.update_failure_notice import tell_corrections_classifier_load_crash_detached
 
-        tell_corrections_classifier_load_crash_detached(version, tasks=self.failure_notice_tasks)
+        tell_corrections_classifier_load_crash_detached(version)
 
     def _record_only_version_load_crash(self, version: str, reason: str, now: float) -> None:
         if version not in self.load_crash_retry_at:
@@ -264,7 +262,6 @@ class CorrectionsWorker:
         """Walk and activate one immutable manifest's measurement window."""
         from datetime import timezone
 
-        from jobs.corrections_activation import measurement_window_start
         from jobs.corrections_recording import next_pending_batch
 
         manifest = await self._select_manifest()
@@ -292,8 +289,10 @@ class CorrectionsWorker:
                 self.arrived.clear()
                 if not self.queue.empty():
                     return "yielded"
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self.arrived.wait(), self.call_seconds)
+                # As long as the last call took, so catch-up scores at most half the time; an arrival ends it early.
+                with contextlib.suppress(TimeoutError):  # Not wait_for: on 3.11 it can swallow a cancel (#3364).
+                    async with asyncio.timeout(self.call_seconds):
+                        await self.arrived.wait()
         return "yielded"
 
     async def run(self) -> None:
@@ -342,7 +341,6 @@ class CorrectionsWorker:
 
     def startup(self) -> None:
         self.stopping = False
-        cleanup_staging(asset_root())
         self._release_hold()
         self.scan = "owed"
         self._start_task(_startup_worker())
@@ -364,6 +362,12 @@ WORKER = CorrectionsWorker()
 
 
 async def _startup_worker() -> None:
+    # Staging cleanup is disk work: first step of the worker, off the loop,
+    # and a failure here must not stop the scan.
+    try:
+        await asyncio.to_thread(cleanup_staging, asset_root())
+    except Exception:
+        logger.exception("corrections staging cleanup failed; the scan runs anyway")
     try:
         await retry_pending_activation_notice()
     except Exception:

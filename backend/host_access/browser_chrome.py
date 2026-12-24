@@ -11,11 +11,15 @@ import socket
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import urlopen
 
 import psutil
 
 from host_access import browser_launch, browser_ports
+
+if TYPE_CHECKING:
+    from host_access.browser_ua_hints import HintKeeper
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
 ENDPOINT_MISMATCH = "managed browser endpoint did not match its reserved listener"
@@ -75,6 +79,7 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
+    hints: HintKeeper | None = None  # Headless only: fills the version details a site can ask for (#3897).
 
     @classmethod
     async def launch(cls, executable: str, *, profile: str | None, headless: bool, ua: str | None,
@@ -136,6 +141,9 @@ class ChromeProcess:
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
+                    if headless and ua:  # Before any agent connects, so its first page is filled too.
+                        from host_access.browser_ua_hints import HintKeeper
+                        owned.hints = await HintKeeper.start(owned.endpoint, ua)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -169,6 +177,9 @@ class ChromeProcess:
         if self.closed:
             return
         self.release_stream()
+        if self.hints is not None:
+            await self.hints.stop()
+            self.hints = None
         if self.endpoint and self.process.returncode is None:
             from host_access.browser_cdp import CdpClient
             with contextlib.suppress(Exception):

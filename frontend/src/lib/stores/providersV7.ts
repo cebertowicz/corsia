@@ -264,7 +264,7 @@ export async function loadHostGroups(): Promise<void> {
 				([inventory, catalog]) => { harnessInventoryError.set(''); return { inventory, catalog }; },
 				(e) => {
 					console.error('harness inventory failed:', e);
-					harnessInventoryError.set('Could not load the Claude Code and Codex models. Reload the page to try again.');
+					harnessInventoryError.set('Couldn’t load the Claude Code and Codex models. Reload the page to try again.');
 					return null;
 				},
 			),

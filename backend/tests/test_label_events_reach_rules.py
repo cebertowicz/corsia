@@ -15,7 +15,7 @@ from events.github_mapper import map_github_event
 from events.router import RouteOutcome
 from infra.database import get_db
 from reviewer.reviewer_categories import LABEL_REVIEW
-from tests.event_routing_helpers import mk_session, register_pr, route
+from tests.event_routing_helpers import mk_thread, register_pr, route
 from tools.event_rules import EventRulesTool
 
 REPO = "o/r"
@@ -58,7 +58,7 @@ def _agent(thread_id: str) -> str:
         db.commit()
     finally:
         db.close()
-    mk_session(thread_id, project_id=P)
+    mk_thread(thread_id, project_id=P)
     db = get_db()
     try:
         db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (thread_id,))

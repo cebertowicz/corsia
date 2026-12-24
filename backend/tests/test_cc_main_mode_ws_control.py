@@ -698,9 +698,9 @@ class TestSubagentFeedEdited:
             "turn_id": "turn-child", "turn_order": 9,
         }]
         assert len(calls) == 1
-        sid, session, clean_content, kwargs = calls[0]
+        sid, thread_row, clean_content, kwargs = calls[0]
         assert sid == "child-1"
-        assert session["spawned_by"] is not None
+        assert thread_row["spawned_by"] is not None
         assert clean_content == "edited text"
         assert kwargs["native_mode"] == "delegation"
         assert kwargs["broadcast_input"] is False

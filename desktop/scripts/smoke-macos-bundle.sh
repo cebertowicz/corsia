@@ -59,9 +59,9 @@ process_name() {
 readonly GIT="$RESOURCES/bin/git"
 readonly GIT_CORE="$RESOURCES/libexec/git-core"
 readonly GIT_HTTP="$GIT_CORE/git-remote-http"
-readonly GIT_VERSION="2.53.0"
+readonly GIT_VERSION="2.53.1"
 readonly GIT_ARCHIVE="git-${GIT_VERSION}.tar.xz"
-readonly GIT_SHA256="5818bd7d80b061bbbdfec8a433d609dc8818a05991f731ffc4a561e2ca18c653"
+readonly GIT_SHA256="5b1ddf295034a3b0d86101a626fbf530a5ce733eb1bcbd98b79aef5cd39a205e"
 readonly GIT_SIZE_LIMIT_KIB=60000
 # git itself plus the transport built-ins Git runs by their dashed names.
 readonly GIT_CORE_COPY_LIMIT=4

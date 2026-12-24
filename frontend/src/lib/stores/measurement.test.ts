@@ -75,7 +75,7 @@ describe('Measurement requests', () => {
 		await loadMeasurementPanel('outcomes');
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
 		await loadMeasurementPanel('outcomes');
-		expect(get(measurementPanels).outcomes).toMatchObject({ loading: false, error: 'Could not load this measurement.', selection: 'days:all:none' });
+		expect(get(measurementPanels).outcomes).toMatchObject({ loading: false, error: 'Couldn’t load this measurement.', selection: 'days:all:none' });
 		expect(get(measurementPanels).outcomes?.rows).toEqual([loaded]);
 		expect(get(measurementPanels).quality).toBeUndefined();
 	});
@@ -87,7 +87,7 @@ describe('Measurement requests', () => {
 		measurementScope.set({ project: 'project-2', agent: null });
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
 		await loadMeasurementPanel('outcomes');
-		expect(get(measurementPanels).outcomes).toEqual({ loading: false, rows: [], error: 'Could not load this measurement.', selection: 'days:project-2:none' });
+		expect(get(measurementPanels).outcomes).toEqual({ loading: false, rows: [], error: 'Couldn’t load this measurement.', selection: 'days:project-2:none' });
 	});
 
 	it('loads every panel with one series request and splits its rows by panel', async () => {
@@ -117,7 +117,7 @@ describe('Measurement requests', () => {
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
 		await loadMeasurementPanels();
 		const panels = get(measurementPanels);
-		for (const panel of Object.keys(panelSeries)) expect(panels[panel]).toMatchObject({ loading: false, error: 'Could not load this measurement.' });
+		for (const panel of Object.keys(panelSeries)) expect(panels[panel]).toMatchObject({ loading: false, error: 'Couldn’t load this measurement.' });
 		expect(panels.outcomes.rows).toEqual([loaded]);
 		expect(panels.asks.rows).toEqual([]);
 	});
@@ -200,7 +200,7 @@ describe('The served moving average', () => {
 		measurementScope.set({ project: 'all', agent: null });
 		vi.stubGlobal('fetch', vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ rows: [served('x')] }) })));
 		await loadMeasurementPanel('outcomes');
-		expect(get(measurementPanels).outcomes).toMatchObject({ loading: false, error: 'Could not load this measurement.' });
+		expect(get(measurementPanels).outcomes).toMatchObject({ loading: false, error: 'Couldn’t load this measurement.' });
 	});
 
 	it('serves the average with the rows of a panel', async () => {

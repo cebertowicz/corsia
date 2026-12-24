@@ -5,10 +5,11 @@ Dependency-free so CI can print the list before backend packages are installed:
 """
 from __future__ import annotations
 
-# CI captures each admitted version on cold start and process resume.
+# CI captures each admitted version on cold start and process resume. Each must know
+# every feature name managed_launch.py disables: Codex exits on an unknown one.
 CAPTURED_CODEX_VERSIONS = frozenset({
-    "codex-cli 0.162.1", "codex-cli 0.163.0", "codex-cli 0.164.0", "codex-cli 0.165.0",
     "codex-cli 0.177.1", "codex-cli 0.177.3", "codex-cli 0.177.4",
+    "codex-cli 0.178.0", "codex-cli 0.179.0", "codex-cli 0.180.0",
 })
 
 

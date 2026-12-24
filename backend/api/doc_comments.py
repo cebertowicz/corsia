@@ -15,10 +15,9 @@ resolve to 404 so foreign ids stay non-enumerable.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -27,7 +26,7 @@ from api.doc_comment_models import CommentCreate
 
 from doceditor import (
     comment_audience, comments as store, doc_images, feedback_batches, feedback_state,
-    image_regions, snapshot_reanchor,
+    health_records, image_regions,
 )
 from doceditor.comment_anchoring import anchored_threads
 from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged
@@ -44,11 +43,11 @@ from doceditor.comment_actions import (
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
-from doceditor.doc_text import read_doc_text
-from infra.auth import authenticate, require_user_header_only
+from infra.auth import authenticate_async
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
+from api.doc_comment_positions import add_position_routes
 from api.files import document_save_http_exception
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
 from infra.db_async import run_in_db
@@ -62,7 +61,7 @@ async def list_comments(
     artifact_id: str, token: str,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     log_comment_timing(timing, "GET", artifact_id)
@@ -86,13 +85,41 @@ async def list_comments(
     return {"comments": comments, "anchors_checked": anchors_checked, "feedback": feedback}
 
 
+def _posted_comment_id(answer):
+    """The stored comment's id, when the answer carries one."""
+    comment = answer.get("comment") if isinstance(answer, dict) else None
+    return str(comment["id"]) if isinstance(comment, dict) and comment.get("id") else None
+
+
 @router.post("/artifacts/{artifact_id}/comments")
 async def create_comment(
     artifact_id: str, token: str, body: CommentCreate,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
-    """Create a comment. Idempotent on ``client_id``."""
-    user = authenticate(token)
+    """Create a comment. Idempotent on ``client_id``.
+
+    How the post went is one health event read off this answer, so no refusal site can go uncounted.
+    What is not a post the server refused (a 401, a 404) is not recorded: ``health_records.posted_result``.
+    """
+    async def record(answer):
+        if result := health_records.posted_result(answer):
+            await run_in_db(health_records.posted_document, artifact_id, body.client_id, result,
+                            _posted_comment_id(answer))
+
+    try:
+        answer = await _post_comment(artifact_id, token, body, timing)
+    except Exception as exc:
+        await record(exc)
+        raise
+    await record(answer)
+    return answer
+
+
+async def _post_comment(
+    artifact_id: str, token: str, body: CommentCreate,
+    timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
+):
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     log_comment_timing(timing, "POST", artifact_id)
@@ -170,50 +197,9 @@ async def create_comment(
 from api.doc_feedback_routes import add_feedback_routes
 
 add_feedback_routes(router, _artifact_for_write)
+add_position_routes(router)
 
 
-class PositionUpdates(BaseModel):
-    updates: list[dict]  # [{id, from_off, to_off}]
-
-
-@router.post("/artifacts/{artifact_id}/comments/positions")
-async def update_positions(artifact_id: str, token: str, body: PositionUpdates):
-    """Persist client-remapped anchor offsets (batched on autosave flush)."""
-    user = authenticate(token)
-    if not user:
-        raise HTTPException(401)
-
-    def _update():
-        db = get_db()
-        try:
-            live_id = _artifact_for_write(artifact_id, user["id"], db)
-            artifact = registry_models.get_artifact(live_id, db=db)
-            from doceditor.live_tools import find_live
-            if artifact and artifact.get("path") and find_live(Path(artifact["path"])) is not None:
-                raise HTTPException(409, "Live comment positions are saved by the server")
-            try:
-                text = read_doc_text(artifact["path"] if artifact else None)
-            except (OSError, ValueError):
-                text = None
-            def verify_text():
-                current_artifact = registry_models.get_artifact(live_id, db=db)
-                current_path = current_artifact.get('path') if current_artifact else None
-                if current_path and find_live(Path(current_path)) is not None:
-                    raise HTTPException(409, 'Live comment positions are saved by the server')
-                try:
-                    current_text = read_doc_text(current_path)
-                except (OSError, ValueError):
-                    current_text = None
-                if current_path != (artifact.get('path') if artifact else None) or current_text != text:
-                    raise HTTPException(409, 'Document changed while saving comment positions')
-            try:
-                return snapshot_reanchor.persist_client_positions(db, live_id, text, body.updates, verify_text=verify_text)
-            except snapshot_reanchor.AnchorConflict as exc:
-                raise HTTPException(409, 'Comment changed while saving positions') from exc
-        finally:
-            db.close()
-
-    return {"updated": await run_in_db(_update)}
 
 
 class CommentDecision(BaseModel):
@@ -252,7 +238,7 @@ class SuggestionHistoryTransition(BaseModel):
 
 @router.post("/artifacts/{artifact_id}/suggestions/history")
 async def suggestion_history_transition(artifact_id: str, token: str, body: SuggestionHistoryTransition):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from doceditor.suggestion_history_actions import transition_suggestion_history
@@ -271,7 +257,7 @@ async def suggestion_history_transition(artifact_id: str, token: str, body: Sugg
 @router.post("/artifacts/{artifact_id}/suggestions/accept-all")
 async def accept_all_suggestions(artifact_id: str, token: str):
     """Accept every open suggestion on the document, from every author, in one write."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -297,7 +283,7 @@ async def accept_all_suggestions(artifact_id: str, token: str):
 
 @router.post("/comments/{comment_id}/decision")
 async def decide_comment(comment_id: str, token: str, body: CommentDecision):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -347,7 +333,7 @@ class CommentPatch(BaseModel):
 
 @router.patch("/comments/{comment_id}")
 async def patch_comment(comment_id: str, token: str, body: CommentPatch):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     fields = {k: v for k, v in body.model_dump(exclude={"delivery_policy"}).items() if v is not None}

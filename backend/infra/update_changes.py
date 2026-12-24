@@ -10,6 +10,8 @@ import subprocess
 
 from loguru import logger
 
+from infra.bulletins import PUBLIC_REPOSITORY
+
 
 Git = Callable[[list[str]], str]
 _GIT_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
@@ -79,20 +81,28 @@ def _changelog_changes(content: str, target_version: str, headline: str | None) 
     if start is None:
         return None
     bullets: list[str] = []
+    highlights: list[str] = []
     in_subsection = False
+    in_highlights = False
     for line in lines[start:]:
         if line.startswith("## "):
             break
         if line.startswith("### "):
             in_subsection = True
+            in_highlights = line[4:].strip() == "Highlights"
         elif in_subsection and line.startswith("- "):
             bullets.append(line[2:])
-    return {
+            if in_highlights:
+                highlights.append(line[2:])
+    changes = {
         "kind": "changelog",
         "headline": headline,
-        "items": bullets[:50],
-        "more": max(0, len(bullets) - 50),
+        "items": (highlights or bullets)[:50],
+        "more": max(0, len(highlights or bullets) - 50),
     }
+    if highlights:
+        changes["full_list_url"] = f"https://github.com/{PUBLIC_REPOSITORY}/blob/v{target_version}/CHANGELOG.md"
+    return changes
 
 
 def _development_details(git: Git, branch: str) -> UpdateDetails:

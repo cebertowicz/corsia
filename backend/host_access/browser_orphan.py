@@ -64,7 +64,7 @@ def _headless_mode(process: psutil.Process, profile: str) -> str:
         argv = process.cmdline()
     except (psutil.NoSuchProcess, psutil.ZombieProcess):
         return _OTHER
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):  # a process that exits mid-read: not checked
         return _REFUSED
     if (not argv or f"--user-data-dir={profile}" not in argv
             or any(arg.startswith("--type=") for arg in argv)):
@@ -89,7 +89,7 @@ def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
             logger.info("left orphaned browser window pid=%s for the person", pid)
             return False
         return True if mode == _HEADLESS else None
-    except (psutil.Error, OSError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
+    except (psutil.Error, OSError, SystemError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
         return None
 
 
@@ -151,7 +151,7 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
         mode = _headless_mode(process, profile)
     except (psutil.NoSuchProcess, psutil.ZombieProcess, ProcessLookupError, identity.BrowserPidAbsent):
         return
-    except (psutil.Error, OSError, identity.BrowserIdentityError):
+    except (psutil.Error, OSError, SystemError, identity.BrowserIdentityError):
         raise BrowserProfileInUse(pid) from None
     if mode == _OTHER:
         return  # readable arguments of another profile, or a helper: not this profile's holder
@@ -178,7 +178,7 @@ def _daemon_is_ours(pid: int, birth: float, directory: Path, session: str) -> bo
         if not executable or "agent-browser" not in os.path.basename(executable):
             return None
         return True if identity.daemon_environment_matches(process, session=session, socket_dir=directory) else None
-    except (psutil.Error, OSError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
+    except (psutil.Error, OSError, SystemError, identity.BrowserIdentityError, identity.BrowserPidAbsent):
         return None
 
 
@@ -203,7 +203,7 @@ def _stop_daemon(path: Path, directory: Path) -> None:
         _stop_record(pid, partial(_daemon_is_ours, pid, birth, directory, session))
     except identity.BrowserPidAbsent:
         return
-    except (psutil.Error, OSError, identity.BrowserIdentityError):
+    except (psutil.Error, OSError, SystemError, identity.BrowserIdentityError):
         if pid is not None:
             logger.warning("browser orphan could not be verified pid=%s", pid)
 

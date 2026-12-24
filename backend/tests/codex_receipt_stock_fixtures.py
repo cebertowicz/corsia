@@ -12,8 +12,9 @@ def sse(kind, **fields):
 class ResponsesPeer:
     """Hold the first response completion independently of the direct callback."""
 
-    def __init__(self, *, code_mode=False, tool_number=1):
+    def __init__(self, *, code_mode=False, parallel=False, tool_number=1):
         self.code_mode = code_mode
+        self.parallel = parallel
         self.tool_number = tool_number
         self.release = asyncio.Event()
         self.second_request = asyncio.Event()
@@ -34,6 +35,8 @@ class ResponsesPeer:
                 self.second_request.set()
             items = [{"type": "function_call", "id": "fc-one", "call_id": "direct-one",
                       "name": "continuity_edit", "arguments": "{}"}]
+            if self.parallel:
+                items.append({**items[0], "id": "fc-two", "call_id": "direct-two"})
             if self.code_mode:
                 items = [{"type": "custom_tool_call", "id": "exec-one", "call_id": "outer-exec",
                           "name": "exec", "input": '// @exec: {"yield_time_ms": 0}\ntext(await tools.continuity_edit({}));'}]

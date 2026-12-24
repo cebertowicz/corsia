@@ -5,20 +5,49 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from host_access import browser_launch, browser_session_commands as commands, browser_session_launch as launch
+from host_access import browser_launch, browser_session_commands as commands, browser_session_launch as launch, browser_upload
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
+
+
+def _shot(name: str = 'a.png') -> str:
+    """Where browser_screenshot has the browser write: a folder in the private browser staging folder."""
+    return str(private_runtime_path(BROWSER_STAGING_DIR) / 'corsia-browser-screenshot-x' / name)
 
 
 @pytest.mark.parametrize('args', [
     ['open', 'about:blank'], ['snapshot'], ['snapshot', '-i'], ['click', '#a'],
     ['fill', '#a', 'value'], ['wait', '#a'], ['wait', '100'],
-    ['wait', '--load', 'networkidle'], ['screenshot', '/tmp/a.png'],
-    ['screenshot', '--full', '/tmp/a.png'],
+    ['wait', '--load', 'networkidle'], ['screenshot', _shot()],
+    ['screenshot', '--full', _shot()],
     ['get', 'title'], ['get', 'url'], ['reload'],
-    ['upload', '@e1', '/tmp/a.pdf'], ['upload', '@e1', '/tmp/a.pdf', '/tmp/b.pdf'],
+    ['tab'], ['tab', 't2'], ['tab', 'docs'],
 ])
 def test_public_agent_shapes(args):
     assert commands._saved_command(args, pane=False)
+
+
+def test_upload_admits_only_the_threads_staged_copies(tmp_path):
+    staged = browser_upload.staging_dir(tmp_path, 'a')
+    one, two = str(staged / 'c1' / 'a.pdf'), str(staged / 'c2' / 'b.pdf')
+    assert commands._saved_command(['upload', '@e1', one], pane=False, upload_dir=staged)
+    assert commands._saved_command(['upload', '@e1', one, two], pane=False, upload_dir=staged)
+    for paths in ([str(tmp_path / 'a.pdf')], [one, '/tmp/a.pdf'], [str(staged / '..' / '..' / 'a.pdf')],
+                  [str(staged)], [str(browser_upload.staging_dir(tmp_path, 'b') / 'c1' / 'a.pdf')], ['a.pdf']):
+        assert not commands._saved_command(['upload', '@e1', *paths], pane=False, upload_dir=staged), paths
+    assert not commands._saved_command(['upload', '@e1', one], pane=False)
+
+
+@pytest.mark.parametrize('path', ['/tmp/a.png', 'a.png', str(private_runtime_path(BROWSER_STAGING_DIR)),
+                                  str(private_runtime_path(BROWSER_STAGING_DIR) / '..' / 'a.png')])
+def test_screenshot_writes_only_into_the_browser_staging_folder(path):
+    assert not commands._saved_command(['screenshot', path], pane=False)
+    assert not commands._saved_command(['screenshot', '--full', path], pane=False)
+
+
+@pytest.mark.parametrize('ref', ['new', 'close', 'New', 'CLOSE', 'NEW', 'Close'])
+def test_tab_new_and_close_stay_refused_in_any_case(ref):
+    assert not commands._saved_command(['tab', ref], pane=False)
 
 
 def test_run_steps_reload_is_a_saved_session_shape():
@@ -45,6 +74,8 @@ def test_public_pane_shapes(args):
     ['screenshot', '--full'], ['screenshot', '--full', '--headers'],
     ['screenshot', '--full', '/tmp/a.png', 'x'], ['screenshot', '--headers', '/tmp/a.png'],
     ['upload', '-p', '/tmp/a.pdf'], ['upload', '@e1', 'a.pdf'], ['upload', '@e1'], ['upload', '@e1', '--headers'],
+    ['upload', '@e1', '/tmp/a.pdf'], ['screenshot', '/tmp/a.png'], ['screenshot', '--full', '/tmp/a.png'],
+    ['tab', 'New'], ['tab', 'CLOSE'],
 ])
 async def test_saved_public_path_refuses_other_shapes(synthetic_browser, monkeypatch, args):
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
@@ -54,11 +85,25 @@ async def test_saved_public_path_refuses_other_shapes(synthetic_browser, monkeyp
     await synthetic_browser.owner.shutdown()
 
 
-async def test_saved_session_takes_full_page_screenshot(synthetic_browser, monkeypatch, tmp_path):
+async def test_saved_session_takes_full_page_screenshot(synthetic_browser, monkeypatch):
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
     await synthetic_browser.owner.run('a', ['open', 'about:blank'])
-    await synthetic_browser.owner.run('a', ['screenshot', '--full', str(tmp_path / 'a.png')])
-    assert synthetic_browser.calls[-1][-3:] == ('screenshot', '--full', str(tmp_path / 'a.png'))
+    await synthetic_browser.owner.run('a', ['screenshot', '--full', _shot()])
+    assert synthetic_browser.calls[-1][-3:] == ('screenshot', '--full', _shot())
+    await synthetic_browser.owner.shutdown()
+
+
+async def test_saved_session_admits_an_upload_of_its_own_staged_copy(synthetic_browser, monkeypatch):
+    monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
+    attached = []
+    async def attach(_command, _endpoint, selector, paths, _timeout, thread_id):
+        attached.append((selector, tuple(paths), thread_id))
+        return 'attached'
+    monkeypatch.setattr(browser_upload, 'attach', attach)
+    await synthetic_browser.owner.run('a', ['open', 'about:blank'])
+    copy = str(browser_upload.staging_dir(synthetic_browser.owner.socket_dir, 'a') / 'c1' / 'a.pdf')
+    await synthetic_browser.owner.run('a', ['upload', '@e1', copy])
+    assert attached == [('@e1', (copy,), 'a')]
     await synthetic_browser.owner.shutdown()
 
 

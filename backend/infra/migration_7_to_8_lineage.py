@@ -61,7 +61,6 @@ def _child_attachments(db: sqlite3.Connection) -> dict[str, str]:
             exactly that kind of unused question is what caused the outage.
     """
     from plans import public
-    from plans import public
 
     attachments: dict[str, str] = {}
     # Only child plans holding open work are asked about, because that is the

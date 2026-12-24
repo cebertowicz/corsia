@@ -191,3 +191,44 @@ async def test_the_harness_boundary_logs_a_cancelled_call_without_contents():
         "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=continuity_edit "
         "operation=add outcome=cancelled error=- result_chars=0",
     ]
+
+
+REFUSAL = "This side run can change only Design (shared/Design.md) and its comments. It can still look things up."
+
+
+async def _refuse(*_args):
+    from core.fork_runtime import ForkToolRefused
+
+    raise ForkToolRefused(REFUSAL)
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_kind_s_executor_refuses_logs_as_refused_and_its_text_is_the_whole_reply(monkeypatch):
+    response = _calls((CHECKPOINT_TOOL_NAME, {"operation": "add"}))
+    messages = []
+    monkeypatch.setattr(fork_native_tools, "input_fits_off_loop", lambda *_args: _async_value(True))
+    lines = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        assert await fork_native_tools.run_tool_calls(
+            SimpleNamespace(), response, messages, asyncio.Event(), _request(None), [],
+            kind=replace(CHECKPOINT_KIND, tool_executor=_refuse),
+        )
+    finally:
+        logger.remove(sink)
+    assert messages[-1]["content"] == REFUSAL
+    assert [line for line in lines if line.startswith("fork.tool_call ")] == [
+        "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=continuity_edit operation=add "
+        f"outcome=refused error=- result_chars={len(REFUSAL)}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_harness_boundary_logs_a_call_the_kind_s_executor_refuses_as_refused():
+    result, lines = await _boundary_lines(_refuse, CHECKPOINT_TOOL_NAME)
+
+    assert result == REFUSAL
+    assert lines == [
+        "fork.tool_call fork=checkpoint-1 kind=checkpoint tool=continuity_edit operation=add "
+        f"outcome=refused error=- result_chars={len(REFUSAL)}",
+    ]

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from doceditor.document_scope import (
     ProjectNotFound,
+    card_roots as _card_roots,
     resolve_project as _resolve_project,
     scope_bases as _scope_bases,
     scope_roots as _scope_roots,
@@ -46,6 +47,13 @@ def scope_bases(project_id: str | None, db) -> list[Path]:
 def scope_roots(project_id: str | None, db) -> tuple[Path | None, list[Path]]:
     try:
         return _scope_roots(project_id, db)
+    except ProjectNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+def card_roots(project_id: str | None, db) -> tuple[Path | None, list[Path], Path | None]:
+    try:
+        return _card_roots(project_id, db)
     except ProjectNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
 

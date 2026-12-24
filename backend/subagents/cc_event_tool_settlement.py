@@ -11,7 +11,7 @@ from infra.delivery_states import (
     UNDISPATCHED_TOOL_REASON,
 )
 from core.turn_core import TurnIdentity
-from infra.db_async import run_in_db, run_in_db_unless_owned
+from infra.db_async import run_in_db_unless_owned
 # Registry observation is imported lazily at the non-gating seam below.
 from registry.registration_writer import RegistrationOrigin
 from tools.tool_display import SettledResult, tool_done_frame
@@ -295,7 +295,7 @@ async def observe_tool_result(
     origin: RegistrationOrigin | None = None,
 ) -> None:
     """Observe one committed CC result without gating its primary delivery."""
-    from registry.observer import observe_settled_tool_result
+    from registry.observation_result import observe_settled_tool_result
 
     await observe_settled_tool_result(
         thread_id, content, metadata, origin=origin, db=db,

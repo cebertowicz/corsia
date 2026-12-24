@@ -117,8 +117,6 @@ async def _send_frame(service, path: str, row: dict, content: str) -> None:
             get_thread_for_user_fn=lambda *_a, **_k: row,
             touch_thread_fn=lambda *_a, **_k: None,
             send_thread_input_fn=service.send_thread_input,
-            handle_cc_main_message_fn=AsyncMock(),
-            handle_codex_main_message_fn=AsyncMock(),
         )
         return
 

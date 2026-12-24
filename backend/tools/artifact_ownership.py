@@ -12,6 +12,12 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.ownership_authority import AUTHORITY_PARAMETER
+from registry.ownership_authority import (
+    can_rehome,
+    can_release,
+    rehome_source_thread_id,
+    thread_is_wakeable,
+)
 from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_person_handover import handover_to_person
 from tools.artifact_tool_helpers import causal_turn_id, to_json
@@ -89,11 +95,6 @@ class ArtifactRehomeTool(Tool):
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
-        from registry.ownership_authority import (
-            can_rehome,
-            rehome_source_thread_id,
-            thread_is_wakeable,
-        )
 
         authority = kwargs.get("authority") or "current-owner-handoff"
         causal_event_id = causal_turn_id(kwargs)
@@ -195,7 +196,6 @@ class ArtifactReleaseTool(Tool):
             return context
         actor_thread_id, actor = context
         from registry.ownership import release_artifact
-        from registry.ownership_authority import can_release, thread_is_wakeable
 
         triage_thread_id = kwargs.get("triage_thread_id")
         authority = kwargs.get("authority") or "current-owner-handoff"

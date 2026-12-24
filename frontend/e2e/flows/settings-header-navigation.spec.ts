@@ -15,11 +15,11 @@ test('@surface:navigation project and conductor settings use their own header ge
 	const project = projects.projects.find((candidate: { name: string }) => candidate.name === name);
 	expect(project).toBeTruthy();
 
-	const sessionResponse = await request.post(`/api/threads?token=${tok}`, {
+	const threadResponse = await request.post(`/api/threads?token=${tok}`, {
 		data: { title: 'Designated conductor', project_id: project.id, model: 'mock/test-model' },
 	});
-	expect(sessionResponse.ok()).toBe(true);
-	const { thread_id: conductorId } = await sessionResponse.json();
+	expect(threadResponse.ok()).toBe(true);
+	const { thread_id: conductorId } = await threadResponse.json();
 	expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${project.id}`, {
 		data: { thread_id: conductorId },
 	})).ok()).toBe(true);

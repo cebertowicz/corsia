@@ -299,9 +299,9 @@ def test_ended_continuation_without_comments_stays_listed_as_ended_not_requested
     from core.artifact_review_runtime import start
     asyncio.run(start(repeated.json()["request"]["id"]))
     refreshed = client.get(f"/api/artifacts/{aid}/reviews").json()["reviews"]
-    # This fixture has no runnable review source: the new request's preparation
-    # fails visibly and preserves the work in a live reviewer task.
-    assert [(r["id"], r["state"]) for r in refreshed] == [(repeated.json()["request"]["id"], "failed")]
+    # This fixture's document can't be read as text: the new request is handed
+    # back visibly and preserves the work in a live reviewer task.
+    assert [(r["id"], r["state"]) for r in refreshed] == [(repeated.json()["request"]["id"], "handed_back")]
     assert refreshed[0]["reason"] and refreshed[0]["node_id"]
     assert refreshed[0]["id"] != row["id"]
 

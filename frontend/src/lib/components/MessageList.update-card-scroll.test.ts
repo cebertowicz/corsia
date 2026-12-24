@@ -6,7 +6,7 @@ import { _resetTurnStateForTests } from '$lib/ws/turnState';
 import { _resetCheckpointsForTests, checkpointsByThread } from '$lib/stores/checkpoints';
 import MessageList from './MessageList.svelte';
 
-const THREAD_ID = 'update-card-scroll-session';
+const THREAD_ID = 'update-card-scroll-thread';
 const CONTENT = 5000;
 const VIEWPORT = 500;
 const DIVIDER_DESTINATION = 1600;

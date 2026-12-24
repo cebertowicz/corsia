@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 from core.effective_context import ContextSourceEntry, build_effective_context_snapshot
+from core.guidance_loads import record_guidance_load
 from core.guidance_manifest import (
     ManifestHeader,
     build_guidance_manifest,
     git_blob_oid,
     prepared_snapshot,
-    record_guidance_load,
     record_turn_manifest,
     stamp_raw_versions,
 )
@@ -482,8 +482,13 @@ def test_migration_adds_the_tables_and_columns_once(tmp_path):
         db.execute("DROP TABLE context_manifests")
         db.execute("DROP TABLE guidance_loads")
         db.execute("DROP INDEX idx_llm_usage_context_manifest")
+        db.execute("DROP INDEX idx_llm_usage_node_usage")
         db.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
         db.execute("ALTER TABLE llm_usage DROP COLUMN context_manifest_id")
+        # The split columns would stay behind while the ladder re-adds the dropped
+        # ones at the tail; drop them too so step 230 re-adds all in declared order.
+        db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
+        db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_id")
         db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_status")
         db.execute("ALTER TABLE active_turns DROP COLUMN guidance_load_status")

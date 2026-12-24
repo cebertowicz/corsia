@@ -16,12 +16,12 @@ _DIR_VAR = "CORSIA_PROVIDER_STREAM_CAPTURE_DIR"
 _THREADS_VAR = "CORSIA_PROVIDER_STREAM_CAPTURE_THREADS"
 
 
-def _configure(monkeypatch, tmp_path, sessions: str | None):
+def _configure(monkeypatch, tmp_path, threads: str | None):
     monkeypatch.setenv(_DIR_VAR, str(tmp_path / "capture"))
-    if sessions is None:
+    if threads is None:
         monkeypatch.delenv(_THREADS_VAR, raising=False)
     else:
-        monkeypatch.setenv(_THREADS_VAR, sessions)
+        monkeypatch.setenv(_THREADS_VAR, threads)
 
 
 def test_records_only_the_allowlisted_thread(monkeypatch, tmp_path):
@@ -49,8 +49,8 @@ def test_disabled_when_no_directory_is_configured(monkeypatch, tmp_path):
 
 
 def test_disabled_when_allowlist_is_absent_or_empty(monkeypatch, tmp_path):
-    for sessions in (None, "", "   ", ","):
-        _configure(monkeypatch, tmp_path, sessions)
+    for threads in (None, "", "   ", ","):
+        _configure(monkeypatch, tmp_path, threads)
         assert capture_dir_for("scratch-thread-1") is None
 
 

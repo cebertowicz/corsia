@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
 
 from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
@@ -103,7 +106,7 @@ def _searches(db: sqlite3.Connection, statements: list[str], alias: str) -> list
 
 
 def test_the_step_is_registered_at_83_and_84_is_current() -> None:
-    assert SCHEMA_VERSION == 222
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[83] is migrate_83_to_84
 
 
@@ -147,6 +150,75 @@ def test_running_turn_probe_searches_thread_and_status() -> None:
         assert _plan(db, "SELECT 1 FROM active_turns WHERE thread_id='t-1' AND status='running'") == [
             "SEARCH active_turns USING COVERING INDEX idx_active_turns_thread_status (thread_id=? AND status=?)"
         ]
+
+
+def _switching_thread(db: sqlite3.Connection) -> sqlite3.Row:
+    """The thread row a preparing switch from epoch 0 to epoch 1 leaves."""
+    db.execute(
+        "UPDATE threads SET pending_model='n',pending_execution_epoch=1,switch_after_input_order=0,"
+        "switch_operation_id='op',switch_status='preparing',switch_requested_at='t1' WHERE id='t-1'"
+    )
+    return db.execute("SELECT * FROM threads WHERE id='t-1'").fetchone()
+
+
+def _carry_passive(db: sqlite3.Connection) -> None:
+    from infra.model_switch_inputs import carry_passive_source_inputs
+
+    carry_passive_source_inputs(db, _switching_thread(db))
+
+
+def _adopt_first(db: sqlite3.Connection) -> None:
+    from infra.model_switch_inputs import adopt_first_model
+
+    adopt_first_model(db, "t-1", "m", now="t1")
+
+
+def _retarget_suffix(db: sqlite3.Connection) -> None:
+    from infra.model_switch_inputs import retarget_unwritten_suffix
+
+    retarget_unwritten_suffix(db, _switching_thread(db))
+
+
+def _source_work(db: sqlite3.Connection) -> None:
+    from infra.model_switches import _source_work_remains
+
+    _source_work_remains(db, _switching_thread(db))
+
+
+def _input_proof(db: sqlite3.Connection) -> None:
+    from thread.model_commit import _require_current_input_proof
+
+    proof = SimpleNamespace(operation_id="op", execution_epoch=1, members=())
+    preparation = SimpleNamespace(thread_id="t-1", destination_model="n", input_proof=proof)
+    _require_current_input_proof(db, preparation, _switching_thread(db))
+
+
+def _cancel_liveness(db: sqlite3.Connection) -> None:
+    from infra.queued_input_settlement import cancel_queued_liveness_wakes
+
+    cancel_queued_liveness_wakes(db, "t-1")
+
+
+@pytest.mark.parametrize(("call", "reads"), (
+    (_carry_passive, 1),
+    (_adopt_first, 1),
+    (_retarget_suffix, 2),  # The uncertain-write probe, then the FIFO head.
+    (_source_work, 1),
+    (_input_proof, 1),
+    (_cancel_liveness, 1),
+))
+def test_switch_and_turn_end_lookups_read_only_queued_inputs(call, reads) -> None:
+    """Each runs under the write lock, so none may walk or sort the thread's whole history."""
+    with closing(_connection_with_thread()) as db:
+        db.execute("BEGIN")
+        lookups = [sql for sql in _executed(db, lambda: call(db)) if " FROM messages " in sql]
+        assert len(lookups) == reads, lookups
+        for sql in lookups:
+            assert _plan(db, sql) == [
+                "SEARCH messages USING INDEX idx_messages_queued_inputs "
+                "(thread_id=? AND delivery_state=? AND input_order>?)"
+            ], sql
+        db.rollback()
 
 
 def test_queued_index_wins_whichever_index_was_created_first() -> None:

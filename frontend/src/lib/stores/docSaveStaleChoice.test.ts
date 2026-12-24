@@ -131,7 +131,7 @@ describe('the choice after a stale refusal', () => {
 		mocks.writeContent.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 		expect(await keepMyText(doc, 'file now')).toBe(false);
 		// The file still changed after his base and nothing has resolved that: stale stays, and the failure says it was not the file.
-		expect(existingDraft(doc)).toMatchObject({ stale: true, status: 'error', error: "Couldn't save the document — edits are still local", failure: { code: null, generic: true } });
+		expect(existingDraft(doc)).toMatchObject({ stale: true, status: 'error', error: "Couldn’t save the document — edits are still local", failure: { code: null, generic: true } });
 		useFileText(doc, { text: 'file now', revision: 'r9' });
 		expect(existingDraft(doc)).toMatchObject({ stale: false, status: 'idle', error: '' });
 		expect(existingDraft(doc)?.failure).toBeUndefined();

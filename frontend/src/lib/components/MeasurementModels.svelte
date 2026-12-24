@@ -4,6 +4,7 @@
 	} from '$lib/stores/measurementModels';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { humanTokens } from '$lib/format';
+	import Button from './ui/Button.svelte';
 
 	type Row = ModelsState['rows'][number];
 	type Share = ModelsState['tokenShares'][number];
@@ -87,9 +88,7 @@
 	{#if state.loading && !state.rows.length}
 		<div class="skeleton" aria-label="Loading models"></div>
 	{:else if state.error && !state.rows.length}
-		<div class="error" role="alert">
-			{state.error}<button onclick={() => void loadMeasurementModels()}>Retry</button>
-		</div>
+		<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={() => void loadMeasurementModels()}>Retry</Button></p>
 	{:else if !rows.length}
 		<p class="empty">No models were used for this selection.</p>
 	{:else}
@@ -184,7 +183,7 @@
 			<p class="note">{percent(state.unresolvedTokenShare)} of tokens ran under a model alias no record resolves; it is shown under the alias name.</p>
 		{/if}
 		{#if state.error}
-			<p class="error" role="alert">{state.error}<button onclick={() => void loadMeasurementModels()}>Retry</button></p>
+			<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={() => void loadMeasurementModels()}>Retry</Button></p>
 		{/if}
 		{#if state.loading}<p class="refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
@@ -263,15 +262,8 @@
 		background: var(--bg-hover);
 		animation: pulse 1.2s ease-in-out infinite alternate;
 	}
-	.empty,
-	.error { color: var(--text-secondary); }
-	.error { color: var(--red-text); display: flex; gap: 8px; }
-	.error button {
-		border: 1px solid var(--border-subtle);
-		background: var(--bg-primary);
-		color: var(--text-primary);
-		border-radius: var(--radius-xs);
-	}
+	.empty { color: var(--text-secondary); }
+	.error-text { color: var(--red-text); font-size: var(--text-footnote); }
 	.note,
 	.refreshing { font-size: var(--text-footnote); }
 	@keyframes pulse { to { opacity: 0.55; } }

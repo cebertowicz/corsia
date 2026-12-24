@@ -48,7 +48,7 @@ describe('removeArtifactWithUndo', () => {
 		await get(toasts)[0]?.action?.run();
 
 		expect(get(toasts).some(
-			(toast) => toast.message === "Couldn't restore artifact",
+			(toast) => toast.message === "Couldn’t restore artifact",
 		)).toBe(true);
 	});
 
@@ -58,7 +58,7 @@ describe('removeArtifactWithUndo', () => {
 		await removeArtifactWithUndo('artifact-1', 'thread-1', vi.fn());
 
 		expect(get(toasts)).toHaveLength(1);
-		expect(get(toasts)[0]?.message).toBe("Couldn't remove from pane");
+		expect(get(toasts)[0]?.message).toBe("Couldn’t remove from pane");
 		expect(get(toasts)[0]?.action).toBeUndefined();
 	});
 });

@@ -166,21 +166,18 @@ ACTIONS = (
 
 
 def _action_payload(params: dict[str, Any]) -> dict[str, Any]:
-    from host_access.redaction import validate_action_descriptor
     from tools.host_access_gate import _prepare_action
 
     prepared = _prepare_action("bash", params, tool=None)
-    descriptor = prepared.review_descriptor()
-    validate_action_descriptor(prepared.tool_name, descriptor)
     return {
         "lease_id": LEASE_ID,
         "lease_revision": 1,
-        "session_id": CHILD_THREAD_ID,
+        "thread_id": CHILD_THREAD_ID,
         "lineage": list(LINEAGE),
         "remaining_seconds": 600,
         "tool_name": prepared.tool_name,
         "action_hash": prepared.action_hash,
-        "descriptor": descriptor,
+        "descriptor": prepared.review_descriptor(),
     }
 
 
@@ -259,4 +256,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())

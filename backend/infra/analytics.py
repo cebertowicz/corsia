@@ -40,7 +40,7 @@ def _filters_to_sql(filters: dict[str, Any] | None) -> tuple[str, list[Any]]:
     """Translate a flat filters dict into a SQL fragment + bind values."""
     if not filters:
         return "", []
-    columns = {"category", "action", "session_id", "project_id"}
+    columns = {"category", "action", "thread_id", "project_id"}
     fragments: list[str] = []
     binds: list[Any] = []
     for key, val in filters.items():
@@ -58,7 +58,7 @@ def funnel(
     since: timedelta | None = timedelta(days=30),
     filters: dict[str, Any] | None = None,
 ) -> dict[str, int]:
-    """Count distinct sessions reaching ordered ``category.action`` steps."""
+    """Count distinct threads reaching ordered ``category.action`` steps."""
     if not steps:
         return {}
     where_extra, extra_binds = _filters_to_sql(filters)
@@ -91,7 +91,7 @@ def _funnel_per_step_min_ts(
     where_extra: str,
     extra_binds: list[Any],
 ) -> dict[str, dict[str, datetime]]:
-    """Return ``{step -> {session_id -> min_ts}}`` for each step."""
+    """Return ``{step -> {thread_id -> min_ts}}`` for each step."""
     out: dict[str, dict[str, datetime]] = {}
     for step in steps:
         try:
@@ -100,7 +100,7 @@ def _funnel_per_step_min_ts(
             log.warning("malformed funnel step %r (expected 'category.action')", step)
             out[step] = {}
             continue
-        where = ["category = ?", "action = ?", "session_id IS NOT NULL"]
+        where = ["category = ?", "action = ?", "thread_id IS NOT NULL"]
         binds: list[Any] = [category, action]
         if since_ts is not None:
             where.append("ts >= ?")
@@ -109,10 +109,10 @@ def _funnel_per_step_min_ts(
             where.append(where_extra)
             binds.extend(extra_binds)
         sql = (
-            "SELECT session_id, MIN(ts) "
+            "SELECT thread_id, MIN(ts) "
             "FROM product_events "
             "WHERE " + " AND ".join(where) + " "
-            "GROUP BY session_id"
+            "GROUP BY thread_id"
         )
         with analytics_db.connection() as conn:
             rows = conn.execute(sql, binds).fetchall()

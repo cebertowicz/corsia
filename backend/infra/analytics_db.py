@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Callable, Iterator, ParamSpec, TypeVar
 
+from infra import startup_progress
 from infra.config import ANALYTICS_DB_PATH
 
 if TYPE_CHECKING:
@@ -34,18 +35,22 @@ def serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             return fn(*args, **kwargs)
     return locked
 
+# Kept apart so the thread-name conversion can rebuild them one statement at a time.
+_PRODUCT_EVENT_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_pe_cat_act_ts ON product_events (category, action, ts)",
+    "CREATE INDEX IF NOT EXISTS idx_pe_proj_ts ON product_events (project_id, ts)",
+)
+
 _BOOTSTRAP_DDL = """
 CREATE TABLE IF NOT EXISTS product_events (
     ts TIMESTAMP NOT NULL,
     category VARCHAR NOT NULL,
     action VARCHAR NOT NULL,
     properties JSON,
-    session_id VARCHAR,
+    thread_id VARCHAR,
     project_id VARCHAR
 );
-CREATE INDEX IF NOT EXISTS idx_pe_cat_act_ts ON product_events (category, action, ts);
-CREATE INDEX IF NOT EXISTS idx_pe_proj_ts ON product_events (project_id, ts);
-CREATE TABLE IF NOT EXISTS request_timing_daily (
+""" + "".join(f"{statement};\n" for statement in _PRODUCT_EVENT_INDEXES) + """CREATE TABLE IF NOT EXISTS request_timing_daily (
     day DATE NOT NULL,
     method VARCHAR NOT NULL,
     route VARCHAR NOT NULL,
@@ -109,6 +114,94 @@ CREATE TABLE IF NOT EXISTS client_request_timing_daily (
 DROP INDEX IF EXISTS idx_request_slow_ts;
 """
 
+# Stores written before the thread rename hold the column as ``session_id``. Both indexes
+# depend on the table, so a plain ``RENAME COLUMN`` fails with "Dependency Error: Cannot
+# alter entry ... because there are entries that depend on it".
+#
+# Each statement autocommits; there is no explicit transaction. Dropping an index and
+# recreating it under the same name inside ONE transaction aborts the process on duckdb
+# 1.5.3 and 1.5.4 ("libc++abi: Pure virtual function called!") on any store that already
+# exists on disk, which is the only case this runs on. Do not wrap these in a
+# transaction; a test converts the store in a child process so such an abort fails a test
+# instead of ending the run.
+#
+# After the rename, both indexes are created again, one statement each. A failure at any
+# point leaves a store that still takes the positional insert of either build, and the
+# next open heals it: the bootstrap DDL recreates any missing index before this step, and
+# the guard retries a rename that did not happen.
+#
+# Startup runs this (app_startup_init), and its launchers fail a start that shows no
+# progress for a minute. DuckDB work makes no startup heartbeat, so the step beats after
+# each statement and each batch. Outside startup a beat does nothing.
+_RENAME_SQL = (
+    "DROP INDEX IF EXISTS idx_pe_cat_act_ts",
+    "DROP INDEX IF EXISTS idx_pe_proj_ts",
+    "ALTER TABLE product_events RENAME COLUMN session_id TO thread_id",
+)
+
+# Values an older build writes after a rollback are converted at the next open, so these
+# run outside the column guard and stay idempotent through their WHERE clauses. Each pair
+# is a probe, so an open with nothing to convert skips the update, and the update itself,
+# run over one batch of rowids at a time so no single statement grows with the store.
+_PE_CATEGORY_WHERE = "category = 'session'"
+# The reason lives in the properties JSON; merging one key keeps every other key.
+_PE_REASON_WHERE = (
+    "category = 'context' AND action = 'boundary_changed' "
+    "AND json_extract_string(properties, '$.reason') = 'session_context_changed'"
+)
+_VALUE_REWRITES = (
+    (
+        "SELECT 1 FROM product_events WHERE " + _PE_CATEGORY_WHERE + " LIMIT 1",
+        "UPDATE product_events SET category = 'thread' WHERE " + _PE_CATEGORY_WHERE
+        + " AND rowid >= ? AND rowid < ?",
+    ),
+    (
+        "SELECT 1 FROM product_events WHERE " + _PE_REASON_WHERE + " LIMIT 1",
+        "UPDATE product_events SET properties = json_merge_patch(properties, "
+        "'{\"reason\": \"thread_context_changed\"}') WHERE " + _PE_REASON_WHERE
+        + " AND rowid >= ? AND rowid < ?",
+    ),
+)
+# About one second per batch on a 10M-row store (duckdb 1.5.3).
+_REWRITE_BATCH_ROWS = 1_000_000
+
+
+def _product_event_columns(conn: "duckdb.DuckDBPyConnection") -> set[str]:
+    """Return the column names of ``product_events``."""
+    rows = conn.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'product_events'"
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _convert_thread_names(conn: "duckdb.DuckDBPyConnection") -> None:
+    """Convert a store written before the thread rename; never raise.
+
+    Raising here would leave ``get_db()`` without a connection, so every later emit would
+    fail until restart. A failure is logged and the store is handed back as it is; the
+    next open finishes the conversion.
+    """
+    try:
+        columns = _product_event_columns(conn)
+        if "session_id" in columns and "thread_id" not in columns:
+            for statement in (*_RENAME_SQL, *_PRODUCT_EVENT_INDEXES):
+                conn.execute(statement)
+                startup_progress.beat()
+        _rewrite_values(conn)
+    except Exception as exc:  # noqa: BLE001  # analytics is non-load-bearing
+        log.warning("analytics thread-name conversion failed; the next open retries: %s", exc)
+
+
+def _rewrite_values(conn: "duckdb.DuckDBPyConnection") -> None:
+    """Rewrite old values in rowid batches, beating after each; skip when none are left."""
+    for probe, update in _VALUE_REWRITES:
+        if conn.execute(probe).fetchone() is None:
+            continue
+        last = conn.execute("SELECT max(rowid) FROM product_events").fetchone()[0]
+        for start in range(0, last + 1, _REWRITE_BATCH_ROWS):
+            conn.execute(update, [start, start + _REWRITE_BATCH_ROWS])
+            startup_progress.beat()
+
 
 @serialized
 def get_db() -> "duckdb.DuckDBPyConnection":
@@ -126,6 +219,7 @@ def get_db() -> "duckdb.DuckDBPyConnection":
     log.info("opening analytics DB at %s", ANALYTICS_DB_PATH)
     conn = duckdb.connect(str(ANALYTICS_DB_PATH))
     conn.execute(_BOOTSTRAP_DDL)
+    _convert_thread_names(conn)
     _conn = conn
     return _conn
 

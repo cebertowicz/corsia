@@ -232,13 +232,13 @@ def materialize_pending_digest(
     """Pull relevant unseen changes into one passive FIFO input."""
     if thread_id == "ui":  # Reserved user principal, never a runnable thread.
         return None
-    session = db.execute(
+    thread_row = db.execute(
         "SELECT user_id,project_id,last_context_change_seq FROM threads WHERE id=?",
         (thread_id,),
     ).fetchone()
-    if session is None:
+    if thread_row is None:
         raise LookupError(f"thread does not exist: {thread_id}")
-    after = int(session["last_context_change_seq"])
+    after = int(thread_row["last_context_change_seq"])
     through = _journal_head(db, thread_id)
     observed_at = utc_now_iso()
     clock = clock_event(db, thread_id, observed_at)
@@ -247,14 +247,14 @@ def materialize_pending_digest(
     rows, overflow = relevant_changes(
         db,
         thread_id=thread_id,
-        user_id=str(session["user_id"]),
-        project_id=session["project_id"],
+        user_id=str(thread_row["user_id"]),
+        project_id=thread_row["project_id"],
         after=after,
         through=through,
         watched=watched_reviews(db, thread_id),
     )
     roster_change = _latest_roster_change(
-        db, thread_id, str(session["user_id"]), session["project_id"], after, through)
+        db, thread_id, str(thread_row["user_id"]), thread_row["project_id"], after, through)
     accepted = None
     if rows or clock is not None:
         roster_content = _roster_content(db, thread_id, roster_change)

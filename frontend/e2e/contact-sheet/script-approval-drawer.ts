@@ -1,5 +1,5 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread } from '../support/corsia';
 import { setDebugVersionOverlay } from '../support/heldComments';
 import type { HostAccessScript, HostAccessScriptRule } from '../../src/lib/api/hostAccess';
 
@@ -118,7 +118,7 @@ export async function seed(page: Page, api: APIRequestContext, overrides: Record
   // by the means browser-save-offer.spec.ts uses.
   await setDebugVersionOverlay(api, false);
   const threads: Record<string, string> = {};
-  for (const [state, { title }] of Object.entries(scenarioStates)) threads[state] = await createSession(api, title);
+  for (const [state, { title }] of Object.entries(scenarioStates)) threads[state] = await createThread(api, title);
   async function open(target: Page, state: string = states[0]) {
     const threadId = threads[state];
     const { title, approving } = scenarioStates[state];

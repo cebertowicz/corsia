@@ -204,7 +204,7 @@ export function requestManualCheckpoint(
 	return checkpointAction(
 		threadId,
 		checkpointUrl(threadId),
-		'Could not start a checkpoint. Try again.',
+		'Couldn’t start a checkpoint. Try again.',
 	);
 }
 
@@ -217,7 +217,7 @@ export function cancelCheckpoint(
 	return checkpointAction(
 		threadId,
 		url,
-		'Could not cancel the checkpoint. Try again.',
+		'Couldn’t cancel the checkpoint. Try again.',
 	);
 }
 

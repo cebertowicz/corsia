@@ -156,6 +156,41 @@ class _CountingCheck:
         return getattr(self._connection, name)
 
 
+class _RefuseOnCheck:
+    """A connection whose integrity check SQLite refuses for one of its own unfinished statements."""
+
+    def __init__(self, connection, error):
+        self._connection, self._error = connection, error
+
+    def execute(self, sql, *args):
+        if "quick_check" in sql:
+            raise self._error
+        return self._connection.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def test_unfinished_statement_during_conversion_is_not_called_a_busy_store(
+        tmp_path, monkeypatch, caplog, unfinished_statement_refusal):
+    """#3725: nothing else holds this store and a restart clears nothing, so the open names the
+    step that failed instead of promising the conversion happens on the first open after one."""
+    path = tmp_path / "state.sqlite"
+    LiveStore(path)
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+    error = unfinished_statement_refusal()
+    connect = LiveStore._connect
+    with monkeypatch.context() as patched:
+        patched.setattr(LiveStore, "_connect", lambda self: _RefuseOnCheck(connect(self), error))
+        with caplog.at_level(logging.WARNING, logger="doceditor.live_store_journal"):
+            store = LiveStore(path)  # no exception escapes the open
+        assert store._read("PRAGMA journal_mode")[0][0] == "delete"
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 1 and str(path) in warnings[0] and "quick_check failed" in warnings[0]
+    assert "busy, will convert on the first open after a restart" not in warnings[0]
+
+
 def test_failing_store_is_scanned_once_per_process(tmp_path, monkeypatch):
     path = tmp_path / "state.sqlite"
     LiveStore(path)

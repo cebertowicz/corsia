@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, sidebarThread, saveEvidenceScreenshot } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, sidebarThread, saveEvidenceScreenshot } from '../support/corsia';
 import { seedMockResponses } from '../support/mock';
 import { startProbeServer } from '../support/probeServer';
 
@@ -10,7 +10,7 @@ test('headless browser is revealed by a person step', async ({ page, request }, 
 	const probe = await startProbeServer();
 	try {
 		const title = `share-proof-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await seedMockResponses(request, [
@@ -49,7 +49,7 @@ test('browser_open shares a running headless browser', async ({ page, request },
 	const probe = await startProbeServer();
 	try {
 		const title = `open-share-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		const url = `${probe.origin}/browser-pane-probe.html`;
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();

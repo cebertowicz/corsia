@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, sidebarThread, waitForWsConnected } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, sidebarThread, waitForWsConnected } from '../support/corsia';
 
 /**
  * A status banner and the pane's tab strip never overlap.
@@ -12,7 +12,7 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 	test('the Reconnecting banner sits below the open tab pill', async ({ page, request }, testInfo) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'the expanded strip is a desktop surface');
 		const title = `banner-strip-${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();

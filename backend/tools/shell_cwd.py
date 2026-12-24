@@ -65,7 +65,7 @@ async def _resolve_execution_cwd(
     """
     # Deferred like its call site: tools.host_access_gate imports back into
     # this package, so a module-level import here would close a cycle.
-    from tools.host_access_gate import protected_scope_denial
+    from host_access.refusal_messages import protected_scope_denial
 
     canonical_cwd = Path(cwd).expanduser().resolve(strict=False)
     # The host path policy reads SQLite and runs Git, so it runs off the loop.

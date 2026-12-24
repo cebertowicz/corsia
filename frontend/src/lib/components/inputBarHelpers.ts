@@ -79,7 +79,7 @@ export async function uploadInputFile(
 			if (err?.detail !== undefined) console.error('[upload] rejected', err.detail);
 			return {
 				attachment: null,
-				error: plainErrorText(err?.detail, 'Could not upload this file. Try again.'),
+				error: plainErrorText(err?.detail, 'Couldn’t upload this file. Try again.'),
 			};
 		}
 		const data = await res.json();
@@ -110,7 +110,7 @@ export async function uploadThreadAttachment(
 	if (!threadId) {
 		return {
 			attachment: null,
-			error: 'Could not create a conversation for this attachment',
+			error: 'Couldn’t create a conversation for this attachment',
 		};
 	}
 	return uploadInputFile(file, threadId);

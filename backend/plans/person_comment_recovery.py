@@ -103,7 +103,7 @@ def _deliver(db, artifact_id, conductor, comments):
     the project conductor is responsible even when previously unsubscribed.
     """
     # plans.public exports recovery while feedback_delivery imports that facade.
-    from doceditor import comment_recipients, feedback_delivery
+    from doceditor import comment_recipients, feedback_delivery, page_claims
 
     problem = feedback_delivery.recipient_problem(db, conductor)
     if problem:
@@ -124,8 +124,8 @@ def _deliver(db, artifact_id, conductor, comments):
     created = feedback_nodes.create_feedback_node(db, conductor, batch, items=items)
     db.execute("UPDATE doc_feedback_batches SET delivered_node_id=?,delivery_outcome='node' WHERE id=?",
                (created.node_id, batch_id))
-    if not created.woke:
-        feedback_delivery.queued_note(db, conductor, batch, items=items)
+    page_claims.route(db, conductor, created.node_id, batch, items,
+                      selected=created.created and conductor in created.selected_threads)
     return created.created
 
 

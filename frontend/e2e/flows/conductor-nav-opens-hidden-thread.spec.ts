@@ -3,11 +3,11 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
 	loginByUrl,
-	createSession,
 	waitForWsConnected,
 	saveEvidenceScreenshot,
 	TEST_SESSION_TOKEN,
 	TEST_TOKEN,
+	e2eModel,
 } from '../support/corsia';
 
 const tok = encodeURIComponent(TEST_TOKEN);
@@ -29,7 +29,14 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 			.find((p: any) => p.name === projName);
 		expect(proj, 'seeded project present').toBeTruthy();
 
-		const condId = await createSession(request, condTitle);
+		// The product's own conductor creation scopes the thread to its project; a bare thread would
+		// leave the project scope when opened, which is not the shape this journey proves.
+		const condCreated = await request.post(`/api/threads?token=${TEST_TOKEN}`, {
+			data: { title: condTitle, model: e2eModel(), project_id: proj.id },
+		});
+		expect(condCreated.ok()).toBeTruthy();
+		const condId = ((await condCreated.json()).thread_id ?? '') as string;
+		expect(condId).not.toBe('');
 		expect((await request.post(`/api/threads/${condId}/system-message?token=${tok}`, { data: { content: marker } })).ok()).toBeTruthy();
 
 		expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${proj.id}`, { data: { thread_id: condId } })).ok()).toBeTruthy();

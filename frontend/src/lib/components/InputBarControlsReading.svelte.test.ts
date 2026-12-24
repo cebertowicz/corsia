@@ -314,7 +314,7 @@ describe('turns after a preview (trace rows 5, 7)', () => {
 		expect(composer.donut()).toBe('~30%');
 		fail(new Error('Preview failed'));
 		await vi.waitFor(() => expect(composer.donut()).toBe('51%'));
-		expect(host.textContent).toContain('Could not refresh');
+		expect(host.textContent).toContain('Couldn’t refresh');
 	});
 
 	it('keeps the preview in the open sheet and donut until the next preview lands', async () => {

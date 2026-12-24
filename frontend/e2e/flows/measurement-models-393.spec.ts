@@ -279,7 +279,7 @@ test.describe('@flow:measurement-models-393 @surface:measurement the Models sect
 		await expect(alert).toBeVisible();
 		// Raw transport text is not an explanation. The visible sentence names what
 		// could not be loaded; the status code belongs in the log.
-		await expect(alert).toContainText('Could not load models.');
+		await expect(alert).toContainText('Couldn’t load models.');
 		expect(await alert.textContent(), 'the status code stays out of the sentence').not.toMatch(/500/);
 		await expect(section.getByText(FIRST_SHARE)).toHaveCount(0);
 

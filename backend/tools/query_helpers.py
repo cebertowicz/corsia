@@ -6,10 +6,11 @@ from __future__ import annotations
 # definition lives with the index definitions in infra so that memory/ can
 # use it without importing back up into the tool layer.
 from core.reply_context import with_comment_lines
+from core.message_display import with_model_switch_actor
 from infra.db_fts import comment_words_like_sql, fts5_escape
-from infra.project_fence import HistoryFence
+from infra.project_fence import HistoryFence, thread_refusal
 from infra.message_update_schema import not_replaced_sql
-from infra.thread_confinement import Reader, hidden_clause
+from infra.thread_confinement import Reader, hidden_clause, transcript_restriction
 
 __all__ = ["fts5_escape"]
 
@@ -164,16 +165,6 @@ def hydrate_history_matches(db, matches, reader, thread_id=None, sender=None, fe
     return result
 
 
-def get_thread_message_count(db, thread_id: str) -> int:
-    """Return the number of delivered messages in a thread."""
-    row = db.execute(
-        "SELECT COUNT(*) as cnt FROM messages WHERE thread_id = ? "
-        f"AND delivery_state = 'delivered' AND {not_replaced_sql()}",
-        (thread_id,),
-    ).fetchone()
-    return row["cnt"] if row else 0
-
-
 def thread_history_rows(
     db,
     thread_id: str,
@@ -195,8 +186,6 @@ def thread_history_rows(
     whichever one arrived. A thread that left a Local only project serves only the
     messages above its cut.
     """
-    from infra.project_fence import thread_refusal
-    from infra.thread_confinement import transcript_restriction
 
     thread_row = db.execute(
         "SELECT id, title, confinement, local_only_cut_seq FROM threads WHERE id = ?",
@@ -257,7 +246,9 @@ def format_history_results(
     results = []
 
     for r in rows:
-        content_preview = with_comment_lines(r["content"] or "", r["metadata"])[:500]
+        content_preview = with_comment_lines(
+            with_model_switch_actor(r["content"] or "", r["metadata"]), r["metadata"]
+        )[:500]
         thread_title = r["title"] or "Untitled"
         bm25 = r["bm25_score"]
         score_str = f" [score: {bm25:.4f}]" if bm25 is not None else ""

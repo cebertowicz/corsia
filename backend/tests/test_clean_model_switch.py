@@ -71,11 +71,11 @@ def test_input_committed_before_switch_drains_to_source() -> None:
         assert settled.successor is not None
         assert settled.successor.target_model == "native/target"
         assert [item.message_id for item in settled.successor.items] == ["after"]
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT model,execution_epoch,pending_model FROM threads "
             "WHERE id='thread-1'"
         ).fetchone()
-        assert tuple(session) == ("native/target", 1, None)
+        assert tuple(thread_row) == ("native/target", 1, None)
     finally:
         db.close()
 
@@ -176,11 +176,11 @@ async def test_committed_switch_destination_plan_failure_fails_exact_prefix(
         monkeypatch.setattr(turn_admission_driver, "broadcast_message_rows", broadcast)
         await model_pending._drive_destination("thread-1")
 
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT model,execution_epoch,pending_model,switch_status "
             "FROM threads WHERE id='thread-1'",
         ).fetchone()
-        assert tuple(session) == ("native/target", 1, None, None)
+        assert tuple(thread_row) == ("native/target", 1, None, None)
         failed = db.execute(
             "SELECT delivery_state,delivery_error,seq,active_turn_id "
             "FROM messages WHERE id='destination-input'",

@@ -58,7 +58,7 @@
 <section class="sources-panel" aria-label="Model sources">
 	<p class="headline" aria-live="polite">
 		{#if readFailed && !sources}
-			Couldn't read your model sources.
+			Couldn’t read your model sources.
 		{:else if !sources}
 			Checking which models are ready…
 		{:else}

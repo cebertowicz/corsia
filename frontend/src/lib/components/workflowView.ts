@@ -9,6 +9,7 @@ export interface WorkflowRun {
   version_id: string;
   agent: { id: string; label: string | null } | null;
   cost: number | null;
+  worked: boolean | null;
   minutes: number | null;
   failed_step: string | null;
   caught: 'agent_closed' | 'sent_back' | 'corrected_later' | null;

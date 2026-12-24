@@ -8,7 +8,7 @@ reading the runner took, not how the script was executed.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -29,8 +29,12 @@ COORDINATOR = "coordinator"
 WORKSPACE_COORDINATOR = "workspace-coordinator"
 SETTLE = "check-totals"
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds")
-#: What the harvest hands the script: the reviewer's verdict and findings, and the version.
-STDIN = {"verdict": "pass", "findings": FINDINGS, "version": "v1"}
+#: What the harvest hands the script: the reviewer's verdict and findings, the version, and
+#: the reviewer with what its calls ran on (none recorded unless a test writes usage rows).
+STDIN = {
+    "verdict": "pass", "findings": FINDINGS, "version": "v1",
+    "reviewer": {"thread_id": "reviewer", "ran_on": []},
+}
 
 
 def line(result="pass", findings=FINDINGS, version="v1"):
@@ -123,6 +127,83 @@ def workspace_queued(db, tmp_path, monkeypatch):
         "db": db, "phase": phase, "step": step,
         "run_id": row["run_id"], "schedule": schedule, "path": path,
     }
+
+
+def _usage(db, at, model, effort, turn="turn-1"):
+    """One ledger row for the reviewer: a call it ran on ``model`` at ``effort``.
+
+    ``turn`` None is a side run on its thread (a checkpoint or its title), which writes no turn.
+    """
+    source = "conversation" if turn else "checkpoint"
+    db.execute(
+        "INSERT INTO llm_usage (id,thread_id,turn_id,model,created_at,reasoning_effort,source)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (f"u-{at.isoformat()}-{model}", "reviewer", turn, model, at.isoformat(), effort, source),
+    )
+
+
+@pytest.mark.parametrize(
+    ("calls", "expected"),
+    [
+        (
+            [("claude-code/opus", "high"), ("claude-code/opus", "high")],
+            [{"model": "claude-code/opus", "effort": "high"}],
+        ),
+        (
+            [("claude-code/opus", "high"), ("claude-code/sonnet", None), ("claude-code/opus", "high")],
+            [
+                {"model": "claude-code/opus", "effort": "high"},
+                {"model": "claude-code/sonnet", "effort": None},
+            ],
+        ),
+        ([("claude-code/opus", "")], [{"model": "claude-code/opus", "effort": None}]),
+        (
+            [("claude-code/opus", "high"), ("claude-code/sonnet", None, None)],
+            [{"model": "claude-code/opus", "effort": "high"}],
+        ),
+        ([], []),
+    ],
+    ids=[
+        "one-model-and-effort", "switched-mid-review", "effort-not-known",
+        "side-run-not-the-review", "nothing-recorded",
+    ],
+)
+def test_the_script_reads_what_the_review_ran_on(db, tmp_path, monkeypatch, calls, expected):
+    """The script gets every model and effort the reviewer's calls ran on since this hand-over.
+
+    Read from the usage ledger, never from the reviewer's saved thread setting (here set to
+    ``xhigh``, which no call ran on) nor from what it wrote. A call before the hand-over is
+    not this review's, nor is a side run on its thread (a checkpoint), which writes no turn;
+    a pair used twice is listed once, in the order first used; an effort the call could not
+    know is null, and no recorded call is an empty list.
+    """
+    monkeypatch.setattr("infra.conductor.get_scope_coordinator", lambda scope, db=None: COORDINATOR)
+    monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: COORDINATOR)
+    _only_the_sandbox_is_faked(monkeypatch)
+    thread(db, COORDINATOR, spawned_by=None)
+    thread(db, "reviewer", model="claude-code/opus")
+    db.execute("UPDATE threads SET reasoning_effort='xhigh' WHERE id='reviewer'")
+    _usage(db, datetime(2000, 1, 1), "claude-code/haiku", "low")
+    db.commit()
+    path = tmp_path / "check_totals.py"
+    path.write_text("print('the totals are right')")
+    store.create_script(
+        COORDINATOR, "project-1", script_path=path, script_sha256=store.file_sha256(path),
+        cadence_seconds=None, series=[], timeout_seconds=5, now=NOW, db=db, settle_name=SETTLE,
+    )
+    plan, _phase, steps = run(db, [TWO[0], {**TWO[1], "settle": SETTLE}])
+    build_done(db, plan.id, steps["build"])
+    hand(db, steps["review"], "reviewer", version="v1")
+    after = datetime.now(timezone.utc).replace(tzinfo=None)
+    for seconds, call in enumerate(calls, start=1):
+        _usage(db, after + timedelta(seconds=seconds), *call)
+    db.commit()
+    submitted, _leaf = submit(db, "reviewer", verdict="pass")
+    assert isinstance(submitted, dict), submitted
+    assert steps["review"] in harvest(db)
+
+    handed = json.loads(db.execute("SELECT stdin FROM step_script_runs").fetchone()["stdin"])
+    assert handed == {**STDIN, "reviewer": {"thread_id": "reviewer", "ran_on": expected}}
 
 
 async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False):

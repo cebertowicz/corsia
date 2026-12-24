@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 
 HEADER = b"%PDF-"
 PAGE_LONG_EDGE = 1568
@@ -37,7 +38,7 @@ LOCKED = (
     "This PDF needs a password to open, so it can't be read here. "
     "Tell the person, and ask them for a copy without a password."
 )
-DAMAGED = "This PDF is damaged or unreadable."
+DAMAGED = "This PDF is damaged or unreadable. Try another copy of the file."
 NO_TEXT = "--- Page {n} --- (no text: a scan or a picture. Read it with page: {n} to see it.)"
 NO_TEXT_BLIND = "--- Page {n} --- (no text: a scan or a picture, and this model can't view pictures.)"
 DRAWN = "--- Page {n} --- (has pictures or drawings the text below misses. Read it with page: {n} to see them.)"
@@ -225,7 +226,7 @@ async def read_pdf(
             return render_lines(await asyncio.to_thread(read_text, data, can_view), offset, limit)[0]
         text, png = await asyncio.to_thread(draw_page, data, page)
     except PdfRefused as refused:
-        return str(refused)
+        return ToolResultText(str(refused), failed=True)
     try:
         marked = await run_in_db(_save_png, thread_id, png, f"{path.stem[:60]}-page-{page}")
     except (OSError, ValueError) as exc:

@@ -1,7 +1,7 @@
 """F3 wired at its real call sites: user archive, purge, and not dormancy.
 
 The hard-delete row is covered at its own call site in
-``test_session_delete.py`` (``TestDeleteWakesDelegatingParent``), which needs
+``test_thread_delete.py`` (``TestDeleteWakesDelegatingParent``), which needs
 the full ``delete_thread`` HTTP path rather than this module's helpers.
 Directly exercising ``core.thread_lifecycle``'s own three functions here
 proves each production call site, not just the shared

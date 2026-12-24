@@ -144,7 +144,7 @@ export function connectedAppStateLine(app: ConnectedApp, signedOutHere = false):
 		case 'needs_sign_in': return 'Needs you to sign in';
 		case 'disconnected': return 'Disconnected';
 		case 'expired': return 'Request expired';
-		case 'failed': return `Couldn't connect: ${({ cannot_start: "app didn't start", runtime_download_failed: 'download failed', timed_out: 'no response', protocol_error: 'not compatible', name_collision: 'clashes with another app' }[app.failure_class ?? ''] ?? 'unknown reason')}`;
+		case 'failed': return `Couldn’t connect: ${({ cannot_start: "app didn't start", runtime_download_failed: 'download failed', timed_out: 'no response', protocol_error: 'not compatible', name_collision: 'clashes with another app' }[app.failure_class ?? ''] ?? 'unknown reason')}`;
 		default: return app.state;
 	}
 }
@@ -157,9 +157,9 @@ export interface SignInStart { authorization_url: string; expires_at: string; re
 export interface SignInStatus extends Partial<Pick<SignInView, 'status' | 'failure_class' | 'expires_at'>> { authorization_url?: string; words?: string }
 export interface SignOutResult { id: string; had_sign_in: boolean; provider_told: boolean; provider_url: string | null; state: string }
 
-const accountFailure = (account: Pick<ConnectedAccount, 'provider_display_name'>): string => `Couldn't change this ${account.provider_display_name} account. Try again.`;
+const accountFailure = (account: Pick<ConnectedAccount, 'provider_display_name'>): string => `Couldn’t change this ${account.provider_display_name} account. Try again.`;
 
-async function response<T>(path: string, init?: RequestInit, fallback = 'Could not update this app. Try again.'): Promise<T> {
+async function response<T>(path: string, init?: RequestInit, fallback = 'Couldn’t update this app. Try again.'): Promise<T> {
 	const result = await apiFetch(path, { ...init, sessionInAddress: true });
 	if (!result.ok) throw new Error(await plainResponseError(result, fallback));
 	return result.json() as Promise<T>;
@@ -194,7 +194,7 @@ export function startAccountSignIn(account: Pick<ConnectedAccount, 'id' | 'provi
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ account_id: account.id }),
-	}, account.provider === 'messages' ? "Couldn't enable Messages. Try again." : `Couldn't start ${account.provider_display_name} sign-in. Try again.`);
+	}, account.provider === 'messages' ? "Couldn’t enable Messages. Try again." : `Couldn’t start ${account.provider_display_name} sign-in. Try again.`);
 }
 
 export function signOutOfAccount(account: Pick<ConnectedAccount, 'id' | 'provider' | 'provider_display_name'>): Promise<AccountSignOutResult> {
@@ -223,7 +223,7 @@ export async function startAppSignIn(id: string): Promise<SignInStart> {
 	if (result.ok) return result.json() as Promise<SignInStart>;
 	const body = await result.clone().json().catch(() => null);
 	if (typeof body?.detail?.failure_class === 'string') throw new SignInStartError(body.detail.failure_class);
-	throw new Error(await plainResponseError(result, "Couldn't start the sign-in. Try again."));
+	throw new Error(await plainResponseError(result, "Couldn’t start the sign-in. Try again."));
 }
 
 export function appSignInStatus(id: string): Promise<SignInStatus> {
@@ -253,7 +253,7 @@ export async function createConnectedApp(input: Pick<ConnectedApp, 'name' | 'rea
 	if (result.ok) return result.json() as Promise<ConnectedApp>;
 	const body = await result.clone().json().catch(() => null);
 	if (typeof body?.detail?.failure_class === 'string') throw new ConnectAppError(body.detail.failure_class);
-	throw new Error('Couldn\'t connect. Try again.');
+	throw new Error('Couldn’t connect. Try again.');
 }
 
 export function approveConnectedApp(app: Pick<ConnectedApp, 'id' | 'revision'>, reach?: ConnectedApp['reach']): Promise<ConnectedApp> {

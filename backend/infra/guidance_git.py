@@ -24,11 +24,11 @@ from loguru import logger
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
 from infra.guidance_cache_lock import cache_lock
-from infra.guidance_history_paths import digest, file_version, find_commit, is_empty_git_dir, read_regular, write_bytes as _write_bytes
+from infra.guidance_history_paths import digest as digest, file_version as file_version, find_commit as find_commit, is_empty_git_dir, write_bytes as _write_bytes
 from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
 from infra.guidance_messages import (
-    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_UNRECORDED, commit_message, is_person_author, recorded_reason,
-    unforgeable,
+    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_NOT_KEPT, SAVE_UNRECORDED, commit_message,
+    is_person_author, recorded_reason, unforgeable,
 )
 from infra.guidance_states import HistoryOff, GitFault, NoRepository, _LockBusy, history_is_off
 from infra.guidance_save_after import after_save
@@ -41,7 +41,6 @@ _LOCK_NAME, _LOCK_WAIT_SECONDS = "corsia-guidance.lock", 30.0
 _GIT_TIMEOUT_SECONDS = 30
 _GIT_CONFIG = (*GIT_CONFIG_ARGS, "-c", "commit.gpgsign=false", "-c", "safe.bareRepository=explicit")
 _OUTSIDE = "Unknown editor <outside-edit@corsia.local>"
-_SWEEP_LIMIT = 100
 # A workspace's own repository and Git directory, by the ``.git`` entry they were read through: neither
 # changes per save or open, so each is read from Git once, and again only when ``.git`` is replaced.
 # A state history is off for is not kept: an enclosing repository can come or go with ``.git`` unchanged.
@@ -57,6 +56,10 @@ def _git_bytes(repo: Path, *args: str, env: dict[str, str] | None = None,
             ["git", "-C", str(repo), *_GIT_CONFIG, *args], input=data, capture_output=True,
             timeout=_GIT_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})},
         )
+    except subprocess.TimeoutExpired as exc:
+        # Temporary: tells a busy machine from a stuck git. Delete it when issue #4020 closes.
+        logger.warning("git {} timed out (load {:.2f})", args[0], os.getloadavg()[0])
+        raise GitFault(f"git {args[0]}: {exc}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitFault(f"git {args[0]}: {exc}") from exc
     if done.returncode not in ok:
@@ -161,9 +164,13 @@ def _locked(handle: int) -> Iterator[Any]:
         _release(handle)
 
 
-def _changed(repo: Path, specs: list[str]) -> list[str]:
-    """Repo-relative paths under ``specs`` with uncommitted changes; a fault raises."""
-    out = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all", "--", *specs) if specs else ""
+def _changed(repo: Path, specs: list[str], *, untracked: bool = True,
+             env: dict[str, str] | None = None) -> list[str]:
+    """Repo-relative paths under ``specs`` with uncommitted changes; a fault raises.
+    ``untracked=False`` still reports changed and deleted tracked files, and skips the untracked walk."""
+    out = _git(repo, "status", "--porcelain=v1", "-z",
+               "--untracked-files=all" if untracked else "--untracked-files=no",
+               "--no-renames", "--ignore-submodules=all", "--", *specs, env=env) if specs else ""
     return [record[3:] for record in out.split("\0") if record]
 
 
@@ -240,30 +247,6 @@ def _commit(
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
 
 
-def _sweep_others(repo: Path, workspace: Path, db, exclude: set[str]) -> list[str]:
-    """Sweep up to ``_SWEEP_LIMIT`` other dirty guidance files; a fault becomes a line."""
-    from core.guidance_paths import classify_guidance_path, sweep_pathspecs
-    from infra.history_record import sweep
-
-    try:
-        found: list[str] = []
-        left = 0
-        for rel in _changed(repo, sweep_pathspecs(workspace, db)):
-            if len(found) == _SWEEP_LIMIT:
-                left += 1
-            elif rel not in exclude and classify_guidance_path(repo / rel, workspace=workspace, db=db) and is_history_text(read_regular(repo / rel)):
-                found.append(rel)
-        # The sweep passes the same gate as a save: a credential-shaped file in a skill's evals is never recorded.
-        if found:
-            skip = ignored(repo, found)
-            found = [rel for rel in found if rel not in skip]
-        lines = sweep(repo, found, "guidance") if found else []
-        return lines + ([f"{left} more changed guidance candidates wait for the next save."] if left else [])
-    except Exception as exc:  # the save stands; the sweep failure must still be visible
-        logger.opt(exception=True).warning("guidance sweep failed")
-        return [f"Guidance sweep failed: {exc}. Outside edits remain on disk and not in history. Report this."]
-
-
 def save_with_history(
     writes: dict[Path, bytes],
     *,
@@ -325,6 +308,8 @@ def _save(
 ) -> SaveResult:
     from infra.history_record import Version, put_back, record, write_checked
 
+    not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
+
     def unrecorded(outcome: str, why: str, line: str | None) -> SaveResult:
         if not atomic:
             if isinstance(stale := write_checked(writes, expected, write), SaveResult):
@@ -340,7 +325,7 @@ def _save(
         return unrecorded("ordinary", "not text up to 1 MB", None)
     repo, why = workspace_repository(workspace, create=True)
     if repo is None and not history_is_off(why):
-        return unrecorded("failed", why or "", SAVE_FAILED.format(error=why))
+        return unrecorded("failed", why or "", not_recorded.format(error=why))
     if repo is None:
         return unrecorded("history-off", why or "", SAVE_HISTORY_OFF.format(why=why))
     try:
@@ -350,10 +335,10 @@ def _save(
         directory = git_dir(repo)
         handle, timing["lock_wait_ms"] = _acquire(repo, directory)
     except _LockBusy as exc:
-        return unrecorded("deferred", "deferred-guidance-lock", SAVE_FAILED.format(error=exc))
+        return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
-        return unrecorded("failed", str(exc), SAVE_FAILED.format(error=exc))
-    with _locked(handle) as db:
+        return unrecorded("failed", str(exc), not_recorded.format(error=exc))
+    with _locked(handle):
         if isinstance(prior := write_checked(writes, expected, write), SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
@@ -363,34 +348,38 @@ def _save(
         if fault is not None or not landed_all:
             if atomic:
                 put_back(prior, writes)
-            return SaveResult("failed", str(fault), line="\n".join([*lines, SAVE_FAILED.format(error=fault)]))
+            return SaveResult("failed", str(fault), line="\n".join([*lines, not_recorded.format(error=fault)]))
         landed = landed_all[0]
         if landed is not None:
             lines += ([done.format(sha=landed.sha[:7])] if done and landed.changed and not landed.unsynced else []) + landed.unsynced_line()
-        if not target.document:
-            lines += _sweep_others(repo, workspace, db, set(rels.values()))
-        if landed is None or not landed.changed:
-            return SaveResult("unchanged", line="\n".join(lines) or None)
-        return SaveResult(
-            "written", "index-unsynced" if landed.unsynced else "", sha=landed.sha,
-            line="\n".join(lines), unsynced=landed.unsynced,
-        )
+    if not target.document:
+        from infra.guidance_sweep import sweep_others
+
+        lines += sweep_others(repo, workspace, set(rels.values()))
+    if landed is None or not landed.changed:
+        return SaveResult("unchanged", line="\n".join(lines) or None)
+    return SaveResult(
+        "written", "index-unsynced" if landed.unsynced else "", sha=landed.sha,
+        line="\n".join(lines), unsynced=landed.unsynced,
+    )
 
 
 def startup_sweep(workspace: Path) -> None:
     """Commit outside guidance edits once at server start; without a repository, do nothing."""
+    from infra.guidance_sweep import sweep_others
+
     repo, _why = workspace_repository(workspace)
     if repo is None:
         return
     try:
-        with _locked(_acquire(repo)[0]) as db:
+        with _locked(_acquire(repo)[0]):
             try:
                 seed_legacy_records(_git, repo)
             except Exception:  # the recorded repairs and the sweep still run
                 logger.opt(exception=True).warning("guidance legacy index check failed")
             repaired, notes = _repair(repo)
             lines = ([f"Repaired guidance index: {', '.join(repaired)}."] if repaired else []) + notes
-            lines += _sweep_others(repo, workspace, db, set())
+        lines += sweep_others(repo, workspace, set())
         if lines:
             logger.info("startup guidance sweep: {}", "; ".join(lines))
     except Exception:  # startup must not fail on history

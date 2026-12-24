@@ -1,7 +1,7 @@
 
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchSessionSubscriptions, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchThreadSubscriptions, sidebarThread } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
 
@@ -15,10 +15,10 @@ test.describe('@flow:event-chip @surface:chat event_chip renders in conversation
         'injected event_chip message renders as .ev-chip with summary and link',
         async ({ page, request }, testInfo) => {
             const consoleErrors = captureConsoleErrors(page);
-            const subscriptions = watchSessionSubscriptions(page);
+            const subscriptions = watchThreadSubscriptions(page);
 
-            const sessionTitle = `e2e event-chip-renders ${Date.now()}`;
-            const sessionId = await createSession(request, sessionTitle);
+            const threadTitle = `e2e event-chip-renders ${Date.now()}`;
+            const threadId = await createThread(request, threadTitle);
             await setFocusMode(request, false);
 
             await openAppPastLanding(page);
@@ -27,13 +27,13 @@ test.describe('@flow:event-chip @surface:chat event_chip renders in conversation
                 await page.getByRole('button', { name: 'Toggle sidebar' }).click();
             }
 
-            await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+            await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
             await waitForWsConnected(page);
-            await subscriptions.waitForSubscribed(sessionId);
+            await subscriptions.waitForSubscribed(threadId);
 
             await injectMessage(
                 request,
-                sessionId,
+                threadId,
                 {
                     role: 'system',
                     content: 'o/r#42 opened: Fix the thing',

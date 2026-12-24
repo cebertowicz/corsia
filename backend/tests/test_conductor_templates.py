@@ -65,7 +65,7 @@ _V1_TEMPLATE_SHA256 = {
 }
 
 
-def _insert_session(db, thread_id: str, *, project_id: str | None = None) -> None:
+def _insert_thread(db, thread_id: str, *, project_id: str | None = None) -> None:
     db.execute(
         "INSERT INTO threads "
         "(id,user_id,title,created_at,updated_at,project_id) VALUES (?,?,?,?,?,?)",
@@ -101,10 +101,10 @@ def test_packaged_templates_select_scope_dedupe_and_preserve_raw_provenance(
 
     db = get_db()
     try:
-        _insert_session(db, "ordinary")
-        _insert_session(db, "workspace-only")
-        _insert_session(db, "project-only", project_id="project-a")
-        _insert_session(db, "combined", project_id="project-a")
+        _insert_thread(db, "ordinary")
+        _insert_thread(db, "workspace-only")
+        _insert_thread(db, "project-only", project_id="project-a")
+        _insert_thread(db, "combined", project_id="project-a")
         _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
         _insert_project(db, "project-b", "Project B", "/workspace/projects/b")
         db.execute(
@@ -187,7 +187,7 @@ def test_packaged_template_loading_rejects_non_utf8_bytes(isolated_db, monkeypat
 
     db = get_db()
     try:
-        _insert_session(db, "workspace-conductor")
+        _insert_thread(db, "workspace-conductor")
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
@@ -243,7 +243,7 @@ def test_registry_orders_base_scope_then_conductor_thread_and_skills(
     db = get_db()
     try:
         _insert_project(db, "project-a", "Demo", project_ref("demo"))
-        _insert_session(db, "combined", project_id="project-a")
+        _insert_thread(db, "combined", project_id="project-a")
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
@@ -390,7 +390,7 @@ def test_cc_and_codex_cold_reconstructions_share_collector_and_deliver_once(
     db = get_db()
     try:
         _insert_project(db, "project-a", "Demo", project_ref("demo"))
-        _insert_session(db, "combined", project_id="project-a")
+        _insert_thread(db, "combined", project_id="project-a")
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (

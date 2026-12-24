@@ -70,7 +70,7 @@ describe('MeasurementOutcomeRates', () => {
 		expect(minutes.querySelector('.stat')!.nextElementSibling?.tagName).toBe('H4');
 	});
 
-	it('draws a low-n week of Minutes and First try hollow with its raw value, in the reader\'s unit, labelled low n', () => {
+	it('draws a low-n week of Minutes and First try hollow with its raw value, in the reader\'s unit', () => {
 		const lowPeriod = (series: string, values: (number | null)[], raw: number): MeasurementRow[] => rows(series, values).map((r, i) => (i === 2 ? { ...r, value: null, n: 6, raw_value: raw } : r));
 		render(
 			panel({ rows: lowPeriod('active_hours_per_outcome', eight(0.1, 0.05), 0.08), windows: served('active_hours_per_outcome', [0.05, 160], [0.1, 160]) }),
@@ -80,8 +80,7 @@ describe('MeasurementOutcomeRates', () => {
 		const [minutes, firstTry] = [...host.querySelectorAll('section.card')];
 		for (const card of [minutes, firstTry]) {
 			expect(card.querySelectorAll('.mob svg rect.bar.low')).toHaveLength(1);
-			expect([...card.querySelectorAll('.mob svg text.lo')].map((n) => n.textContent)).toEqual(['low n']);
-			expect(card.querySelector('.lg')?.textContent).not.toContain('too few');
+			expect(card.querySelector('.lg i.m')).toBeNull();
 		}
 		// 0.08 hours is 4.8 minutes: the raw value is shown in the unit the chart reads in.
 		expect([...minutes.querySelectorAll('.mob svg text.vl')].map((n) => n.textContent)[2]).toBe('4.8');
@@ -113,7 +112,7 @@ describe('MeasurementOutcomeRates', () => {
 		const [minutes, firstTry] = [...host.querySelectorAll('section.card')];
 		expect(minutes.querySelector('[aria-label="Loading Your minutes per outcome"]')).not.toBeNull();
 		expect(text(minutes.querySelector('.asks'))).toBe('');
-		(firstTry.querySelector('.panel-error button') as HTMLButtonElement).click();
+		(firstTry.querySelector('[role="alert"] button') as HTMLButtonElement).click();
 		expect(retried).toEqual(['first-try']);
 	});
 });

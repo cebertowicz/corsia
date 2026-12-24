@@ -294,7 +294,7 @@ describe('model picker account rows', () => {
 		open();
 		accountRows()[1].click();
 		await settle();
-		expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't switch accounts. Try again.");
+		expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t switch accounts. Try again.");
 	});
 
 	it('clears an earlier refusal when the next choice goes through', async () => {

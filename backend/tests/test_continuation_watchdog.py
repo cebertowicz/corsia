@@ -106,9 +106,9 @@ def test_watchdog_is_due_only_after_budget_and_transition_clears_it():
 @pytest.mark.asyncio
 async def test_watchdog_blocked_after_collection_never_enters_fifo(isolated_db):
     from infra.database import get_db
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    mk_session("owner")
+    mk_thread("owner")
     db = get_db()
     plan, active = _active_node(db)
     blocker = service.add_node(

@@ -22,10 +22,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_chat
-      session_id: sess_s3_happy
+      thread_id: sess_s3_happy
   - fixture: mock_llm_replies
     args:
       replies:
@@ -35,11 +35,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s3_happy
+      thread_id: sess_s3_happy
       content: "What is the capital of France?"
   - action: wait_for_event
     args:
-      session_id: sess_s3_happy
+      thread_id: sess_s3_happy
       event: turn_completed
       timeout_ms: 5000
 

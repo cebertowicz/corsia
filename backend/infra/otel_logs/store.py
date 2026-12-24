@@ -24,12 +24,11 @@ import sqlite3
 import sys
 import time
 from collections.abc import Sequence
-from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from infra.otel_logs.capture import CapturedRecord
-from infra.sqlite_deadline import stop_at
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 
 SCHEMA_VERSION = "1"
 PAGE_SIZE = 4096
@@ -313,8 +312,12 @@ class ReadQuery:
     limit: int = 30
 
 
-def read_records(path: Path, query: ReadQuery) -> list[dict]:
+def read_records(path: Path, query: ReadQuery, deadline: Deadline | None = None) -> list[dict]:
     """Return up to ``query.limit + 1`` matching rows, newest first.
+
+    ``deadline`` is the caller's: one an event loop can interrupt stops this read when the
+    deadline passes, however long a single step takes (#4049). Without one the read keeps only
+    the checks inside SQLite's VM.
 
     Raises:
         StoreUnavailable: the file does not exist or cannot be opened.
@@ -339,18 +342,27 @@ def read_records(path: Path, query: ReadQuery) -> list[dict]:
         "file_path, line FROM log_records WHERE " + " AND ".join(clauses)
         + " ORDER BY ts_ns DESC, seq DESC LIMIT ?"
     )
-    deadline = time.monotonic() + READ_DEADLINE_SECONDS
+    deadline = deadline if deadline is not None else Deadline(READ_DEADLINE_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        with closing(
-            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
-        ) as db:
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
+        try:
+            deadline.hold(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
-            stop_at(db, deadline)
             return [dict(row) for row in db.execute(sql, params).fetchall()]
+        finally:
+            # Let go before the close: an interrupt arriving here must not touch a closed
+            # connection, and this read's connection is never reused by another statement.
+            deadline.release()
+            db.close()
     except sqlite3.OperationalError as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise ReadTimeout("log read passed its deadline") from exc
         raise StoreUnavailable(str(exc)) from exc
     except sqlite3.DatabaseError as exc:

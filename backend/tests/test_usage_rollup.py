@@ -433,6 +433,14 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_201_to_202_node_usage_groups.py": False,
         # Rebuilds the priceable-usage index for the thread_title source; no ledger row or rollup value changes.
         "migration_221_to_222_thread_title_usage_index.py": False,
+        # Rebuilds the priceable-usage index for the two fork-call sources; no ledger row or rollup value changes.
+        "migration_223_to_224_fork_usage_index.py": False,
+        # Adds a covering index on the per-node usage columns; no ledger row or rollup value changes.
+        "migration_226_to_227_usage_node_covering.py": False,
+        # Renames the thread index on llm_usage; no ledger row or rollup value changes.
+        "migration_229_to_230_thread_names.py": False,
+        # Adds two nullable cache-write split columns; not a rollup grain or value.
+        "migration_230_to_231_cache_write_split.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()

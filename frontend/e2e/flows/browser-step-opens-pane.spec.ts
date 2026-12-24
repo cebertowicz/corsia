@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { colorAt } from '../support/browserCanvas';
-import { createSession, loginByUrl, sendChatMessage, sidebarThread, saveEvidenceScreenshot } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, sidebarThread, saveEvidenceScreenshot } from '../support/corsia';
 import { revealWorked } from '../support/documentOpen';
 import { seedMockResponses } from '../support/mock';
 import { startProbeServer } from '../support/probeServer';
@@ -46,7 +46,7 @@ test('one press on the sign-in chip shows the agent’s browser', async ({ page,
 	const probe = await startProbeServer();
 	try {
 		const title = `sign-in-chip-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await sidebarThread(page, title).click();
@@ -82,7 +82,7 @@ test('marking the sign-in step done wakes the agent and leaves the page to it', 
 	const probe = await startProbeServer();
 	try {
 		const title = `sign-in-done-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await reachPasswordPage(page, request, thread, probe.origin);
@@ -118,7 +118,7 @@ test('a sign-in step for a site with a long name reaches the person', async ({ p
 		// worded, so the title keeps the name's end behind an ellipsis.
 		const origin = probe.origin.replace('127.0.0.1', 'sign-in-step-long-site.localhost');
 		const title = `sign-in-long-${Date.now()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await loginByUrl(page);
 		if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await sidebarThread(page, title).click();
@@ -151,8 +151,8 @@ test('a subagent’s sign-in step opens the subagent’s browser from the parent
 		const stamp = Date.now();
 		const parentTitle = `sign-in-parent-${stamp}`;
 		const childTitle = `sign-in-child-${stamp}`;
-		const parent = await createSession(request, parentTitle);
-		const child = await createSession(request, childTitle);
+		const parent = await createThread(request, parentTitle);
+		const child = await createThread(request, childTitle);
 		const streams: string[] = [];
 		const sent: string[] = [];
 		page.on('websocket', socket => {

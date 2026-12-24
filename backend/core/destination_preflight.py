@@ -15,7 +15,7 @@ from core.destination_fit import (
     build_destination_fit_ledger,
     partition_destination_sections,
 )
-from core.token_estimation import _estimate_messages_tokens, _text_tokens
+from core.token_estimation import _estimate_messages_tokens, _text_tokens, request_count_identity
 
 
 def attach_destination_fit_ledger(
@@ -43,7 +43,6 @@ def attach_destination_fit_ledger(
         raise ValueError("retained provider tokens must be a non-negative integer")
     sections = dict(rendered.fit_section_tokens)
     sections["fixed"] = int(sections.get("fixed") or 0) + retained
-    from core.token_estimation import request_count_identity
 
     ledger = build_destination_fit_ledger(
         harness=harness,

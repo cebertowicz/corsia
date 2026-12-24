@@ -2,7 +2,7 @@ import path from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { installWorkspace, openThread, setDebugVersionOverlay } from '../support/heldComments';
 import { waitForMainSlideToSettle, waitForPanelsToSettle } from '../support/sidebar';
 
@@ -15,7 +15,7 @@ for (const [kind, filename] of [
 		await page.setViewportSize({ width, height: 900 });
 		await setDebugVersionOverlay(request, false);
 		const title = `Tab floor ${kind} ${changed}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const tree = await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN } })).json();
 		const root = tree.roots.find((entry: { kind: string }) => entry.kind === 'workspace').path as string;
 		// Guidance eval files use the supported snapshot route; ordinary documents open live.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import uuid
@@ -13,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from automation.restart_messages import TURN_STOPPED_REFUSAL
 from core.fork_codex_context import CodexForkContext
-from infra import provider_usage, turn_volume
+from infra import background_tasks, provider_usage, turn_volume
 from subagents import codex_app_server_events as ev
 from subagents import codex_app_server_notifications as notifications
 from subagents.codex_app_server_errors import CodexAppServerError
@@ -21,6 +20,7 @@ from subagents.codex_app_server_reader import read_app_server
 from subagents.codex_tool_requests import ToolRequests
 from subagents.codex_process import CodexProcessGroup, cancel_reader_bounded, signal_process
 from subagents.codex_dynamic_tools import dynamic_tool_values as _dynamic_tool_values
+from subagents.codex_dynamic_tools import execute_dynamic_tool
 from subagents.codex_dynamic_tools import dynamic_tool_response as _dynamic_tool_rejection
 from subagents.managed_launch import (
     codex_developer_instructions_with_write_path,
@@ -245,7 +245,7 @@ class CodexAppServerSession:
             await self.terminate()
             raise RuntimeError("Codex app-server terminated during process spawn")
         self._reader = asyncio.create_task(self._read_loop())
-        asyncio.create_task(self._drain_stderr())
+        background_tasks.track_background_task(asyncio.create_task(self._drain_stderr()))
         await self._initialize()
         if self.control_only:
             return True
@@ -565,7 +565,7 @@ class CodexAppServerSession:
         Returning True on an unconfirmed interrupt let callers start a new
         turn beside a still-streaming one (the 2026-07-09 concurrent-turn
         cascades). On timeout the turn stays active and the caller must
-        hard-preempt (kill the process) instead.
+        not start another turn beside it.
         """
         if not self.thread_id:
             return False
@@ -575,7 +575,7 @@ class CodexAppServerSession:
             # be emitting (the active id clears at the START of the completion
             # handler; waiters resolve at the END). True here must mean "no
             # live turn AND its terminal is fully committed", otherwise the
-            # caller hard-preempts a healthy session and writes a bogus
+            # caller terminates a healthy session and writes a bogus
             # interrupted marker beside the real terminal.
             pending = [f for f in self._completed_turns.values() if not f.done()]
             if pending:
@@ -799,7 +799,6 @@ class CodexAppServerSession:
         if error is not None:
             return None, error
         assert name is not None and arguments is not None
-        from subagents.codex_dynamic_tools import execute_dynamic_tool
 
         return await execute_dynamic_tool(self, name, arguments, params)
 

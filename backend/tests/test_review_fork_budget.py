@@ -44,13 +44,13 @@ async def native_review(provider, registry, calls, cancel, request_id, monkeypat
     async def complete(**_kwargs):
         return next(responses)
 
-    async def busy_source(request_):
+    async def cold_start(request_, _kind):
         return request_
 
     monkeypatch.setattr(native, "_get_agent", agent)
     monkeypatch.setattr(native, "_provider_params", lambda *_args: {})
     monkeypatch.setattr(native, "_chat_completion", complete)
-    monkeypatch.setattr("core.artifact_review_runtime._source", busy_source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", cold_start)
     await _run(request_id, provider, cancel)
 
 

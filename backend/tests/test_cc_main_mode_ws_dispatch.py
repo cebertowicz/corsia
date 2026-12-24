@@ -540,7 +540,7 @@ class TestWsDispatch:
         turn_mock.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("session_model", "requested_model_id", "route"),
+        ("thread_model", "requested_model_id", "route"),
         [
             pytest.param(
                 "anthropic/claude-sonnet-4-6",
@@ -573,13 +573,13 @@ class TestWsDispatch:
         self,
         main_db,
         monkeypatch,
-        session_model,
+        thread_model,
         requested_model_id,
         route,
     ):
         import ws as ws_mod
 
-        _select_main_model(main_db, session_model)
+        _select_main_model(main_db, thread_model)
         _configure_dispatch_db(monkeypatch, ws_mod, main_db)
         send_calls: list[tuple[str, object, str, dict]] = []
 
@@ -608,7 +608,7 @@ class TestWsDispatch:
         )
 
         assert len(send_calls) == 1
-        sid, _session, content, kwargs = send_calls[0]
+        sid, _thread, content, kwargs = send_calls[0]
         assert sid == "main-1"
         assert content == "switch model"
         assert kwargs["native_mode"] == "ws"
@@ -753,10 +753,10 @@ class TestWsDispatch:
             async def send_json(self, m):
                 self.sent.append(m)
 
-        session = main_db.execute(
+        thread = main_db.execute(
             "SELECT * FROM threads WHERE id = 'main-1'").fetchone()
         await ws_mod._handle_cc_main_message(
-            _FakeWS(), session, "main-1", "do it", [],
+            _FakeWS(), thread, "main-1", "do it", [],
             msg_id="m1", now="t1",
             is_retry=False, is_edited=False,
         )
@@ -805,11 +805,11 @@ class TestWsDispatch:
             async def send_json(self, m):
                 self.sent.append(m)
 
-        session = main_db.execute(
+        thread = main_db.execute(
             "SELECT * FROM threads WHERE id = 'main-1'").fetchone()
         sender_ws = _FakeWS()
         await ws_mod._handle_cc_main_message(
-            sender_ws, session, "main-1", "look at this",
+            sender_ws, thread, "main-1", "look at this",
             [{"file_id": "f", "filename": "a.png"}],
             msg_id="m1", now="t1",
             is_retry=False, is_edited=True,
@@ -855,10 +855,10 @@ class TestWsDispatch:
             async def send_json(self, m):
                 pass
 
-        session = {"id": "s1", "model": "claude-code/sonnet", "user_id": "u",
+        thread = {"id": "s1", "model": "claude-code/sonnet", "user_id": "u",
                    "project_id": None, "reasoning_effort": None, "title": "Chat"}
         await ws_mod._handle_cc_main_message(
-            _FakeWS(), session, "s1", "hi", [],
+            _FakeWS(), thread, "s1", "hi", [],
             msg_id="", now="", is_retry=False, is_edited=False,
             reasoning_effort="xhigh",
         )
@@ -881,16 +881,16 @@ class TestWsDispatch:
             async def send_json(self, m):
                 pass
 
-        session = {"id": "s1", "model": "claude-code/sonnet", "user_id": "u",
+        thread = {"id": "s1", "model": "claude-code/sonnet", "user_id": "u",
                    "project_id": None, "reasoning_effort": None, "title": "Chat"}
         await ws_mod._handle_cc_main_message(
-            _FakeWS(), session, "s1", "hi", [],
+            _FakeWS(), thread, "s1", "hi", [],
             msg_id="", now="", is_retry=False, is_edited=False,
         )
         assert calls[0]["reasoning_effort"] is None
 
     @pytest.mark.asyncio
-    async def test_ws_dispatch_reads_session_effort_for_cc(self, main_db, monkeypatch):
+    async def test_ws_dispatch_reads_thread_effort_for_cc(self, main_db, monkeypatch):
         """Saved effort reaches shared admission when a WS message omits it."""
         import ws as ws_mod
 
@@ -937,10 +937,10 @@ class TestWsDispatch:
         assert captured[0]["reasoning_effort"] == "xhigh"
 
     @pytest.mark.asyncio
-    async def test_ws_dispatch_ws_message_effort_overrides_session_for_cc(
+    async def test_ws_dispatch_ws_message_effort_overrides_thread_for_cc(
         self, main_db, monkeypatch
     ):
-        """Per-message reasoning_effort beats the session's saved effort for CC."""
+        """Per-message reasoning_effort beats the thread's saved effort for CC."""
         import ws as ws_mod
 
         main_db.execute(

@@ -19,12 +19,12 @@ readonly OMLX_WHEEL="omlx-${OMLX_VERSION}-cp311-cp311-macosx_15_0_universal2.whl
 readonly OMLX_URL="https://github.com/jundot/omlx/releases/download/v${OMLX_VERSION}/${OMLX_WHEEL}"
 # Build Git from its upstream release instead of copying Apple's CLT binary. Runtime
 # prefix discovery makes helpers and templates follow the executable after CORSIA.app moves.
-readonly GIT_VERSION="2.53.0"
+readonly GIT_VERSION="2.53.1"
 readonly GIT_ARCHIVE="git-${GIT_VERSION}.tar.xz"
 # kernel.org's CDN, not mirrors.edge: that name resolves to one regional mirror, which can
 # stop answering for minutes; the CDN serves the same signed tarball from many locations.
 readonly GIT_URL="https://cdn.kernel.org/pub/software/scm/git/${GIT_ARCHIVE}"
-readonly GIT_SHA256="5818bd7d80b061bbbdfec8a433d609dc8818a05991f731ffc4a561e2ca18c653"
+readonly GIT_SHA256="5b1ddf295034a3b0d86101a626fbf530a5ce733eb1bcbd98b79aef5cd39a205e"
 readonly GIT_SOURCE="$BUILD_ROOT/git-${GIT_VERSION}"
 # The browser tool's CLI: the upstream native arm64 build. The version must stay inside
 # _VERIFIED_FAMILIES in backend/host_access/browser_cli.py.
@@ -210,7 +210,29 @@ fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"
 # individually pinned in the lock and are installed with the rest below.
 "$PYTHON" "$ROOT/backend/requirements_314t.py" backend > "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" "$ROOT/backend/requirements_314t.py" litellm > "$BUILD_ROOT/litellm-requirement.txt"
-"$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,zstandard \
+# duckdb, fastuuid, pycrdt and zstandard ship no free-threaded wheel, so they are compiled from
+# source. A dev build names a folder of its own earlier copies in CORSIA_DEV_WHEELHOUSE; when
+# that is unset, as for a stable release or a local build, the four are compiled every time.
+source_packages=(--no-binary "duckdb,fastuuid,pycrdt,zstandard")
+if [ -n "${CORSIA_DEV_WHEELHOUSE:-}" ]; then
+  "$PYTHON" "$ROOT/backend/requirements_314t.py" source-builds > "$BUILD_ROOT/source-build-requirements.txt"
+  source_packages_start="$SECONDS"
+  source_packages_result="reused saved copies"
+  # The copies count only if all four pinned versions install from the folder alone. A missing,
+  # damaged or mismatched copy recompiles all four.
+  if ! "$PYTHON" -m pip install --no-cache-dir --no-deps --no-index --only-binary :all: \
+      --find-links "$CORSIA_DEV_WHEELHOUSE" --target "$BUILD_ROOT/source-packages-check" \
+      --requirement "$BUILD_ROOT/source-build-requirements.txt"; then
+    source_packages_result="compiled"
+    mkdir -p "$CORSIA_DEV_WHEELHOUSE"
+    rm -f "$CORSIA_DEV_WHEELHOUSE"/*.whl
+    "$PYTHON" -m pip wheel --no-cache-dir --no-deps --only-binary :all: "${source_packages[@]}" \
+      --wheel-dir "$CORSIA_DEV_WHEELHOUSE" --requirement "$BUILD_ROOT/source-build-requirements.txt"
+  fi
+  echo "source packages: $source_packages_result in $((SECONDS - source_packages_start))s"
+  source_packages=(--find-links "$CORSIA_DEV_WHEELHOUSE")
+fi
+"$PYTHON" -m pip install --no-cache-dir --only-binary :all: "${source_packages[@]}" \
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" -m pip install --no-cache-dir --no-deps --ignore-requires-python \
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/litellm-requirement.txt"

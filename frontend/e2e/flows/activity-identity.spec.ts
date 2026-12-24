@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { openAppPastLanding, openSettings, openSettingsSection } from '../support/corsia';
+import { openAppPastLanding, openSettings, openSettingsSection, openSidebar } from '../support/corsia';
 
 test('a decision draft does not follow a different signed-in person', async ({ page }) => {
 	const state = process.env.CORSIA_E2E_STATE_DIR;
@@ -20,18 +20,25 @@ test('a decision draft does not follow a different signed-in person', async ({ p
 		? route.fulfill({ json: { count: 1, items: [item], ranker: null, notifications: { count: 0, items: [] } } })
 		: route.fallback());
 	await openAppPastLanding(page);
+	await openSidebar(page);
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	if ((page.viewportSize()?.width ?? 0) <= 768) {
+		// On a phone the Activity list opens an item's detail on its row; the note lives in the detail.
+		await page.locator('[data-activity-row]').filter({ hasText: detail.title }).click();
+	}
 	const note = page.getByRole('textbox', { name: 'Note' });
 	await note.fill('Private draft from the first person');
 	await openSettings(page);
 	await openSettingsSection(page, 'System');
-	await page.getByRole('button', { name: 'Log out' }).click();
+	await page.getByRole('button', { name: 'Sign out' }).click();
 	await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 	await page.getByPlaceholder('Username').fill('second-person');
 	await page.getByPlaceholder('Password').fill('disposable-test-passphrase');
 	await page.getByRole('button', { name: /sign in/i }).click();
 	await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
+	await openSidebar(page);
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	if ((page.viewportSize()?.width ?? 0) <= 768) await page.locator('[data-activity-row]').filter({ hasText: detail.title }).click();
 	await expect(page.getByRole('textbox', { name: 'Note' })).toHaveValue('');
 	await expect(page.getByText('Private draft from the first person')).toHaveCount(0);
 });

@@ -121,8 +121,10 @@ def update_comment(
     if acknowledged:
         row = store.get_comment(comment_id, db=connection)
     if actor_thread_id and patch.get("resolved") is True and not before.get("resolved"):
+        from doceditor import feedback_answered
         from doceditor.comment_recipients import reset_action
         reset_action(connection, before, actor_thread_id)
+        feedback_answered.mark_thread(connection, comment_id, actor_thread_id)
     agreed = acknowledged and bool(patch["acked"])
     root = _completed_root(connection, before) if agreed else None
     told_resolved = root is not None and root.get("author_thread_id") == before.get("author_thread_id")

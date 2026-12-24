@@ -148,8 +148,10 @@ async def update_daemon_settings(server_id: str, body: dict):
     """Change server-wide settings (flat JSON); read them back with GET settings.
 
     Only CORSIA's managed server. Change a server-wide setting only while it has no active
-    requests (read it first); some settings (e.g. cache changes on older oMLX) can make a
-    model unusable. Keys, tokens, passwords, host and port are refused.
+    requests (read it first). A cache change unloads every loaded model before oMLX answers
+    (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
+    request. A 504 means oMLX got the change but did not answer: read the settings back
+    before sending it again. Keys, tokens, passwords, host and port are refused.
     """
     server = await _managed_server(server_id)
     if not body:

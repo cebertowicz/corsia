@@ -64,29 +64,29 @@ def _record_keys(source: str, name: str) -> set[str]:
 def test_node_label_keys_match_the_client_union():
     declared = _union(TYPES.read_text(), "OperatorNodeLabelKey")
 
-    assert operator_node_state.NODE_LABEL_KEYS == declared
+    assert operator_display_state.NODE_LABEL_KEYS == declared
 
 
 def test_plan_label_keys_match_the_client_union():
     declared = _union(TYPES.read_text(), "OperatorPlanLabelKey")
 
-    assert operator_node_state.PLAN_LABEL_KEYS == declared
+    assert operator_display_state.PLAN_LABEL_KEYS == declared
 
 
 def test_tone_keys_match_the_client_union():
     declared = _union(TYPES.read_text(), "OperatorToneKey")
 
-    assert operator_node_state.TONE_KEYS == declared
+    assert operator_display_state.TONE_KEYS == declared
 
 
 def test_the_client_maps_every_key_it_declares():
     """Declaring a key is not the same as rendering it."""
     source = DISPLAY.read_text()
 
-    assert _record_keys(source, "PLAN_STATES") == operator_node_state.PLAN_LABEL_KEYS
-    assert _record_keys(source, "NODE_LABELS") == operator_node_state.NODE_LABEL_KEYS
-    assert _record_keys(source, "NODE_STATES") == operator_node_state.NODE_LABEL_KEYS
-    assert _record_keys(source, "TONE_LABELS") == operator_node_state.TONE_KEYS
+    assert _record_keys(source, "PLAN_STATES") == operator_display_state.PLAN_LABEL_KEYS
+    assert _record_keys(source, "NODE_LABELS") == operator_display_state.NODE_LABEL_KEYS
+    assert _record_keys(source, "NODE_STATES") == operator_display_state.NODE_LABEL_KEYS
+    assert _record_keys(source, "TONE_LABELS") == operator_display_state.TONE_KEYS
 
 
 def test_every_emitted_key_is_in_the_declared_vocabulary():
@@ -99,7 +99,7 @@ def test_every_emitted_key_is_in_the_declared_vocabulary():
     )
     emitted_labels = set(re.findall(r'"label_key": "([a-z_]+)"', source))
     emitted_tones = set(re.findall(r'"tone_key": "([a-z-]+)"', source))
-    known = operator_node_state.NODE_LABEL_KEYS | operator_node_state.PLAN_LABEL_KEYS
+    known = operator_display_state.NODE_LABEL_KEYS | operator_display_state.PLAN_LABEL_KEYS
 
     assert emitted_labels <= known
-    assert emitted_tones <= operator_node_state.TONE_KEYS
+    assert emitted_tones <= operator_display_state.TONE_KEYS

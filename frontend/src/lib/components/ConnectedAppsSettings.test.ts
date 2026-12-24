@@ -311,14 +311,14 @@ describe('ConnectedAppsSettings', () => {
 		expect(tone('Slack')).toContain('failed');
 		expect(tone('GitHub')).toContain('attention');
 		expect(tone('Notes')).not.toMatch(/failed|attention/);
-		expect(host.querySelector('[data-settings-row="Slack"] .sub')?.textContent).toBe("Couldn't connect: app didn't start · All projects");
+		expect(host.querySelector('[data-settings-row="Slack"] .sub')?.textContent).toBe("Couldn’t connect: app didn't start · All projects");
 	});
 
 	it('shows the runtime-download failure and keeps Reconnect as its recovery', async () => {
 		const failed = { ...awaiting, id: 'files', name: 'Files', state: 'failed', failure_class: 'runtime_download_failed' };
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ servers: [failed] }) })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain("Couldn't connect: download failed"));
+		await vi.waitFor(() => expect(host.textContent).toContain("Couldn’t connect: download failed"));
 		(host.querySelector('[data-settings-row="Files"] button.open') as HTMLButtonElement).click();
 		flushSync();
 		expect(host.textContent).toContain("CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then press Reconnect. If it keeps happening, your network may be blocking the download.");
@@ -471,7 +471,7 @@ describe('ConnectedAppsSettings', () => {
 	it('says so when the desktop app cannot open the browser, instead of loading the sign-in in the app', async () => {
 		openUrl.mockRejectedValueOnce(new Error('no opener'));
 		await signInFromDesktop();
-		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')?.textContent).toContain("Couldn't open your browser. Try again."));
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')?.textContent).toContain("Couldn’t open your browser. Try again."));
 	});
 
 	it('renders Microsoft admin approval, cancellation, refresh and provider failure with the correct next actions', async () => {

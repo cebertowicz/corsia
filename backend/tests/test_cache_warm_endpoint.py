@@ -36,8 +36,6 @@ def _cache_warm_isolation(monkeypatch):
 
 
 def test_thread_warm_private_naming_surface_preserves_route_identity() -> None:
-    import importlib.util
-
     from fastapi.routing import APIRoute
     from fastapi.utils import generate_unique_id
 
@@ -47,17 +45,15 @@ def test_thread_warm_private_naming_surface_preserves_route_identity() -> None:
     assert hasattr(thread_warm, "cancel_thread_warm")
     assert hasattr(thread_warm, "await_thread_warm")
     assert hasattr(thread_warm, "start_thread_warm")
-    assert hasattr(thread_cache_warm, "warm_session_cache")
-    assert not hasattr(thread_cache_warm, "warm_thread_cache")
-    assert importlib.util.find_spec("core.session_warm") is None
+    assert hasattr(thread_cache_warm, "warm_thread_cache")
     route = next(
         route
         for route in thread_cache_warm.router.routes
         if isinstance(route, APIRoute) and route.path == "/threads/{thread_id}/warm"
     )
-    assert route.name == "warm_session_cache"
+    assert route.name == "warm_thread_cache"
     assert generate_unique_id(route) == (
-        "warm_session_cache_threads__thread_id__warm_post"
+        "warm_thread_cache_threads__thread_id__warm_post"
     )
 
 
@@ -106,7 +102,7 @@ def test_warm_endpoint_probes_fitting_checkpoint_tail_when_exact_is_oversized(
     monkeypatch.setattr("llm.providers.for_provider", MagicMock(return_value=provider))
 
     response = asyncio.run(
-        api_runtime.warm_session_cache("sess-warm-endpoint-fit", token="t")
+        api_runtime.warm_thread_cache("sess-warm-endpoint-fit", token="t")
     )
 
     assert response["ok"] is True
@@ -235,14 +231,14 @@ def test_warm_endpoint_suppresses_active_turn_before_context_or_provider_work(
     monkeypatch.setattr("core.agent.get_agent", get_agent)
 
     response = asyncio.run(
-        api_runtime.warm_session_cache("main-1", token="[REDACTED]")
+        api_runtime.warm_thread_cache("main-1", token="[REDACTED]")
     )
 
     assert response == {
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     get_agent.assert_not_awaited()
 
@@ -286,14 +282,14 @@ def test_warm_endpoint_rechecks_turn_ownership_after_prefix_build(
     monkeypatch.setattr("llm.providers.for_provider", MagicMock(return_value=provider))
 
     response = asyncio.run(
-        api_runtime.warm_session_cache("main-1", token="[REDACTED]")
+        api_runtime.warm_thread_cache("main-1", token="[REDACTED]")
     )
 
     assert response == {
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     assert "main-1" not in state._active_warm_tasks
     provider.warm_cache.assert_not_awaited()
@@ -321,14 +317,14 @@ def test_warm_endpoint_suppresses_queued_input_before_context_or_provider_work(
     monkeypatch.setattr("core.agent.get_agent", get_agent)
 
     response = asyncio.run(
-        api_runtime.warm_session_cache("main-1", token="[REDACTED]")
+        api_runtime.warm_thread_cache("main-1", token="[REDACTED]")
     )
 
     assert response == {
         "ok": False,
         "skipped": True,
         "reason": "queued_input",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     get_agent.assert_not_awaited()
 
@@ -368,7 +364,7 @@ def test_warm_endpoint_rejects_ineligible_catalog_target_before_context_build(
     get_agent = AsyncMock(side_effect=AssertionError("ineligible target built context"))
     monkeypatch.setattr("core.agent.get_agent", get_agent)
 
-    response = asyncio.run(api_runtime.warm_session_cache("sess-1", token="t"))
+    response = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
 
     assert response["ok"] is False
     assert "warmable" in response["message"].lower()
@@ -447,7 +443,7 @@ def test_warm_endpoint_uses_final_target_for_prefix_probe_and_dispatch(
     monkeypatch.setattr("llm.providers.for_provider", provider_factory)
 
     async def _run():
-        response = await api_runtime.warm_session_cache("sess-1", token="t")
+        response = await api_runtime.warm_thread_cache("sess-1", token="t")
         pending = state._active_warm_tasks.get("sess-1")
         if pending is not None:
             await asyncio.wait_for(asyncio.shield(pending), timeout=2)
@@ -530,7 +526,7 @@ def test_warm_endpoint_rejects_unknown_context_after_discovery_before_build_or_p
     )
     monkeypatch.setattr("llm.providers.for_provider", provider_factory)
 
-    response = asyncio.run(api_runtime.warm_session_cache("sess-1", token="t"))
+    response = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
 
     assert response == {
         "ok": False,
@@ -561,7 +557,7 @@ def test_warm_endpoint_does_not_fall_back_to_volatile_thread_model(
     get_agent = AsyncMock(side_effect=AssertionError("volatile fallback built context"))
     monkeypatch.setattr("core.agent.get_agent", get_agent)
     try:
-        response = asyncio.run(api_runtime.warm_session_cache("sess-1", token="t"))
+        response = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
     finally:
         state._active_thread_models.pop("sess-1", None)
 
@@ -603,7 +599,7 @@ async def test_warm_endpoint_passes_explicit_model_id_to_provider(monkeypatch):
 
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: fake_provider)
 
-    resp = await api_runtime.warm_session_cache("sess-1", token="t")
+    resp = await api_runtime.warm_thread_cache("sess-1", token="t")
     from infra import state
     pending = state._active_warm_tasks.get("sess-1")
     if pending is not None:
@@ -663,7 +659,7 @@ def test_warm_endpoint_uses_normal_turn_omlx_prompt_shape(
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: provider)
 
     async def drive():
-        result = await api_runtime.warm_session_cache("sess-1", token="t")
+        result = await api_runtime.warm_thread_cache("sess-1", token="t")
         task = state._active_warm_tasks.get("sess-1")
         if task is not None:
             await task
@@ -718,7 +714,7 @@ def test_warm_endpoint_returns_loud_fail_for_unloaded_target(monkeypatch):
     })
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: fake_provider)
 
-    resp = asyncio.run(api_runtime.warm_session_cache("sess-1", token="t"))
+    resp = asyncio.run(api_runtime.warm_thread_cache("sess-1", token="t"))
     assert resp["ok"] is False
     assert "model not loaded" in resp["message"]
     assert "unloaded-model" in resp["message"]
@@ -748,7 +744,7 @@ async def test_cold_probe_falls_back_to_warm_and_reports_starting_progress(monke
     provider.warm_cache = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: provider)
 
-    response = await api_runtime.warm_session_cache("sess-1", token="[REDACTED]")
+    response = await api_runtime.warm_thread_cache("sess-1", token="[REDACTED]")
     await state._active_warm_tasks["sess-1"]
 
     assert response == {
@@ -793,7 +789,7 @@ def test_probe_memory_hot_requires_every_complete_block():
     })
 
 
-def test_warm_endpoint_deduplicates_same_session_model_prefix(monkeypatch):
+def test_warm_endpoint_deduplicates_same_thread_model_prefix(monkeypatch):
     from api import thread_cache_warm as api_runtime
     from infra import state
 
@@ -824,10 +820,10 @@ def test_warm_endpoint_deduplicates_same_session_model_prefix(monkeypatch):
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: fake_provider)
 
     async def _drive():
-        await api_runtime.warm_session_cache("sess-1", token="")
+        await api_runtime.warm_thread_cache("sess-1", token="")
         first_task = state._active_warm_tasks["sess-1"]
         await asyncio.wait_for(started.wait(), timeout=1)
-        second = await api_runtime.warm_session_cache("sess-1", token="")
+        second = await api_runtime.warm_thread_cache("sess-1", token="")
 
         assert state._active_warm_tasks["sess-1"] is first_task
         assert second == {
@@ -908,7 +904,7 @@ async def test_omlx_warm_key_probe_and_payload_match_real_send_sanitization(
     )
     monkeypatch.setattr("tools.catalog.advertised_tool_definitions", lambda _tools: tools)
 
-    result = await api_runtime.warm_session_cache("thread-native", token="t")
+    result = await api_runtime.warm_thread_cache("thread-native", token="t")
     task = state._active_warm_tasks.get("thread-native")
     assert result["ok"] is True
     assert task is not None
@@ -978,14 +974,14 @@ def test_warm_endpoint_cancels_and_joins_changed_prefix_before_replacement(monke
     async def _drive():
         fake_provider.warm_cache = _slow_warm
         monkeypatch.setattr("llm.providers.for_provider", lambda _n: fake_provider)
-        await api_runtime.warm_session_cache("sess-1", token="t")
+        await api_runtime.warm_thread_cache("sess-1", token="t")
         first_task = state._active_warm_tasks.get("sess-1")
         assert first_task is not None
 
         await asyncio.wait_for(warm_started.wait(), timeout=2)
 
         fake_provider.warm_cache = _fast_warm
-        await api_runtime.warm_session_cache("sess-1", token="t")
+        await api_runtime.warm_thread_cache("sess-1", token="t")
         assert warm_cancelled.is_set(), "Prior warm task was not cancelled"
         assert warm_joined.is_set(), "Prior warm task was not joined"
         assert first_task.cancelled() or first_task.done()
@@ -1055,10 +1051,10 @@ def test_changed_prefix_rechecks_turn_admission_after_join(monkeypatch, main_db)
     monkeypatch.setattr("llm.providers.for_provider", MagicMock(return_value=provider))
 
     async def _drive():
-        first = await api_runtime.warm_session_cache("main-1", token="[REDACTED]")
+        first = await api_runtime.warm_thread_cache("main-1", token="[REDACTED]")
         assert first["ok"] is True
         await first_started.wait()
-        second = await api_runtime.warm_session_cache("main-1", token="[REDACTED]")
+        second = await api_runtime.warm_thread_cache("main-1", token="[REDACTED]")
         await asyncio.sleep(0)
         return second
 
@@ -1068,7 +1064,7 @@ def test_changed_prefix_rechecks_turn_admission_after_join(monkeypatch, main_db)
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     assert not replacement_started.is_set()
     assert warm_calls == 1

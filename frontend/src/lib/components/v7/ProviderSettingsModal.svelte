@@ -180,7 +180,7 @@
 		await loadHostGroups();
 		// A failure stays on screen: closing here used to hide it.
 		if (!r.ok) {
-			actionError = `Couldn't remove ${provider.server?.instance_name || provider.label}: ${r.message ?? 'the server refused'}`;
+			actionError = `Couldn’t remove ${provider.server?.instance_name || provider.label}: ${r.message ?? 'the server refused'}`;
 			return;
 		}
 		onClose();

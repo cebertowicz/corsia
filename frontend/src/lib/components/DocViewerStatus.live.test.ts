@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import * as Y from 'yjs';
 import DocViewerStatus from './DocViewerStatus.svelte';
-import { SETTLING_NOTICE_AFTER_MS } from './DocLiveStatus.svelte';
+import { CONNECTION_LINE_MIN_MS } from './DocLiveStatus.svelte';
+import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 import { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 
 let component: ReturnType<typeof mount> | null;
@@ -10,7 +11,7 @@ let host: HTMLElement;
 let session: LiveDocumentSession;
 const copy = vi.fn().mockResolvedValue(undefined);
 afterEach(async () => {
-	if (component) await unmount(component);
+	if (component) { await unmount(component); component = null; }
 	host?.remove(); session?.destroy(); session?.doc.destroy();
 	vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); copy.mockClear();
 });
@@ -39,10 +40,100 @@ it('keeps the connected line quiet and reports a failed device copy while discon
 	button('Copy text').click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('live text'));
 });
 it('reports a successfully persisted disconnected copy and same-store reconnection', () => {
-	setup(); session.attachDevice({ saved: true, subscribe: () => () => {} } as any, []);
+	vi.useFakeTimers(); setup(); session.attachDevice({ saved: true, subscribe: () => () => {} } as any, []);
 	session.disconnected(); render();
 	expect(host.textContent).toContain('Disconnected · changes stay on this device');
+	session.reconnecting(); flushSync();
+	expect(host.textContent).toContain('Disconnected · changes stay on this device');
+	passTime(CONNECTION_LINE_MIN_MS); expect(host.textContent).toContain('Reconnecting…');
+});
+
+/** A device copy whose saved flag a test drives, the way the store's own writes do. */
+function deviceCopy() {
+	let listener: (() => void) | null = null;
+	const copy = { saved: true, error: '', subscribe: (run: () => void) => { listener = run; return () => { listener = null; }; } };
+	return {
+		copy,
+		write: (saved: boolean) => { copy.saved = saved; listener?.(); },
+		/** The store failing after it was attached, as a write abort or a closed connection does. */
+		fail: (error: string) => { copy.error = error; copy.saved = false; listener?.(); },
+	};
+}
+const SETTLED_LINE = 'Disconnected · changes stay on this device';
+const UNSAVED_LINE = "Disconnected · changes aren't saved; keep this tab open";
+
+it('never changes the disconnected wording for device writes that begin and finish inside the settling window', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, write } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	for (let keystroke = 0; keystroke < 12; keystroke += 1) {
+		write(false); flushSync();
+		expect(host.textContent).toContain(SETTLED_LINE);
+		expect(host.textContent).not.toContain(UNSAVED_LINE);
+		expect(button('Copy text')).toBeUndefined();
+		passTime(250);
+		write(true); flushSync(); passTime(150);
+		expect(host.textContent).toContain(SETTLED_LINE);
+	}
+	expect(button('Copy text')).toBeUndefined();
+});
+it('says the copy is not saved once a device write stays open past the settling window, and holds each wording', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, write } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	write(false); flushSync();
+	passTime(WRITE_STUCK_AFTER_MS - 200); expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(200); expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
+	write(true); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	passTime(CONNECTION_LINE_MIN_MS - 100); expect(host.textContent).toContain(UNSAVED_LINE);
+	passTime(100); expect(host.textContent).toContain(SETTLED_LINE);
+});
+it('says the copy is not saved the moment its store fails after it was attached', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, fail } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	passTime(CONNECTION_LINE_MIN_MS); expect(host.textContent).toContain(SETTLED_LINE);
+	fail('Device write was aborted'); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
+});
+it('says the copy is not saved at once when its store fails inside the line\'s minimum time', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, fail } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(100); fail('Device write was aborted'); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
+});
+/** The session's own answer to a reopen: the connection is back. */
+function connectAgain() { session.opened(Y.encodeStateAsUpdate(new Y.Doc()), Y.encodeStateVector(new Y.Doc())); flushSync(); }
+it('keeps the disconnected line its minimum time when the connection returns sooner', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(500); connectAgain();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(CONNECTION_LINE_MIN_MS - 500 - 100); expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(100); expect(host.textContent).not.toContain('Disconnected');
+});
+it('keeps Reconnecting its minimum time when the connection opens right after it, then clears it', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync(); passTime(CONNECTION_LINE_MIN_MS + 500);
 	session.reconnecting(); flushSync(); expect(host.textContent).toContain('Reconnecting…');
+	passTime(100); connectAgain(); expect(host.textContent).toContain('Reconnecting…');
+	passTime(CONNECTION_LINE_MIN_MS - 100 - 100); expect(host.textContent).toContain('Reconnecting…');
+	passTime(100); expect(host.textContent).not.toContain('Reconnecting…');
+	expect(host.textContent).not.toContain('Disconnected');
+});
+it('counts the minimum from when a wording appeared, not from when it last changed underneath', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync(); passTime(1500);
+	session.reconnecting(); flushSync(); connectAgain();
+	passTime(499); expect(host.textContent).toContain('Disconnected');
+	passTime(1); expect(host.textContent).not.toContain('Disconnected');
 });
 const SETTLING = 'Still saving. If it doesn’t finish, open Details to reload the latest version.';
 // The wait before the notice; real timers elsewhere in this file, so each case turns fake timers on and the afterEach above restores them.
@@ -50,7 +141,7 @@ function passTime(ms: number) { vi.advanceTimersByTime(ms); flushSync(); }
 
 it('says nothing at 1.9 s of an unsettled write, shows the notice at 2.1 s, and drops it once the write settles', () => {
 	vi.useFakeTimers(); setup(); session.pending = true; render();
-	passTime(SETTLING_NOTICE_AFTER_MS - 100); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
+	passTime(WRITE_STUCK_AFTER_MS - 100); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
 	passTime(200); expect(host.textContent).toContain(SETTLING); expect(button('Details')).toBeDefined();
 	session.handle({ type: 'doc_saved', artifact_id: 'artifact', store_id: 'store', pending: false }); flushSync();
 	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
@@ -66,13 +157,13 @@ it('restarts the wait when a settled write is followed by another, so a run of s
 });
 it('keeps counting a stuck write through unrelated updates to the session', () => {
 	vi.useFakeTimers(); setup(); session.pending = true; render();
-	passTime(SETTLING_NOTICE_AFTER_MS - 500); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); session.reconnecting(); flushSync();
+	passTime(WRITE_STUCK_AFTER_MS - 500); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); session.reconnecting(); flushSync();
 	passTime(600); expect(host.textContent).toContain(SETTLING);
 });
 it('opens Details for a held write without the settling guidance until the wait has passed', () => {
 	vi.useFakeTimers(); setup(); session.pending = true;
 	session.held = { corsia_text: 'kept CORSIA', file_text: 'outside file', candidate_text: 'candidate', choice_pending: false };
-	render(); passTime(SETTLING_NOTICE_AFTER_MS - 100);
+	render(); passTime(WRITE_STUCK_AFTER_MS - 100);
 	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish');
 	button('Details').click(); flushSync();
 	expect(document.body.textContent).toContain('outside file'); expect(document.body.textContent).not.toContain('Show the latest version before you save again.');
@@ -180,4 +271,29 @@ it('uses enabled canonical Retry without leaking matched request reasons into th
 	await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')?.textContent).toBe("Live updates couldn't be shared for this document."));
 	expect(document.body.textContent).not.toContain('private fixture');
 	button('Copy text').click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('live text'));
+});
+
+it('offers no Retry when the only line is a file gone outside CORSIA, and offers it again beside another failure', () => {
+	setup();
+	session.admitFailures({ type: 'doc_opened', live: true, artifact_id: 'artifact', store_id: 'store', setup_incarnation: 'manager' });
+	const gone = 'This document was deleted or moved outside CORSIA. Your text stays here until you close it.';
+	session.handle({ type: 'doc_error', artifact_id: 'artifact', store_id: 'store', kind: 'file_gone', blocking: true, failure_generation: 5, message: gone });
+	render(); expect(host.textContent).toContain(gone);
+	expect(button('Retry')).toBeUndefined(); expect(button('Copy text')).toBeDefined();
+	session.handle({ type: 'doc_error', artifact_id: 'artifact', store_id: 'store', kind: 'store_refused', blocking: true, failure_generation: 6, message: 'disk fixture' });
+	flushSync(); expect(button('Retry')).toBeDefined();
+});
+
+it('marks a file gone outside CORSIA and keeps it in view when other failures fold away', () => {
+	setup();
+	session.admitFailures({ type: 'doc_opened', live: true, artifact_id: 'artifact', store_id: 'store', setup_incarnation: 'manager' });
+	const gone = 'This document was deleted or moved outside CORSIA. Your text stays here until you close it.';
+	const fail = (kind: string, failure_generation: number, message: string) => session.handle({ type: 'doc_error',
+		artifact_id: 'artifact', store_id: 'store', kind, blocking: true, failure_generation, message });
+	fail('store_refused', 5, 'disk fixture'); fail('publication_failed', 6, 'publish fixture'); fail('file_gone', 7, gone);
+	render();
+	const lines = [...host.querySelectorAll('.live-block span')];
+	expect(lines[0].textContent).toBe(gone);
+	expect(lines.map(line => line.classList.contains('gone'))).toEqual([true, false, false]);
+	expect(lines[2].textContent).toBe('+1 more');
 });

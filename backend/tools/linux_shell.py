@@ -1,7 +1,6 @@
 """Protected Linux shell wiring; Mac renderers remain independent."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import shutil
 from typing import Any

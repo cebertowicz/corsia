@@ -30,7 +30,8 @@ The workspace itself is **not** in this list as something agents are kept out of
 - **You trust the model providers you connect** with what you send them. CORSIA sends them your chats and the files agents read. See [Data and privacy](data-and-privacy.md).
 - **You trust the OS sandbox.** On macOS that is Agent Safehouse over the system `sandbox-exec`; on Linux, bubblewrap. A flaw there is a flaw here.
 - **One person per install.** The design assumes the person signed in is the owner of the machine and the workspace. See [Accounts and access](accounts-and-access.md).
-- **You read what you approve.** A lease you approve without reading, or a draft you reply to without reading, gets no protection from you.
+- **You read what you approve.** A lease you approve without reading gets no protection from you.
+- **Agents follow their instructions on sending.** An agent can send its own saved email, invite or text draft without asking you; only its instructions tell it to wait for you ([Connected apps](connected-apps.md#sending-email-and-invites)).
 
 ## Out of scope
 

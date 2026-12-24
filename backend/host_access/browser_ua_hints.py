@@ -1,0 +1,147 @@
+"""Fill the headless browser's version details (high-entropy client hints) on every page (#3897).
+
+Headless Chrome is launched with a ``--user-agent`` switch so it doesn't announce ``HeadlessChrome``; the switch also
+empties the version details a site can ask for (platform version, full version list, architecture), so the browser
+claims desktop Chrome while leaving them blank. A headed Chrome fills them itself.
+
+``HintKeeper`` holds one browser-level CDP connection for the life of a headless Chrome CORSIA launched. It
+auto-attaches to every page (popups included) and, through each page, its cross-site frames, with
+``waitForDebuggerOnStart``, and ``Emulation.setUserAgentOverride`` sets the user agent with its metadata on each. A
+cross-site frame waits until then, and is always resumed, even if setting it fails; closing this connection releases
+it too. A tab opened straight to an address is not held by Chrome (measured on 152 and 159): its first page is
+filled because the override goes out on attach, before the page's response arrives. The override lasts only while
+this connection stays attached, so the keeper stays open until the browser closes. Workers aren't covered.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import platform
+
+import websockets
+
+from host_access.browser_cdp import BROWSER_CALL_TIMEOUT, CdpClient
+
+log = logging.getLogger(__name__)
+_PAGES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "page"}]}
+_FRAMES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "iframe"}]}
+_BRANDS = "JSON.stringify(navigator.userAgentData ? navigator.userAgentData.brands : null)"
+_PLATFORMS = {"Darwin": "macOS", "Linux": "Linux"}
+
+
+def os_version(release: str) -> str:
+    """The system's version as Chrome reports it: three numeric parts."""
+    parts = [part for part in release.split(".") if part.isdigit()] or ["0"]
+    return ".".join((parts + ["0", "0"])[:3])
+
+
+def architecture(machine: str) -> str:
+    return "arm" if machine.lower().startswith(("arm", "aarch")) else "x86"
+
+
+def metadata(brands: list[dict], full_version: str) -> dict:
+    """Chrome's own metadata for these low-entropy brands: a brand at the major version gets the full version."""
+    major = full_version.split(".")[0]
+    full_list = [{"brand": item["brand"], "version": full_version if item["version"] == major else f"{item['version']}.0.0.0"}
+                 for item in brands]
+    system = platform.system()
+    release = platform.mac_ver()[0] if system == "Darwin" else platform.release()
+    # The override replaces every field, so one left out reads blank: fullVersion and formFactors are set as a desktop
+    # Chrome with its window shown reports them.
+    return {"brands": brands, "fullVersionList": full_list, "fullVersion": full_version,
+            "platform": _PLATFORMS.get(system, system), "platformVersion": os_version(release),
+            "architecture": architecture(platform.machine()), "model": "", "mobile": False, "bitness": "64",
+            "wow64": False, "formFactors": ["Desktop"]}
+
+
+class HintKeeper:
+    """One browser-level connection that sets the version details on every page and frame of one Chrome."""
+
+    def __init__(self, cdp: CdpClient, user_agent: str, details: dict) -> None:
+        self._cdp, self._user_agent, self._details = cdp, user_agent, details
+        self._reader: asyncio.Task[None] | None = None
+
+    @classmethod
+    async def start(cls, endpoint: str, user_agent: str) -> HintKeeper | None:
+        """Connect and attach before any agent opens a page; None (and no change) if the browser can't be read."""
+        cdp = CdpClient(endpoint)
+        try:
+            await cdp.__aenter__()
+            keeper = cls(cdp, user_agent, await asyncio.wait_for(_read_details(cdp), BROWSER_CALL_TIMEOUT))
+            seen = len(cdp.attached)  # the throwaway page's attach is not one to fill
+            await asyncio.wait_for(cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
+            for target in cdp.attached[seen:]:  # pages already open: attached, not held
+                await keeper._fill(target)
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(cdp.__aexit__())
+            if not isinstance(exc, Exception):
+                raise  # A cancelled launch: the socket is closed, the launch's own cleanup runs.
+            log.warning("browser version details not filled (%s)", type(exc).__name__)
+            return None
+        keeper._reader = asyncio.create_task(keeper._read())
+        return keeper
+
+    async def stop(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await self._cdp.__aexit__()
+
+    async def _fill(self, target: object) -> None:
+        """Set the details on an attached page or frame and watch its frames; always resume it if it was held."""
+        if not isinstance(target, dict) or not isinstance(session := target.get("sessionId"), str):
+            return
+        try:
+            await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
+                                 userAgent=self._user_agent, userAgentMetadata=self._details)
+            await self._cdp.send("Target.setAutoAttach", session_id=session, **_FRAMES)
+        finally:
+            if target.get("waitingForDebugger"):
+                await self._cdp.send("Runtime.runIfWaitingForDebugger", session_id=session)
+
+    async def _read(self) -> None:
+        try:
+            async for frame in self._cdp.socket:
+                message = json.loads(frame)
+                if message.get("method") == "Target.attachedToTarget":
+                    await self._fill(message.get("params"))
+                elif isinstance(error := message.get("error"), dict):
+                    # Id and numeric code only: an error's message can quote the request's params.
+                    log.debug("browser version details: CDP request %s failed (%s)", message.get("id"), error.get("code"))
+                del message, frame
+        except (websockets.WebSocketException, OSError):
+            log.info("browser version details: connection closed")  # The browser closed, or the socket dropped.
+        except Exception as exc:  # noqa: BLE001 - logged by type; the finally below releases what was held
+            log.warning("browser version details stopped (%s)", type(exc).__name__)
+        finally:
+            # Pages opened from now on aren't filled. Closing the connection releases any frame still held for it,
+            # so a keeper that stopped reading never leaves a frame waiting.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._cdp.__aexit__())
+
+
+async def _read_details(cdp: CdpClient) -> dict:
+    """The metadata this Chrome would report headed, read from a throwaway page in a throwaway browser context.
+
+    The page must be a secure context to have ``navigator.userAgentData``; a CDP-opened about:blank or data: page
+    isn't (opaque origin), chrome://version is (measured on Chrome 152 and 159). It is opened with Page.navigate, which
+    answers once the page is in place; a tab created straight at an address can be read while it is still blank.
+    """
+    context = (await cdp.call("Target.createBrowserContext"))["browserContextId"]
+    try:
+        target = (await cdp.call("Target.createTarget", url="about:blank", browserContextId=context))["targetId"]
+        session = (await cdp.call("Target.attachToTarget", targetId=target, flatten=True))["sessionId"]
+        await cdp.call_in(session, "Page.navigate", url="chrome://version/")
+        value = (await cdp.call_in(session, "Runtime.evaluate", expression=_BRANDS, returnByValue=True))["result"]["value"]
+    finally:
+        # Bounded on its own: after a timeout cancels the reads above, the caller's limit no longer covers this call.
+        await asyncio.wait_for(cdp.call("Target.disposeBrowserContext", browserContextId=context), BROWSER_CALL_TIMEOUT)
+    brands = json.loads(value)
+    if not isinstance(brands, list) or not brands:
+        raise ValueError("no brands")
+    product = (await cdp.call("Browser.getVersion"))["product"]
+    return metadata(brands, product.rsplit("/", 1)[-1])

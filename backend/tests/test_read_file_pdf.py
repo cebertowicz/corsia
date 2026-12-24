@@ -194,8 +194,8 @@ async def test_a_locked_pdf_and_a_damaged_pdf_get_their_own_messages(workspace, 
     locked = "This PDF needs a password to open, so it can't be read here. Tell the person, and ask them for a copy without a password."
     assert await read(workspace, LOCKED_PDF, "locked.pdf") == locked
     assert await read(workspace, LOCKED_PDF, "locked.pdf", page=1) == locked
-    assert await read(workspace, b"%PDF-1.4 this is not a pdf", "bad.pdf") == "This PDF is damaged or unreadable."
-    assert await read(workspace, b"%PDF-1.4 this is not a pdf", "bad.pdf", page=1) == "This PDF is damaged or unreadable."
+    assert await read(workspace, b"%PDF-1.4 this is not a pdf", "bad.pdf") == "This PDF is damaged or unreadable. Try another copy of the file."
+    assert await read(workspace, b"%PDF-1.4 this is not a pdf", "bad.pdf", page=1) == "This PDF is damaged or unreadable. Try another copy of the file."
 
 
 @pytest.mark.asyncio
@@ -206,8 +206,8 @@ async def test_pdfium_failing_on_a_later_page_reads_as_damaged(workspace, thread
         raise pdfium.PdfiumError("Failed to load page.")
 
     monkeypatch.setattr(pdf_read, "_text", broken)
-    assert await read(workspace, text_pdf("a"), "bad.pdf") == "This PDF is damaged or unreadable."
-    assert await read(workspace, text_pdf("a"), "bad.pdf", page=1) == "This PDF is damaged or unreadable."
+    assert await read(workspace, text_pdf("a"), "bad.pdf") == "This PDF is damaged or unreadable. Try another copy of the file."
+    assert await read(workspace, text_pdf("a"), "bad.pdf", page=1) == "This PDF is damaged or unreadable. Try another copy of the file."
 
 
 @pytest.mark.asyncio

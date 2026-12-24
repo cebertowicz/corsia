@@ -9,9 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.measurement_partial import grain_instant
 from api.measurement_scope import MeasurementScope, resolve_grain, validate_scope
+from core.agent_kpi_eval import ActivityIndex, KpiRead
 from core.agent_kpi_formula import cost_ids, evaluate, prepare, unfit
 from core.agent_kpi_operands import Event, timestamp
-from core.agent_kpi_read import definitions, event_names, facts
+from core.agent_kpi_read import (bounded_names, definitions, event_names, facts, history_events,
+                                 lookback_names)
 from core.correction_attribution import attributed_facts
 from core.kpi_thread_cost import thread_costs
 from core.workflow_builtin_operands import Value, prepare_builtin, read_builtin, scoped_runs
@@ -100,13 +102,40 @@ def read_own(user_id: str, thread_id: str, grain) -> dict[str, Any]:
         db.close()
 
 
+def _workflow_builtin_reads(db, user_id, scope, workflow_names, windows):
+    """Each workflow's builtin reads, once per period, however many KPIs use them (#3210).
+
+    Returns the per-workflow, per-period builtin reads and the prepared workflows, which the
+    version labels also read their nodes from.
+    """
+    if not workflow_names:
+        return {}, {}
+    ledger = attributed_facts(db) if any('corrections' in wanted for wanted in workflow_names.values()) else []
+    scoped = scoped_runs(db, user_id, scope)
+    prepared = {workflow: prepare_builtin(db, workflow, user_id, scope, wanted, ledger, scoped)
+                for workflow, wanted in workflow_names.items()}
+    reads = {workflow: [{name: read_builtin(db, builtin=name, workflow=workflow, user_id=user_id, scope=scope,
+                                            start=start.isoformat(), end=end.isoformat(),
+                                            prepared=prepared[workflow])
+                         for name in wanted} for start, end in windows]
+             for workflow, wanted in workflow_names.items()}
+    return reads, prepared
+
+
 def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str | None, grain) -> dict[str, Any]:
     agent = scope.agent
     declarations = definitions(db, agent)
     kpis = [item for item in declarations if item["kind"] == "kpi"]
     names = set().union(*(event_names(item["spec"]) for item in kpis))
-    events = facts(db, agent, actual_project, declarations, names, _repositories(db, actual_project))
+    repositories = _repositories(db, actual_project)
     boundaries = [grain_instant(start) for start in grain.starts] + [grain_instant(grain.current_end)]
+    # Only a built-in name that nothing declares and no formula reads before the earliest period
+    # is fetched from that period on (#3210); each such name's oldest older row is restored for
+    # the version labels' first sighting. Every other name is read whole.
+    bounded = bounded_names(db, names, lookback_names(kpis))
+    events = facts(db, agent, actual_project, declarations, names, repositories,
+                   since=boundaries[0], bounded=bounded)
+    events += history_events(db, agent, actual_project, names, repositories, bounded, boundaries[0])
     # The page's calendar is the viewer's zone, so a KPI that names its own day is placed by these local dates.
     zone = ZoneInfo(grain.zone)
     now = datetime.now(timezone.utc)
@@ -116,23 +145,21 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     for item, ok in zip(kpis, fit):
         if ok and item['workflow'] and (needed := _builtins(item['spec'])):
             workflow_names.setdefault(item['workflow'], set()).update(needed)
-    ledger = attributed_facts(db) if any('corrections' in wanted for wanted in workflow_names.values()) else []
-    scoped = scoped_runs(db, user_id, scope) if workflow_names else None
-    prepared = {workflow: prepare_builtin(db, workflow, user_id, scope, wanted, ledger, scoped)
-                for workflow, wanted in workflow_names.items()}
     windows = list(zip(boundaries, boundaries[1:]))
-    # Each workflow's builtins are read once per period, however many KPIs use them.
-    builtin_reads = {workflow: [{name: read_builtin(db, builtin=name, workflow=workflow, user_id=user_id, scope=scope,
-                                                    start=start.isoformat(), end=end.isoformat(),
-                                                    prepared=prepared[workflow])
-                                 for name in wanted} for start, end in windows]
-                     for workflow, wanted in workflow_names.items()}
+    builtin_reads, prepared = _workflow_builtin_reads(db, user_id, scope, workflow_names, windows)
     selections = [prepare(item["spec"], events) if ok else {} for item, ok in zip(kpis, fit)]
+    # Each fitted KPI's buckets are grouped once here; every period and version reads from
+    # them, instead of re-scanning the facts per call as evaluate does (#3210).
+    day_windows = [(start.astimezone(zone).date(), end.astimezone(zone).date())
+                   for start, end in windows]
+    activity = ActivityIndex(events)
+    reads = [KpiRead(item["spec"], windows, day_windows, chosen, activity) if ok else None
+             for item, ok, chosen in zip(kpis, fit, selections)]
     # A cost_of operand's threads are priced once for every KPI and period.
     costs = thread_costs(db, user_id, set().union(*(cost_ids(item["spec"], chosen)
                                                     for item, chosen in zip(kpis, selections))))
     results = []
-    for item, ok, selected in zip(kpis, fit, selections):
+    for item, ok, selected, read in zip(kpis, fit, selections, reads):
         spec = item["spec"]
         file_events = {entry["name"] for entry in declarations
                        if entry["kind"] == "event" and entry["file_path"] == item["file_path"]}
@@ -147,16 +174,26 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
             start, end = windows[index]
             days: tuple[date, date] = (start.astimezone(zone).date(), end.astimezone(zone).date())
             builtin_results = {name: builtin_reads[item['workflow']][index][name] for name in builtin_names}
-            value = evaluate(spec, events, start, end,
-                             builtins={name: _builtin_value(result, None) for name, result in builtin_results.items()},
-                             selected=selected, thread_costs=costs, days=days)
+            if read is not None:
+                value = read.value(index, None, builtins={name: _builtin_value(result, None)
+                                                          for name, result in builtin_results.items()},
+                                   thread_costs=costs, days=days)
+            else:
+                value = evaluate(spec, events, start, end,
+                                 builtins={name: _builtin_value(result, None) for name, result in builtin_results.items()},
+                                 selected=selected, thread_costs=costs, days=days)
             value["partial"] |= now < settles_at(end, spec)
             by_version = []
             for version in versions:
-                part = evaluate(spec, events, start, end, version["version"],
-                                builtins={name: _builtin_value(result, version['version'])
-                                          for name, result in builtin_results.items()}, selected=selected,
-                                thread_costs=costs, days=days)
+                version_builtins = {name: _builtin_value(result, version['version'])
+                                    for name, result in builtin_results.items()}
+                if read is not None:
+                    part = read.value(index, version["version"], builtins=version_builtins,
+                                      thread_costs=costs, days=days)
+                else:
+                    part = evaluate(spec, events, start, end, version["version"],
+                                    builtins=version_builtins, selected=selected,
+                                    thread_costs=costs, days=days)
                 part["partial"] |= now < settles_at(end, spec)
                 by_version.append({"version": version["version"], **part})
             periods.append({"period": period, **value, "versions": by_version})

@@ -17,7 +17,7 @@ from events.connectors import github_pr_notice as notices
 from infra.settings import get_setting, set_setting
 from tests.event_routing_helpers import (
     check_suite_payload,
-    mk_session,
+    mk_thread,
     pr_payload,
     register_pr,
     route,
@@ -39,7 +39,7 @@ def _contents(send: AsyncMock) -> list[str]:
 @pytest.mark.asyncio
 async def test_notice_rides_the_first_routed_event_and_not_the_second(isolated_db):
     set_setting("webhook", {"github_webhook_secret": "configured"})
-    owner = mk_session("silent-bind")
+    owner = mk_thread("silent-bind")
     register_pr("o/r", 41, owner)  # the bind wrote an owner row; no tool result followed
 
     with patch("events.delivery.send_thread_input", new=AsyncMock()) as send:
@@ -55,7 +55,7 @@ async def test_notice_rides_the_first_routed_event_and_not_the_second(isolated_d
 
 @pytest.mark.asyncio
 async def test_a_failed_delivery_leaves_the_notice_for_the_next_event(isolated_db):
-    owner = mk_session("failed-delivery")
+    owner = mk_thread("failed-delivery")
     register_pr("o/r", 44, owner)
 
     failed = AsyncMock(return_value=False)
@@ -77,7 +77,7 @@ async def test_a_delivery_that_raises_leaves_the_notice_for_the_next_event(
     isolated_db, raised,
 ):
     """#2493 E4: the real send path raises at admission; the claim must not orphan."""
-    owner = mk_session(f"raised-{type(raised).__name__}")
+    owner = mk_thread(f"raised-{type(raised).__name__}")
     register_pr("o/r", 45, owner)
 
     with patch("infra.send_service.admit_prepared_input", side_effect=raised):
@@ -92,7 +92,7 @@ async def test_a_delivery_that_raises_leaves_the_notice_for_the_next_event(
 
 @pytest.mark.asyncio
 async def test_a_tool_noticed_owner_gets_no_second_notice_on_its_event(isolated_db):
-    owner = mk_session("tool-noticed")
+    owner = mk_thread("tool-noticed")
     register_pr("o/r", 42, owner)
     assert notices.pr_event_notice(thread_id=owner, tool_name="read_file", arguments={})
 

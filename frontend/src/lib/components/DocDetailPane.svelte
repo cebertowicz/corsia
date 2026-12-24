@@ -30,7 +30,7 @@
 			editing = false;
 		} catch (e) {
 			console.error('description save failed', e);
-			toasts.show("Couldn't save the description", 'error');
+			toasts.show("Couldn’t save the description", 'error');
 		} finally {
 			saving = false;
 		}

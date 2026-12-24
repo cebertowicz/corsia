@@ -7,7 +7,7 @@ import { _resetTurnStateForTests } from '$lib/ws/turnState';
 import { _resetCheckpointsForTests } from '$lib/stores/checkpoints';
 import MessageList from './MessageList.svelte';
 
-const THREAD_ID = 'artifact-removal-session';
+const THREAD_ID = 'artifact-removal-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;

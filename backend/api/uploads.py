@@ -17,14 +17,13 @@ from core.workspace_layout import (
     resolve_workspace_root,
 )
 from infra import config
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.config import (
     DOCUMENT_MIME_TYPES,
     MAX_IMAGE_UPLOAD_BYTES,
     MAX_UPLOAD_BYTES,
     MAX_VIDEO_UPLOAD_BYTES,
     UPLOADS_DIR,
-    VIDEO_MIME_TYPES,
 )
 from infra.database import get_db
 from infra.db_async import run_in_db
@@ -101,10 +100,10 @@ def _thread_upload_root(thread_id: str, user_id: str) -> Path | None:
     """Return the authenticated owner's durable uploads root for one thread."""
     db = get_db()
     try:
-        session = get_thread_for_user(thread_id, user_id, db=db)
-        if session is None:
+        thread = get_thread_for_user(thread_id, user_id, db=db)
+        if thread is None:
             return None
-        project_id = session["project_id"]
+        project_id = thread["project_id"]
         scope = (
             resolve_project_root(config.WORKSPACE, project_id, db=db)
             if project_id
@@ -150,7 +149,7 @@ async def upload_file(
     thread_id: str | None = None,
 ):
     """Store a thread-bound upload in its durable root and register its local path."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not thread_id:
@@ -228,7 +227,7 @@ async def upload_file(
 @router.get("/uploads/{user_id}/{file_id}/{filename}")
 async def serve_upload(user_id: str, file_id: str, filename: str, token: str | None):
     """Serve a canonical registered upload, with safe legacy fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if user["id"] != user_id:

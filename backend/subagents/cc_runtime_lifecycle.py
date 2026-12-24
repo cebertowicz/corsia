@@ -7,8 +7,8 @@ from subagents.cc_handle_close import (
     finalize,
     finalize_pending_process_exit,
     settle_and_finalize_retired_live,
-    stop,
 )
+from subagents.cc_stop import stop
 from subagents.cc_process_exit import (
     finish_process_exit,
     handle_process_exit,

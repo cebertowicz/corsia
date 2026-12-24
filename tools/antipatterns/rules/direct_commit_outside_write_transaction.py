@@ -17,7 +17,7 @@ _EXCLUDED = {
     # Its own file (otel_logs.db) with one flock-guarded writer thread; never
     # corsia.db, whose lock-holder census write_transaction reports.
     "backend/infra/otel_logs/store.py",
-    "backend/eval/fixtures/blank_session.py",  # Fixture setup/teardown only.
+    "backend/eval/fixtures/blank_thread.py",  # Fixture setup/teardown only.
     "backend/e2e_mock.py",
     "backend/e2e_mock_catalog.py",
     "backend/e2e_app.py",
@@ -43,6 +43,10 @@ _READ_SNAPSHOTS = {
     ("backend/thread/model_source.py", "_read_model_switch_candidates"),
     # Read-only deferred snapshot that rolls back; the write follows in write_transaction.
     ("backend/plans/status_drain.py", "_read_owed"),
+    # Same shape for the checkpoint install: the plan status and its stamp are
+    # read in one rolling-back snapshot; the install write follows in
+    # write_transaction and reuses the status only while the stamp is unchanged.
+    ("backend/infra/checkpoint_install_preflight.py", "_plan_status_view"),
 }
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _TRANSACTION_SQL = re.compile(r"^\s*(BEGIN|COMMIT)\b", re.IGNORECASE)

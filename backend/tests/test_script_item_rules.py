@@ -65,15 +65,16 @@ def pending(world, tmp_path, monkeypatch):  # noqa: F811 - the imported fixture
         db.close()
     calls: list[Call] = []
     exits: list[int] = []
+    stderr: list[bytes] = []
 
     async def fake(thread_id, project_id, script, *, run_id, timeout_seconds, authenticated=False,
                    saved_items=None, stdin=None, trace=(), rule_id=None, github_repo=None):
         assert authenticated
         calls.append(Call(rule_id, None if saved_items is None else saved_items.withheld))
-        return ScriptRun(exits[0] if exits else 0, b"", b"", False)
+        return ScriptRun(exits[0] if exits else 0, b"", stderr[0] if stderr else b"", False)
 
     monkeypatch.setattr(script_runner, "run_script", fake)
-    return {"id": schedule.id, "user": user, "calls": calls, "exits": exits}
+    return {"id": schedule.id, "user": user, "calls": calls, "exits": exits, "stderr": stderr}
 
 
 def _loaded(pending) -> dict:  # noqa: F811
@@ -192,6 +193,21 @@ def test_a_withheld_run_that_fails_says_why_in_its_rule_run(pending):
     _sweep()
     [(outcome, reason)] = _outcomes(later["id"])
     assert outcome == "failed" and ITEMS_WITHHELD in reason
+
+
+def test_a_withheld_run_that_fails_keeps_the_end_of_a_long_error(pending):
+    # The note follows the error in the rule run's reason and both share its limit: the error's
+    # tail is short enough that the note never pushes out the script's own last line.
+    _rule(pending["id"])
+    script_decisions.decide(pending["id"], pending["user"], "a" * 64, True, _loaded(pending)["rules_hash"])
+    later = _rule(pending["id"], event_type="two")
+    pending["exits"].append(1)
+    pending["stderr"].append(b"x" * 2000 + b"\nlast line of the script")
+    _emit(event_type="qa.two")
+    _sweep()
+    [(outcome, reason)] = _outcomes(later["id"])
+    assert outcome == "failed"
+    assert reason.endswith(f"last line of the script; {ITEMS_WITHHELD}")
 
 
 def test_rule_names_read_as_their_source_declares_them():

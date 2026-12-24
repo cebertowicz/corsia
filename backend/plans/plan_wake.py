@@ -45,6 +45,8 @@ REVIEW_FAILED = "review_failed"
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
 INTENT_INPUT = "intent_input"
+#: Only other agents' items landed on a page task this thread is working (``plans.person_input``).
+PAGE_INPUT = "page_input"
 #: A task one of this thread's tasks depends on settled: in another plan, or
 #: failed or closed by someone else in its own (``plans.cross_plan``).
 PREREQUISITE_SETTLED = "prerequisite_settled"
@@ -268,7 +270,7 @@ def notify_revision(
     while the revision is the worker's open, unheld step (#1731).
     """
     from plans import handoff_brief, service
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, bounded, title as bounded_title
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, title as bounded_title
     from prompts import plan_wakes as wakes
 
     with service._connection(db) as connection:

@@ -949,7 +949,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		markTabStatus(THREAD, id, 'error');
 		flushSync();
-		expect(host.querySelector('.load-error')?.textContent).toContain("Couldn't open linked.md.");
+		expect(host.querySelector('.load-error')?.textContent).toContain("Couldn’t open linked.md.");
 		[...host.querySelectorAll<HTMLButtonElement>('.load-error button')].find((b) => b.textContent?.includes('Retry'))!.click();
 		flushSync();
 		expect(tabsOf()).toEqual([expect.objectContaining({ instanceId: id, status: 'loading', link })]);
@@ -1021,7 +1021,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		host.getElementsByClassName('tab-close')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		await vi.waitFor(() => expect(tabsOf()).toHaveLength(0));
-		expect(show).toHaveBeenCalledWith("Couldn't send your comments. Reopen the document to send them.", 'error');
+		expect(show).toHaveBeenCalledWith("Couldn’t send your comments. Reopen the document to send them.", 'error');
 		show.mockRestore();
 	});
 
@@ -1038,7 +1038,7 @@ describe('ArtifactLeaf load-status ownership', () => {
 
 		host.getElementsByClassName('tab-close')[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		await vi.waitFor(() => expect(tabsOf()).toHaveLength(0));
-		expect(show).not.toHaveBeenCalledWith(expect.stringContaining("Couldn't send"), 'error');
+		expect(show).not.toHaveBeenCalledWith(expect.stringContaining("Couldn’t send"), 'error');
 		show.mockRestore();
 	});
 

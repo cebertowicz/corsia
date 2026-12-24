@@ -116,14 +116,32 @@ def test_read_filters_newest_first(store):
     assert [r["ts_ns"] for r in read_records(store.path, window)] == [3, 2]  # limit + 1
 
 
-def test_read_past_its_deadline_is_interrupted(store, monkeypatch):
-    store.insert([_record(n) for n in range(1, 50)], time.time_ns())
-    monkeypatch.setattr(store_module, "READ_DEADLINE_SECONDS", 0)
-    # Check on every step so the progress handler stops the read, not the error mapping alone.
-    monkeypatch.setattr(sqlite_deadline, "DEADLINE_CHECK_STEPS", 1)
-    with pytest.raises(ReadTimeout) as timed_out:
-        _all(store.path)
-    assert "interrupted" in str(timed_out.value.__cause__).lower()
+#: Rows in the two deadline tests below: enough that a read is still running when its window
+#: goes. Fifty thousand rows take about 0.12 s to read with a check on every step, against the
+#: 0.02 s window; the same read with no deadline in the way takes about a fifth of that.
+_DEADLINE_ROWS = 50_000
+
+
+def test_read_past_its_deadline_is_interrupted(tmp_path, monkeypatch):
+    """The checks inside SQLite's VM stop a read that is still running when its window goes."""
+    # Its own store: the fixture's size cap would prune these rows away before the read.
+    opened = LogStore(tmp_path / "otel_logs.db", max_bytes=64 * 1024 * 1024, disk_floor_bytes=0)
+    assert opened.open()
+    try:
+        now = time.time_ns()
+        for batch in range(_DEADLINE_ROWS // 100):
+            opened.insert([_record(batch * 100 + i) for i in range(100)], now)
+        # The rows are there to read, so the timeout below comes from the window and not from
+        # a store the size cap emptied.
+        assert len(_all(opened.path)) == _DEADLINE_ROWS
+        monkeypatch.setattr(store_module, "READ_DEADLINE_SECONDS", 0.02)
+        # Check on every step so the progress handler stops the read, not the error mapping alone.
+        monkeypatch.setattr(sqlite_deadline, "DEADLINE_CHECK_STEPS", 1)
+        with pytest.raises(ReadTimeout) as timed_out:
+            _all(opened.path)
+        assert "interrupted" in str(timed_out.value.__cause__).lower()
+    finally:
+        opened.close()
 
 
 def test_read_without_store_is_unavailable(tmp_path):

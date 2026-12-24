@@ -126,10 +126,12 @@ def reduce_node(
         later=bool(row["later"]),
         child_working=child_working,
         executor_stopped=stopped_reason is not None,
+        page_claim_held=bool(row.get("page_claim_held")),
     )
     shown = operator_node_state.shown_condition_from_facts(
         condition, label=display["label_key"], child_working=child_working,
         quiet_block=quiet_block, unactionable_user_block=bool(row["has_user_block"]) and not needs_user,
+        page_claim_held=bool(row.get("page_claim_held")),
     )
     bucket = operator_node_state.leaf_bucket_from_facts(
         str(row["state"]),

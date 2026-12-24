@@ -113,7 +113,7 @@ test('@surface:chat-cards a chat link that cannot open says why in its own tab w
 	// The file's read fails: its tab shows the error with Retry, and nothing covers that line.
 	await page.route(/\/api\/files\/revision/, (route) => route.fulfill({ status: 500, body: 'read failed' }));
 	await press('Proposal');
-	const failed = page.getByText("Couldn't open proposal.md.");
+	const failed = page.getByText("Couldn’t open proposal.md.");
 	await expect(failed).toBeInViewport();
 	await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
 	await expect(documentToasts).toHaveCount(0);
@@ -133,7 +133,7 @@ test('@surface:chat-cards a chat link that cannot open says why in its own tab w
 	// On a phone the open tab covers the chat; Chat hands the canvas back, with the tab kept.
 	if (phone) await backToChat(page).click();
 	await press('Elsewhere');
-	const elsewhere = page.getByText("Couldn't open elsewhere.md.");
+	const elsewhere = page.getByText("Couldn’t open elsewhere.md.");
 	await expect(elsewhere).toBeInViewport();
 	await expect(elsewhere.locator('..').getByRole('button', { name: 'Retry' })).toBeVisible();
 	await expect(page.getByText('There’s no file at this link.')).toHaveCount(0);

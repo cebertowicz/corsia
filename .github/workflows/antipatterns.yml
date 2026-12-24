@@ -4,9 +4,14 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on each dev commit: a PR's result predates later merges, so two PRs that each
+  # pass can together break this baseline. This run names the merge that did (#2972).
+  push:
+    branches: [dev]
 
 concurrency:
-  group: antipatterns-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's run.
+  group: antipatterns-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -60,6 +65,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Run the rule tests
+        # These are what keeps the gate honest: they check how the rule resolves a
+        # call, and that every baseline entry still matches a call this head flags,
+        # so a paid-off entry fails here rather than quietly exempting forever. No
+        # other job runs them.
+        run: |
+          python -m pip install --quiet -c backend/requirements.lock pytest
+          PYTHONPATH=tools python -m pytest tools/antipatterns/tests -q
 
       - name: Run full error-severity antipattern gate (whole repo, blocking)
         run: |

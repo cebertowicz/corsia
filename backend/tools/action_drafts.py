@@ -115,6 +115,10 @@ def _transition(draft_id: str, before: str, after: str, db, *, require_thread_id
             raise DraftError(f"The draft is not {before}.")
         if before == "sending":
             conn.execute("DELETE FROM activity_draft_acknowledgements WHERE draft_id=?", (draft_id,))
+        if after in ("sent", "discarded"):
+            from plans import public
+
+            public.ask_place_settle.draft_settled(conn, draft_id, after, columns.get("discarded_by"))
         _notify_after_commit(conn, draft_id)
 
 

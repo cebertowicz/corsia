@@ -16,7 +16,7 @@ test('@flow:doc-image-comment-resize-loop @surface:documents typing a phone imag
 	});
 	const seeded = await seedImage(page, request, 'image-comment-resize');
 	await page.setViewportSize({ width: 375, height: 852 });
-	await openThread(page, seeded.sessionTitle, 375);
+	await openThread(page, seeded.threadTitle, 375);
 	await commentButton(page).click();
 	const spot = await at(page, 0.3, 0.4);
 	await page.mouse.click(spot.x, spot.y);

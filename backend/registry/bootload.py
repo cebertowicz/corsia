@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from loguru import logger
@@ -74,19 +73,3 @@ def report_sync_failure(project_id: str, error: Exception | None, *, source: str
             "error": type(error).__name__,
         },
     )
-
-
-def resolve_designation(project_id: str, db=None) -> list[str] | None:
-    """Read the raw designation list off the project row (JSON or None)."""
-    _db = db or get_db()
-    try:
-        r = _db.execute(
-            "SELECT bootloader_files FROM projects WHERE id=?", (project_id,)
-        ).fetchone()
-        if r and r["bootloader_files"]:
-            parsed = json.loads(r["bootloader_files"])
-            return [str(x) for x in parsed] if isinstance(parsed, list) else None
-        return None
-    finally:
-        if not db:
-            _db.close()

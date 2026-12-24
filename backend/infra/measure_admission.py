@@ -153,7 +153,7 @@ def _time_problem(event_name: str, ts: str | None, entry: DeclaredEvent) -> str 
             return None
     except ValueError:
         pass
-    return f"{event_name}: time {ts} is outside the window (not older than {entry.keep_days} days, not more than 5 minutes ahead); the record was dropped. Send a time inside the window, or leave time out to use now."
+    return f"{event_name}: time {_shown(ts)} is outside the window (not older than {entry.keep_days} days, not more than 5 minutes ahead); the record was dropped. Send a time inside the window, or leave time out to use now."
 
 
 def _dedupe_key(event_name: str, entry: DeclaredEvent, attributes: dict[str, Any]) -> tuple[str, str | None]:
@@ -184,7 +184,7 @@ def _drop_text(event_name: str, entry: DeclaredEvent, key: str, value: Any) -> s
         return f'{event_name}: attribute "{key}" is stamped by the server; the attribute was dropped. Remove it from the record.'
     declared = entry.declared.get(key)
     if declared is None:
-        return f'{event_name}: attribute "{key}" is not declared; the attribute was dropped. Declare it on the event and run measure_sync, or stop sending it.'
+        return f'{event_name}: attribute "{_shown(key)}" is not declared; the attribute was dropped. Declare it on the event and run measure_sync, or stop sending it.'
     if isinstance(declared, dict):
         allowed = ", ".join(declared["enum"])
         return f'{event_name}: attribute "{key}" value "{_shown(value)}" is not one of {allowed}; the attribute was dropped. Send one of those values, or add "{_shown(value)}" to the enum and run measure_sync.'

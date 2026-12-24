@@ -235,11 +235,6 @@ def with_review_ref(text: str, node_id: str) -> str:
     return _with_lesson(text, review_ref=f"{REVIEW_REF_PREFIX}{node_id}")
 
 
-def with_source_refs(text: str, source_refs: list[dict[str, Any]]) -> str:
-    """The same trial with its evidence list replaced: its version does not change."""
-    return _with_lesson(text, source_refs=_refs(source_refs))
-
-
 def raw_sha256(data: bytes) -> str:
     """The exact-bytes version of a lesson file, as a guidance read records it."""
     return hashlib.sha256(data).hexdigest()

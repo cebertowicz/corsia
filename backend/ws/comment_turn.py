@@ -24,6 +24,7 @@ from loguru import logger
 
 from doceditor import agent_comment_writes, comments as store, writer_line_count, writer_turns
 from infra.auth import may_access_artifact
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.db_async import run_in_db
 from registry import models as registry_models
@@ -31,7 +32,6 @@ from registry import models as registry_models
 FRAME_TYPE = "comment_turn"
 
 _leases: dict[object, asyncio.TimerHandle] = {}
-_tasks: set[asyncio.Task] = set()
 # Frames from one socket run as separate tasks; this keeps them in the order the page sent them.
 _order: dict[object, asyncio.Lock] = {}
 
@@ -58,9 +58,7 @@ def _forget_lease(page: object) -> None:
 
 
 def _spawn(coro) -> None:
-    task = asyncio.get_running_loop().create_task(coro)
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    track_background_task(asyncio.get_running_loop().create_task(coro, name="comment_turn:serve"))
 
 
 async def _serve(freed: list[str]) -> None:

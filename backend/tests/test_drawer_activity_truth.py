@@ -4,7 +4,7 @@ A turn TERMINAL (``turn_complete`` / ``turn_cancelled`` / ``turn_interrupted`` /
 ``error``) must reach all of a user's connected clients so off-thread drawer
 spinners stop and unread surfaces — not just the socket viewing the thread.
 ``error`` was the violation (an errored turn emits no ``turn_complete``), and an
-event-woken native thread broadcast session-scoped only (off-thread = nobody).
+event-woken native thread broadcast thread-scoped only (off-thread = nobody).
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ async def test_error_terminal_reaches_off_thread_clients(ws_buckets):
     ws_buckets.broadcast_event("s1", "u1", frame)
     await asyncio.sleep(0)
 
-    assert viewer.sent == [frame]          # session leg
+    assert viewer.sent == [frame]          # thread leg
     assert other.sent == [frame]           # cross-tab leg, no duplicate
 
 
@@ -191,22 +191,22 @@ async def test_native_ws_send_emits_one_explicit_start_and_no_chunk_activity(
     viewer = _FakeWS()
     other = _FakeWS()
     identity = TurnIdentity("native-activity", 9)
-    ws_buckets._ws_thread_clients["native-session"] = [viewer]
+    ws_buckets._ws_thread_clients["native-thread"] = [viewer]
     ws_buckets._ws_user_clients["native-owner"] = [viewer, other]
     send, _closed = make_ws_send(
         viewer,
         "native-owner",
-        "native-session",
+        "native-thread",
         identity,
     )
 
-    await send({"type": "turn_activity", "thread_id": "native-session"})
+    await send({"type": "turn_activity", "thread_id": "native-thread"})
     for event_type in (
         "text_delta", "step_reasoning", "step_text", "tool_start", "tool_done",
     ):
         await send({
             "type": event_type,
-            "thread_id": "native-session",
+            "thread_id": "native-thread",
             "content": "chunk",
             "tool_id": "tool-1",
         })
@@ -214,7 +214,7 @@ async def test_native_ws_send_emits_one_explicit_start_and_no_chunk_activity(
 
     expected = {
         "type": "turn_activity",
-        "thread_id": "native-session",
+        "thread_id": "native-thread",
         "turn_id": "native-activity",
         "turn_order": 9,
     }
@@ -233,19 +233,19 @@ async def test_native_step_text_keeps_transcript_and_stream_sequences_distinct(
 
     viewer = _FakeWS()
     identity = TurnIdentity("native-step", 10)
-    ws_buckets._ws_thread_clients["native-session"] = [viewer]
-    turn_buffers.init("native-session", identity)
+    ws_buckets._ws_thread_clients["native-thread"] = [viewer]
+    turn_buffers.init("native-thread", identity)
     try:
         send, _closed = make_ws_send(
             viewer,
             "native-owner",
-            "native-session",
+            "native-thread",
             identity,
         )
 
         await send({
             "type": "step_text",
-            "thread_id": "native-session",
+            "thread_id": "native-thread",
             "message_id": "assistant-row",
             "content": "answer",
             "seq": 42,
@@ -258,7 +258,7 @@ async def test_native_step_text_keeps_transcript_and_stream_sequences_distinct(
         assert step["seq"] == 42
         assert step["stream_seq"] == 1
     finally:
-        turn_buffers.clear("native-session", identity)
+        turn_buffers.clear("native-thread", identity)
 
 
 @pytest.mark.asyncio
@@ -476,7 +476,7 @@ async def test_cc_default_broadcast_reaches_owner_off_thread(
 ):
     """A CC turn spawned WITHOUT a broadcast override (the production default)
     reaches the spawner's off-thread client cross-tab: spinner-start activity AND
-    the terminal — proving the default broadcast is owner-bound, not session-only."""
+    the terminal — proving the default broadcast is owner-bound, not thread-only."""
     import subagents.cc_runtime as rt
 
     _seed_parent(child_db, sid="parent", user="steve")
@@ -494,7 +494,7 @@ async def test_cc_default_broadcast_reaches_owner_off_thread(
         assert got_terminal, "owner off-thread client never received the CC terminal"
         # Activity reached it too (spinner start) — synthesized turn_activity off-thread.
         assert any(m.get("type") == "turn_activity" for m in other.sent)
-        # Exactly one terminal (no duplicate): owner client isn't in the session list.
+        # Exactly one terminal (no duplicate): owner client isn't in the thread's client list.
         terminals = [m for m in other.sent if m.get("type") == "turn_complete"]
         assert len(terminals) == 1
     finally:

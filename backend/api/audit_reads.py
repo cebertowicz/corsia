@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.audit_agent_hours import read_agent_hours
-from api.audit_usage_by_kind import read_usage_by_kind
+from api.audit_metric_readers import READERS
 from api import usage_rollup
+from infra import audit_reads as audit_metric_reads
 from infra.audit_reads import AuditReadError, read_audit_metric
 from infra.auth import require_user
 from infra.db_async import run_in_db
+from infra.sqlite_deadline import interrupt_at
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
@@ -26,13 +27,16 @@ async def audit_metric(
     if metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
         usage_rollup.schedule_refresh()
     try:
-        return await run_in_db(
-            lambda: read_audit_metric(
-                thread_id, user["id"], metric, since=since, until=until,
-                agent_hours_reader=read_agent_hours,
-                usage_by_kind_reader=read_usage_by_kind,
+        # The loop's own timer interrupts the read when the deadline passes, so a read whose
+        # steps are slow stops near the deadline instead of running on (#4049). The timeout is
+        # read from the module that owns it, so one value governs the read and its timer.
+        async with interrupt_at(audit_metric_reads.TIMEOUT_SECONDS) as deadline:
+            return await run_in_db(
+                lambda: read_audit_metric(
+                    thread_id, user["id"], metric, since=since, until=until, readers=READERS,
+                    deadline=deadline,
+                )
             )
-        )
     except AuditReadError as exc:
         status = {
             "scope_denied": 403,

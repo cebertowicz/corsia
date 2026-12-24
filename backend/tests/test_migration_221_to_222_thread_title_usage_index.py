@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import sqlite3
 
-from core.measurement_token_contract import priceable_usage_predicate
 from infra.database_migrations import MIGRATIONS
 from infra.migration_146_to_147_measure_breaks import _MIGRATION_INDEXES
-from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
+from infra.migration_221_to_222_thread_title_usage_index import _CREATE_INDEX, migrate_221_to_222
 from infra.schema import SCHEMA_VERSION
 
 _INDEX = "idx_llm_usage_priceable_measurement_start"
-_FIRST_ROW = f"SELECT MIN(u.created_at) FROM llm_usage u WHERE {priceable_usage_predicate('u')}"
+# Checks the predicate this step froze; the live-contract plan check lives in the newest index migration's test.
+_FROZEN_WHERE = _CREATE_INDEX.split("WHERE ", 1)[1]
+_FIRST_ROW = f"SELECT MIN(created_at) FROM llm_usage WHERE {_FROZEN_WHERE}"
 
 
 def _old_db() -> sqlite3.Connection:
@@ -38,7 +39,7 @@ def _index_sql(db: sqlite3.Connection) -> str:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 222 and MIGRATIONS[221] is migrate_221_to_222
+    assert SCHEMA_VERSION == 231 and MIGRATIONS[221] is migrate_221_to_222
 
 
 def test_rebuild_lets_the_start_lookup_use_the_index() -> None:

@@ -62,12 +62,14 @@ def test_nightly_writer_preserves_unknown_owner(isolated_db, operation):
 async def test_foreign_writer_prevents_retention(isolated_db, monkeypatch):
     swept = []
     monkeypatch.setattr("core.thread_lifecycle.run_lifecycle_retention", lambda: swept.append(True))
+    # The claim now uses a separate connection; keep the lock refusal fast.
+    monkeypatch.setattr(database, "CONNECTION_BUSY_TIMEOUT_MS", 25)
     db = database.get_db()
     db.execute(
         "INSERT INTO settings (key,value,updated_at) VALUES ('outer-sentinel','pending','t')"
     )
     try:
-        with pytest.raises(database.TransactionOwnershipError):
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
             await nightly._run_job_safely()
         assert swept == []
         assert db.in_transaction

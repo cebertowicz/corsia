@@ -28,7 +28,7 @@ import time
 from functools import cache
 from typing import Any
 
-from core.measurement_pricing import admission_sql, idle_hours_sql, input_tier_sql
+from core.measurement_pricing import admission_sql, idle_hours_sql, input_tier_sql, _shapes_sql
 from core.measurement_token_contract import TOKEN_BUCKETS
 from infra.node_usage_schema import NODE_GROUPS_TABLE, NODE_USAGE_TABLES
 
@@ -257,7 +257,6 @@ def recount(db, node_ids: list[str] | None = None) -> list[dict[str, Any]]:
     it shares no code with the triggers or the rebuild. ``last_at`` must be at least
     the latest call; every other column must be equal.
     """
-    from core.measurement_pricing import _shapes_sql
 
     where = "u.plan_node_id IS NOT NULL"
     params: tuple = ()

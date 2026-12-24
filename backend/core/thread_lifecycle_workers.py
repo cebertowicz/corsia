@@ -37,8 +37,11 @@ def _retire_worker(db, sid: str, *, archived_reason: str, withdraw_reason: str, 
     )
     if not cursor.rowcount:
         return False
+    from core.native_last_send import forget_last_send
+
     rehome_on_thread_end(db, sid, "archived")
     withdraw_owned_decisions(db, sid, reason=withdraw_reason)
+    forget_last_send(sid)
     return True
 
 

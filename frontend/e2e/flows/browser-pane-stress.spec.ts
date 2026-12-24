@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { createServer } from 'node:http';
-import { createSession, loginByUrl } from '../support/corsia';
+import { createThread, loginByUrl } from '../support/corsia';
 import { startProbeServer } from '../support/probeServer';
 
 test.use({ video: 'on' });
@@ -26,7 +26,7 @@ test.describe('@flow:browser-pane @stress animated browser control', () => {
    if (mobile) await page.setViewportSize({ width: 393, height: 851 });
    const pageStamp = `${testInfo.project.name}-${Date.now()}`;
    const title = `pane-stress-${pageStamp}`;
-   const threadId = await createSession(request, title);
+   const threadId = await createThread(request, title);
    page.on('websocket', socket => {
     if (!socket.url().includes(`/api/browser/${threadId}/stream`)) return;
     socket.on('framereceived', frame => {

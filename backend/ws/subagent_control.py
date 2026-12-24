@@ -33,7 +33,7 @@ class _FeedReceipt:
 
 
 async def _deliver_subagent_input(
-    ws: WebSocket, child_thread_id: str, session: object, content: str,
+    ws: WebSocket, child_thread_id: str, thread_row: object, content: str,
     attachments: list | None, is_edited: bool, input_id: str,
     delivery_intent: str, send_thread_input_fn: Callable,
     provider_name: str, log, viewing_document: dict | None, reply_context: object,
@@ -51,7 +51,7 @@ async def _deliver_subagent_input(
     try:
         result = await send_thread_input_fn(
             child_thread_id,
-            session,
+            thread_row,
             content,
             metadata=metadata or None,
             delivery_intent=delivery_intent,
@@ -108,8 +108,8 @@ async def handle_subagent_feed(
             input_id=input_id,
         )
         return
-    session = await owned_thread_fn(user, child_thread_id)
-    if session is None:
+    thread_row = await owned_thread_fn(user, child_thread_id)
+    if thread_row is None:
         await _send_error(
             ws, child_thread_id, "Thread not found", input_id=input_id,
         )
@@ -118,7 +118,7 @@ async def handle_subagent_feed(
     from infra.execution_class import execution_class, is_subagent
     error_message = "This conversation can't be continued as a subagent."
     try:
-        klass = execution_class(session)
+        klass = execution_class(thread_row)
     except ModelUnavailableError as exc:
         klass = None
         error_message = f"{exc.reason}. Choose another model."
@@ -126,11 +126,11 @@ async def handle_subagent_feed(
         "cc_sub": "Claude Code",
         "codex_sub": "Codex",
         # ``native`` also classifies main threads; only a subagent takes this feed.
-        "native": "Model" if is_subagent(session) else None,
+        "native": "Model" if is_subagent(thread_row) else None,
     }.get(klass)
     if provider_name is not None:
         error_message = await _deliver_subagent_input(
-            ws, child_thread_id, session, content, attachments, is_edited,
+            ws, child_thread_id, thread_row, content, attachments, is_edited,
             input_id, delivery_intent, send_thread_input_fn, provider_name, log,
             viewing_document, reply_context,
         )

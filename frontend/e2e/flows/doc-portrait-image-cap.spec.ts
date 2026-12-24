@@ -47,7 +47,7 @@ async function open(page: Page, request: Parameters<typeof seedImageDocument>[1]
 	expect(posted.ok(), `comment seed failed: ${posted.status()}`).toBeTruthy();
 	await loginByUrl(page);
 	if (size.w <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-	await page.getByText(seeded.sessionTitle).first().click();
+	await page.getByText(seeded.threadTitle).first().click();
 	if (late) await expect(page.getByText('Paragraph 1:').first()).toBeVisible();
 	return seeded;
 }

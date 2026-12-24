@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../support/test';
 import { openCommentThread, commentEditor, commentEditorClosed, commentOnMessage, postedComments } from '../support/chatComments';
 import { QUOTE } from '../support/chatCommentedMessage';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses, waitForThreadReply } from '../support/mock';
 import { raiseAsk } from '../support/reviewAsk';
 import { journey, open, seed } from '../support/reviewFixtures';
@@ -79,7 +79,7 @@ test('comment composer and reply keep typed text through an AutoFill replacement
 	test.setTimeout(150_000);
 	const sent = sentBodies(page);
 	const title = `Keep typed ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	await openAppPastLanding(page);

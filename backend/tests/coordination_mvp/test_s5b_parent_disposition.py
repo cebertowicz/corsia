@@ -25,7 +25,7 @@ from parent_review.disposition import BlockingProfileError, DispositionError, di
 from registry import artifact_record as AR
 from registry import models
 from registry.identity_bridge import ParentChainOwnershipError
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 _GOOD = {"requested_action": "approve budget", "evidence": "Q3", "confidence": "high",
          "urgency": "high"}
@@ -38,7 +38,7 @@ def _disable_analytics(monkeypatch):
 
 
 def _user_raise(external_id: str, snapshot: dict, owner: str | None = None) -> str:
-    owner = owner or mk_session("child-owner")
+    owner = owner or mk_thread("child-owner")
     models.register_artifact(integration="local", type="user-raise",
                              external_id=external_id, parent_thread_id=owner)
     models.update_metadata("local", "user-raise", external_id, snapshot)
@@ -63,7 +63,7 @@ class TestApproveToUserGate:
 
     def test_authorized_conductor_override_allows_approve_with_audit(self, isolated_db):
         from infra import conductor
-        cond = mk_session("workspace-conductor")
+        cond = mk_thread("workspace-conductor")
         corsia_agent.set_corsia_agent(cond)
         _user_raise("ur-bad", _BAD)
         result = dispose("ur-bad", D.APPROVE_TO_USER, override_blocking=True,
@@ -76,7 +76,7 @@ class TestApproveToUserGate:
     def test_self_asserted_override_authority_is_rejected(self, isolated_db):
         # #595 flag 1: a non-conductor caller cannot self-assert override authority
         # just by passing truthy authority/reason strings.
-        attacker = mk_session("attacker")
+        attacker = mk_thread("attacker")
         _user_raise("ur-bad", _BAD)
         with pytest.raises(BlockingProfileError):
             dispose("ur-bad", D.APPROVE_TO_USER, override_blocking=True,
@@ -96,7 +96,7 @@ class TestRouteBackNotUserVisible:
         (D.REQUEST_REVISION, "revision_requested"),
     ])
     def test_route_back_to_child_owner(self, isolated_db, outcome, state):
-        owner = mk_session("child-owner")
+        owner = mk_thread("child-owner")
         _user_raise("ur-rb", _GOOD, owner=owner)
         result = dispose("ur-rb", outcome, reason="needs more detail")
         assert result.user_visible is False
@@ -108,13 +108,13 @@ class TestRouteBackNotUserVisible:
 class TestReroute:
     def _conductor(self) -> str:
         from infra import conductor
-        cond = mk_session("workspace-conductor")
+        cond = mk_thread("workspace-conductor")
         corsia_agent.set_corsia_agent(cond)
         return cond
 
     def test_authorized_conductor_reroute_changes_owner(self, isolated_db):
         cond = self._conductor()
-        old, new = mk_session("old-owner"), mk_session("new-owner")
+        old, new = mk_thread("old-owner"), mk_thread("new-owner")
         _user_raise("ur-rr", _GOOD, owner=old)
         result = dispose("ur-rr", D.REROUTE_OWNER, new_owner=new,
                          authority="conductor", reason="wrong team", actor_thread=cond)
@@ -124,8 +124,8 @@ class TestReroute:
     def test_unauthorized_caller_cannot_reroute(self, isolated_db):
         # #595: a non-conductor actor cannot transfer ownership with strings.
         self._conductor()
-        old, new = mk_session("old-owner"), mk_session("new-owner")
-        attacker = mk_session("attacker")
+        old, new = mk_thread("old-owner"), mk_thread("new-owner")
+        attacker = mk_thread("attacker")
         _user_raise("ur-rrx", _GOOD, owner=old)
         with pytest.raises(DispositionError):
             dispose("ur-rrx", D.REROUTE_OWNER, new_owner=new,
@@ -133,15 +133,15 @@ class TestReroute:
         assert AR.register_or_resolve(_identity("ur-rrx")).owner_thread == old  # unchanged
 
     def test_reroute_requires_reason_and_actor(self, isolated_db):
-        new = mk_session("new-owner")
+        new = mk_thread("new-owner")
         _user_raise("ur-rr2", _GOOD)
         with pytest.raises(DispositionError):
             dispose("ur-rr2", D.REROUTE_OWNER, new_owner=new)  # no reason/actor
 
     def test_reroute_cannot_seize_parent_chain(self, isolated_db):
         cond = self._conductor()
-        old = mk_session("old-owner")
-        pc = mk_session("parent-chain")
+        old = mk_thread("old-owner")
+        pc = mk_thread("parent-chain")
         _user_raise("ur-rr3", _GOOD, owner=old)
         AR.subscribe_parent_chain(_identity("ur-rr3"), pc)
         # Authorized actor, but the parent_chain ownership guard still holds.

@@ -28,7 +28,6 @@ from infra import onboarding_events as tasks
 from onboarding import setup_strings as text
 
 
-SEARCH_QUERY = "CORSIA"
 MAX_NAME_CHARS = 40
 GMAIL_DOMAINS = frozenset({"gmail.com", "googlemail.com"})
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")

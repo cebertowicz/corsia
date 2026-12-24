@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from '../support/mock';
 import { commentEditor, commentOnMessage, openCommentThread, postedComments } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -55,7 +55,7 @@ async function openChat(page: Page, title: string) {
 async function chatWithHeldAnswer(page: Page, request: APIRequestContext, width: number, opts: { note?: string; second?: boolean } = {}) {
 	await page.setViewportSize({ width, height: width <= 768 ? 852 : 900 });
 	const title = `Read every path ${width} ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	const gate = `read-every-path-${crypto.randomUUID()}`;
@@ -136,7 +136,7 @@ test('chat 1440: a thread nobody engaged with reads nothing when it leaves the s
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const { thread, gate } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
 	await arrive(request, thread, gate);
@@ -268,9 +268,9 @@ test('image file 1440: pressing a comment’s number disc in the list reads its 
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const seeded = await seedImage(page, request, 'read-every-path-file-disc', null);
 	const root = await apiComment(request, seeded.artifactId, 'What is this box?', { x: 0.2, y: 0.25, w: 0.25, h: 0.25 });
-	await agentDocReply(request, root, seeded.sessionId, 'It is the header.');
+	await agentDocReply(request, root, seeded.threadId, 'It is the header.');
 	expect(await threadUnread(request, seeded.artifactId, root), 'setup: the agent reply is unread').toBe(true);
-	await openImageThread(page, seeded.sessionTitle, 1440);
+	await openImageThread(page, seeded.threadTitle, 1440);
 	await page.locator('.image-viewer [data-image-comments-pill]').click();
 	const card = page.locator('[data-comment-card]').filter({ hasText: 'What is this box?' }).first();
 	await expect(card).toBeVisible();
@@ -374,8 +374,8 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	const params = { token: TEST_TOKEN };
 	const stamp = crypto.randomUUID().slice(0, 8);
 	const ownerTitle = `read-every-path-owner-${stamp}`;
-	const ownerId = await createSession(request, ownerTitle);
-	const reviewerId = await createSession(request, `read-every-path-reviewer-${stamp}`);
+	const ownerId = await createThread(request, ownerTitle);
+	const reviewerId = await createThread(request, `read-every-path-reviewer-${stamp}`);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	// A file under the workspace's context folder is one the files API reports as not writable: it opens in reading view.
 	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, 'context', `read-every-path-${stamp}.md`);
@@ -515,7 +515,7 @@ for (const way of ['card', 'tag'] as const) {
 		// The open thread holds the person's writer turn once the server has taken it (it answers with the thread's line),
 		// so an agent's reply waits in the line instead of arriving while the thread is open, as on the document margin.
 		await expect.poll(() => held().includes(id), { message: 'the server holds the thread for the person' }).toBe(true);
-		expect(await agentDocReply(request, id, seeded.sessionId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
+		expect(await agentDocReply(request, id, seeded.threadId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
 		// The person answers in the thread. Sending lets the turn go and the server wakes the waiting agent, whose next call
 		// posts its reply while the image is still open (a saved write is never posted for it). The reply counts as unread:
 		// an agent's reply is the person's to read once they have replied in its thread.
@@ -524,7 +524,7 @@ for (const way of ['card', 'tag'] as const) {
 		await open.getByPlaceholder('Reply…').fill('Which part?');
 		await open.getByRole('button', { name: 'Send reply', exact: true }).click();
 		await expect(open).toContainText('Which part?');
-		await expect.poll(() => agentDocReply(request, id, seeded.sessionId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
+		await expect.poll(() => agentDocReply(request, id, seeded.threadId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
 		await expect(open).toContainText('A later answer.', { timeout: 15_000 });
 		await expect.poll(() => threadUnread(request, seeded.artifactId, id), { message: 'the reply arrives unread while the image is open' }).toBe(true);
 		await page.waitForTimeout(SEEN_FOR_MS);
@@ -638,7 +638,7 @@ test('chat 1440: loading, scrolling past, switching chats and back, and reloadin
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const stamps = watchStamps(page);
 	const { thread, gate, title } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
@@ -705,7 +705,7 @@ for (const width of [1440, 393] as const) {
 		if (!workspace || !state || !python) throw new Error('Requires disposable mock environment');
 		const narrow = width <= 768;
 		const title = `Read every path counts ${crypto.randomUUID().slice(0, 8)}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const folder = path.join(workspace, `read-every-path-counts-${width}`);
 		fs.mkdirSync(folder, { recursive: true });
 		const saved = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: path.join(folder, 'Launch plan.md'), text: TASK_TEXT, thread_id: threadId, create: true } });

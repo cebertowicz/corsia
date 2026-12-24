@@ -14,9 +14,7 @@ from pathlib import Path
 from loguru import logger
 
 from core.workspace_scaffolding import (
-    AtomicRenameUnavailableError,
     ScaffoldOwnership,
-    atomic_rename_noreplace,
     remove_owned_scaffold,
     scaffold_project,
 )

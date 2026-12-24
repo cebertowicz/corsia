@@ -1204,12 +1204,6 @@ async def test_live_refresh_to_cold_retires_exact_handle_before_provider_write(
         events.append(("refresh", None))
         return refreshed
 
-    async def preempt(_thread_id, live, **_kwargs):
-        assert live is old
-        events.append(("interrupt-terminal", live))
-        live.turn_active = False
-        return live
-
     async def close(thread_id, live, *_args):
         lock = cc_runtime._LIVE.existing_lock(thread_id)
         assert lock is not None and lock.locked()
@@ -1261,7 +1255,6 @@ async def test_live_refresh_to_cold_retires_exact_handle_before_provider_write(
         assert cc_runtime._LIVE.get("main-1") is old
     else:
         with (
-            patch("subagents.cc_runtime._preempt_active_turn", new=preempt),
             patch("subagents.cc_feed_transition.close_and_finalize", new=close),
             patch("subagents.cc_feed_transition.resume_child", new=resume),
             patch(
@@ -1299,7 +1292,7 @@ async def test_live_refresh_to_cold_retires_exact_handle_before_provider_write(
 @pytest.mark.asyncio
 async def test_hard_preempt_refreshes_after_settlement_before_replacement():
     from core.turn_core import TurnIdentity, TurnTerminalResult
-    from subagents import cc_runtime
+    from subagents import cc_preempt, cc_runtime
     from subagents.cc_runtime_state import _Live
 
     initial = SimpleNamespace(name="initial")
@@ -1364,7 +1357,7 @@ async def test_hard_preempt_refreshes_after_settlement_before_replacement():
             new=replace,
         ),
     ):
-        result = await cc_runtime._preempt_active_turn(
+        result = await cc_preempt.preempt_active_turn(
             "main-1",
             live,
             target=cc_target(),

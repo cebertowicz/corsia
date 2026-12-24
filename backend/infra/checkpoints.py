@@ -17,11 +17,9 @@ from infra.checkpoint_admission import (
     advances_or_switch_refreshes,
     installed_winner,
 )
-from infra.checkpoint_entry_index import index_checkpoint_entries
 from infra.checkpoint_install_validation import cold_install_refusal
-from infra.checkpoint_receipts import completion_receipt_id
-from infra.database import get_db, write_transaction
-from infra.continuity_staging import freeze_continuity, merge_staged_edits
+from infra.database import write_transaction
+from infra.continuity_staging import freeze_continuity
 
 
 class CheckpointConflictKind(str, Enum):
@@ -253,10 +251,34 @@ def install(
     installed_at: str,
     db: sqlite3.Connection | None = None,
 ) -> CheckpointRecord:
-    """Publish one captured result or retain it as overtaken."""
-    from infra.checkpoint_install_preflight import (
-        finish_preflight, prepare_install_preflight,
+    """Publish one captured result or retain it as overtaken.
+
+    A plan that changed after its status was prepared gives the writer back and
+    prepares once more, so other saves do not wait for that read. A plan that
+    changes again in the second, shorter gap is read inside the writer: a busy
+    plan must not keep its thread's checkpoint from installing.
+    """
+    installed = _install_prepared(
+        checkpoint_id, installed_at=installed_at, db=db, give_back_if_plan_moved=True,
     )
+    if installed is None:
+        installed = _install_prepared(
+            checkpoint_id, installed_at=installed_at, db=db, give_back_if_plan_moved=False,
+        )
+    assert installed is not None
+    return installed
+
+
+def _install_prepared(
+    checkpoint_id: str,
+    *,
+    installed_at: str,
+    db: sqlite3.Connection | None,
+    give_back_if_plan_moved: bool,
+) -> CheckpointRecord | None:
+    """Prepare and write one install; None, with nothing written, when the plan moved."""
+    from infra.checkpoint_install_preflight import prepare_install_preflight
+    from infra.checkpoint_install_write import write_install
 
     preflight, preflight_error = prepare_install_preflight(
         checkpoint_id, installed_at, db, _required_record)
@@ -285,37 +307,12 @@ def install(
         if eligible:
             if preflight_error is not None:
                 raise preflight_error
-            continuity_snapshot_json = merge_staged_edits(connection, checkpoint_id)
-            # Freeze pane rows and plan status beside continuity (#1602).
-            from infra.checkpoint_snapshots import capture_checkpoint_snapshots
-
-            artifact_snapshot_json, plan_status_snapshot_json = (
-                capture_checkpoint_snapshots(
-                    connection, record.thread_id, thread_row=thread_row,
-                    artifact_snapshot_json=(preflight[1] if preflight else None),
-                )
-            )
-            connection.execute(
-                "UPDATE checkpoints SET status='installed',"
-                "continuity_snapshot_json=?,artifact_snapshot_json=?,"
-                "plan_status_snapshot_json=?,through_at=?,installed_at=?,ended_at=? "
-                "WHERE id=? AND status='captured'",
-                (
-                    continuity_snapshot_json, artifact_snapshot_json,
-                    plan_status_snapshot_json, str(boundary["created_at"]),
-                    installed_at, installed_at,
-                    checkpoint_id,
-                ),
-            )
-            index_checkpoint_entries(connection, checkpoint_id)
-            finish_preflight(
-                preflight, record, thread_row, installed_at, connection,
-            )
-            from infra.input_writes import release_checkpoint_inputs
-
-            release_checkpoint_inputs(
-                connection, str(thread_row["model"] or ""), thread_id=record.thread_id,
-            )
+            if not write_install(
+                connection, record, thread_row=thread_row,
+                through_at=str(boundary["created_at"]), installed_at=installed_at,
+                preflight=preflight, give_back_if_plan_moved=give_back_if_plan_moved,
+            ):
+                return None
         else:
             overtaken_error = refusal or "checkpoint boundary was overtaken"
             if record.error:

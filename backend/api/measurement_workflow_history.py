@@ -8,13 +8,17 @@ from core.workflow_verdicts import parse_ts
 from tools.workflow_task_fields import version_short_hash
 
 MEASURES = ("first_try", "corrections", "gate_rounds", "cost", "minutes", "owner_measure")
+#: What a run spent. A run that ended with no recorded work spent nothing because nothing ran, so these averages
+#: leave it out; the outcome measures keep it, since its failure is the workflow's own result.
+RESOURCES = frozenset({"cost", "minutes"})
 
 
 def measures(rows: list[dict[str, Any]]) -> dict[str, dict[str, float | int | None]]:
     """Return each recorded numerator and denominator, leaving missing values unknown."""
     result = {}
     for key in MEASURES:
-        values = [row[key] for row in rows if row[key] is not None]
+        values = [row[key] for row in rows if row[key] is not None
+                  and not (key in RESOURCES and row.get("worked") is False)]
         total = sum(values) if values else None
         result[key] = {"numerator": total, "n": len(values), "value": total / len(values) if total is not None else None}
     return result

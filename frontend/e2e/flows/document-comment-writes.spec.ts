@@ -3,11 +3,11 @@ import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { expectQuietSave, observeSaveCue, proveSaveCue, routeDocumentSaves } from '../support/docSaveCue';
 import { closeComments, inResolved, openResolved, replyField, resolvedList, showAllThreads, expectCommentsShown, openComments as openCommentsPill } from '../support/commentDrawer';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 
 async function seedCommentedDocument({ page, request }: { page: Page; request: APIRequestContext }) {
 	const title = `comment-writes-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	const tree = await request.get(`/api/files/tree?token=${token}`);
 	expect(tree.ok()).toBeTruthy();

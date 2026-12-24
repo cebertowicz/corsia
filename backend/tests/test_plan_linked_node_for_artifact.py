@@ -9,7 +9,7 @@ from plans import closure, service
 from plans.public import link_node_artifact, linked_node_for_artifact
 from registry import models
 from registry.registration_writer import RegistrationOrigin
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 PR = ("github", "pull-request", "cebertowicz/corsia#4242")
 
@@ -44,7 +44,7 @@ def _registered_from(db, thread_id: str, plan_id: str, node_id: str) -> str:
 
 
 def _plan(db):
-    thread_id = make_session(db, prefix="linked-node")
+    thread_id = make_thread(db, prefix="linked-node")
     return thread_id, service.ensure_plan("thread", thread_id, db=db)
 
 

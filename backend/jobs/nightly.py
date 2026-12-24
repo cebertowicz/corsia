@@ -12,7 +12,7 @@ forces a SCHEMA_VERSION bump and an external converter run against every
 existing database. Rename it to ``maintenance_runs`` at the next deliberate
 schema version bump, not as a side effect of this removal.
 That record is the ONLY throttle on the retention sweep, which is heavyweight
-and destructive (shutil.rmtree over working/ dirs, per-session DB writes) and
+and destructive (shutil.rmtree over working/ dirs, per-thread DB writes) and
 has no internal rate limit of its own. Removing or bypassing the day gate turns
 the sweep into an every-CHECK_INTERVAL recursive delete — see the once-per-day
 tests in tests/test_nightly_terminal_state.py before changing this.
@@ -37,6 +37,7 @@ from infra.constants import (
     NIGHTLY_STARTUP_DELAY as STARTUP_DELAY,
 )
 from infra.database import get_db, write_transaction
+from infra.db_async import run_in_db
 from infra.time import utc_now_iso
 
 
@@ -46,8 +47,7 @@ def _has_run_today() -> bool:
     db = get_db()
     try:
         row = db.execute(
-            "SELECT status FROM fact_extraction_runs WHERE run_date = ?",
-            (today,),
+            "SELECT status FROM fact_extraction_runs WHERE run_date = ?", (today,)
         ).fetchone()
     finally:
         db.close()
@@ -106,8 +106,13 @@ def _record_maintenance_terminal(
 def _get_last_activity_time() -> datetime | None:
     """Return the timestamp of the most recent message in the DB."""
     db = get_db()
+    # Skip between indexed thread IDs so orphan messages remain part of the maximum.
     row = db.execute(
-        "SELECT MAX(created_at) as last_at FROM messages"
+        "WITH RECURSIVE ids(thread_id) AS (SELECT MIN(thread_id) FROM messages UNION ALL "
+        "SELECT (SELECT MIN(thread_id) FROM messages WHERE thread_id > ids.thread_id) "
+        "FROM ids WHERE ids.thread_id IS NOT NULL) SELECT MAX((SELECT MAX(created_at) "
+        "FROM messages WHERE messages.thread_id = ids.thread_id)) AS last_at "
+        "FROM ids WHERE ids.thread_id IS NOT NULL"
     ).fetchone()
     db.close()
     if not row or not row["last_at"]:
@@ -147,51 +152,47 @@ def _should_run_on_idle() -> bool:
 
 
 async def _run_job_safely() -> None:
-    """Run the daily retention sweep once, recording a terminal disposition.
-
-    The terminal record is written in ``finally`` so that a failed sweep still
-    consumes the day. Without that, a sweep that raises every time would be
-    retried every CHECK_INTERVAL for the rest of the day.
-    """
+    """Run once daily; record failures in ``finally`` to prevent repeated sweeps."""
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    # Claim first: a failure here propagates and the sweep does not run.
-    if not _claim_today(run_date):
-        logger.info("nightly_job: {} already claimed, skipping", run_date)
-        return
-    logger.info("nightly_job: starting maintenance for {}", run_date)
+    # run_in_db joins the worker on cancellation, but does not return its result.
+    claimed = []
+
+    def claim() -> bool:
+        result = _claim_today(run_date)
+        claimed.append(result)
+        return result
 
     status = "error"
     error: str | None = None
     try:
-        # Thread lifecycle + retention sweep. Offloaded to a worker thread: the
-        # sweep is synchronous and heavyweight (shutil.rmtree, working/ file
-        # walks, per-session DB work) and must not block the event loop.
-        from automation.managed_process_events import drain_retirements
-        from core.thread_lifecycle import run_lifecycle_retention
-        from infra.request_timing import prune_retention
+        # A claim failure propagates; a losing claim must not replace another row.
+        if not await run_in_db(claim):
+            logger.info("nightly_job: {} already claimed, skipping", run_date)
+            return
+        logger.info("nightly_job: starting maintenance for {}", run_date)
+        try:
+            from automation.managed_process_events import drain_retirements
+            from core.thread_lifecycle import run_lifecycle_retention
+            from infra.request_timing import prune_retention
 
-        await asyncio.to_thread(run_lifecycle_retention)
-        await asyncio.to_thread(prune_retention)
-        await asyncio.to_thread(drain_retirements)
-        status = "ok"
-        logger.info("nightly_job: maintenance complete for {}", run_date)
+            await asyncio.to_thread(run_lifecycle_retention)
+            await asyncio.to_thread(prune_retention)
+            await asyncio.to_thread(drain_retirements)
+            status = "ok"
+            logger.info("nightly_job: maintenance complete for {}", run_date)
+        except Exception as exc:
+            error = str(exc)
+            logger.exception("nightly_job: lifecycle retention sweep failed")
     except asyncio.CancelledError as exc:
         status = "cancelled"
         error = str(exc) or "cancelled"
         raise
-    except Exception as exc:
-        status = "error"
-        error = str(exc)
-        logger.exception("nightly_job: lifecycle retention sweep failed")
     finally:
-        try:
-            _record_maintenance_terminal(run_date, status, error=error)
-        except Exception as rec_err:
-            logger.warning(
-                "nightly_job: terminal record failed for status={}: {}",
-                status,
-                rec_err,
-            )
+        if claimed and claimed[0]:
+            try:
+                await run_in_db(_record_maintenance_terminal, run_date, status, error=error)
+            except Exception as rec_err:
+                logger.warning("nightly_job: terminal record failed for status={}: {}", status, rec_err)
     # Follow-up jobs run after the terminal record: their failures cannot change
     # the maintenance disposition already written. The model-free verdict batch shares
     # the same once-per-day claim.
@@ -266,7 +267,7 @@ async def _run_kpi_thresholds_safely(run_date: str) -> None:
     try:
         from jobs.kpi_thresholds import run_daily
 
-        since, until = _kpi_window(run_date)
+        since, until = await asyncio.to_thread(_kpi_window, run_date)
         await asyncio.to_thread(run_daily, now=until, since=since)
     except Exception:
         logger.exception("nightly_job: kpi threshold wakes failed")
@@ -388,10 +389,10 @@ async def nightly_job_loop() -> None:
     while True:
         try:
             await _run_scheduled_update_if_due()
-            if _should_run_nightly():
+            if await run_in_db(_should_run_nightly):
                 logger.info("nightly_job: nightly trigger fired (02:00 window)")
                 await _run_job_safely()
-            elif _should_run_on_idle():
+            elif await run_in_db(_should_run_on_idle):
                 logger.info("nightly_job: idle trigger fired ({}h+ idle)", IDLE_THRESHOLD_HOURS)
                 await _run_job_safely()
         except Exception:

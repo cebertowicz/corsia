@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { settled } from '../support/reviewFixtures';
 import { installWorkspace, isolatedDb, openThread, setDebugVersionOverlay, setMockCorsiaAgentModel } from '../support/heldComments';
 
@@ -54,9 +54,9 @@ for (const view of [{ name: '1440', width: 1440, height: 900, phone: false }, { 
 			try {
 				await setMockCorsiaAgentModel(request);
 				await setDebugVersionOverlay(request, false);
-				const owner = await createSession(request, 'Docs lane'); made.push(owner);
-				const reviewer = await createSession(request, 'Agent Substrate'); made.push(reviewer);
-				const viewer = await createSession(request, 'Rollout review'); made.push(viewer);
+				const owner = await createThread(request, 'Docs lane'); made.push(owner);
+				const reviewer = await createThread(request, 'Agent Substrate'); made.push(reviewer);
+				const viewer = await createThread(request, 'Rollout review'); made.push(viewer);
 				for (const [id, responsibility] of [[owner, 'Owns the rollout plan.'], [reviewer, 'Reviews the rollout plan.']]) {
 					const done = await request.patch(`/api/agents/${id}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` }, data: { active: true, responsibility } });
 					expect(done.ok(), await done.text()).toBeTruthy();
@@ -164,10 +164,10 @@ test.describe('recipient line with three names 1440', () => {
 		try {
 			await setMockCorsiaAgentModel(request);
 			await setDebugVersionOverlay(request, false);
-			const owner = await createSession(request, 'Docs lane'); made.push(owner);
-			const reviewer = await createSession(request, 'Agent Substrate'); made.push(reviewer);
-			const release = await createSession(request, 'Release lane'); made.push(release);
-			const viewer = await createSession(request, 'Rollout review'); made.push(viewer);
+			const owner = await createThread(request, 'Docs lane'); made.push(owner);
+			const reviewer = await createThread(request, 'Agent Substrate'); made.push(reviewer);
+			const release = await createThread(request, 'Release lane'); made.push(release);
+			const viewer = await createThread(request, 'Rollout review'); made.push(viewer);
 			for (const [id, responsibility] of [[owner, 'Owns the rollout plan.'], [reviewer, 'Reviews the rollout plan.'], [release, 'Ships the rollout plan.']]) {
 				const done = await request.patch(`/api/agents/${id}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` }, data: { active: true, responsibility } });
 				expect(done.ok(), await done.text()).toBeTruthy();

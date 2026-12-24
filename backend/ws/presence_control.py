@@ -28,6 +28,7 @@ from fastapi import WebSocket
 from loguru import logger
 
 from infra import presence, state, thread_updates, usage_summary
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.time import utc_now
@@ -35,8 +36,6 @@ from infra.ws_session import session_id
 
 MAX_IDLE_FOR = timedelta(days=1)
 SWEEP_INTERVAL_SECONDS = 30
-
-_release_tasks: set[asyncio.Task] = set()
 
 
 
@@ -138,7 +137,7 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
             if await owned_thread_fn(user, thread_id) is None:
                 await state.send_to_client(ws, {
                     "type": "error", "thread_id": thread_id,
-                    "message": "not_authorized_for_session",
+                    "message": "not_authorized_for_thread",
                 })
                 return
             await _apply(presence.claim, user_id=user["id"], surface=surface,
@@ -165,11 +164,11 @@ async def _release_socket(session: str) -> None:
 def release_socket(ws: WebSocket) -> None:
     """Release every claim of a closing socket, in the background."""
     try:
-        task = asyncio.get_running_loop().create_task(_release_socket(session_id(ws)))
+        task = asyncio.get_running_loop().create_task(
+            _release_socket(session_id(ws)), name="presence_control:release_socket")
     except RuntimeError:
         return
-    _release_tasks.add(task)
-    task.add_done_callback(_release_tasks.discard)
+    track_background_task(task)
 
 
 async def presence_sweep_loop() -> None:

@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import tempfile
 import threading
 import time
 
 from loguru import logger
+
+from infra.fs_durability import write_atomic
 
 _LOCK = threading.Lock()
 
@@ -40,14 +41,7 @@ def _write(data: dict[str, dict[str, object]]) -> None:
     path = _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     live = {key: value for key, value in data.items() if os.path.lexists(key)}
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".pr_terminal.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(live, handle, sort_keys=True)
-        os.replace(tmp, path)
-    except OSError:
-        os.unlink(tmp)
-        raise
+    write_atomic(path, json.dumps(live, sort_keys=True).encode("utf-8"), mode=0o600)
 
 
 def remember_pr_terminal(worktree: Path, head: str) -> None:

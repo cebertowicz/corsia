@@ -205,13 +205,13 @@
 {#snippet chart(entry: WorkflowEntry, measure: Measure, label: string, version: string)}
  {@const points = chartPoints(entry, version, measure)}
  {@const all = activeVersions.flatMap((item) => chartPoints(entry, item, measure))}
- {#if points.length}<div class="trend"><h5>{labelVersion(version)}</h5><MeasurementBarChart {points} percent100={measure === 'first_try'} scaleMax={Math.max(0, ...all.map((point) => point.value ?? 0)) || 1} axisTitle={`${label}${measure === 'minutes' ? ' (minutes)' : ''}`} averageName="4-week average" caption="Weekly runs; n is runs per week." missingText="not recorded" minN={0} minNText="fewer than 5 runs" ariaLabel={`${label} by week, ${labelVersion(version)}`} tickFormat={(v,d) => measure === 'cost' ? `$${v.toFixed(d)}` : measure === 'first_try' ? `${v.toFixed(d)}%` : v.toFixed(d)} valueFormat={(v) => measure === 'minutes' ? v.toFixed(1) : format(v, measure)} marks={chartMarks(entry, version, measure)} /></div>{/if}
+ {#if points.length}<div class="trend"><h5>{labelVersion(version)}</h5><MeasurementBarChart {points} percent100={measure === 'first_try'} scaleMax={Math.max(0, ...all.map((point) => point.value ?? 0)) || 1} axisTitle={`${label}${measure === 'minutes' ? ' (minutes)' : ''}`} averageName="4-week average" caption="Weekly runs; n is runs per week." missingText="Not recorded" minN={0} minNText="fewer than 5 runs" ariaLabel={`${label} by week, ${labelVersion(version)}`} tickFormat={(v,d) => measure === 'cost' ? `$${v.toFixed(d)}` : measure === 'first_try' ? `${v.toFixed(d)}%` : v.toFixed(d)} valueFormat={(v) => measure === 'minutes' ? v.toFixed(1) : format(v, measure)} marks={chartMarks(entry, version, measure)} /></div>{/if}
 {/snippet}
 <div class="workflows" data-testid="measurement-workflows">
  <section aria-labelledby="workflows-title" data-testid="workflow-overview">
   <h3 id="workflows-title">Workflows</h3>
   {#if loading && !response}<div class="skeleton" role="status" aria-label="Loading workflows"></div>
-  {:else if error}<p role="alert">Workflows couldn't load. <Button variant="ghost" size="sm" onclick={() => void load()}>Retry</Button></p>
+  {:else if error}<p class="error-text" role="alert">Workflows couldn’t load. <Button variant="ghost" size="sm" onclick={() => void load()}>Retry</Button></p>
   {:else if response}
    {#if loading}<p role="status" aria-live="polite">Refreshing…</p>{/if}
    {#if !response.workflows.length}<p>No work has run under a workflow yet: {response.coverage.under_workflow} of {response.coverage.all_tasks} tasks, {windowLabel}.</p>
@@ -234,7 +234,7 @@
  </section>
  {#if openRow && !active}<section class="detail" aria-labelledby="detail-title" data-testid="workflow-detail-loading">
   <h3 id="detail-title">{workflowName(openRow)}</h3>
-  {#if detailError}<p role="alert">This workflow couldn't load. <Button variant="ghost" size="sm" onclick={() => void loadDetail(openRow!.ref)}>Retry</Button></p>
+  {#if detailError}<p class="error-text" role="alert">This workflow couldn’t load. <Button variant="ghost" size="sm" onclick={() => void loadDetail(openRow!.ref)}>Retry</Button></p>
   {:else}<div class="skeleton" role="status" aria-label={`Loading ${workflowName(openRow)}`}></div>{/if}
  </section>{/if}
  {#if active}<section class="detail" aria-labelledby="detail-title" data-testid="workflow-detail">
@@ -257,13 +257,13 @@
  {#if runList}<Popover anchor={runList.anchor} open onClose={() => runList = null} placement="bottom-end" surfaceRole={null}>
   {#snippet children()}<div class="picker-panel" data-testid="workflow-runs"><p class="list-title">{runList!.title}: {runList!.runs.length} {runList!.runs.length === 1 ? 'run' : 'runs'}</p>
    <div class="picker-list">{#each runList!.runs as run}<button class="picker-option" onclick={() => void openRun(run)} disabled={navigating || !run.agent || !run.plan_target}><span>{dayName(run.started)} · {agentName(run)} · {labelVersion(run.version_id)}</span><span class="sub">{run.failed_step ? `${run.failed_step} failed${run.caught ? `: ${caughtText[run.caught]}` : ''}` : 'No failed step'}</span></button>{/each}</div>
-   {#if navigating}<p role="status">Opening plan…</p>{:else if navigationError}<p role="alert">Couldn't open the plan. Try again.</p>{:else}<p class="sub">Each run opens in its plan, at the run.</p>{/if}
+   {#if navigating}<p role="status">Opening plan…</p>{:else if navigationError}<p class="error-text" role="alert">Couldn’t open the plan. Try again.</p>{:else}<p class="sub">Each run opens in its plan, at the run.</p>{/if}
   </div>{/snippet}
  </Popover>{/if}
 </div>
 <style>
  .workflows,section.detail {display:grid;gap:var(--space-4);min-width:0} section{min-width:0} h3,h4,h5,p{margin:0;overflow-wrap:anywhere} h5{color:var(--text-secondary);font-size:var(--text-caption);font-weight:var(--fw-semibold)} h3{color:var(--text-primary);font-size:var(--text-body);font-weight:var(--fw-semibold)} h4{color:var(--text-tertiary);font-size:var(--text-footnote);font-weight:var(--fw-semibold)}
- p,table,.result{color:var(--text-primary);font-size:var(--text-subhead)} .result{margin:0;padding-left:1.5em} .detail tbody th,.detail tbody td{vertical-align:middle} .note,.sub{color:var(--text-tertiary);font-size:var(--text-caption)} .sub{display:block}
+ p,table,.result{color:var(--text-primary);font-size:var(--text-subhead)} .error-text{color:var(--red-text);font-size:var(--text-footnote)} .result{margin:0;padding-left:1.5em} .detail tbody th,.detail tbody td{vertical-align:middle} .note,.sub{color:var(--text-tertiary);font-size:var(--text-caption)} .sub{display:block}
  .table-wrap{overflow-x:auto;min-width:0} table{width:100%;border-collapse:collapse} th,td{text-align:left;vertical-align:top;padding:var(--space-2)} tbody th{overflow-wrap:anywhere} thead th{color:var(--text-tertiary);font-size:var(--text-footnote);font-weight:var(--fw-semibold)} tbody th{font-weight:var(--fw-semibold)}
  .detail table:not(.run-counts){table-layout:fixed} .detail table:not(.run-counts) th:first-child{width:55%} .detail table:not(.run-counts) th{overflow-wrap:anywhere}
  .run-counts tbody tr{height:calc(var(--touch-target) + 2 * var(--space-2))} .list tr{min-height:var(--list-row-min-height)} .list thead th:nth-child(3){white-space:nowrap} .list tbody tr:hover{background:var(--bg-hover)} .list tbody tr.selected{background:var(--accent-wash)}

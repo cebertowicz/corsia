@@ -134,13 +134,13 @@ def _project_document(scope, *, owner):
 
 def _with_workers(scope):
     """The conductor's own worker and another project's conductor, to ask as well."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope["db"].execute(
         "INSERT INTO projects (id,name,path,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
         ("project-other", "Other", "workspace://workspace-stable-id/projects/other", "active", "t", "t"),
     )
-    other = make_session(scope["db"], project_id="project-other", title="Other conductor", prefix="other-conductor")
+    other = make_thread(scope["db"], project_id="project-other", title="Other conductor", prefix="other-conductor")
     scope["db"].execute("UPDATE projects SET conductor_thread_id=? WHERE id='project-other'", (other,))
     scope["db"].execute(
         "INSERT INTO threads (id,user_id,title,spawned_by,created_at,updated_at) "

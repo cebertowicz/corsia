@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from shared_send_fixtures import _insert_session
+from shared_send_fixtures import _insert_thread
 from vendor_account_fixtures import signed_in_default
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
@@ -24,7 +24,7 @@ async def test_cc_image_uses_shared_projection_without_path_prompt(
 
     thread_id = "cc-image-typed"
     owner_id = "u-test"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id=owner_id,
         model="claude-code/sonnet",

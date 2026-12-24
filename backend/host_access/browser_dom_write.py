@@ -337,8 +337,26 @@ _WRITE = """function(command, values, append) {
     : this instanceof HTMLInputElement ? HTMLInputElement.prototype : null;
   if (proto === null) return this.isContentEditable ? 'rich_text' : 'not_field';
   const value = append ? this.value + values[0] : values[0];
+  // A component that holds its own value (a number field parsing what was typed) reports it in its own change event.
+  // The component is the field's shadow host, or its nearest custom-element ancestor when a shadow polyfill keeps the
+  // field in the component's light DOM. Only an empty report after a non-empty write is used; nothing else is read.
+  // The prototype getters are read because a form's named fields shadow its own properties (an input named parentNode).
+  const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get;
+  const nameOf = Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get;
+  let host = null;
+  for (let node = parentOf.call(this); node && node !== document; node = parentOf.call(node)) {
+    if (node instanceof ShadowRoot) { host = node.host; break; }
+    if (node instanceof Element && nameOf.call(node).includes('-')) { host = node; break; }
+  }
+  let reportedEmpty = false;
+  const heard = event => {
+    const detail = event.detail;
+    if (detail && typeof detail === 'object' && 'value' in detail) reportedEmpty = detail.value === '';
+  };
+  if (host) host.addEventListener('change', heard);
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
-  changed();
+  try { changed(); } finally { if (host) host.removeEventListener('change', heard); }
+  if (value !== '' && reportedEmpty) return 'rejected_value';
   if (this.value === value) return 'ok';
   // The page's own input or change handler replaced what was sent (a currency or date field reformatting it).
   // An emptied field didn't keep the value; another value is reported apart from success, never returned.

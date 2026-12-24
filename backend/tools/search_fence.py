@@ -93,7 +93,7 @@ class SearchFence:
         return excluded
 
     def notice(self, result: str) -> str:
-        """Append the approved notice when a fenced path was excluded."""
+        """Append the approved notice when a fenced path was excluded, keeping the result's verdict."""
         if not (self.has_exclusions or self.pruned):
             return result
         from host_access.credential_sanitizer import CredentialSafeText
@@ -102,7 +102,9 @@ class SearchFence:
             from tools.grep_content import with_notice
 
             return with_notice(result, NOTICE)
-        return f"{result}\n{NOTICE}"
+        from infra.tool_result_errors import carry_failure
+
+        return carry_failure(result, f"{result}\n{NOTICE}")
 
     def ripgrep_globs(self, root: Path) -> list[str]:
         """Find physical spellings of excluded directories without entering them."""

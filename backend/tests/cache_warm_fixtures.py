@@ -23,7 +23,7 @@ def _stable_imports():
         if getattr(parent, attr, None) is not mod:
             setattr(parent, attr, mod)
 
-def _fake_session_row(
+def _fake_thread_row(
     model: str,
     project_id: str | None = None,
     spawned_by: str | None = None,
@@ -68,12 +68,14 @@ def install_warm_endpoint_session(
 ):
     """Install the authenticated session boundary shared by warm tests."""
     session_db = MagicMock() if db is None else db
-    monkeypatch.setattr(api_runtime, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(api_runtime, "authenticate_async", _auth_stub)
     monkeypatch.setattr(api_runtime, "get_db", lambda: session_db)
     monkeypatch.setattr(
         api_runtime,
         "get_thread_for_user",
-        lambda _sid, _uid, db=None: _fake_session_row(
+        lambda _sid, _uid, db=None: _fake_thread_row(
             selected_model,
             project_id,
             reasoning_effort=reasoning_effort,

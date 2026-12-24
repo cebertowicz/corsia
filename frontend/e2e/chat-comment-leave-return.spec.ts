@@ -1,13 +1,13 @@
 import { expect, test } from './support/test';
 import { commentedMessage, QUOTE } from './support/chatCommentedMessage';
-import { createSession, sidebarThread } from './support/corsia';
+import { createThread, sidebarThread } from './support/corsia';
 import { openCommentThread, settleHighlight } from './support/chatComments';
 
 for (const width of [900, 1440]) test(`switching conversations reopens a chat reply at ${width}`, async ({ page, request }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
 	test.setTimeout(120_000);
 	const other = `Other chat ${crypto.randomUUID()}`;
-	await createSession(request, other);
+	await createThread(request, other);
 	const { row } = await commentedMessage(page, request, width);
 	await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
 	const thread = await openCommentThread(row, page, QUOTE);

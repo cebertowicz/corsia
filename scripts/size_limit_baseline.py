@@ -7,7 +7,8 @@ module-level coupling, so a caller can point this at a scratch baseline.
 
 The central rule: a tracked limit may only move down on its own. Raising one,
 whether because the entry grew or because it is brand new already over the
-standard, needs ``--adopt``.
+standard, needs ``--adopt``. The complexity ratchet (``complexity_limits.py``)
+keeps its own baseline but applies this same rule through ``resolve_dimension``.
 """
 
 from __future__ import annotations
@@ -180,6 +181,18 @@ def report_unsafe(
     _print_entries(label, adopted, grown, known, recorded)
 
 
+def report_blind(blind: list[str], quantity: str) -> None:
+    """Explain why a write was refused: some files could not be measured."""
+    print(
+        "refusing to write: the following file(s) could not be measured, "
+        f"so their real {quantity} is unknown and the baseline cannot be "
+        "trusted:",
+        file=sys.stderr,
+    )
+    for detail in blind:
+        print(f"    {detail}", file=sys.stderr)
+
+
 def write(
     limits_path: pathlib.Path,
     argv: list[str],
@@ -192,13 +205,7 @@ def write(
     grown one in the same dimension.
     """
     if blind:
-        print(
-            "refusing to write: the following file(s) could not be measured, "
-            "so their real size is unknown and the baseline cannot be trusted:",
-            file=sys.stderr,
-        )
-        for detail in blind:
-            print(f"    {detail}", file=sys.stderr)
+        report_blind(blind, "size")
         return 1
 
     known_files, known_functions, append_only = load(limits_path)

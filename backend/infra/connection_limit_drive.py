@@ -22,12 +22,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from connections.usage_verdicts import DueRelease, LimitSubject
+from connections.usage_verdicts import DueRelease, LimitSubject, release_due
 from infra.connection_limit_release import (
     LIMIT_RELEASE_BACKOFF_SECONDS,
     LIMIT_RELEASE_MAX_ATTEMPTS,
     LimitProbe,
     candidate_rows,
+    model_connection,
 )
 from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
@@ -245,7 +246,6 @@ async def settle_exhausted_release(due: DueRelease) -> None:
 
 def _due_releases(now: datetime) -> list[DueRelease]:
     from connections.harness_usage import stored_usage
-    from connections.usage_verdicts import release_due
     from connections.vendor_accounts import list_accounts
     from connections.account_evidence import readiness_reason
     from connections.account_receipts import account_receipt, limit_subject
@@ -361,7 +361,6 @@ async def _stop_at_plan_limit(thread_id: str, turn_id: str) -> None:
 
 def _turn_stop_current(turn_id):
     from connections.account_receipts import limit_subject, subject_is_current
-    from infra.connection_limit_release import model_connection
     from infra.database import get_db
     from infra.vendor_login import read_turn_receipt
 

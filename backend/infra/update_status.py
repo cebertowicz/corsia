@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import threading
 import time
@@ -30,6 +31,7 @@ import semver
 
 import infra.build_info as build_info
 from infra import platform_paths
+from infra.repo_branch_identity import branch_from_head_ref
 
 # Serving checkout root: backend/infra/update_status.py -> repo root.
 _SERVING_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -136,6 +138,9 @@ def _manifest(endpoint: str) -> dict:
     return payload
 
 
+_FULL_LIST_LINE = re.compile(r"^Full list: (https://\S+)$")
+
+
 def _manifest_changes(notes: object) -> dict | None:
     """Turn Tauri's multiline release notes into the existing changes contract."""
     if notes is None:
@@ -143,20 +148,28 @@ def _manifest_changes(notes: object) -> dict | None:
     if not isinstance(notes, str):
         raise RuntimeError("Packaged update manifest notes must be text.")
     items = []
+    full_list_url = None
     for line in notes.splitlines():
         item = line.strip()
+        link = _FULL_LIST_LINE.match(item)
+        if link:
+            full_list_url = link.group(1)
+            continue
         if item.startswith(("- ", "* ")):
             item = item[2:].strip()
         if item:
             items.append(item)
     if not items:
         return None
-    return {
+    changes = {
         "kind": "changelog",
         "headline": None,
         "items": items[:50],
         "more": max(0, len(items) - 50),
     }
+    if full_list_url:
+        changes["full_list_url"] = full_list_url
+    return changes
 
 
 def _tauri_platform_key() -> str:
@@ -207,14 +220,18 @@ def _probe() -> UpdateStatus:
     bundle = platform_paths.app_bundle_root()
     if bundle is not None:
         return _packaged_probe(bundle)
+    # Read HEAD's full ref, never Git's short form: a tag named like the branch
+    # shortens refs/heads/main to heads/main (#4238).
     try:
-        branch = _git(["symbolic-ref", "--quiet", "--short", "HEAD"])
-    except (RuntimeError, OSError, subprocess.SubprocessError):
+        branch = branch_from_head_ref(_git(["symbolic-ref", "--quiet", "HEAD"]))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
         return _unknown("Serving checkout is in detached HEAD; no branch to check.")
 
     try:
         current = _git(["rev-parse", "HEAD"])
-        _git(["fetch", "--quiet", "origin", branch])
+        # Name the remote branch in full: a short name fetches a remote tag of
+        # the same name instead and leaves origin/<branch> stale.
+        _git(["fetch", "--quiet", "origin", f"refs/heads/{branch}"])
         remote = _git(["rev-parse", f"origin/{branch}"])
     except subprocess.TimeoutExpired:
         return _unknown("Update check timed out contacting the remote.")

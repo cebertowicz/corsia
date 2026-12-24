@@ -11,6 +11,7 @@
 	import type { ArtifactNode, PaneData } from '$lib/api/artifactPane';
 	import { removeArtifactWithUndo } from '$lib/artifactPaneRemoval';
 	import { togglePin } from '$lib/artifactPanePin';
+	import { keepArtifact } from '$lib/artifactPaneKeep';
 	import { toasts } from '$lib/stores/toast';
 	import { openPlanBrowser } from '$lib/planLeafReturn';
 	import ArtifactRow from './ArtifactRow.svelte';
@@ -205,6 +206,23 @@
 		}
 	}
 
+	// Keep restarts how long a file lasts, on the same in-flight map as Pin and
+	// Remove so a row still takes one mutation at a time. It shows nothing
+	// itself: the re-read always runs, and the row's own leave date is the feedback.
+	function keepRow(artifactId: string) {
+		void setRowKept(artifactId);
+	}
+
+	async function setRowKept(artifactId: string) {
+		if (!threadId || pendingDisplay[artifactId]) return;
+		pendingDisplay[artifactId] = true;
+		try {
+			await keepArtifact(artifactId, threadId, load);
+		} finally {
+			delete pendingDisplay[artifactId];
+		}
+	}
+
 	async function retryReconcile() {
 		if (!threadId || retrying) return;
 		retrying = true;
@@ -254,7 +272,7 @@
 {:else}
 	{#if fetchError}
 		<div class="stale-notice" role="status">
-			Couldn't refresh — showing the last loaded files.
+			Couldn’t refresh — showing the last loaded files.
 			<button type="button" class="inline-retry" disabled={retryingLoad} onclick={retryLoad}>Retry</button>
 		</div>
 	{/if}
@@ -278,7 +296,7 @@
 
 	{#each data.nodes as n (n.kind === 'artifact' ? n.id : n.key)}
 		{#if n.kind === 'artifact'}
-			<ArtifactRow item={n} {threadId} pending={!!pendingDisplay[n.id]} onHide={hideRow} onPin={pinRow} />
+			<ArtifactRow item={n} {threadId} pending={!!pendingDisplay[n.id]} onHide={hideRow} onPin={pinRow} onKeep={keepRow} />
 		{:else}
 			<ArtifactWorktreeGroup
 				group={n}
@@ -288,6 +306,7 @@
 				{pendingDisplay}
 				onHide={hideRow}
 				onPin={pinRow}
+				onKeep={keepRow}
 			/>
 		{/if}
 	{/each}

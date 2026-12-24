@@ -19,6 +19,12 @@ ACTION_DRAFTS_DISCARDED_BY_COLUMN_SQL = (
     " CHECK (discarded_by IN ('person', 'agent'))"
 )
 
+#: Whether draft ``d`` in thread ``t`` still waits for the person: it is open, or its send is
+#: unconfirmed and the person has not marked it Done. Activity lists by this and cleanup holds by it.
+WAITING_DRAFT_SQL = """(d.state='open' OR (d.state='sending' AND NOT EXISTS (
+    SELECT 1 FROM activity_draft_acknowledgements ack
+     WHERE ack.user_id=t.user_id AND ack.draft_id=d.id)))"""
+
 ACTION_DRAFTS_SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS action_drafts (
         id                TEXT PRIMARY KEY,

@@ -27,8 +27,8 @@ beforeEach(() => {
 });
 
 
-describe('per-session buffer isolation', () => {
-	it('writes to session A do not leak into session B derived views', () => {
+describe('per-thread buffer isolation', () => {
+	it('writes to thread A do not leak into thread B derived views', () => {
 		appendThreadReasoning('A', 'reasoning-A');
 		appendThreadContent('A', 'content-A');
 		setThreadActiveTools('A', [{ id: 't1', name: 'read_file', hint: '', status: 'running' }]);
@@ -39,7 +39,7 @@ describe('per-session buffer isolation', () => {
 		expect(get(activeTools)).toEqual([]);
 	});
 
-	it('derived views expose exactly the active session buffer', () => {
+	it('derived views expose exactly the active thread buffer', () => {
 		appendThreadReasoning('A', 'thinking-A');
 		appendThreadReasoning('B', 'thinking-B');
 
@@ -50,14 +50,14 @@ describe('per-session buffer isolation', () => {
 		expect(get(liveReasoning)).toBe('thinking-B');
 	});
 
-	it('appendThreadReasoning accumulates within a session', () => {
+	it('appendThreadReasoning accumulates within a thread', () => {
 		appendThreadReasoning('A', 'hello ');
 		appendThreadReasoning('A', 'world');
 		activeThreadId.set('A');
 		expect(get(liveReasoning)).toBe('hello world');
 	});
 
-	it('appendThreadContent accumulates within a session', () => {
+	it('appendThreadContent accumulates within a thread', () => {
 		appendThreadContent('A', 'part1');
 		appendThreadContent('A', 'part2');
 		activeThreadId.set('A');
@@ -75,7 +75,7 @@ describe('per-session buffer isolation', () => {
 		expect(get(liveReasoning)).toBe('original-B');
 	});
 
-	it('updateThreadActiveTools only mutates target session tool list', () => {
+	it('updateThreadActiveTools only mutates target thread tool list', () => {
 		setThreadActiveTools('A', [{ id: 't1', name: 'x', hint: '', status: 'running' }]);
 		setThreadActiveTools('B', [{ id: 't2', name: 'y', hint: '', status: 'running' }]);
 
@@ -92,7 +92,7 @@ describe('per-session buffer isolation', () => {
 
 
 describe('clearThreadBuffers isolation', () => {
-	it('clears only the target session', () => {
+	it('clears only the target thread', () => {
 		appendThreadReasoning('A', 'reasoning-A');
 		appendThreadContent('A', 'content-A');
 		setThreadActiveTools('A', [{ id: 't1', name: 'x', hint: '', status: 'running' }]);
@@ -114,7 +114,7 @@ describe('clearThreadBuffers isolation', () => {
 		expect(get(activeTools).length).toBe(1);
 	});
 
-	it('is idempotent when session has no buffer', () => {
+	it('is idempotent when thread has no buffer', () => {
 		expect(() => clearThreadBuffers('nonexistent')).not.toThrow();
 	});
 });
@@ -140,7 +140,7 @@ describe('Bug 7 regression — derived stores reject `.set()`', () => {
 });
 
 
-describe('active session switch', () => {
+describe('active thread switch', () => {
 	it('swaps derived views instantaneously with no mutation', () => {
 		appendThreadReasoning('A', 'A-thoughts');
 		appendThreadReasoning('B', 'B-thoughts');

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from core.lesson_files import raw_sha256, read_trial
+from core.lesson_files import raw_sha256
 from core.lesson_trials import lesson_block, offer_refusal
 from core.skill_registry_types import SkillRow
 from core.skill_scanning import omitted_row
@@ -50,8 +50,6 @@ PER_TASK = "trial lesson is delivered per task"
 HELD_PREFIX = "trial lesson not offered: "
 #: Follows a trial's name on its index line; an ordinary skill has none.
 TRIAL_MARK = " (trial, unproven)"
-#: Maximum description length for non-System index lines.
-NON_SYSTEM_DESCRIPTION_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -66,13 +64,10 @@ class LessonPartition:
 
 def index_line(row: SkillRow) -> str:
     """The one line a skill contributes to the delivered index."""
-    description = row.description
-    if row.scope != "system":
-        description = description[:NON_SYSTEM_DESCRIPTION_LIMIT]
     trial = lesson_block(row.metadata) is not None
     if not trial and skill_root(row.name, row.path) is not None:
-        return f"- {row.name}: {description}"
-    return line_for(row.name, description, row.path, trial=trial)
+        return f"- {row.name}: {row.description}"
+    return line_for(row.name, row.description, row.path, trial=trial)
 
 
 def skill_root(name: str, path: object) -> str | None:

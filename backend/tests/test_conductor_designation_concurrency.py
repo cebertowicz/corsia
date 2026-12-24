@@ -50,7 +50,7 @@ class _ReadBarrierConnection:
         normalized = " ".join(sql.split()).lower()
         workspace_read = normalized.startswith("select value from settings")
         project_read = normalized.startswith(
-            "select conductor_session_id from projects where id"
+            "select conductor_thread_id from projects where id"
         )
         if (self._scope == "workspace" and workspace_read) or (
             self._scope != "workspace" and project_read

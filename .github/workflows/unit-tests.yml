@@ -4,9 +4,21 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on a dev commit that can change the source-built wheels or the pip cache, to save them under dev.
+  # A PR reads caches from its own ref and its base branch only, so without a copy on dev
+  # each new PR compiles the same wheels again (about 14 minutes on macOS).
+  push:
+    branches: [dev]
+    paths:
+      - backend/requirements.lock
+      - backend/requirements.txt
+      - backend/requirements-test.txt
+      - backend/requirements_314t.py
+      - .github/workflows/unit-tests.yml
 
 concurrency:
-  group: unit-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's cache save.
+  group: unit-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # The relevance pattern names every path the unit tests read or import, not
@@ -41,8 +53,8 @@ jobs:
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
     name: Backend unit tests
     runs-on: ubuntu-24.04
-    # 43m test step + 848s cold build + nearly 8m for other setup and reports.
-    timeout-minutes: 65
+    # 62m test step + 848s cold build + nearly 8m for other setup and reports.
+    timeout-minutes: 85
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -94,7 +106,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}
 
       - name: Report source-wheel cache restore
         run: echo "Source-wheel cache hit=${{ steps.source-wheels.outputs.cache-hit }} restore=$(( $(date +%s) - WHEEL_CACHE_START ))s"
@@ -185,8 +197,8 @@ jobs:
           echo "Backend test state root: $root"
 
       - name: Run backend tests
-        # 41m shard bound + 2m to finish and print bounded logs.
-        timeout-minutes: 43
+        # 60m shard bound + 2m to finish and print bounded logs.
+        timeout-minutes: 62
         run: |
           set -uo pipefail
           # Inventory took 39s in run 47093196308; 120s allows more than 3x headroom.
@@ -205,8 +217,9 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
-              # Slowest observed shard 1263s; 41m is nearly twice that, plus 15s to stop.
-              shard_timeout=(timeout --kill-after=15s 41m)
+              # Stops a hung shard (#4429), not a slow one. Slowest passing shard 2329s in
+              # run 51302362854; 60m is about 1.5 times that, plus 15s to stop.
+              shard_timeout=(timeout --kill-after=15s 60m)
               shard_started=$SECONDS
               set +e
               "${shard_timeout[@]}" .venv/bin/python -X gil=0 -m pytest -c backend/pytest.ini "$@" \
@@ -398,9 +411,9 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # 6m45s tests plus 18m03s of cold setup (run 47144874464: a PR's first
-    # run has no wheel cache, since caches saved under one PR's merge ref are
-    # not visible to another PR) and about 5m headroom.
+    # 6m45s tests plus 18m03s of cold setup (run 47144874464) and about 5m
+    # headroom. Setup is cold when dev holds no wheels for this key: a changed
+    # pin, an edit to this file, or an evicted cache.
     timeout-minutes: 30
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
@@ -429,7 +442,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}
 
       # The jailed-export cases require the real Safehouse sandbox.
       - name: Install Safehouse

@@ -18,7 +18,7 @@ from core.lesson_report_boundaries import read_boundaries
 from core.lesson_report_inventory import build_inventory
 from core.lesson_report_offers import PAGE_SIZE, DeferredOffers, DetailRequest, snapshot_fingerprint
 from core.lesson_report_phases import PhaseTimes, timed
-from core.lesson_report_reads import read_bodies
+from core.lesson_report_reads import read_bodies, identify_recorded_reads
 from core.lesson_report_receipts import offer_counts, read_offer_evidence
 from core.lesson_trial_receipts import read_trial_deliveries
 from core.lesson_trials import parse_instant
@@ -327,7 +327,6 @@ def read_report(
         raise ValueError("choose an exact lesson or evidence=unidentified_reads")
     if state is not None and state not in LISTABLE_STATES:
         raise ValueError("state must be watch or trial")
-    from core.lesson_report_reads import identify_recorded_reads
 
     data = collected if collected is not None else collect_report(
         db, scope=scope, sources=sources, detail=detail_request(lesson_id, version, cursor, evidence))

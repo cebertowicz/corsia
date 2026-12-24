@@ -9,6 +9,7 @@ from infra.conductor import (
 )
 
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
 
@@ -17,8 +18,8 @@ import pytest
 from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
 from infra.otel_logs.capture import CapturedRecord
-from infra.otel_logs.store import LogStore
-from tests.registry_helpers import make_session
+from infra.otel_logs.store import LogStore, ReadTimeout
+from tests.registry_helpers import make_thread
 from tools import log_read
 from tools.catalog import TOOL_CATALOG, is_reachable
 from tools.log_read import MAX_RESPONSE_BYTES, LogReadTool, bounded_response
@@ -33,9 +34,9 @@ def threads(isolated_db):
             ("logs-project", "Logs project", "t", "t"),
         )
         db.commit()
-        workspace = make_session(db, prefix="ws-conductor")
-        project = make_session(db, project_id="logs-project", prefix="p-conductor")
-        ordinary = make_session(db, project_id="logs-project", prefix="ordinary")
+        workspace = make_thread(db, prefix="ws-conductor")
+        project = make_thread(db, project_id="logs-project", prefix="p-conductor")
+        ordinary = make_thread(db, project_id="logs-project", prefix="ordinary")
         assert set_corsia_agent(workspace, db=db)
         assert set_project_conductor("logs-project", project, db=db)
         db.commit()
@@ -80,6 +81,75 @@ async def test_every_conductor_reads_and_ordinary_threads_are_refused(threads, s
     assert refused.startswith("Error: not_conductor")
     assert "do not retry" in refused and "host lease" in refused
     assert "database is locked" not in refused
+
+
+#: The store's deadline in the test below, the cost of one of its steps, and the hang guard the
+#: read must stay inside. The guard is several times the deadline, not a millisecond budget: the
+#: row count is sized so a read nothing can interrupt runs well past it.
+_LOG_DEADLINE_SECONDS = 0.3
+_LOG_SLEEP_PER_ROW_SECONDS = 0.02
+_LOG_SLOW_ROWS = 1000  # about 20 s of sleeping steps if nothing interrupts the read
+_LOG_HANG_GUARD_SECONDS = 10
+
+
+@pytest.mark.asyncio
+async def test_a_log_read_whose_steps_are_slow_stops_near_its_deadline(threads, store_path,
+                                                                       monkeypatch):
+    """#4049 on the log read: the tool awaiting it stops a read that runs past its deadline.
+
+    The per-step cost is stood in for the way uncached page reads are: this reader runs every
+    row through a call that sleeps inside SQLite, where no progress handler runs between rows.
+    What the test proves is the tool's half -- it arms the loop's own timer with the store's
+    deadline, hands the read a deadline it can interrupt, and answers with its own timeout near
+    it. On origin/dev the tool hands the read no deadline, so nothing can stop it and the read
+    runs its rows to the end.
+    """
+    from infra.otel_logs import store as log_store
+
+    monkeypatch.setattr(log_store, "READ_DEADLINE_SECONDS", _LOG_DEADLINE_SECONDS)
+    store = LogStore(store_path, disk_floor_bytes=0)
+    assert store.open()
+    now = time.time_ns()
+    store.insert(
+        [
+            CapturedRecord(now - index * 1_000_000, 17, "ERROR", "core.turn", f"row {index}",
+                           None, "run", "backend/core/turn.py", index)
+            for index in range(_LOG_SLOW_ROWS)
+        ],
+        now,
+    )
+    store.close()
+
+    def slow_records(path, query, deadline=None):
+        """A read in which every step costs time inside SQLite, and nothing else does."""
+        if deadline is None:  # origin/dev hands the read no deadline to interrupt
+            time.sleep(2 * _LOG_HANG_GUARD_SECONDS)
+            return []
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+            try:
+                deadline.hold(db)
+                db.create_function(
+                    "slow_row", 1,
+                    lambda value: (time.sleep(_LOG_SLEEP_PER_ROW_SECONDS), value)[1],
+                )
+                db.execute("SELECT slow_row(severity_text) AS body FROM log_records").fetchall()
+                return []  # an uninterrupted read answers, and the timeout assert below fails
+            except sqlite3.OperationalError as exc:
+                # The mapping the store's own read makes, so the tool sees its own error type.
+                raise ReadTimeout("log read passed its deadline") from exc
+            finally:
+                deadline.release()
+
+    monkeypatch.setattr(log_read, "read_records", slow_records)
+    workspace, _project, _ordinary = threads
+    started = time.monotonic()
+    answer = await _call(workspace)
+    elapsed = time.monotonic() - started
+
+    assert answer.startswith("Error: timeout:"), answer
+    assert elapsed < _LOG_HANG_GUARD_SECONDS, (
+        f"the read ran {elapsed:.2f}s against a {_LOG_DEADLINE_SECONDS}s deadline"
+    )
 
 
 @pytest.mark.asyncio

@@ -142,10 +142,10 @@
       "sha256": "4eeae76bcabd61d565e9ec0e4280af3123290b66380369e02584d321e01db40f"
     },
     {
-      "bytes": 3696,
+      "bytes": 3808,
       "kind": "skill",
       "path": "skills/asking-the-person/SKILL.md",
-      "sha256": "c864526a4ba94604e775075ea7f4b5211ba9c5cacc34fcc6c4683d99d80983e6"
+      "sha256": "242ca5dbd0c242b4072a17751ee6699e73917f5d8020c1b670b47be4682a739a"
     },
     {
       "bytes": 19289,
@@ -184,10 +184,10 @@
       "sha256": "e80ed45b1663ee8a4431045b73836727735ef782b035405dd5efbca6934631a6"
     },
     {
-      "bytes": 3008,
+      "bytes": 3397,
       "kind": "skill",
       "path": "skills/conductor-bootstrap/references/browser-person-steps.md",
-      "sha256": "f2fc271a1ac1a601674dd8e7710c0644bc2b3a8b31929918fc84d4d3e8cccf9c"
+      "sha256": "f534bb75b90937c954331cb404edab7ccc461d8ee65d022566750632ce344899"
     },
     {
       "bytes": 28897,
@@ -280,10 +280,10 @@
       "sha256": "d549a33e89f04a5a7b5c888874d71910e01316bbd518973778b719b02f1f5c3d"
     },
     {
-      "bytes": 10676,
+      "bytes": 10814,
       "kind": "skill",
       "path": "skills/coordination-api/SKILL.md",
-      "sha256": "1bb6d3faedc194ef9e49fc25f7d520543a2c736d5270cb0e49c9f00e862deea1"
+      "sha256": "516f1a2262ac7154c465c4319589627d049d3946dc1f403a404d8c644a2e29f5"
     },
     {
       "bytes": 4165,

@@ -7,6 +7,8 @@
 		disabled?: boolean;
 		/** What the verb does here, when its label alone can't say (a pointer's tooltip). */
 		title?: string;
+		/** What the verb resolves to, read at the item's end in secondary text (the day 'Tomorrow' means); its name is 'label, detail'. */
+		detail?: string;
 	}
 </script>
 
@@ -68,8 +70,15 @@
 
 	onMount(() => (entries().find((entry) => focusId && entry.dataset.menuId === focusId) ?? entries()[0])?.focus({ preventScroll: true }));
 
+	// An unavailable item stays focusable and is marked aria-disabled, not disabled: the arrows reach
+	// it, so a screen reader announces it (the WAI-ARIA APG menu pattern). Choosing it does nothing.
 	function entries(): HTMLButtonElement[] {
 		return [...(menuEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+	}
+
+	function choose(item: MenuItem) {
+		if (busy || item.disabled) return;
+		onSelect(item.id);
 	}
 
 	// The menu is already in view where it opens: no focus move may scroll the pane under it.
@@ -82,9 +91,11 @@
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		event.preventDefault();
 		const all = entries();
+		if (!all.length) return;
 		const at = all.indexOf(document.activeElement as HTMLButtonElement);
 		const step = event.key === 'ArrowDown' ? 1 : -1;
-		all[(at + step + all.length) % all.length]?.focus({ preventScroll: true });
+		const next = at < 0 ? (step > 0 ? 0 : all.length - 1) : (at + step + all.length) % all.length;
+		all[next].focus({ preventScroll: true });
 	}
 </script>
 
@@ -118,10 +129,11 @@
 			type="button"
 			role="menuitem"
 			data-menu-id={item.id}
-			disabled={busy || item.disabled}
+			aria-disabled={busy || item.disabled ? 'true' : undefined}
 			title={item.title}
-			onclick={() => onSelect(item.id)}
-		>{item.label}</button>
+			aria-label={item.detail ? `${item.label}, ${item.detail}` : undefined}
+			onclick={() => choose(item)}
+		><span class="label">{item.label}</span>{#if item.detail}<span class="detail">{item.detail}</span>{/if}</button>
 	{/each}
 	{#if note}<p class="note">{note}</p>{/if}
 	{#if error}<p class="menu-error" role="alert">{error}</p>{/if}
@@ -147,12 +159,15 @@
 	}
 	/* Hover colour is for a pointer: a tap on touch leaves :hover stuck on the last thing tapped. */
 	@media (hover: hover) {
-		.menu-item:hover:not(:disabled) { background: var(--bg-hover); }
+		.menu-item:hover:not([aria-disabled='true']) { background: var(--bg-hover); }
 	}
-	.menu-item:focus-visible { background: var(--bg-hover); }
+	.menu-item:focus-visible { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
 	/* A link that lands on one verb marks it: focus moved by script after a click does not match :focus-visible. */
 	.menu-item.landed { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
-	.menu-item:disabled { opacity: 0.6; cursor: default; }
+	/* Only the text dims: an unavailable item can hold keyboard focus, and its ring stays at full strength. */
+	.menu-item[aria-disabled='true'] { cursor: default; }
+	.menu-item[aria-disabled='true'] :is(.label, .detail) { opacity: 0.6; }
+	.detail { margin-left: auto; padding-left: var(--space-3); color: var(--text-secondary); font-size: var(--text-footnote); white-space: nowrap; }
 	.menu-item.danger { color: var(--red-text); }
 	.note { margin: 0; padding: 2px 10px 4px; color: var(--text-secondary); font-size: var(--text-caption); }
 	.menu-error { margin: 0; padding: 6px 10px; color: var(--red-text); font-size: var(--text-caption); }

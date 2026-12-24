@@ -389,7 +389,7 @@ def test_external_preview_tool_source_is_not_labeled_native(monkeypatch):
     assert "Native" not in tool_source["label"]
 
 
-def test_model_override_projects_selected_harness_before_session_patch(monkeypatch):
+def test_model_override_projects_selected_harness_before_thread_patch(monkeypatch):
     from core import context_preview
 
     connection, thread_row = _preview_connection()
@@ -681,7 +681,7 @@ def test_checkpoint_preview_ignores_older_measured_receipt(
         attach_context_receipt,
     )
 
-    db, _session = _checkpointed_preview_connection(isolated_db)
+    db, _thread_row = _checkpointed_preview_connection(isolated_db)
     target = _target()
     _patch_preview_sources(monkeypatch, target)
     monkeypatch.setattr(
@@ -744,7 +744,9 @@ def test_checkpoint_preview_ignores_older_measured_receipt(
 async def test_next_turn_preview_requires_auth(monkeypatch):
     from api import thread_runtime
 
-    monkeypatch.setattr(thread_runtime, "authenticate", lambda _token: None)
+    async def _auth_stub(_token):
+        return None
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth_stub)
     run_in_db = AsyncMock()
     monkeypatch.setattr(thread_runtime, "run_in_db", run_in_db)
 
@@ -785,9 +787,10 @@ async def test_external_preview_freezes_tools_without_native_singleton(monkeypat
         )
         return {"snapshot_id": "ctx-external"}
 
-    monkeypatch.setattr(
-        thread_runtime, "authenticate", lambda _token: {"id": "steve"}
-    )
+    async def _auth(_token):
+        return {"id": "steve"}
+
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth)
     monkeypatch.setattr(thread_runtime, "run_in_db", run_in_db)
     monkeypatch.setattr(
         "infra.runtime_truth.read_runtime_truth", AsyncMock(return_value={}),
@@ -847,9 +850,10 @@ async def test_native_preview_freezes_tools_for_same_provider(monkeypatch):
             return "native", {"model": "native/model"}, SimpleNamespace()
         return {"snapshot_id": "ctx-native"}
 
-    monkeypatch.setattr(
-        thread_runtime, "authenticate", lambda _token: {"id": "steve"}
-    )
+    async def _auth(_token):
+        return {"id": "steve"}
+
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth)
     monkeypatch.setattr(thread_runtime, "run_in_db", run_in_db)
     monkeypatch.setattr(
         "infra.runtime_truth.read_runtime_truth", AsyncMock(return_value={}),

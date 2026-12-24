@@ -109,7 +109,7 @@ def test_owned_writes_and_non_calls_are_not_errors(guard_engine, source):
     "backend/e2e_mock_catalog.py",
     "backend/e2e_app.py",
     "backend/e2e_pressure_fixture.py",
-    "backend/eval/fixtures/blank_session.py",
+    "backend/eval/fixtures/blank_thread.py",
     "backend/api/project_repos.py",
     "tools/example.py",
     "frontend/example.py",

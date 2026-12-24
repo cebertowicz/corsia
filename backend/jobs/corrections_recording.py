@@ -22,6 +22,7 @@ from core.corrections_recording import (
     fact_attributes,
     subject_key,
     version_match_sql,
+    is_owner_authored_message,
 )
 from infra.db_async import run_in_db
 from jobs.corrections_scanning import (
@@ -147,7 +148,6 @@ def notify_if_owner(accepted: Any, *, role: str, content: str, metadata: object)
     The corrections worker takes typed text as the message and each non-blank
     chat comment note as its own source.
     """
-    from core.corrections_recording import is_owner_authored_message
     from jobs.corrections_realtime import notify
 
     try:

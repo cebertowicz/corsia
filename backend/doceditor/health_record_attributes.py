@@ -1,0 +1,52 @@
+"""Allowlisted fields for document health outcome events."""
+
+
+def attributes(id_attr, enum_attr, numeric_attr, count_attr):
+    return {
+        "document.side_run.ended": {
+            "run_id": id_attr(), "task_id": id_attr(), "started_by": enum_attr("person", "agent"),
+            "how": enum_attr("clean", "out_of_time", "usage_limit", "failed", "interrupted", "not_started",
+                             "withdrawn"),
+            "minutes_claimed": numeric_attr(),
+            "wrapped_up": enum_attr("true", "false"),
+        },
+        "document.comment.received": {
+            "comment_id": id_attr(), "task_id": id_attr(), "from": enum_attr("person", "agent"),
+        },
+        "document.comment.answered": {
+            "comment_id": id_attr(), "task_id": id_attr(), "from": enum_attr("person", "agent"),
+            "minutes_waited": numeric_attr(), "within_hour": enum_attr("true", "false"),
+        },
+        # The health of what a person ships: what a writer line ended as, where a comment's anchor
+        # went, which saves the editor refused, and how a person's own posts went. Ids, counts and
+        # fixed words only — never text, a quote or a path.
+        "document.writer_line.ended": {
+            "line_id": id_attr(), "artifact_id": id_attr(), "wakes": count_attr(),
+            "minutes_waited": numeric_attr(),
+            "result": enum_attr("done", "refused", "failed", "turn_ended"),
+        },
+        "document.comment.reanchored": {
+            "comment_id": id_attr(), "snapshot_id": id_attr(),
+            "result": enum_attr("kept", "text_gone", "fallback"),
+            # Where the re-anchor was judged: a closed page's reload or position save, a live
+            # document's publication, or an outside write's failed judgement.
+            "path": enum_attr("closed_page", "live_edit", "outside_write"),
+            # Why the words stopped identifying the bytes. A reason that means the server could not
+            # tell (ambiguous, text_unavailable) never reaches a row, so it is not one of these.
+            # ``unplaced`` is a live publication's: the re-anchor pass found no place for the root in
+            # the new text, which is what the browser already shows it as.
+            "cause": enum_attr("quote_mismatch", "offset_out_of_range", "boundary", "unplaced"),
+        },
+        "document.save.refused": {
+            "artifact_id": id_attr(), "reason": enum_attr("stale_base", "file_gone"),
+        },
+        # An open document's file was removed or renamed by another program while someone had it in view.
+        "document.file.gone_while_open": {"artifact_id": id_attr()},
+        # A draft still waits for the person and a file it needs is gone.
+        "document.waiting_draft.file_missing": {
+            "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
+        },
+        "document.comment.posted": {
+            "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
+        },
+    }

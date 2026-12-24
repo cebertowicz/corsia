@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.base import Tool
 
 _IDENTITY = ["-c", "user.email=t@t", "-c", "user.name=T"]
@@ -46,7 +46,7 @@ def c1(isolated_db, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WORKSPACE", workspace)
     monkeypatch.setattr(config, "WORKSPACE_SELECTION", WorkspaceSelection("c1-tests", workspace.resolve(), "Tests"))
     db = get_db()
-    owner = make_session(db, title="Owner", prefix="own")
+    owner = make_thread(db, title="Owner", prefix="own")
     db.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         ("workspace_context", json.dumps({"bootloader_files": [TARGET]}), "now"),
@@ -813,7 +813,7 @@ def test_local_selection_needs_exactly_one_ready_native_row_and_no_other_local_t
     monkeypatch.setattr("llm.model_status.get_model_status_rows", lambda: _rows("ready"))
     assert _local_state(None) == (("omlx@srv/m0", "srv"), False)
 
-    owner = make_session(db, prefix="busy")
+    owner = make_thread(db, prefix="busy")
     db.execute(
         "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
         "VALUES ('t1',?,0,'omlx@srv/m0','running','t','b')",
@@ -952,7 +952,7 @@ def test_ordered_scoring(calls, passes):
 
 
 def test_the_prompt_carries_the_situation_and_target_never_the_right_call():
-    from infra.carry_in_drain import sample_prompt
+    from infra.carry_in_arm import sample_prompt
 
     case = {"what_happened": "It closed.", "right_call": "Read first.", "does_not_apply": "x", "actions": ACTIONS}
     prompt = sample_prompt(case, TARGET, b"```inner```\n")
@@ -999,7 +999,7 @@ async def test_isolation_records_non_read_only_calls_without_executing_them(isol
     from tools.tool_surface import ToolCallTool
 
     db = get_db()
-    thread_id = make_session(db, prefix="eval-c1-fence")
+    thread_id = make_thread(db, prefix="eval-c1-fence")
     admission = admit_input(
         thread_id, role="user", content="sample", intent="apply_now", message_id="fence-input",
         turn_id="fence-turn", boot_epoch="test-boot", admitted_at="t", db=db,

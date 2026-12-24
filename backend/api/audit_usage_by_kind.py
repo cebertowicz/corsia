@@ -4,30 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 
-from api.audit_agent_hours import THREAD_KIND_SQL
+from api.audit_kinds import KIND_CASE
 from api.measurement_token_sql import ROLLUP_TOKEN_CLASS_SQL
 from api.usage_rollup import rollup_bound, usage_source
 from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
 from core.measurement_pricing import classify_usage_rows, endpoint_listings
-from core.measurement_token_contract import CLAUDE_CODE_SOURCE, CODEX_SOURCE, TOKEN_BUCKETS
+from core.measurement_token_contract import TOKEN_BUCKETS
 from llm.pricing import is_local_model
-
-# The sources that carry their own kind. A turn's own calls split by thread the
-# way agent_hours splits kind, by the same THREAD_KIND_SQL; the chat-title call
-# is its own kind; a source named by none of these lands in 'other', so a source
-# added later shows up instead of being counted as someone's work. A checkpoint
-# is one kind whatever thread it ran in: the trigger split needs the checkpoint
-# ledger, and this read never touches it.
-_TURN_OWN_SOURCES = f"'conversation','{CLAUDE_CODE_SOURCE}','{CODEX_SOURCE}'"
-_KIND_CASE = (
-    "CASE WHEN u.source='checkpoint' THEN 'checkpoint' "
-    "WHEN u.source='artifact_review' THEN 'document_review' "
-    "WHEN u.source IN ('host_access_application_review','host_access_action_review') THEN u.source "
-    "WHEN u.source='thread_title' THEN 'chat_naming' "
-    f"WHEN u.source IN ({_TURN_OWN_SOURCES}) THEN "
-    f"{THREAD_KIND_SQL} "
-    "ELSE 'other' END"
-)
 
 
 def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: str,
@@ -58,7 +41,7 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
     summed = ",".join(f"sum(u.{column}) AS {column}" for column in ("records", *TOKEN_BUCKETS, "fresh_tokens"))
     shapes_sql = (
         "WITH user_threads AS (SELECT id FROM threads WHERE user_id=:user_id), "
-        f"scoped AS (SELECT {_KIND_CASE} AS kind,{shape},{summed} "
+        f"scoped AS (SELECT {KIND_CASE} AS kind,{shape},{summed} "
         f"FROM {usage_source('user_threads')} u JOIN threads t ON t.id=u.thread_id "
         f"GROUP BY 1,{shape}) "
         f"SELECT u.kind AS kind,{identity_columns('u')},u.admission AS admission,"

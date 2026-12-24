@@ -56,6 +56,8 @@ export interface UpdateChanges {
 	headline: string | null;
 	items: string[];
 	more: number;
+	/** Where the whole list of changes for this release can be read; only the highlights are in `items`. */
+	full_list_url?: string | null;
 }
 
 /** What the sheet and Settings need to know about an update that is on offer. */

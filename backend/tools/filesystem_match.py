@@ -8,6 +8,7 @@ from collections import Counter
 import difflib
 
 from doceditor.live_lane import TextEdit
+from infra.tool_result_errors import ToolResultText
 
 
 _MATCH_CANDIDATES = 5
@@ -78,7 +79,7 @@ def match_edits(original: str, edits: tuple[TextEdit, ...], path: str, *, multi:
             message = _not_found_message(edit.old, content, error_path or path, prefix=f"edit {idx} " if multi else "")
             if multi:
                 message += "\nNo changes were written. Re-read the file, then retry."
-            return None, message
+            return None, ToolResultText(message, failed=True)
         count = content.count(edit.old)
         if count > 1 and not edit.replace_all:
             message = (
@@ -87,7 +88,7 @@ def match_edits(original: str, edits: tuple[TextEdit, ...], path: str, *, multi:
             ) if multi else (
                 f"Warning: old_string appears {count} times. Provide more context to make it unique, or use replace_all=true."
             )
-            return None, message
+            return None, ToolResultText(message, failed=True)
         content = content.replace(edit.old, edit.new, -1 if edit.replace_all else 1)
         applied += count if edit.replace_all else 1
     if multi:

@@ -156,7 +156,7 @@ def _plan(db: sqlite3.Connection, sql: str, *bindings) -> list[str]:
 
 
 def test_schema_186_registers_the_migration_step():
-    assert SCHEMA_VERSION == 222
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[185] is migrate_185_to_186
 
 
@@ -185,7 +185,7 @@ def test_stub_pass_searches_the_partial_index():
         # A traced statement is already expanded, so the plan is read as text.
         plan = _plan(db, stub_selects[0])
         assert any(_STUB_INDEX in step for step in plan), plan
-        assert not any("idx_messages_session_seq" in step for step in plan), plan
+        assert not any("idx_messages_thread_seq" in step for step in plan), plan
 
 
 def test_provenance_halves_seek_their_own_indexes():

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from core.attachment_notes import attachment_notes, with_attachment_notes  # noqa: E402
-from shared_send_fixtures import _insert_session  # noqa: E402
+from shared_send_fixtures import _insert_thread  # noqa: E402
 
 
 def _register(tmp_path, monkeypatch, thread_id, file_id, name, *, scope=None):
@@ -79,7 +79,7 @@ def test_a_registered_upload_names_its_registered_path(
     isolated_db, tmp_path, monkeypatch
 ):
     root = tmp_path.resolve()
-    _insert_session("t1")
+    _insert_thread("t1")
     first = _register(root, monkeypatch, "t1", "f1", "spec.pdf")
     second = _register(root, monkeypatch, "t1", "f2", "blob.bin")
 
@@ -103,7 +103,7 @@ def test_a_project_thread_upload_names_its_registered_path(
 ):
     root = tmp_path.resolve()
     project = _project(root)
-    _insert_session("t1", project_id="p1")
+    _insert_thread("t1", project_id="p1")
     path = _register(root, monkeypatch, "t1", "f1", "spec.pdf", scope=project)
 
     notes = attachment_notes([_PDF], "t1")
@@ -116,7 +116,7 @@ def test_a_thread_that_moved_project_still_shows_the_registered_path(
 ):
     root = tmp_path.resolve()
     _project(root)
-    _insert_session("t1", project_id="p1")
+    _insert_thread("t1", project_id="p1")
     path = _register(root, monkeypatch, "t1", "f1", "spec.pdf")  # workspace root, not p1's
 
     assert attachment_notes([_PDF], "t1") == f"[Document attached: spec.pdf, saved at {path}]"
@@ -131,8 +131,8 @@ def test_an_unregistered_upload_keeps_the_note_without_a_path(isolated_db, file_
 
 def test_another_threads_upload_has_no_path(isolated_db, tmp_path, monkeypatch):
     root = tmp_path.resolve()
-    _insert_session("t1")
-    _insert_session("t2")
+    _insert_thread("t1")
+    _insert_thread("t2")
     _register(root, monkeypatch, "t2", "f2", "other.pdf")
 
     notes = attachment_notes(
@@ -153,7 +153,7 @@ def test_an_upload_of_a_thread_that_no_longer_exists_still_shows_its_path(
 def test_an_image_keeps_its_bare_note_even_when_registered(
     isolated_db, tmp_path, monkeypatch
 ):
-    _insert_session("t1")
+    _insert_thread("t1")
     _register(tmp_path.resolve(), monkeypatch, "t1", "f1", "photo.png")
 
     notes = attachment_notes(
@@ -245,7 +245,7 @@ async def test_a_document_attachment_still_looks_its_path_up(
 
     root = tmp_path.resolve()
     project = _project(root)
-    _insert_session("t1", project_id="p1")
+    _insert_thread("t1", project_id="p1")
     path = _register(root, monkeypatch, "t1", "f1", "spec.pdf", scope=project)
 
     assert await member_notes_async([[_PDF]], "t1") == [
@@ -290,7 +290,9 @@ async def test_the_live_note_and_the_replayed_reference_name_the_same_file(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
     uploaded = await uploads.upload_file(
         None,
         UploadFile(filename="notes.txt", file=io.BytesIO(b"hello"),

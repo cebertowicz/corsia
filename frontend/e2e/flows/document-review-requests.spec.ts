@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { expectContrast, TEXT } from '../support/contrast';
 import { headerSend } from '../support/heldComments';
 import { detailsPanel, openDetails } from '../support/documentBar';
@@ -27,7 +27,7 @@ test.afterEach(async ({ request }) => {
 async function reviewers(request: APIRequestContext, stamp: string) {
 	return Promise.all(Array.from({ length: 10 }, async (_, index) => {
 		const name = `Review Agent ${stamp} ${index}`;
-		const id = await createSession(request, name);
+		const id = await createThread(request, name);
 		const response = await request.patch(`/api/agents/${id}`, { headers: auth(), data: { responsibility: 'Reviews this document.', active: true } });
 		expect(response.ok(), await response.text()).toBeTruthy();
 		promoted.push(id);
@@ -39,7 +39,7 @@ async function seedReviewerHistory(request: APIRequestContext, reviewer: string)
 	await injectMessage(request, reviewer, { role: 'user', content: 'Earlier context.' }, TEST_TOKEN);
 }
 async function seedDocument(request: APIRequestContext, title: string) {
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	expect(roots.ok(), await roots.text()).toBeTruthy();
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;

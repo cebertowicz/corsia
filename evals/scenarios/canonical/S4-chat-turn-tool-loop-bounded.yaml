@@ -29,10 +29,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_chat
-      session_id: sess_s4_toolloop
+      thread_id: sess_s4_toolloop
   - fixture: mock_llm_replies
     args:
       replies:
@@ -48,11 +48,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s4_toolloop
+      thread_id: sess_s4_toolloop
       content: "Call null_probe twice, then say done."
   - action: wait_for_event
     args:
-      session_id: sess_s4_toolloop
+      thread_id: sess_s4_toolloop
       event: turn_completed
       timeout_ms: 8000
 
@@ -69,7 +69,7 @@ expected_outcomes:
       surface here.
   - assertion: history_contains_null_probe
     detail: >
-      The session history (or the tool_call event stream) records two
+      The thread history (or the tool_call event stream) records two
       `null_probe` invocations. Verifies tool dispatch went through.
   - assertion: no_provider_error
     detail: >

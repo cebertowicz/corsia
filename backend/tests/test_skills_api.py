@@ -3,10 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import uuid
 
-import pytest
 from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
-
-pytestmark = pytest.mark.integration
 
 _TOKEN = OWNER_TOKEN
 _OTHER_TOKEN = OTHER_TOKEN
@@ -16,7 +13,7 @@ def _skill_text(name: str, description: str = "Use when this skill applies.") ->
     return f"---\nname: {name}\ndescription: {description}\n---\n# {name}\n"
 
 
-def _mk_session(client, *, project_id: str | None = None) -> str:
+def _mk_thread(client, *, project_id: str | None = None) -> str:
     body: dict[str, str] = {"title": f"skills-{uuid.uuid4().hex[:6]}"}
     if project_id:
         body["project_id"] = project_id
@@ -97,7 +94,7 @@ def test_file_save_rejects_invalid_skill_without_writing(integration_client, int
 
 def test_skill_scope_auth_boundary_matches_shared_project_model(integration_client):
     project_id = _mk_project(integration_client, f"Skill Auth Project {uuid.uuid4().hex[:6]}")
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     global_name = f"shared-global-{uuid.uuid4().hex[:8]}"
     project_name = f"shared-project-{uuid.uuid4().hex[:8]}"
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
-from contextlib import closing
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from core.measurement_token_contract import priceable_usage_predicate
 from host_access.failure_reasons import safe_rejection
@@ -13,15 +14,19 @@ from infra.checkpoint_queries import current_installed_through_seq
 from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
-from infra.sqlite_deadline import stop_at
+from infra.audit_stored_messages import STORED_MESSAGES_SQL
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 from llm.error_cause import harness_cause_kind
+from infra.audit_checkpoint_health import checkpoint_health
 from infra.audit_plan_activity import plan_activity
 from infra.audit_limit_stops import limit_stops
 from infra.audit_set_aside import set_aside
 
 AUDIT_METRICS = (
     "checkpoint_health", "lease_reviews", "plan_activity", "seat_usage", "stored_message_pressure",
-    "agent_hours", "agent_day_levels", "usage_by_kind", "limit_stops", "set_aside"
+    "agent_hours", "agent_day_levels", "usage_by_kind", "review_rounds", "tool_results",
+    "cache_gaps", "restart_holds",
+    "limit_stops", "set_aside"
 )
 MAX_WINDOW = timedelta(days=7)
 #: Metrics read by their own module from (db, caller user, since, until).
@@ -32,14 +37,18 @@ _WINDOWED_READERS = {
     # Set-aside rows carry no user or project: counts only, and only code-named kinds by name.
     "set_aside": lambda db, _user_id, since, until: set_aside(db, since, until),
 }
+#: Metrics whose rows come from a reader the caller supplies. The hours metrics take the
+#: metric name and both scopes; the rest take the caller's user alone.
+_HOURS_READER_METRICS = ("agent_hours", "agent_day_levels")
+_READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds", "tool_results",
+                                           "cache_gaps", "restart_holds")
 MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
 TIMEOUT_SECONDS = 1.5
-LIMIT_REFUSAL_MAX_CHARS = 1000
 #: Metrics scoped to the caller's user: neither the install nor one project.
 _CALLER_USER_METRICS = {"seat_usage", "plan_activity", "agent_hours", "agent_day_levels",
-                        "usage_by_kind"}
+                        "usage_by_kind", "review_rounds", "tool_results", "cache_gaps"}
 
 
 class AuditReadError(Exception):
@@ -128,85 +137,17 @@ def _seat_usage_cursor(
     )
 
 
-# started_at sits after the large text columns of a checkpoint row, so reading it
-# walks the row's overflow pages, and no index covers it: filtering every
-# checkpoint on it reads the whole table's bytes. Everything else this read needs
-# is in checkpoints_current and checkpoints_listing, so it goes by
-# generation_order (AUTOINCREMENT: a thread's later checkpoint has a higher one)
-# and reads started_at only for rows from the window's first checkpoint on.
-# - recovered: a failed row with a later installed row on its thread.
-# - zero_entry: an installed row whose continuity snapshot is an empty JSON list
-#   (NULL reads as empty, as read_continuity_snapshot does); a snapshot that is
-#   not a JSON list is unreadable, never zero.
-# - limit_refusal: an installed row whose installed text (raw_result) is a
-#   provider usage-limit refusal, by the canonical classifier. A refusal is a
-#   short provider line, so only a text of at most LIMIT_REFUSAL_MAX_CHARS is
-#   classified: that bounds the per-row cost and keeps a long narrative that
-#   merely discusses billing or quotas from matching the classifier's keywords.
-_SNAPSHOT = "coalesce(c.continuity_snapshot_json,'[]')"
-_ZERO_ENTRY_SQL = (
-    f"CASE WHEN json_valid({_SNAPSHOT}) "
-    f"THEN json_type({_SNAPSHOT})='array' AND json_array_length({_SNAPSHOT})=0 ELSE 0 END"
-)
-_CHECKPOINT_HEALTH_SQL = (
-    "WITH scoped_threads AS ("
-    "  SELECT t.id FROM threads t WHERE t.user_id=? AND t.project_id=? "
-    f"  AND {thread_available_sql('t')}"
-    "), latest_installed AS ("
-    "  SELECT later.thread_id, max(later.generation_order) AS generation_order "
-    "  FROM checkpoints later JOIN scoped_threads t ON t.id=later.thread_id "
-    "  WHERE later.status='installed' GROUP BY later.thread_id"
-    ") "
-    "SELECT c.trigger, c.status, c.mode, count(*) AS n, "
-    "coalesce(sum(c.status='failed' AND "
-    "c.generation_order<latest_installed.generation_order),0) AS recovered, "
-    f"coalesce(sum(CASE WHEN c.status='installed' THEN {_ZERO_ENTRY_SQL} ELSE 0 END),0) AS zero_entry, "
-    "coalesce(sum(CASE WHEN c.status='installed' AND length(c.raw_result)<=? "
-    "THEN usage_limit_refusal(c.writer_harness,c.raw_result) ELSE 0 END),0) AS limit_refusal "
-    "FROM checkpoints c JOIN scoped_threads t ON t.id=c.thread_id "
-    "LEFT JOIN latest_installed ON latest_installed.thread_id=c.thread_id "
-    "WHERE c.generation_order>=? "
-    "AND julianday(c.started_at)>=julianday(?) "
-    "AND julianday(c.started_at)<julianday(?) "
-    "GROUP BY c.trigger,c.status,c.mode ORDER BY c.trigger,c.status,c.mode LIMIT ?"
-)
-
-
-def _first_order_in_window(db: sqlite3.Connection, since: str) -> int:
-    """The lowest generation_order that can start at or after ``since``.
-
-    Binary search over generation_order on the stored started_at text (naive UTC
-    ISO). It stops a day early so a started_at a little out of order, or in
-    another ISO form, still lands inside; the query's julianday() bounds decide.
-    """
-    floor = (datetime.fromisoformat(since) - timedelta(days=1)).replace(tzinfo=None).isoformat()
-    low, high = db.execute("SELECT min(generation_order), max(generation_order) FROM checkpoints").fetchone()
-    if low is None:
-        return 0
-    while low < high:
-        mid = (low + high) // 2
-        probe = db.execute(
-            "SELECT started_at FROM checkpoints WHERE generation_order>=? "
-            "ORDER BY generation_order LIMIT 1", (mid,),
-        ).fetchone()
-        if probe is None or probe[0] >= floor:
-            high = mid
-        else:
-            low = mid + 1
-    return low
-
-
 def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
            since: str | None, until: str | None, deadline: float) -> list[dict]:
     scope = (user_id, project_id)
     if metric == "checkpoint_health":
         # _window requires both bounds for this metric.
         assert since is not None and until is not None
-        cursor = db.execute(
-            _CHECKPOINT_HEALTH_SQL,
-            (*scope, LIMIT_REFUSAL_MAX_CHARS, _first_order_in_window(db, since), since, until,
-             MAX_ROWS + 1),
-        )
+        health = checkpoint_health(db, user_id, project_id, since, until, MAX_ROWS + 1)
+        if len(health) > MAX_ROWS:
+            raise AuditReadError("result_limit",
+                                 "Audit result exceeds the fixed row limit; narrow the window.")
+        return health
     elif metric == "seat_usage":
         cursor = _seat_usage_cursor(db, user_id, since, until)
     elif metric == "lease_reviews":
@@ -243,26 +184,20 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
                 raise _timeout_error(metric, since)
             through_seq = current_installed_through_seq(thread["id"], db=db)
             counts = db.execute(
-                "SELECT count(*) AS stored_messages, "
-                "coalesce(sum(length(content)),0)/4 AS approx_stored_tokens "
-                "FROM messages WHERE thread_id=? AND seq>?",
+                STORED_MESSAGES_SQL,
                 (thread["id"], through_seq if through_seq is not None else 0),
             ).fetchone()
             if counts["stored_messages"]:
                 rows.append({
                     "thread_id": thread["id"],
                     "checkpoint_state": "installed" if through_seq is not None else "no_checkpoint",
-                    **dict(counts),
+                    "stored_messages": counts["stored_messages"],
+                    "approx_stored_tokens": counts["chars"] // 4,
                 })
                 rows.sort(key=lambda row: (-row["approx_stored_tokens"], row["thread_id"]))
                 del rows[TOP_PRESSURE_ROWS:]
         return rows
     rows = [dict(row) for row in cursor.fetchall()]
-    if metric == "checkpoint_health":
-        for row in rows:
-            row["unrecovered"] = row["n"] - (row["recovered"] or 0) if row["status"] == "failed" else 0
-            if row["status"] != "installed":
-                del row["zero_entry"], row["limit_refusal"]
     if len(rows) > MAX_ROWS:
         raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
     return rows
@@ -281,6 +216,38 @@ def _register_functions(db: sqlite3.Connection) -> None:
     )
 
 
+def _metric_rows(
+    db: sqlite3.Connection,
+    metric: str,
+    actor: sqlite3.Row,
+    start: datetime | None,
+    end: datetime | None,
+    readers: Mapping[str, Callable[..., list]] | None,
+    deadline: Deadline,
+) -> list:
+    """The rows one metric asks for, from whichever reader owns that metric."""
+    if metric in _READER_METRICS:
+        assert start is not None and end is not None
+        hours_metric = metric in _HOURS_READER_METRICS
+        reader = (readers or {}).get(metric)
+        if reader is None:
+            raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
+                                  "caller; report it as a defect. A host lease will not fix it.")
+        # Hours metrics also take the metric name; restart_holds takes the project scope.
+        rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
+                       MAX_ROWS + 1) if hours_metric else
+                reader(db, actor["user_id"], *((actor["project_id"],)
+                       if metric == "restart_holds" else ()), start, end, MAX_ROWS + 1))
+        if len(rows) > MAX_ROWS:
+            raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
+        return rows
+    if metric in _WINDOWED_READERS:
+        assert start is not None and end is not None
+        return _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
+    return _query(db, metric, actor["user_id"], actor["project_id"], start, end,
+                  deadline.expires_at)
+
+
 def _read_audit_metric(
     actor_thread_id: str,
     user_id: str | None,
@@ -288,22 +255,31 @@ def _read_audit_metric(
     *,
     since: str | None = None,
     until: str | None = None,
-    agent_hours_reader=None,
-    usage_by_kind_reader=None,
+    readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
-    """Read one fixed metric after binding the actor to its owned project."""
+    """Read one fixed metric after binding the actor to its owned project.
+
+    ``deadline`` is the caller's: one an event loop can interrupt stops this read when the
+    deadline passes, however long a single step takes (#4049).
+    """
     if metric not in AUDIT_METRICS:
         raise AuditReadError("invalid_metric", "Choose one of: " + ", ".join(AUDIT_METRICS) + ".")
     start, end = _window(metric, since, until)
     if not actor_thread_id:
         raise AuditReadError("scope_denied", "An authenticated caller thread is required.")
-    deadline = time.monotonic() + TIMEOUT_SECONDS
+    deadline = deadline if deadline is not None else Deadline(TIMEOUT_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        with closing(sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
+        try:
+            deadline.hold(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
-            stop_at(db, deadline)
             _register_functions(db)
             # Bind identity and all metric rows to one read snapshot.
             db.execute("SAVEPOINT scoped_audit_read")
@@ -320,32 +296,22 @@ def _read_audit_metric(
                 raise AuditReadError(
                     "scope_denied", "Audit reads require a caller-owned thread in a project."
                 )
-            if metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
-                assert start is not None and end is not None
-                hours_metric = metric in ("agent_hours", "agent_day_levels")
-                reader = agent_hours_reader if hours_metric else usage_by_kind_reader
-                if reader is None:
-                    raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
-                                          "caller; report it as a defect. A host lease will not fix it.")
-                if hours_metric:
-                    rows = reader(
-                        db, metric, actor["user_id"], actor["project_id"], start, end, MAX_ROWS + 1,
-                    )
-                else:
-                    rows = reader(db, actor["user_id"], start, end, MAX_ROWS + 1)
-                if len(rows) > MAX_ROWS:
-                    raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
-            elif metric in _WINDOWED_READERS:
-                assert start is not None and end is not None
-                rows = _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
-            else:
-                rows = _query(db, metric, actor["user_id"], actor["project_id"], start, end, deadline)
-            if time.monotonic() >= deadline:
+            rows = _metric_rows(db, metric, actor, start, end, readers, deadline)
+            if time.monotonic() >= deadline.expires_at:
                 raise _timeout_error(metric, since)
             db.execute("RELEASE scoped_audit_read")
+        finally:
+            # Let go before the close: an interrupt arriving here must not touch a closed
+            # connection, and this read's connection is never reused by another statement.
+            deadline.release()
+            db.close()
     except sqlite3.Error as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise _timeout_error(metric, start) from exc
+        # SQLite's own message names its error class (malformed JSON, locked), never a row.
+        logging.getLogger(__name__).warning(
+            "audit read %s refused: %s: %s", metric, type(exc).__name__, exc)
         raise AuditReadError("unavailable", "Audit store is unavailable; use a reviewed lease if authorized.") from exc
     result: dict[str, object] = {
         "metric": metric,
@@ -369,16 +335,15 @@ def read_audit_metric(
     *,
     since: str | None = None,
     until: str | None = None,
-    agent_hours_reader=None,
-    usage_by_kind_reader=None,
+    readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
     metric_name = metric if metric in AUDIT_METRICS else "invalid"
     try:
         result = _read_audit_metric(
-            actor_thread_id, user_id, metric, since=since, until=until,
-            agent_hours_reader=agent_hours_reader,
-            usage_by_kind_reader=usage_by_kind_reader,
+            actor_thread_id, user_id, metric, since=since, until=until, readers=readers,
+            deadline=deadline,
         )
     except AuditReadError as exc:
         emit_product_event(

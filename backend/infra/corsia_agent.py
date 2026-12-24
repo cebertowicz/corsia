@@ -135,15 +135,15 @@ def ensure_corsia_agent(user_id: str, *, model: str | None, db=None) -> str | No
             # layers, which readers of the designation never need.
             from infra.fresh_threads import create_fresh_thread
 
-            session = create_fresh_thread(
+            thread = create_fresh_thread(
                 user_id=user_id,
                 title=THREAD_TITLE,
                 model=model,
                 project_id=None,
                 db=conn,
             )
-            set_corsia_agent(session["id"], db=conn)
-            return session["id"]
+            set_corsia_agent(thread["id"], db=conn)
+            return thread["id"]
     finally:
         if not db:
             _db.close()

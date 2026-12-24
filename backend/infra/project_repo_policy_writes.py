@@ -28,6 +28,19 @@ def register_prepared_repo_policy(policy: RepoPolicy, *, db=None) -> RepoPolicy:
     return policy
 
 
+def replace_pinned_branch(
+    project_id: str, repo_name: str, stored: str, branch: str, *, db=None,
+) -> bool:
+    """Store ``branch`` as the pin if the row still holds ``stored``; say whether it changed."""
+    with write_transaction(db, scope="replace_pinned_branch") as connection:
+        cursor = connection.execute(
+            "UPDATE project_repo_policies SET pinned_branch = ? "
+            "WHERE project_id = ? AND repo_name = ? AND pinned_branch = ?",
+            (branch, project_id, repo_name, stored),
+        )
+        return cursor.rowcount == 1
+
+
 def clear_repo_policy(project_id: str, repo_name: str, *, db=None) -> None:
     """Remove a registration without committing caller-owned transaction state."""
     with write_transaction(db, scope="clear_repo_policy") as connection:

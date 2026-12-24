@@ -18,7 +18,7 @@ from doceditor.comment_actions import SUGGESTION_REASON_MAX_CHARS, CommentAction
 from doceditor.comment_action_errors import decision_only_error, not_active_message
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError, validate_client_id
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import authenticate, may_access_artifact
+from infra.auth import authenticate_async, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -126,7 +126,7 @@ def _validate_create_shape(body: AgentCommentCreate) -> None:
 @router.post("/comments")
 async def create_agent_comment(token: str, body: AgentCommentCreate):
     """Author a doc comment as an agent thread (top / reply / review)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     _validate_create_shape(body)
@@ -209,7 +209,7 @@ async def agent_feedback_action(action: str, token: str, body: AgentFeedbackActi
         raise HTTPException(404, "Unknown feedback action")
     if bool(body.doc_path) == bool(body.artifact_id):
         raise HTTPException(400, "exactly one of doc_path / artifact_id is required")
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -278,7 +278,7 @@ class AgentCommentPatch(BaseModel):
 async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPatch):
     """Resolve / ack / edit a comment as an agent thread (mirrors PATCH
     /api/comments/{id})."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.as_session_id:
@@ -298,7 +298,7 @@ async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPat
     if "body" in fields and not str(fields["body"]).strip():
         raise HTTPException(400, "Empty comment body")
 
-    await _require_session(body, user)
+    await _require_actor_thread(body, user)
     try:
         updated = await agent_comment_writes.update(
             comment_id, fields, thread_id=body.as_session_id, user_id=user["id"], regions=False)
@@ -311,7 +311,7 @@ async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPat
     return {"comment": updated[0]}
 
 
-async def _require_session(body: AgentCommentPatch, user: dict) -> dict:
+async def _require_actor_thread(body: AgentCommentPatch, user: dict) -> dict:
     def _actor():
         db = get_db()
         try:
@@ -329,7 +329,7 @@ async def _post_as_is(comment_id: str, body: AgentCommentPatch, user: dict) -> d
     """Post the write this agent saved in line on the thread, unchanged."""
     if any(key not in {"post_as_is", "as_session_id"} for key in body.model_dump(exclude_none=True, exclude_defaults=True)):
         raise HTTPException(400, "post_as_is cannot be combined with other fields")
-    await _require_session(body, user)
+    await _require_actor_thread(body, user)
     try:
         posted = await agent_comment_writes.post_as_is(comment_id, thread_id=body.as_session_id, user_id=user["id"])
     except CommentActionError as exc:
@@ -343,7 +343,7 @@ async def _decide_as_agent(comment_id: str, body: AgentCommentPatch, user: dict)
     if any(key not in allowed for key in body.model_dump(exclude_none=True)):
         raise HTTPException(400, "decision cannot be combined with other fields")
 
-    actor = await _require_session(body, user)
+    actor = await _require_actor_thread(body, user)
     try:
         decide = agent_comment_writes.decide_all if body.all_from_author else agent_comment_writes.decide
         row = await decide(

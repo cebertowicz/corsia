@@ -28,10 +28,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_evals_tab
-      session_id: sess_qt_spec_browse
+      thread_id: sess_qt_spec_browse
   - fixture: mock_llm_replies
     args:
       replies:
@@ -49,14 +49,14 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_qt_spec_browse
+      thread_id: sess_qt_spec_browse
       content: >
         Walk me through opening /evals/specs/evals-tab. What appears
         in the KPI callout, and which canonical scenarios appear when I
         click "Test scope"?
   - action: wait_for_event
     args:
-      session_id: sess_qt_spec_browse
+      thread_id: sess_qt_spec_browse
       event: turn_completed
       timeout_ms: 8000
 

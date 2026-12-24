@@ -7,13 +7,13 @@ import pytest
 
 from core.thread_lifecycle_trims import _unit_is_stale
 from infra.database import get_db
-from registry import models
+from registry import models, pane_layout
 from registry.keep_areas import WorkAreas
 from registry.keep_removals import record_removal, removed_for_thread
 from registry.keep_state import keep_state, leave_date
 from registry.keep_store import write_keep
 from registry.keep_walk import entry_facts
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_child_keep_applies_to_whole_entry_and_can_be_renewed(db, tmp_path):
 
 
 def test_durable_registration_in_nested_working_directory_keeps_entry(db, tmp_path):
-    thread = make_session(db, prefix='nested-working')
+    thread = make_thread(db, prefix='nested-working')
     path = tmp_path / '.threads' / thread / 'scratch' / 'working' / 'x.md'
     path.parent.mkdir(parents=True)
     path.write_text('x')
@@ -86,7 +86,7 @@ def test_unresolved_registration_keeps_entry_and_live_predicate(db, tmp_path):
     alias = tmp_path / 'alias'
     workspace.mkdir()
     alias.symlink_to(workspace, target_is_directory=True)
-    thread = make_session(db, prefix='alias-keep')
+    thread = make_thread(db, prefix='alias-keep')
     entry = workspace / '.threads' / thread / 'scratch'
     child = entry / 'result.md'
     entry.mkdir(parents=True)
@@ -144,7 +144,7 @@ def test_unresolved_person_registration_excludes_entry(db, tmp_path):
 def test_shown_presence_mark_has_no_person_id(db, tmp_path):
     from ws.presence_control import _keep_visible_artifact
 
-    thread = make_session(db, prefix='shown', user_id='steve')
+    thread = make_thread(db, prefix='shown', user_id='steve')
     path = tmp_path / 'shown.md'
     path.write_text('x')
     artifact = models.register_artifact(integration='local', type='document', external_id=str(path),
@@ -221,9 +221,9 @@ def test_inventory_failure_fails_closed(db, tmp_path, monkeypatch):
 def test_person_keep_route_auth_and_pane(integration_client):
     from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
     from infra import config
-    from tests.test_registry_api import _mk_session
+    from tests.test_registry_api import _mk_thread
 
-    thread = _mk_session()
+    thread = _mk_thread()
     target = config.WORKSPACE / '.threads' / thread / 'working' / 'output.md'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('output')
@@ -240,6 +240,63 @@ def test_person_keep_route_auth_and_pane(integration_client):
     pane = integration_client.get(f'/api/threads/{thread}/artifacts', params={'token': OWNER_TOKEN}).json()
     item = next(row for row in pane['nodes'] if row.get('id') == artifact['id'])
     assert item['kept'] is True and item['leave_date'] is None
+
+
+def test_person_keep_route_keeps_a_row_this_list_only_subscribes_to(integration_client):
+    """Keep is offered on every row with a leave date, subscribed rows included."""
+    from auth_fixtures import OWNER_TOKEN
+    from infra import config
+    from tests.test_registry_api import _mk_thread
+
+    owner, viewer, stranger = _mk_thread(), _mk_thread(), _mk_thread()
+    target = config.WORKSPACE / '.threads' / owner / 'working' / 'subscribed.md'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('output')
+    now = datetime.now(timezone.utc).isoformat()
+    connection = get_db()
+    try:
+        artifact = models.register_artifact(integration='local', type='document', external_id=str(target),
+                                            path=str(target), parent_thread_id=owner, retention='ephemeral',
+                                            db=connection)
+        connection.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                           surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+                           ('sub-viewer', artifact['id'], viewer, now, now))
+        connection.commit()
+    finally:
+        connection.close()
+
+    def row():
+        pane = integration_client.get(f'/api/threads/{viewer}/artifacts', params={'token': OWNER_TOKEN}).json()
+        return next(item for item in pane['nodes'] if item.get('id') == artifact['id'])
+
+    assert row()['leave_date'] is not None  # so the list offers Keep on it
+    url = f"/api/artifacts/{artifact['id']}/keep"
+    # A thread whose list doesn't show the row still can't keep it.
+    assert integration_client.patch(url, params={'token': OWNER_TOKEN}, json={'thread_id': stranger}).status_code == 404
+    response = integration_client.patch(url, params={'token': OWNER_TOKEN}, json={'thread_id': viewer})
+    assert response.status_code == 200, response.text
+    assert row()['kept'] is True and row()['leave_date'] is None
+
+    # A shared (sentinel-owned) file this list shows can be kept too.
+    shared_target = config.WORKSPACE / '.threads' / viewer / 'working' / 'shared.md'
+    shared_target.parent.mkdir(parents=True, exist_ok=True)
+    shared_target.write_text('shared')
+    connection = get_db()
+    try:
+        shared = models.register_artifact(integration='local', type='document', external_id=str(shared_target),
+                                          path=str(shared_target), parent_thread_id='ui', retention='ephemeral',
+                                          db=connection)
+        connection.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                           surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+                           ('sub-viewer-shared', shared['id'], viewer, now, now))
+        connection.commit()
+    finally:
+        connection.close()
+    shared_url = f"/api/artifacts/{shared['id']}/keep"
+    assert integration_client.patch(shared_url, params={'token': OWNER_TOKEN},
+                                    json={'thread_id': stranger}).status_code == 404
+    assert integration_client.patch(shared_url, params={'token': OWNER_TOKEN},
+                                    json={'thread_id': viewer}).status_code == 200
 
 
 @pytest.mark.parametrize('source', ['doc_comments', 'plan_node_holds'])
@@ -328,9 +385,9 @@ def test_migration_installs_every_keep_trigger_on_an_existing_database():
 
 def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     now = datetime.now(timezone.utc)
-    owner = make_session(db, prefix="keep-owner")
-    subscriber = make_session(db, prefix="keep-subscriber")
-    stranger = make_session(db, prefix="keep-stranger")
+    owner = make_thread(db, prefix="keep-owner")
+    subscriber = make_thread(db, prefix="keep-subscriber")
+    stranger = make_thread(db, prefix="keep-stranger")
     path = str(tmp_path / "removed.md")
     artifact = models.register_artifact(integration="local", type="document", external_id=path,
                                         path=path, parent_thread_id=owner, retention="ephemeral", db=db)
@@ -347,6 +404,109 @@ def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     assert db.execute("SELECT COUNT(*) FROM file_removal_panes").fetchone()[0] == 0
 
 
+def test_folder_removal_retires_prefix_children_and_spares_prefix_text_siblings(db, tmp_path):
+    now = datetime.now(timezone.utc)
+    owner = make_thread(db, prefix="folder-owner")
+    subscriber = make_thread(db, prefix="folder-subscriber")
+    stranger = make_thread(db, prefix="folder-stranger")
+    folder = tmp_path / "report"
+    child = folder / "notes.md"
+    nested = folder / "deep" / "inner.md"
+    nested.parent.mkdir(parents=True)
+    child.write_text("x")
+    nested.write_text("x")
+    # Siblings that merely share the folder's prefix text are not under it.
+    sibling_dash = tmp_path / "report-backup.md"
+    sibling_digit = tmp_path / "report2.md"
+    sibling_dash.write_text("x")
+    sibling_digit.write_text("x")
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(child),
+                                              path=str(child), parent_thread_id=owner, retention="ephemeral", db=db)
+    nested_artifact = models.register_artifact(integration="local", type="document", external_id=str(nested),
+                                               path=str(nested), parent_thread_id=owner, retention="ephemeral", db=db)
+    siblings = [
+        models.register_artifact(integration="local", type="document", external_id=str(path),
+                                 path=str(path), parent_thread_id=stranger, retention="ephemeral", db=db)
+        for path in (sibling_dash, sibling_digit)
+    ]
+    db.execute("""INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,relationship_state,
+                   surfacing,created_at,updated_at) VALUES (?,?,?,'subscriber-recent','visible',?,?)""",
+               ("folder-subscriber-row", child_artifact["id"], subscriber, now.isoformat(), now.isoformat()))
+    db.commit()
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # The child identities were not retired beforehand: removing the folder
+    # retires them, including the one nested two levels down.
+    for artifact in (child_artifact, nested_artifact):
+        row = db.execute("SELECT state,metadata FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "tombstone" and '"cleanup"' in row["metadata"]
+    for artifact in siblings:
+        row = db.execute("SELECT state FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "active"
+    # The thread that saw the child gets one Deleted entry naming the folder. No
+    # identity sits at the folder's own path, so the row carries no artifact_id.
+    removed = removed_for_thread(db, subscriber, now)
+    assert len(removed) == 1
+    assert removed[0]["path"] == str(folder)
+    assert removed[0]["is_folder"] == 1
+    assert removed[0]["artifact_id"] is None
+    assert not removed_for_thread(db, stranger, now)
+
+
+def test_folder_removal_row_names_only_the_folders_own_identity(db, tmp_path):
+    now = datetime.now(timezone.utc)
+    owner = make_thread(db, prefix="folder-own")
+    folder = tmp_path / "report"
+    folder.mkdir()
+    child = folder / "notes.md"
+    child.write_text("x")
+    own = models.register_artifact(integration="local", type="document", external_id=str(folder),
+                                   path=str(folder), parent_thread_id=owner, retention="durable", db=db)
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(child),
+                                              path=str(child), parent_thread_id=owner, retention="durable", db=db)
+    db.commit()
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # The folder's row names the identity at the folder's own path, never a
+    # child file's id; both identities are retired either way.
+    assert db.execute("SELECT artifact_id FROM file_removals").fetchone()["artifact_id"] == own["id"]
+    for artifact in (own, child_artifact):
+        row = db.execute("SELECT state FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
+        assert row["state"] == "tombstone"
+
+
+def test_folder_removal_leaves_one_deleted_entry_and_drops_the_child_from_the_pane(db, tmp_path):
+    from registry.view import pane_for_thread
+
+    now = datetime.now(timezone.utc)
+    owner = make_thread(db, prefix="folder-pane")
+    folder = tmp_path / "report"
+    nested = folder / "deep" / "inner.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("x")
+    # The thread's Files list showed only the child file, two levels down.
+    child_artifact = models.register_artifact(integration="local", type="document", external_id=str(nested),
+                                              path=str(nested), parent_thread_id=owner, retention="ephemeral", db=db)
+    db.commit()
+    pane = pane_for_thread(owner)
+    assert child_artifact["id"] in {node.get("id") for node in pane["nodes"] if node.get("kind") == "artifact"}
+
+    record_removal(folder, owner_thread_id=owner, is_folder=True, db=db, now=now)
+
+    # One Deleted row per removed folder: the folder itself, not the child.
+    removed = removed_for_thread(db, owner, now)
+    assert len(removed) == 1
+    assert removed[0]["path"] == str(folder)
+    assert removed[0]["is_folder"] == 1
+    pane = pane_for_thread(owner)
+    assert child_artifact["id"] not in {node.get("id") for node in pane["nodes"] if node.get("kind") == "artifact"}
+    deleted = [node for node in pane["nodes"] if node.get("key") == pane_layout.DELETED_GROUP_KEY]
+    assert len(deleted) == 1
+    assert [row["path"] for row in deleted[0]["children"]] == [str(folder)]
+
+
 def test_cache_mutations_are_transactional(db, tmp_path):
     from registry.keep_facts import cached_states
 
@@ -356,7 +516,7 @@ def test_cache_mutations_are_transactional(db, tmp_path):
     entry.mkdir(parents=True)
     child = entry / 'file'
     child.write_text('x')
-    owner = make_session(db, prefix='cache-owner')
+    owner = make_thread(db, prefix='cache-owner')
     artifact = models.register_artifact(integration='local', type='document', external_id=str(child),
                                         path=str(child), parent_thread_id=owner, retention='durable', db=db)
 
@@ -403,7 +563,7 @@ def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
     import registry.keep_state as state_module
     from registry.keep_facts import cached_states, refresh_for_thread
 
-    owner = make_session(db, prefix='cache-race')
+    owner = make_thread(db, prefix='cache-race')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'race'
     entry.mkdir(parents=True, exist_ok=True)
     child = entry / 'file'
@@ -431,7 +591,7 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     import registry.keep_areas as areas_module
     from registry.keep_facts import cached_states, refresh_for_thread
 
-    owner = make_session(db, prefix='cache-refresh')
+    owner = make_thread(db, prefix='cache-refresh')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'folder'
     entry.mkdir(parents=True, exist_ok=True)
     child = entry / 'file'
@@ -485,4 +645,4 @@ def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_pat
         db.set_trace_callback(None)
     assert str(paths[-2]) not in locations
     assert marks[paths[-1]][0][1] == 'manual'
-    assert len(statements) == 4
+    assert len(statements) == 5

@@ -16,13 +16,13 @@ from __future__ import annotations
 from datetime import datetime
 
 # Errors and node vocabulary.
-from plans.decision_authz import DecisionClosed
 from plans.decision_fields import DecisionInputError
 from plans.operator_projection import OperatorNotFound
 from plans.pane_views import PaneViewInputError
-from plans.errors import PlanError, PlanInputError, RevisionConflict
+from plans.errors import PlanError, PlanInputError, PlanRefusal, RevisionConflict
 from plans.service import (
-    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _TERMINAL_STATES as TERMINAL_STATES,
+    ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _ACCEPTED_STATES as ACCEPTED_STATES,
+    _TERMINAL_STATES as TERMINAL_STATES,
 )
 
 # Plan tool and decision schemas (tools/plan_schemas, tools/plan_field_schemas).
@@ -53,7 +53,8 @@ from plans.decision_fields import (
 
 # Plan and node mutation and reads (tools/plans, api/plans).
 from plans.boundary import (
-    PlanActor, authorize_thread_owner, ensure_current_plan, mutate, read_current_plan,
+    PlanActor, authorize_thread_owner, ensure_current_plan, is_user_audit_id, mutate,
+    read_current_plan,
 )
 from plans.current import addressed_to, read_checkpoint_status, read_current_status
 from plans.withheld_projection import (
@@ -113,7 +114,6 @@ from plans.user_ask import (
     ASK_ENDINGS,
     AskRelease,
     ask_attention_state,
-    ask_attention_state_sql,
     ask_linked_sql,
     cleared as ask_cleared,
     comment_tasks_changed,
@@ -122,12 +122,14 @@ from plans.user_ask import (
     open_asks_sql,
     placed_ask_hold_sql,
     raised_asks,
-    undefer_asks,
     user_ask_hold_sql,
 )
 from plans.user_ask_cards import ask_holds
+from plans import ask_due, ask_place, ask_place_settle
+from plans.ask_place_read import annotate as annotate_places
+from plans.ask_place_retention import remove_orphans as remove_orphan_ask_places
 from plans.decision_projection import DECISION_TYPE, identity_row as decision_identity_row
-from plans.node_states import blocked_on_user_sql, failure_asks_user_sql, open_user_block_sql
+from plans.node_states import blocked_on_user_sql, failure_asks_user_sql
 from plans.folded_reads import read_folded, read_path as read_folded_path
 from plans.operator_node_read import read_node as read_operator_node
 from plans.operator_chat_state import THREAD_STATE_LIMIT, read_thread_states
@@ -148,6 +150,7 @@ from plans.close_next import _CRITERIA_HOWS as TASK_STARTED_HOWS
 from plans.close_next_bounds import bounded as bounded_label
 from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
 from plans.status import cut_rows
+from plans.status_context import CHANGE_KIND as STATUS_CHANGE_KIND
 from plans.status_context import render as render_status
 # The status a plan write left owed: drained before a digest (infra/passive_changes)
 # and swept at startup (app_lifecycle).
@@ -158,6 +161,7 @@ from plans.plan_cap import run_startup_spill as run_plan_cap_startup_spill
 from plans.person_input import WORDS_MAX_BYTES
 # The node holding a task's intent, itself unless inherited.
 from plans.intent_creation import canonical as canonical_intent_node
+from plans.intent_creation import MAX_INTENT_BYTES
 
 
 def intent_of(node_id: str, *, db) -> dict:
@@ -263,15 +267,29 @@ from plans.artifact_links import link as link_node_artifact
 # The task a PR's review starts from (Agent Substrate's review start, with intent_of).
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
-from plans.feedback_items import feedback_display, feedback_item_counts, load_feedback_items
+from plans.feedback_items import (
+    artifact_name, feedback_display, feedback_item_counts, load_feedback_items, with_delivered_edit,
+)
+from plans.feedback_join import excerpt, owed_lines, page_task
+from plans.review_requests import append_note_once as append_task_note
 from plans.feedback_nodes import create_feedback_node, create_review_node, settle_feedback_node
+from plans.feedback_wake import review_wake_id, wake_page_holder, wake_page_review
+# The break note and a side run's progress note for the agent's main run (doceditor's page breaks).
+from plans.plan_wake_runs import append_page_news, append_side_run_progress
+# Whether the agent's current task is related to a page's task (doceditor's page claim).
+from plans.related_work import to_page_task as related_to_page_task
 from plans.person_comment_task import (
     PROVENANCE as PERSON_COMMENT_TASK, comment_tasks, covering_asks, document_retired as close_retired_comment_task,
     documents_with_open_task as documents_with_open_comment_task, reconcile as reconcile_person_comment_task,
 )
 from plans.review_requests import (
     append_review_note, close_review_node, note_review_withdrawn, review_is_open, settle_review_node,
+    settle_side_run_node,
 )
+# Whether a step with this creation payload is settled by its reviewer's own verdict.
+# Its author (plans/review_settle) keeps the rule beside ``review_step``; a reader that
+# places a verdict this code writes takes it from here rather than matching provenance.
+from plans.review_settle import settled_by_review
 from plans.service import add_node, transition_node
 
 # A step the system opens for the person, settles when it sees it done, and closes
@@ -358,6 +376,8 @@ from plans.workflow_fields import reader_titles
 # Measurement's Workflows section: each ended run's record, and the plan-node cost rollup it reads.
 from plans.run_end import records as run_end_records
 from plans.node_cost_scoped import working_seconds as node_working_seconds
+# Whose a send-back was (the person's, or an agent's own review), and each Request changes the person gave.
+from plans.gate_handoff_record import ChangesRequested, changes_requested, person_sent_back_sql
 # A review step's settle script reports its verdict (Agent Substrate's step-script runner).
 from plans.review_settle_script import (
     bind_settle_run, record_pending_settle, review_version_refusal,

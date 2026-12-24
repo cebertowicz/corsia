@@ -16,7 +16,7 @@ from typing import Any
 from connections import mail_accounts
 from connections.mail_accounts import MAIL_ACCOUNT_PARAM
 from connections.account_errors import AccountError
-from connections.calendar_document import OFFSET_REQUIRED, Invite, compose_document, parse_time, read_draft, read_invite
+from connections.calendar_document import Invite, compose_document, parse_time, read_draft, read_invite
 from infra.db_async import run_in_db
 from tools.action_drafts import DraftError
 from tools.reviewed_drafts import DraftStorageRefused, open_draft, save_draft

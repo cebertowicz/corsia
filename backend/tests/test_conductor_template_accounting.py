@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 
-def _insert_session(db, thread_id: str) -> None:
+def _insert_thread(db, thread_id: str) -> None:
     db.execute(
         "INSERT INTO threads "
         "(id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
@@ -155,7 +155,7 @@ async def test_native_cold_render_delivers_and_counts_role_bytes_once(
 
     db = get_db()
     try:
-        _insert_session(db, "workspace-conductor")
+        _insert_thread(db, "workspace-conductor")
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
@@ -302,7 +302,7 @@ def test_preflight_counts_the_same_packaged_conductor_sources(
     monkeypatch.setattr("infra.config.WORKSPACE", workspace)
     db = get_db()
     try:
-        _insert_session(db, "workspace-conductor")
+        _insert_thread(db, "workspace-conductor")
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (

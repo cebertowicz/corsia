@@ -21,7 +21,7 @@ from connections import fact_memo
 from core.cost_identity import IdentityResolver, ModelIdentity
 from api.measurement_cost import ledger_read, ledger_shapes
 from api.measurement_join import joined_read
-from api.measurement_chain_costs import chain_costs, task_chain_costs, two_windows, window_params
+from api.measurement_chain_costs import chain_costs, task_chain_costs, window_params
 from api.measurement_model_turns import query_model_turns
 from api.measurement_queries import prepare_outcome_periods, query_family
 from api.measurement_scope import validate_scope

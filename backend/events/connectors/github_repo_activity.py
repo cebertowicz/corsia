@@ -21,6 +21,7 @@ from typing import Any
 from events.connectors import github_issue_activity as issue_activity
 from events.connectors import github_notifications_feed as feed
 from events.connectors import github_repo_read as repo_read
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db, run_off_db
 
 log = logging.getLogger(__name__)
@@ -298,7 +299,18 @@ async def _pending_heads(runner: feed.GhRunner, repo: str, state: dict[str, Any]
 
 
 async def gated_read(runner: feed.GhRunner, repo: str, path: str) -> tuple[feed.GhResponse | None, str | None]:
-    """Share the poller's persisted per-repository read budget."""
+    """Share the poller's persisted per-repository read budget.
+
+    The read is its own kept task, awaited shielded: a cancelled caller cannot stop a
+    request already sent from being counted, and the shutdown drain still joins it,
+    budget write included, before storage closes.
+    """
+    read = asyncio.create_task(_counted_read(runner, repo, path), name=f"github_repo_activity:gated_read:{repo}")
+    track_background_task(read)
+    return await asyncio.shield(read)
+
+
+async def _counted_read(runner: feed.GhRunner, repo: str, path: str) -> tuple[feed.GhResponse | None, str | None]:
     async with _lock(repo):
         state = await run_in_db(_repo_state, repo)
         try:

@@ -115,6 +115,7 @@ async def test_main_launch_commits_its_facts_not_later_async_work(
 ):
     from registry.listing import find_for_thread
     from subagents import cc_destination, cc_runtime, cc_startup_process
+    from subagents import cc_runtime_lifecycle
     from subagents.cc_runtime_quiescence import cleanup_ephemeral_live
 
     child_db.execute(
@@ -163,7 +164,7 @@ async def test_main_launch_commits_its_facts_not_later_async_work(
         "main", target=target, binary="unused", current_user_text="hello",
         prepared_context=prepared, claude_dir=str(tmp_path / "claude"),
         broadcast=lambda *_args: None, surface_exit_error_fn=AsyncMock(),
-        finalize_fn=cc_runtime._finalize, held_lock=lock,
+        finalize_fn=cc_runtime_lifecycle.finalize, held_lock=lock,
     ))
     db = None
     try:

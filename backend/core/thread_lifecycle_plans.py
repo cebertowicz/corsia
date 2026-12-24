@@ -1,4 +1,4 @@
-"""Plan-side callbacks for thread lifecycle transitions."""
+"""Plan-side callbacks for thread lifecycle transitions, and what an archive ends in other domains."""
 
 from __future__ import annotations
 
@@ -14,6 +14,19 @@ def withdraw_owned_decisions(db, thread_id: str, *, reason: str) -> None:
         provenance="lifecycle.thread_archive",
     )
     announce_lifecycle(db, thread_id)
+
+
+def on_archived(db, thread_id: str) -> None:
+    """A thread was archived: withdraw its decisions, and drop its page news and the pages its main
+    run holds or a limit left blocked, since an archived thread takes no more turns or breaks: no note
+    would read the news and nothing would let go of the claims. Its held Native send goes too."""
+    from core.native_last_send import forget_last_send
+    from doceditor import page_claims, page_news
+
+    withdraw_owned_decisions(db, thread_id, reason="owner thread archived")
+    page_news.drop_for_thread(db, thread_id)
+    page_claims.drop_for_thread(db, thread_id)
+    forget_last_send(thread_id)
 
 
 def wake_parent_of_ended_child(db, thread_id: str, *, reason: str) -> None:

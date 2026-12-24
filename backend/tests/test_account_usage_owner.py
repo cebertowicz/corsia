@@ -88,7 +88,7 @@ async def drain():
     head carries its delivery. Waiting on one route, or counting yields, misses the other.
     """
     from infra import unavailable_model_recovery as recovery
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     loop = asyncio.get_running_loop()
     await asyncio.sleep(0)  # An on-loop app_loop.submit starts its task on the next iteration.

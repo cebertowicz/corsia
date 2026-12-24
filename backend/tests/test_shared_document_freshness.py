@@ -8,7 +8,7 @@ import re
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -49,19 +49,19 @@ def freshness_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(
+    owner = make_thread(
         db, project_id="project-alpha", title="Documents & Artifacts", prefix="owner"
     )
-    other = make_session(
+    other = make_thread(
         db, project_id="project-alpha", title="Other Lane", prefix="other"
     )
-    conductor = make_session(
+    conductor = make_thread(
         db, project_id="project-alpha", title="Conductor", prefix="conductor"
     )
-    worker = make_session(
+    worker = make_thread(
         db, project_id="project-alpha", title="Worker", prefix="worker"
     )
-    foreign = make_session(
+    foreign = make_thread(
         db,
         project_id="project-alpha",
         title="Foreign",

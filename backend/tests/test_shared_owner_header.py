@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -17,15 +17,15 @@ def header_scope(isolated_db):
         "VALUES ('project-alpha','Alpha','projects/alpha','active','t','t')",
     )
     lanes = {
-        title: make_session(db, project_id="project-alpha", title=title, prefix=prefix)
+        title: make_thread(db, project_id="project-alpha", title=title, prefix=prefix)
         for title, prefix in (
             ("Context & Memory", "memory"),
             ("Documents & Artifacts", "documents"),
             ("CORSIA Conductor II", "conductor"),
         )
     }
-    worker = make_session(db, project_id="project-alpha", title="Worker", prefix="worker")
-    lanes["Agent Substrate"] = make_session(
+    worker = make_thread(db, project_id="project-alpha", title="Worker", prefix="worker")
+    lanes["Agent Substrate"] = make_thread(
         db, project_id="project-alpha", title="Agent Substrate", prefix="substrate",
     )
     db.execute("UPDATE threads SET id='b96b3847' WHERE id=?", (lanes["Agent Substrate"],))

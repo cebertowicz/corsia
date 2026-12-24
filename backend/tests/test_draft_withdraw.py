@@ -410,12 +410,12 @@ OTHER_NOTICE = ("That document is an open email draft another conversation saved
 
 @pytest.mark.asyncio
 async def test_hiding_another_conversations_open_draft_does_not_offer_withdraw(mail):
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
     from tools.artifacts import ArtifactUpdateTool
 
     saved = await _draft(mail)
     artifact = _artifact(saved)
-    other = make_session(get_db(), prefix="other")
+    other = make_thread(get_db(), prefix="other")
     # Hiding acts on one pane: another conversation tidying the saving conversation's pane names it.
     out = await ArtifactUpdateTool().execute(artifact_id=artifact, hidden=True, thread_id=mail.thread,
                                              _thread_id=other)

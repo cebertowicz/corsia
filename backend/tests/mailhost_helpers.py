@@ -16,7 +16,7 @@ from connections.mailhost import account, check, folders, store, tls
 from infra import key_store
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 ADDRESS = "sam@mail.test"
 PASSWORD = "mailhost-canary-pw-0123456789"
@@ -42,7 +42,7 @@ def env(isolated_db, tmp_path, monkeypatch, authority):
 @pytest.fixture
 def conductor(env):
     db = get_db()
-    thread_id = make_session(db, prefix="conductor")
+    thread_id = make_thread(db, prefix="conductor")
     assert set_corsia_agent(thread_id, db=db)
     return thread_id
 

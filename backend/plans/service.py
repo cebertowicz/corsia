@@ -347,10 +347,10 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
         payload=recorded or None,
     )
     if new_state in _TERMINAL_STATES:
-        from plans import later_review
+        from plans import ask_place_settle, later_review
         from plans.worker_retirement import settle_terminal
-
         later_review.schedule_if_top_empties(connection, node)
+        ask_place_settle.task_ended(connection, node, new_state, actor_id)
         settle_terminal(
             connection, node_id, new_state, event_id=event_id, actor_id=actor_id,
             provenance=provenance, settles_worker=settles_worker,
@@ -391,7 +391,7 @@ def accept_with_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
         expected_revision=expected_revision, db=db,
     )
 
-from plans.projections import progress  # noqa: E402
+from plans.projections import progress as progress  # noqa: E402
 
 def reorder_node(*args, **kwargs):
     """Lazily expose the extracted reorder mutation without an import cycle."""

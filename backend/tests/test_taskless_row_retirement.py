@@ -18,7 +18,7 @@ from infra.platform_paths import WorkspaceSelection
 from plans import admission, admission_attempts, plan_write, service as plans
 from registry import models, node_retirement, pinning, taskless_row_backfill
 from tests.plan_review_helpers import submit_review_evidence
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _PROJECT = "workspace://ws-1/projects/alpha"
 # One stored format is 19 characters and the other 32; a text comparison
@@ -99,8 +99,8 @@ def _rows(db, thread_id: str) -> dict[str, tuple[str, bool]]:
 
 
 def test_accepting_a_task_retires_the_rows_registered_before_it_started(db):
-    thread_id = make_session(db, prefix="rule3")
-    other_thread = make_session(db, prefix="rule3-other")
+    thread_id = make_thread(db, prefix="rule3")
+    other_thread = make_thread(db, prefix="rule3-other")
     old = _taskless(db, thread_id, "old.md")
     pinned = _taskless(db, thread_id, "pinned.md")
     pinning.update_pinned(pinned["id"], pinned=True, parent_thread_id=thread_id, db=db)
@@ -147,7 +147,7 @@ def test_accepting_a_task_retires_the_rows_registered_before_it_started(db):
 
 
 def test_registering_again_brings_a_retired_row_back(db):
-    thread_id = make_session(db, prefix="rule3-back")
+    thread_id = make_thread(db, prefix="rule3-back")
     old = _taskless(db, thread_id, "old.md")
     _accept(db, _started(db, thread_id), thread_id)
     assert _rows(db, thread_id)[old["id"]] == ("settled", True)
@@ -168,7 +168,7 @@ def test_registering_again_brings_a_retired_row_back(db):
 
 
 def test_a_task_sent_back_for_revision_keeps_its_first_start(db):
-    thread_id = make_session(db, prefix="rule3-first")
+    thread_id = make_thread(db, prefix="rule3-first")
     node = _started(db, thread_id)
     first = admission_attempts.executor_start(db, node.id)
     assert first[0] == thread_id
@@ -186,8 +186,8 @@ def test_a_task_sent_back_for_revision_keeps_its_first_start(db):
 
 
 def test_a_thread_the_task_has_left_keeps_its_rows(db):
-    thread_id = make_session(db, prefix="rule3-runs")
-    left = make_session(db, prefix="rule3-left")
+    thread_id = make_thread(db, prefix="rule3-runs")
+    left = make_thread(db, prefix="rule3-left")
     theirs = _taskless(db, left, "theirs.md")
     mine = _taskless(db, thread_id, "mine.md")
     node = _started(db, thread_id)
@@ -240,7 +240,7 @@ def test_every_write_to_a_row_after_the_task_started_counts_as_a_touch(
     db, before_start, touch,
 ):
     """The rule reads ``updated_at``: each writer of a row must advance it."""
-    thread_id = make_session(db, prefix="rule3-touch")
+    thread_id = make_thread(db, prefix="rule3-touch")
     row = _taskless(db, thread_id, "touched.md")
     if before_start is not None:
         before_start(db, thread_id, row)
@@ -262,7 +262,7 @@ def test_every_write_to_a_row_after_the_task_started_counts_as_a_touch(
 def test_a_task_that_is_not_a_completion_by_its_executor_retires_nothing(
     db, monkeypatch, outcome,
 ):
-    thread_id = make_session(db, prefix="rule3-none")
+    thread_id = make_thread(db, prefix="rule3-none")
     old = _taskless(db, thread_id, "old.md")
     calls: list[dict] = []
     monkeypatch.setattr(
@@ -300,8 +300,8 @@ def test_the_one_time_pass_applies_the_rule_to_tasks_already_accepted(db, monkey
 
     # The pass already ran once on this instance, under the earlier rule.
     set_setting("artifact_pane:taskless_rows_retired", {"completed_at": "t0"}, db=db)
-    done_thread = make_session(db, prefix="rule3-pass")
-    idle_thread = make_session(db, prefix="rule3-idle")
+    done_thread = make_thread(db, prefix="rule3-pass")
+    idle_thread = make_thread(db, prefix="rule3-idle")
     with monkeypatch.context() as patched:
         # The task was accepted before the rule existed.
         patched.setattr(node_retirement, "retire_taskless_rows", lambda _db, **_kwargs: 0)
@@ -356,7 +356,7 @@ def _earlier_attempt(db, node, thread_id: str, selected_at: str, ordinal: int = 
 
 
 def test_the_latest_start_is_read_across_tasks_and_both_timestamp_formats(db):
-    thread_id = make_session(db, prefix="rule3-several")
+    thread_id = make_thread(db, prefix="rule3-several")
     tasks = []
     for title in ("One", "Two"):
         task = _started(db, thread_id, title)
@@ -378,8 +378,8 @@ def test_the_latest_start_is_read_across_tasks_and_both_timestamp_formats(db):
 
 
 def test_a_task_with_a_start_that_is_not_a_time_is_not_counted(db, monkeypatch, caplog):
-    bad_thread = make_session(db, prefix="rule3-bad")
-    good_thread = make_session(db, prefix="rule3-good")
+    bad_thread = make_thread(db, prefix="rule3-bad")
+    good_thread = make_thread(db, prefix="rule3-good")
     theirs = _taskless(db, good_thread, "theirs.md")
     mine = _taskless(db, bad_thread, "mine.md")
     bad = _started(db, bad_thread, "Bad")
@@ -407,7 +407,7 @@ def test_a_task_with_a_start_that_is_not_a_time_is_not_counted(db, monkeypatch, 
 
 
 def test_accepting_a_task_with_a_start_that_is_not_a_time_retires_nothing(db, caplog):
-    thread_id = make_session(db, prefix="rule3-live-bad")
+    thread_id = make_thread(db, prefix="rule3-live-bad")
     mine = _taskless(db, thread_id, "mine.md")
     task = _started(db, thread_id, "Bad")
     assert admission_attempts.executor_start(db, task.id) is not None
@@ -424,7 +424,7 @@ def test_accepting_a_task_with_a_start_that_is_not_a_time_retires_nothing(db, ca
 
 
 def test_an_unreadable_task_does_not_hide_the_threads_other_tasks(db):
-    thread_id = make_session(db, prefix="rule3-mixed")
+    thread_id = make_thread(db, prefix="rule3-mixed")
     for title in ("Bad", "Good"):
         task = _started(db, thread_id, title)
         _accept(db, task, thread_id)

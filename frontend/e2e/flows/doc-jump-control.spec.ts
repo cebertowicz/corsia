@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { closeComments, expectCommentsShown, openComments } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { chatComposer, createSession, loginByUrl, replacePreviousFixtureThread, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { chatComposer, createThread, loginByUrl, replacePreviousFixtureThread, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { DOC, DOC_IMAGE_NATURAL, overlay, putSheetAway, seedImageDocument } from '../support/docImageComments';
 import { headerSend, headerSentStatus, holdDocumentComments, seedHeldComments, shownHeaderSend } from '../support/heldComments';
@@ -49,10 +49,10 @@ const CHAT = [
 
 const IMAGE_THREAD_TITLE = 'Walkthrough review';
 
-// One backend serves every test in the run and outlives each of them, so a fixed session title means the
+// One backend serves every test in the run and outlives each of them, so a fixed thread title means the
 // sidebar carries several rows with the same words by the later tests: `sidebarThread`'s exact getByText then
 // hits strict mode, and a `.first()` on a title opens whichever row the list happens to put first, which is
-// another test's document. Each test titles its own session, and every place that opens a thread by title
+// another test's document. Each test titles its own thread, and every place that opens a thread by title
 // uses that test's title, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
@@ -388,7 +388,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize(size);
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `j1-${theme}-${width}`, 'launch-plan.md', [8, 10]);
 			const heldFrom = TEXT.indexOf(SECTIONS[0].anchor);
@@ -506,7 +506,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `extremes-${width}`, 'launch-plan.md', []);
 		const token = 'launchreadiness'.repeat(20);
@@ -546,7 +546,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `viewed-partial-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -586,7 +586,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `fetch-failure-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -622,10 +622,10 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `activity-${width}`, 'launch-plan.md', [8, 10]);
-		const reviewerId = await createSession(request, 'Review colleague');
+		const reviewerId = await createThread(request, 'Review colleague');
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
 		await openThread(page, threadTitle);
 		await expectControl(page, '2 new');
@@ -674,7 +674,7 @@ for (const width of [1440, 393]) {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `keyboard-${width}-${key}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -722,7 +722,7 @@ for (const width of [1440, 393]) {
 				skipMismatchedProject(width, testInfo.project.name);
 				await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 				await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-				const threadId = await createSession(request, threadTitle);
+				const threadId = await createThread(request, threadTitle);
 				await replacePreviousFixtureThread(request, threadId);
 				const doc = await seedTextDocument(page, request, threadId, `focus-${width}-${route}-${reduced}`, 'launch-plan.md', [8, 10]);
 				await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -771,7 +771,7 @@ for (const width of [393]) {
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `modal-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -806,7 +806,7 @@ test(`${TAG} list popover 1440px: the control still jumps while the list is open
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 	skipMismatchedProject(1440, testInfo.project.name);
 	await page.setViewportSize({ width: 1440, height: 900 });
-	const threadId = await createSession(request, threadTitle);
+	const threadId = await createThread(request, threadTitle);
 	await replacePreviousFixtureThread(request, threadId);
 	// Two replies far apart: after the first jump the second thread's line is still below the fold, so the control stays.
 	const doc = await seedTextDocument(page, request, threadId, 'list-popover-1440', 'launch-plan.md', [5, 11]);
@@ -854,8 +854,8 @@ for (const theme of ['light', 'dark'] as const) {
 			seconds = 0;
 			await freezeClock(page);
 			const seeded = await seedImageDocument(page, request, 'launch-walkthrough', width === 393 ? null : 420);
-			await replacePreviousFixtureThread(request, seeded.sessionId);
-			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.sessionId]]]);
+			await replacePreviousFixtureThread(request, seeded.threadId);
+			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.threadId]]]);
 			const image = '![Mock screen](shots/screen.png)';
 			const from = DOC.indexOf(image);
 			const ids: string[] = [];
@@ -868,9 +868,9 @@ for (const theme of ['light', 'dark'] as const) {
 				ids.push((await root.json()).comment.id as string);
 			}
 			tidy(seeded.artifactId);
-			addAgentReply(seeded.artifactId, ids[0], seeded.sessionId, 'Yes, the header is final. I attached the export.');
-			addAgentReply(seeded.artifactId, ids[1], seeded.sessionId, 'It stays where it is; only its label changed.');
-			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.sessionId, message, TEST_TOKEN);
+			addAgentReply(seeded.artifactId, ids[0], seeded.threadId, 'Yes, the header is final. I attached the export.');
+			addAgentReply(seeded.artifactId, ids[1], seeded.threadId, 'It stays where it is; only its label changed.');
+			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.threadId, message, TEST_TOKEN);
 			await loginByUrl(page);
 			if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await sidebarThread(page, imageThreadTitle).click();
@@ -967,7 +967,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize(size);
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `j4-${theme}-${width}`, LONG_NAME, [11]);
 			await stageWorkspace(page, threadId, doc.docPath, LONG_NAME, 'artifact');
@@ -1012,7 +1012,7 @@ for (const [theme, width] of [['light', 1440], ['dark', 393]] as const) {
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: theme });
 		const still = (state: string) => stillPath(width, theme, state);
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `sight-${theme}-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1052,7 +1052,7 @@ for (const [theme, width] of [['light', 1440], ['dark', 393]] as const) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: theme });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `hidden-${theme}-${width}`, 'launch-plan.md', [2]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1087,7 +1087,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `multi-${theme}-${width}`, 'launch-plan.md', [8]);
 			addAgentReply(doc.artifactId, doc.roots[8], threadId, 'The handover is ready.');
@@ -1136,7 +1136,7 @@ test.describe('jump control motion evidence', () => {
 				skipMismatchedProject(width, testInfo.project.name);
 				await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 				await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-				const threadId = await createSession(request, threadTitle);
+				const threadId = await createThread(request, threadTitle);
 				await replacePreviousFixtureThread(request, threadId);
 				const doc = await seedTextDocument(page, request, threadId, `motion-${width}-${reduced}`, 'launch-plan.md', []);
 				await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1198,7 +1198,7 @@ test.describe('the jump control and held Send controls', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r5-send-${theme}`, 'launch-plan.md', [8, 10]);
 			await holdDocumentComments(request);
@@ -1243,7 +1243,7 @@ test.describe('the jump control and held Send controls', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r5-scrim-${reduced}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1287,7 +1287,7 @@ test.describe('the jump control and the document toolbar', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r6-no-held-${theme}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1303,7 +1303,7 @@ test.describe('the jump control and the document toolbar', () => {
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name.endsWith('mobile'));
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, 'r6-held-420', 'launch-plan.md', [8, 10]);
 		await holdDocumentComments(request);

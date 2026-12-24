@@ -81,7 +81,7 @@ def _descriptor() -> dict:
     }
 
 
-def _seed_session(
+def _seed_thread(
     thread_id: str,
     *,
     user_id: str = "steve",
@@ -146,9 +146,9 @@ async def test_owner_lineage_is_frozen_and_nearest_nested_lease_wins(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
-    _seed_session("child", spawned_by="root")
-    _seed_session("grandchild", spawned_by="child")
+    _seed_thread("root")
+    _seed_thread("child", spawned_by="root")
+    _seed_thread("grandchild", spawned_by="child")
     outer = await _activate(monkeypatch, supervisor, "root")
     inner = await _activate(monkeypatch, supervisor, "child")
 
@@ -191,16 +191,16 @@ async def test_visible_creation_registers_descendant_before_broadcast(
     from host_access import supervisor
     from infra import fresh_threads
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     observed: list[str] = []
 
-    def broadcast(session):
+    def broadcast(thread):
         owner = supervisor._owners[active["id"]]
-        assert owner.lineages[session["id"]] == ("root", session["id"])
-        observed.append(session["id"])
+        assert owner.lineages[thread["id"]] == ("root", thread["id"])
+        observed.append(thread["id"])
 
-    monkeypatch.setattr(fresh_threads, "emit_session_created", broadcast)
+    monkeypatch.setattr(fresh_threads, "emit_thread_created", broadcast)
     child = await fresh_threads.create_visible_fresh_thread(
         user_id="steve",
         title="Child",
@@ -221,7 +221,7 @@ async def test_registration_never_grants_unknown_or_foreign_parentage(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
 
     assert supervisor.register_host_access_descendant(
@@ -254,7 +254,7 @@ async def test_action_review_uses_frozen_application_and_private_permit(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     captured: dict = {}
 
@@ -330,7 +330,7 @@ async def test_durable_but_unissued_permit_never_authorizes(
     from host_access import supervisor
     from infra.host_access_leases import record_action_review
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     forged = record_action_review(
         active["id"],
@@ -368,7 +368,7 @@ async def test_private_permit_pop_is_burned_when_consumption_audit_fails(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     monkeypatch.setattr(
         supervisor,
@@ -421,7 +421,7 @@ async def test_reviewer_revoke_fences_before_audit_and_terminalizes_once(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     monkeypatch.setattr(
         supervisor,
@@ -495,7 +495,7 @@ async def test_reviewer_revoke_audit_loss_still_fences_and_cleans_once(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     monkeypatch.setattr(
         supervisor,
@@ -542,7 +542,7 @@ async def test_user_revoke_fences_owner_before_durable_projection_and_cleanup(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     original_projection = supervisor.terminate_lease_projection
     cleaned: list[str] = []
@@ -578,7 +578,7 @@ async def test_deleted_active_row_remains_visible_and_user_revocable(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     db = get_db()
     db.execute("DELETE FROM host_access_leases WHERE id=?", (active["id"],))
@@ -615,7 +615,7 @@ async def test_db_only_active_row_is_not_exposed_by_another_root_owner(
     from host_access import supervisor
     from infra.host_access_leases import LeaseNotFoundError
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     forged = {**active, "id": "forged-active-row"}
     monkeypatch.setattr(supervisor, "list_leases", lambda _user_id: [forged])
@@ -642,7 +642,7 @@ async def test_rearming_same_owner_cannot_extend_its_monotonic_deadline(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     owner = supervisor._owners[active["id"]]
     original_deadline = owner.monotonic_deadline
@@ -661,7 +661,7 @@ async def test_live_owner_approval_retry_ignores_deleted_projection(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
+    _seed_thread("root")
     _configure_reviews(monkeypatch, supervisor)
     reviewed = await supervisor.request_reviewed_lease(
         "root",
@@ -702,7 +702,7 @@ async def test_live_owner_approval_retry_ignores_projection_mutation(
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
+    _seed_thread("root")
     _configure_reviews(monkeypatch, supervisor)
     reviewed = await supervisor.request_reviewed_lease(
         "root",
@@ -745,7 +745,7 @@ async def test_post_arm_projection_failure_terminalizes_and_cleans(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session("root")
+    _seed_thread("root")
     _configure_reviews(monkeypatch, supervisor)
     reviewed = await supervisor.request_reviewed_lease(
         "root",
@@ -787,7 +787,7 @@ async def test_list_db_failure_requires_meaningful_live_owner_fallback(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
 
     def fail_list(_user_id, **_filters):
@@ -809,7 +809,7 @@ async def test_user_revoke_racing_action_review_terminalizes_once(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -858,7 +858,7 @@ async def test_terminal_notification_failure_still_cleans_exactly_once(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     owner = supervisor._owners[active["id"]]
     cleaned: list[str] = []
@@ -894,7 +894,7 @@ async def test_ownerless_active_block_winner_cleans_once_and_terminal_retry_does
 ):
     from host_access import supervisor
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     owner = supervisor._owners.pop(active["id"])
     owner.graceful = True
@@ -930,7 +930,7 @@ async def test_ownerless_block_conflict_does_not_duplicate_winner_cleanup(
     from host_access import supervisor
     from infra.host_access_leases import LeaseConflictError, request_lease
 
-    _seed_session("root")
+    _seed_thread("root")
     lease = request_lease(
         "root",
         purpose="Inspect host state",
@@ -967,7 +967,7 @@ async def test_ownerless_terminal_notification_failure_still_cleans_once(
     from host_access import supervisor
     from infra.host_access_leases import request_lease
 
-    _seed_session("root")
+    _seed_thread("root")
     lease = request_lease(
         "root",
         purpose="Inspect host state",
@@ -1001,7 +1001,7 @@ async def test_policy_drift_at_permit_consumption_burns_and_fences(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     monkeypatch.setattr(
         supervisor,
@@ -1052,15 +1052,15 @@ async def test_policy_drift_at_permit_consumption_burns_and_fences(
 
 
 @pytest.mark.asyncio
-async def test_frozen_owner_lineage_survives_raw_session_reparent_for_audit(
+async def test_frozen_owner_lineage_survives_raw_thread_reparent_for_audit(
     isolated_db,
     monkeypatch,
 ):
     from host_access import supervisor
     from infra.database import get_db
 
-    _seed_session("root")
-    _seed_session("child", spawned_by="root")
+    _seed_thread("root")
+    _seed_thread("child", spawned_by="root")
     active = await _activate(monkeypatch, supervisor, "root")
     db = get_db()
     db.execute("UPDATE threads SET spawned_by=NULL WHERE id='child'")
@@ -1100,7 +1100,7 @@ async def test_startup_cleans_then_blocks_every_persisted_nonterminal_row(
     )
 
     for thread_id in ("reviewing", "waiting", "activating", "active"):
-        _seed_session(thread_id)
+        _seed_thread(thread_id)
     rows = {
         thread_id: request_lease(
             thread_id,
@@ -1185,7 +1185,7 @@ async def test_shutdown_removes_authority_before_cleanup_and_blocks_row(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session("root")
+    _seed_thread("root")
     active = await _activate(monkeypatch, supervisor, "root")
     observed: list[object] = []
 
@@ -1212,8 +1212,8 @@ async def test_shutdown_fences_all_owners_before_any_cleanup_failure_escapes(
 ):
     from host_access import supervisor
 
-    _seed_session("root-1")
-    _seed_session("root-2")
+    _seed_thread("root-1")
+    _seed_thread("root-2")
     first = await _activate(monkeypatch, supervisor, "root-1")
     second = await _activate(monkeypatch, supervisor, "root-2")
     attempted: list[str] = []
@@ -1243,8 +1243,8 @@ async def test_list_host_access_leases_scopes_live_owners_to_one_root(
 ):
     from host_access import supervisor
 
-    _seed_session("root")
-    _seed_session("other-root")
+    _seed_thread("root")
+    _seed_thread("other-root")
     root_active = await _activate(monkeypatch, supervisor, "root")
     other_active = await _activate(monkeypatch, supervisor, "other-root")
 

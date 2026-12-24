@@ -124,7 +124,7 @@ print(info["CFBundleShortVersionString"] + "+" + info["CFBundleVersion"])' \
 
 app_mode_backend_generation() {
     local payload
-    payload="$(curl -sf --max-time 5 \
+    payload="$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$BACKEND_PORT/api/version" 2>/dev/null)" || return 1
     printf '%s' "$payload" | "$PYTHON" -I -B -c 'import json, sys
 value = (json.load(sys.stdin).get("backend") or {}).get("generation")
@@ -178,7 +178,7 @@ app_mode_job_is_this_bundle() {
 # and a running backend reports this bundle's generation. Anything else is
 # another copy of CORSIA and is refused.
 app_mode_require_owned_service() {
-    local job expected actual
+    local job expected actual listener_state
     service_is_loaded || return 0
     if ! job="$(launchctl print "$(service_domain)/$(service_label)" 2>/dev/null)"; then
         fail "Could not inspect $(service_label); refusing to act on it"
@@ -188,9 +188,11 @@ app_mode_require_owned_service() {
         fail "$(service_label) is running from another copy of CORSIA, not $_corsia_app_bundle; refusing to act on it"
         return 1
     fi
-    is_backend_running || return 0
+    listener_state="$(backend_listener_state)"
+    [ "$listener_state" != down ] || return 0
     expected="$(app_mode_generation "$_corsia_app_bundle")" || return 1
     if ! actual="$(app_mode_backend_generation)"; then
+        [ "$listener_state" != unhealthy ] || return 0
         fail "The running CORSIA service did not report its version; refusing to act on it"
         return 1
     fi
@@ -358,7 +360,7 @@ app_mode_swap_staged_update() {
     local operation_id="${CORSIA_RESTART_OPERATION_ID:-update}"
     require_owned_service_definition || return 1
     if service_is_loaded; then
-        if is_backend_running || [ -n "$(backend_pids)" ]; then
+        if [ "$(backend_listener_state)" != down ]; then
             require_loaded_service_owns_port || return 1
         fi
     else
@@ -529,9 +531,10 @@ app_mode_rollback_swapped_update() {
             fail "The Update failure could not be recorded; the running service was left in place"
             return 1
         fi
-        # A backend that never answered cannot acknowledge. Older bundles ignore
-        # the non-holding verifying phase, so restoring one cannot hold ingress.
-        warn "The Update failure could not be recorded because the service is not answering"
+        # A backend that never answered cannot acknowledge. The restored one
+        # settles the failure itself (settle_unconfirmed_update). Older bundles
+        # ignore the non-holding verifying phase, so restoring one cannot hold
+        # ingress.
     fi
     # The acknowledged backend row is terminal and immutable. Stop, native
     # rollback, and start failures below are reported only by this shell.
@@ -565,7 +568,7 @@ app_mode_rollback_swapped_update() {
         return 1
     fi
     rm -rf "$previous" || warn "Could not remove the failed update at $previous"
-    ok "The update didn't start, so CORSIA went back to version $previous_generation"
+    ok "CORSIA went back to version $previous_generation."
     print_backend_status
     return 0
 }
@@ -578,7 +581,7 @@ app_mode_report_update() {
     payload="$("$PYTHON" -I -B -c 'import json,sys
 print(json.dumps({"operation_id": sys.argv[1], "healthy": sys.argv[2] == "true", "reason": sys.argv[3]}))' \
         "$operation_id" "$healthy" "$reason")" || return 1
-    response="$(curl -sf --max-time 5 -X POST \
+    response="$(loopback_curl -sf --max-time 5 -X POST \
         "${drain_url%%\?*}/update?${drain_url#*\?}" \
         -H 'Content-Type: application/json' -d "$payload")" || return 1
     _corsia_app_update_status="$(printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys

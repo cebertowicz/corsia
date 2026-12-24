@@ -4,11 +4,11 @@ from events.connectors import library
 from events.platform import DIGESTED, deliver_platform_event_sync
 from library.producer import _pack_notice_payload
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def test_newer_pack_notice_routes_to_registered_owner(isolated_db, tmp_path):
-    owner = mk_session("blueprint-notice-owner")
+    owner = mk_thread("blueprint-notice-owner")
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text("schema: corsia.pack/1\nkind: blueprint\nname: demo\nversion: 1.0.0\n")
     external_id = f"{owner}/demo/1.0.0"
@@ -36,7 +36,7 @@ def test_existing_producer_finds_and_delivers_pack_update(isolated_db, tmp_path,
     profile.parent.mkdir(parents=True)
     profile.write_text(f"{USE_COMMUNITY_LABEL} Yes\n")
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
-    owner = mk_session("pack-producer-owner")
+    owner = mk_thread("pack-producer-owner")
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text("original")
     models.register_artifact(integration="library", type=library.INSTALLED_PACK_TYPE,
@@ -59,7 +59,7 @@ def test_newest_pack_only_and_withdrawal_when_community_off(isolated_db, tmp_pat
     profile.parent.mkdir(parents=True)
     profile.write_text(f"{USE_COMMUNITY_LABEL} Yes\n")
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
-    owner = mk_session("pack-multiple-owner")
+    owner = mk_thread("pack-multiple-owner")
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text("original")
     for version in ("1.0.0", "2.0.0"):

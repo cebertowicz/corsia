@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { expect, test, type APIRequestContext, type Locator, type Page } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses } from './support/mock';
 import { closeCommentThread, commentEditor, commentOnMessage, openCommentThread, postedComments } from './support/chatComments';
 import { capture, framesDirectory as directory, selectPhrase } from './support/chatCommentFrames';
@@ -67,7 +67,7 @@ for (const width of [1440, 900, 393]) test(`direct comment frames ${width}`, asy
   test.skip(!directory || process.env.CORSIA_E2E_MOCK !== '1' || test.info().project.name !== 'chromium-desktop', 'Requires a disposable mock instance and capture directory');
   fs.mkdirSync(directory!, { recursive: true });
   await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-  const thread = await createSession(request, `Direct frames ${width}`);
+  const thread = await createThread(request, `Direct frames ${width}`);
   const id = await injectMessage(request, thread, { role: 'assistant', content: MESSAGE, metadata: { for_user: true } }, TEST_TOKEN);
   const messages = page.locator('.messages');
   // Scenario 1, comment-only: the agent answers in the comment thread and writes nothing for the chat.

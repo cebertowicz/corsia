@@ -10,9 +10,12 @@ import weakref
 import pytest
 
 from events import router
+from events.connectors import github_pr_notice
 from events.connectors import github_route_preparation as prep
+from infra.background_tasks import background_tasks
 from infra.settings import get_setting
-from tests.event_routing_helpers import mk_session, pr_payload, register_pr
+from tests.background_tasks_helpers import webhook_dispatch_tasks
+from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 
 async def _wait(event):
@@ -26,7 +29,7 @@ async def _accept(*args, **kwargs):
 @pytest.fixture
 def owned(isolated_db, monkeypatch):
     monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
-    owner = mk_session("preparation-owner")
+    owner = mk_thread("preparation-owner")
     register_pr("o/r", 1, owner)
     register_pr("o/r", 2, owner)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", _accept)
@@ -128,7 +131,7 @@ async def test_cancel_started_unit_joins_releases_notice_and_schedules_reap(
 ):
     entered, release = threading.Event(), threading.Event()
     release_entered, release_permit = threading.Event(), threading.Event()
-    original, original_release = prep._prepare_route, router.github_pr_notice.release_notice
+    original, original_release = prep._prepare_route, github_pr_notice.release_notice
     reaps, releases, deliveries = [], [], []
     loop = asyncio.get_running_loop()
 
@@ -154,7 +157,7 @@ async def test_cancel_started_unit_joins_releases_notice_and_schedules_reap(
         return True
 
     monkeypatch.setattr(prep, "_prepare_route", blocked)
-    monkeypatch.setattr(router.github_pr_notice, "release_notice", release_notice)
+    monkeypatch.setattr(github_pr_notice, "release_notice", release_notice)
     monkeypatch.setattr(router, "schedule_merged_pr_reap", schedule)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", deliver)
     payload = pr_payload("o/r", 1, action="closed" if merged else "opened")
@@ -282,14 +285,17 @@ async def test_real_route_branches_have_no_loop_writes(owned, monkeypatch, branc
     result = await router.route_event(event, payload)
     assert result.outcome is expected
     if branch == "merged":
-        await asyncio.gather(*list(worktree_reaper_pr._PENDING))
+        loop = asyncio.get_running_loop()
+        reaps = [task for task in background_tasks
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+                 and task.get_loop() is loop]
+        await asyncio.gather(*reaps)
         assert called.is_set(), "actual loop-owned reap task was not run"
 
 
 @pytest.mark.asyncio
 async def test_admission_drain_waits_for_cancelled_preparation_cleanup(owned, monkeypatch):
     from events.connectors.github_admission import admit_github_delivery_async
-    from events.connectors.github_webhook import _BG_DISPATCH
     from infra import drain
 
     entered, release = threading.Event(), threading.Event()
@@ -305,7 +311,7 @@ async def test_admission_drain_waits_for_cancelled_preparation_cleanup(owned, mo
     outcome = await admit_github_delivery_async("pull_request", pr_payload("o/r", 1), "drain-proof")
     assert outcome.status_code == 200
     await _wait(entered)
-    dispatches = list(_BG_DISPATCH)
+    dispatches = webhook_dispatch_tasks()
     assert dispatches
     assert drain._turn_admissions > initial_admissions
     for dispatch in dispatches:

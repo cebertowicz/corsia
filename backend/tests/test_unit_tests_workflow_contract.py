@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from requirements_files import requirement_names
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/unit-tests.yml"
@@ -184,7 +186,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert '"${macos_ignores[@]}"' in workflow
     assert workflow.count("--ignore-glob=") == 3
     assert workflow.index('run_backend_shard core-mlrofkjt') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
-    assert 'shard_timeout=(timeout --kill-after=15s 41m)' in workflow
+    assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow
@@ -250,6 +252,48 @@ def test_blocking_contexts_are_created_for_every_pull_request() -> None:
         assert "paths-ignore:" not in pull_request, filename
         assert workflow.count("uses: ./.github/actions/relevance") == 1, filename
         assert workflow.count("\n    needs: relevance\n") == expected_consumer_jobs, filename
+
+
+# Whole-tree baselines two PRs can break together while each passes on its own merge ref (#2972).
+DEV_COMMIT_BASELINE_WORKFLOWS = ("antipatterns.yml", "code-health.yml", "lint.yml")
+
+
+def test_baseline_gates_also_run_on_each_dev_commit() -> None:
+    for filename in DEV_COMMIT_BASELINE_WORKFLOWS:
+        workflow = (REPO_ROOT / ".github/workflows" / filename).read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+        assert "\n  push:\n    branches: [dev]\n" in triggers, filename
+        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        # A shared group would let a later merge cancel an earlier merge's run, losing which merge broke it.
+        assert "github.event_name == 'push' && github.sha" in concurrency, filename
+
+
+def test_dev_commits_that_change_source_wheels_save_them_for_every_pull_request() -> None:
+    workflow = WORKFLOW.read_text()
+    triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+    push = triggers.split("\n  push:\n", 1)[1]
+    assert push.startswith("    branches: [dev]\n    paths:\n")
+    # Every input to the wheel and pip cache keys, so dev saves a new copy when one changes.
+    assert re.findall(r"^      - (\S+)$", push, re.MULTILINE) == [
+        "backend/requirements.lock",
+        "backend/requirements.txt",
+        "backend/requirements-test.txt",
+        "backend/requirements_314t.py",
+        ".github/workflows/unit-tests.yml",
+    ]
+    concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+    # A shared group would let a later merge cancel the run that saves the wheels.
+    assert "github.event_name == 'push' && github.sha" in concurrency
+    for name in ("backend", "backend-macos"):
+        job = _workflow_job(workflow, name)
+        # Saved before the tests, so a failing test does not lose the wheels.
+        assert job.index("uses: actions/cache/save@v4") < job.index("-m pytest"), name
+        # The build commands and interpreter live in the workflow file. Without it in the key, a
+        # change to them would restore the old wheels and pass without its own build ever running.
+        assert (
+            "key: source-wheels-${{ runner.os }}-py3.14t-"
+            "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}"
+        ) in job, name
 
 
 def test_live_reviewer_proof_is_a_separate_static_workflow_dispatch_job() -> None:
@@ -652,22 +696,6 @@ def test_runtime_image_dependency_is_declared() -> None:
     assert "pillow==13.0.0" in locked_requirements
 
 
-def _requirement_names(path: Path) -> set[str]:
-    """Distribution names declared in a requirements file, without versions.
-
-    Parsed rather than substring-matched: package names also appear in these
-    files' explanatory comments, so a whole-file ``in`` check passes even when
-    the declarations themselves are gone.
-    """
-    names = set()
-    for line in path.read_text().splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        names.add(re.split(r"[=<>~!\[;]", stripped, maxsplit=1)[0].strip().casefold())
-    return names
-
-
 def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     """Every workflow that runs or type-checks the tests installs one file.
 
@@ -691,13 +719,13 @@ def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     which ``backend/pytest.ini`` never collects. Widening this scan to every
     ``pip`` invocation would fail that legitimate line.
     """
-    declared = _requirement_names(TEST_REQUIREMENTS)
+    declared = requirement_names(TEST_REQUIREMENTS)
     assert declared, f"{TEST_REQUIREMENTS.name} declares no packages"
 
     # requirements.txt is installed before this file in every workflow that
     # uses it, so anything declared in both is a second owner that can only
     # drift from the pinned runtime version.
-    also_runtime = declared & _requirement_names(RUNTIME_REQUIREMENTS)
+    also_runtime = declared & requirement_names(RUNTIME_REQUIREMENTS)
     assert not also_runtime, (
         f"{sorted(also_runtime)} are declared in both {TEST_REQUIREMENTS.name} "
         f"and {RUNTIME_REQUIREMENTS.name}. The runtime file is installed first "

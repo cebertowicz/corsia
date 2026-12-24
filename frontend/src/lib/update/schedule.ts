@@ -8,7 +8,7 @@ import type { UpdateSchedule } from './types';
 type SchedulePatch = Partial<Pick<UpdateSchedule, 'automatic' | 'time'>> & { tonight?: boolean };
 
 function showScheduleSaveError(patch: SchedulePatch): void {
-	toasts.showAction("Couldn't save the schedule", {
+	toasts.showAction("Couldn’t save the schedule", {
 		label: 'Retry', run: () => { void saveUpdateSchedule(patch); },
 	});
 }

@@ -130,7 +130,7 @@ def main() -> None:
 
         db = get_db()
     else:
-        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        db = sqlite3.connect(Path(DB_PATH).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         counts = reconcile(
             db, apply=args.apply,
@@ -142,4 +142,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     main()

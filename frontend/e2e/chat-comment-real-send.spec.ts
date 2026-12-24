@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Page } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses } from './support/mock';
 import { commentEditor, commentEditorClosed, commentOnMessage, openCommentThread, postedComments } from './support/chatComments';
 
@@ -37,7 +37,7 @@ for (const scenario of ['two-comments', 'comments-only', 'subagent'] as const) {
   test(scenario, async ({ page, request }) => {
     test.skip(process.env.CORSIA_E2E_MOCK !== '1' || test.info().project.name === 'chromium-mobile', 'Requires disposable desktop mock instance');
     const title = `Real send ${scenario}`;
-    const parent = await createSession(request, title);
+    const parent = await createThread(request, title);
     let thread = parent;
     if (scenario === 'subagent') {
       const response = await request.post(`/api/delegation/threads?token=${encodeURIComponent(TEST_TOKEN)}`, {

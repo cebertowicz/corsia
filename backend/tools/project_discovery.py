@@ -118,8 +118,6 @@ class ProjectDiscoveryListTool(Tool):
         if refusal is not None:
             return f"❌ {refusal}"
 
-        from infra import config
-
         folders = await run_off_db(
             project_discovery.discover, roots, excluded=_corsia_roots(),
         )

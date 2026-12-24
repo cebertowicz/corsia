@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from loguru import logger
 
 from core.turn_measured_usage import context_usage_from_latest_call
@@ -35,7 +33,7 @@ async def check_provider_error(state, response, turn_model, thread_id, provider_
         state.overflowed = None
         return False
     turn = getattr(runtime_state._current_turn_identity.get(None), "turn_id", None)
-    logger.warning("run_turn_with_steps: LLM returned error for session {} turn {} kind={}: {}",
+    logger.warning("run_turn_with_steps: LLM returned error for thread {} turn {} kind={}: {}",
                    thread_id, turn, getattr(response, "error_kind", None), response.content)
     overflow = getattr(response, "error_kind", None) == "provider_context_overflow"
     if overflow and state.overflowed is None and retry_available:

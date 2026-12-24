@@ -5,12 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Literal
 
-from loguru import logger
-
 from infra import db_async
 from infra.send_types import DeliveryFailureSide
 from llm import resolution as model_resolution
-from llm.locality import LOCALITY_REFUSALS
+from llm.locality import LOCALITY_REFUSALS, row_server_id
 from llm.resolution import ExecutionTarget, ModelUnavailableError
 
 
@@ -98,7 +96,6 @@ async def scope_supplied_target(target: ExecutionTarget, *, thread_id: str) -> E
 
 def omlx_seat_and_model(target: ExecutionTarget) -> tuple[str, str] | None:
     """Identify the oMLX seat and model for a native network target."""
-    from llm.locality import row_server_id
 
     if not (target.harness == "native" and target.provider == "omlx" and target.backend == "network"
             and target.transport_model.startswith("omlx@")):
@@ -146,12 +143,16 @@ def classify_target_admission(target: ExecutionTarget) -> TargetAdmission:
 
     Catalog/model unavailability can clear through ``notify_models_changed`` and
     waits at the FIFO head. Harness connection state has no live catalog wake,
-    so it fails visibly rather than promising recovery that cannot occur.
+    so it fails visibly rather than promising recovery that cannot occur, except
+    while CORSIA is installing that harness's copy: the install's end always wakes
+    held inputs (``pinned_harness.start_install``).
     """
     if target.available:
         return "run"
     if target.availability_reason == "connection_unavailable":
-        return "fail"
+        from connections.pinned_harness import install_running
+
+        return "wait" if install_running(target.harness) else "fail"
     return "wait"
 
 
@@ -216,20 +217,3 @@ def boundary_account_lifted_ids(db, thread_id: str, turn, rows) -> frozenset[str
     except AccountAdmissionError:
         return frozenset()
     return held
-
-
-async def window_proved_target(target: ExecutionTarget) -> ExecutionTarget:
-    """Run discovery once for a target whose catalog row lacks a window."""
-    if target.context_window:
-        return target
-    from llm.context_window_discovery import ensure_context_window
-
-    if await ensure_context_window(target.catalog_id):
-        return await resolve_target(target.catalog_id)
-    logger.error(
-        "DISCOVERY DEFECT: no context-window evidence for {} after "
-        "rediscovery; this send is rendered against the portability window "
-        "and only the provider may reject it",
-        target.catalog_id,
-    )
-    return target

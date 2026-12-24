@@ -20,10 +20,10 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 def conductor(isolated_db):
     from infra.database import get_db
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
     from infra.corsia_agent import set_corsia_agent
     db = get_db()
-    thread_id = make_session(db, prefix='conductor')
+    thread_id = make_thread(db, prefix='conductor')
     assert set_corsia_agent(thread_id, db=db)
     return thread_id
 

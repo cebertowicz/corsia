@@ -8,12 +8,13 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, TypeVar, cast
+from typing import Any, Awaitable, Callable, TypeVar, cast
 from uuid import UUID
 
 from loguru import logger
 
 from connections.harness_process import killed_on_exit
+from infra.cache_write_split import split_from_columns
 from llm.isolated_failure import (
     nonnegative_cost as _nonnegative_cost,
     nonnegative_count as _nonnegative_count,
@@ -22,12 +23,9 @@ from llm.isolated_failure import (
 from llm.isolated_contract import (
     DEFAULT_ISOLATED_TIMEOUT_SECONDS,
     IsolatedStructuredRequest,
-    IsolatedStructuredTelemetry,
-    IsolatedStructuredUsageCollector,
-    StructuredDispatchObserver,
-    StructuredRawResultObserver,
     TelemetrySink,
     _TelemetryAccumulator,
+    _capture_claude_telemetry,
     prepare_isolated_structured_request,
 )
 from llm.resolution import ExecutionTarget
@@ -167,6 +165,7 @@ def _capture_native_telemetry(
     for source, destination in token_fields.items():
         if source in usage:
             setattr(observed, destination, _nonnegative_count(usage[source]))
+    observed.cache_write_split = split_from_columns(usage)
     if any(getattr(observed, field) is not None for field in token_fields.values()):
         cost = _nonnegative_cost(usage.get("cost_usd"))
         # Native adapters use 0.0 both for free models and missing pricing.
@@ -185,40 +184,6 @@ def _capture_native_telemetry(
         ):
             observed.cost_usd = cost
             observed.cost_source = "corsia_pricing"
-
-
-def _capture_claude_telemetry(
-    envelope: dict[str, Any],
-    target: ExecutionTarget,
-    request: "IsolatedStructuredRequest",
-) -> None:
-    observed = request._telemetry
-    model_usage = envelope.get("modelUsage")
-    if isinstance(model_usage, dict):
-        expected = target.expected_reported_model or target.transport_model
-        if isinstance(model_usage.get(expected), dict):
-            observed.reported_model = expected
-        elif len(model_usage) == 1:
-            sole_model, metadata = next(iter(model_usage.items()))
-            if isinstance(sole_model, str) and isinstance(metadata, dict):
-                observed.reported_model = sole_model
-
-    usage = envelope.get("usage")
-    if isinstance(usage, dict):
-        token_fields = {
-            "input_tokens": "prompt_tokens",
-            "output_tokens": "completion_tokens",
-            "cache_creation_input_tokens": "cache_creation_tokens",
-            "cache_read_input_tokens": "cache_read_tokens",
-            "total_tokens": "total_tokens",
-        }
-        for source, destination in token_fields.items():
-            if source in usage:
-                setattr(observed, destination, _nonnegative_count(usage[source]))
-    cost = _nonnegative_cost(envelope.get("total_cost_usd"))
-    if cost is not None:
-        observed.cost_usd = cost
-        observed.cost_source = "provider_reported"
 
 
 def _capture_codex_usage(

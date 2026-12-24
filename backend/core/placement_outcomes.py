@@ -15,7 +15,7 @@ from loguru import logger
 from core.placement_decide import Decision, Destination, ThreadPlace
 from core.placement_plan import ALREADY, commit_plan, relative_path
 from core.placement_room import Operation, Room
-from infra.placement_marks import log_outcome
+from infra.placement_marks import clear_mark, current_entry, kept_detail, log_outcome, set_mark
 
 
 def log(entry: dict[str, Any], outcome: str, reason: str, **extra: str) -> None:
@@ -59,7 +59,6 @@ def settle(
     """Record one final outcome: a mark (or cleared mark) and a log line."""
     from infra.continuity_store import retire_entry
     from infra.database import get_db, write_transaction
-    from infra.placement_marks import clear_mark, current_entry, set_mark
 
     common = {
         "thread_id": entry["thread_id"],
@@ -189,11 +188,33 @@ def _message(
     )
 
 
+#: Why a wider lesson was not published, as its next review shows it.
+_NOT_PUBLISHED = {
+    "local-only": (
+        "Not proposed: this chat or its project is Local only, or the chat was once in a "
+        "Local only project, and CORSIA sends no lesson from there to GitHub."
+    ),
+    "repository-not-private": (
+        "Not proposed: GitHub does not report the project's repository as private, "
+        "so nothing was filed there."
+    ),
+}
+
+
+def _keep_unpublished(entry: dict[str, Any], reason: str) -> None:
+    """Leave the lesson with its thread, with the reason its next review shows."""
+    settle(
+        entry, "stays", reason, mark="stays",
+        detail=kept_detail(str(entry.get("checkpoint") or ""), _NOT_PUBLISHED[reason]),
+    )
+
+
 def propose(entry: dict[str, Any], place: ThreadPlace, decision: Decision) -> None:
-    """File one project or workspace lesson as a backlog issue."""
+    """File one project or workspace lesson as a backlog issue, where it may be published."""
     from core.placement_proposal import (
         backlog_target,
         file_issue,
+        is_local_only,
         p3_violation,
         resolvable_ref,
         thread_user_names,
@@ -202,6 +223,7 @@ def propose(entry: dict[str, Any], place: ThreadPlace, decision: Decision) -> No
 
     db = get_db()
     try:
+        local_only = is_local_only(db, entry["thread_id"])
         resolvable = resolvable_ref(
             db, entry["thread_id"], list(entry["body"].get("source_refs") or []),
         )
@@ -209,6 +231,9 @@ def propose(entry: dict[str, Any], place: ThreadPlace, decision: Decision) -> No
         label, repo = backlog_target(db, place.project_id)
     finally:
         db.close()
+    if local_only:
+        _keep_unpublished(entry, "local-only")
+        return
     if not resolvable:
         settle(
             entry, "refused", "source-unresolved", mark="refused",
@@ -231,6 +256,9 @@ def propose(entry: dict[str, Any], place: ThreadPlace, decision: Decision) -> No
     )
     if result.outcome == "deferred":
         defer(entry, result.reason)
+        return
+    if result.outcome == "stays":
+        _keep_unpublished(entry, result.reason)
         return
     settle(
         entry, "proposed", result.reason, mark="proposed",

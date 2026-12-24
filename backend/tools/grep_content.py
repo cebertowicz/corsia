@@ -25,6 +25,7 @@ from host_access.credential_sanitizer import (
     sanitize_credential_text,
 )
 from host_access.source_redaction import count_fallback, has_source_path, sanitize_source
+from infra.tool_result_errors import ToolResultText
 from tools.filesystem_binary import open_bound_binary
 
 BUDGET_SECONDS = 1.0
@@ -156,6 +157,11 @@ class SourceLines:
             for position in lexed:
                 result[position] = safe_rows[emitted[position].number - 1]
         return result
+
+
+def no_matches(pattern: str, header: str = "") -> ToolResultText:
+    """A search that found nothing: an answer, not a failure."""
+    return ToolResultText(f"{header}No matches for pattern '{pattern}'", failed=False)
 
 
 def with_notice(result: CredentialSafeText, line: str) -> CredentialSafeText:

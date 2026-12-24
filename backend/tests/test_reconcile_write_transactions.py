@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry import models, reconcile
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _seed(db, tmp_path, *, retention="durable"):
-    owner = make_session(db, user_id="fixture-user")
+    owner = make_thread(db, user_id="fixture-user")
     artifact = models.register_artifact(
         integration="workspace", type="document", external_id=str(tmp_path / "missing.md"),
         parent_thread_id=owner, path=str(tmp_path / "missing.md"),
@@ -252,7 +252,9 @@ async def test_actual_reconcile_surfaces_report_only_committed_repairs(
     if surface == "tool":
         result = json.loads(await ArtifactReconcileTool().execute(_thread_id=owner, mode="apply"))
     else:
-        monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": "fixture-user"})
+        async def _auth_stub(token):
+            return {"id": "fixture-user"}
+        monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub)
         app = FastAPI()
         app.include_router(registry_pane.router)
         with TestClient(app) as client:

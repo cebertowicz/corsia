@@ -2,12 +2,55 @@
 import asyncio
 import inspect
 import threading
+from typing import Any
 
 import pytest
 from loguru import logger
 
 from infra import app_loop
 from infra.db_async import run_in_db
+
+
+def _record_handoff_cancel(monkeypatch) -> dict:
+    """Record what each ``_Handoff.cancel()`` actually did, watched from outside ``app_loop``.
+
+    The cancelled-drain test below failed at its ``await caller`` with DID NOT RAISE,
+    fifteen lines after the cancel was sent, with nothing recording which branch ran or
+    whether the owner task was still running. This records both facts by wrapping the
+    real method and letting it do the work, so a recurrence names its cause instead of
+    reporting it late.
+    """
+    recorded: dict[str, Any] = {'calls': [], 'task_done_when_cancel_applied': None}
+    original = app_loop._Handoff.cancel
+
+    def cancel(self):
+        # The three conditions cancel() itself checks first, read before it runs.
+        settled, already_sent, no_task = self.result.done(), self.cancel_sent, self.task is None
+        original(self)
+        if settled:
+            branch = 'returned without sending: this receipt was already settled'
+        elif already_sent:
+            branch = 'returned without sending: a cancel was already sent'
+        elif no_task:
+            branch = 'returned without sending: no task had started, coroutine closed'
+        else:
+            try:
+                current = asyncio.get_running_loop()
+            except RuntimeError:
+                current = None
+            branch = ('cancelled its own task directly' if current is self.loop
+                      else 'queued task.cancel onto the owner loop')
+            if current is self.loop:
+                recorded['task_done_when_cancel_applied'] = self.task.done()
+            else:
+                # Queued behind the task.cancel the real method just queued; the owner
+                # loop's ready queue is FIFO, so this runs right after it is applied.
+                self.loop.call_soon_threadsafe(
+                    lambda: recorded.__setitem__('task_done_when_cancel_applied', self.task.done()))
+        recorded['calls'].append({'branch': branch, 'sent': not (settled or already_sent or no_task)})
+
+    monkeypatch.setattr(app_loop._Handoff, 'cancel', cancel)
+    return recorded
 
 
 @pytest.fixture
@@ -132,7 +175,7 @@ async def test_queued_cancel_never_starts(owner):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('wrapped', [False, True])
-async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion(owner, wrapped):
+async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion(owner, wrapped, monkeypatch):
     from app_shutdown_join import join_cleanup_owner
 
     entered, release = threading.Event(), threading.Event()
@@ -148,7 +191,12 @@ async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion
             finished.append('owner_done')
     caller = asyncio.create_task(app_loop.await_on_owner(work(), owner=owner))
     assert await asyncio.to_thread(entered.wait, 5)
+    # The job can start before the owner task is waiting on it. A job that ends first hands its
+    # result over at once (Python 3.13+), and the cancel would find the task finished. The owner
+    # loop runs this only after the task has suspended on the job.
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0), owner))
     receipt = next(iter(app_loop._AWAITED))
+    recorded = _record_handoff_cancel(monkeypatch)
     app_loop.clear()
     awaitable = app_loop.drain_awaited()
     drain = asyncio.create_task(join_cleanup_owner(awaitable) if wrapped else awaitable)
@@ -168,6 +216,18 @@ async def test_cancelled_drain_keeps_receipt_until_actual_two_loop_db_completion
         else:
             with pytest.raises(asyncio.CancelledError):
                 await drain
+        # This test only means anything if the drain's cancel reached a task that was
+        # still running. Without this, a lost cancel shows up 15 lines below as a bare
+        # DID NOT RAISE, with no record of which branch ran.
+        branches = [call['branch'] for call in recorded['calls']]
+        assert any(call['sent'] for call in recorded['calls']), (
+            'no cancel reached the owner task: ' + (
+                'drain_awaited never called _Handoff.cancel' if not recorded['calls']
+                else f'_Handoff.cancel was called {len(recorded["calls"])}x, each returning early: {branches}'))
+        assert recorded['task_done_when_cancel_applied'] is False, (
+            'the owner task had already finished when the cancel arrived, so task.cancel '
+            'landed on a finished task and this caller returns a result instead of raising; '
+            f'branches: {branches}')
         with pytest.raises(asyncio.CancelledError):
             await caller
         assert finished == ['database_done', 'owner_done']

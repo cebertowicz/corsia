@@ -9,7 +9,7 @@ from core.turn_core import TurnIdentity
 
 
 @pytest.mark.asyncio
-async def test_request_host_access_tool_uses_exact_injected_session(
+async def test_request_host_access_tool_uses_exact_injected_thread(
     isolated_db,
     monkeypatch,
 ):
@@ -95,10 +95,10 @@ async def test_request_host_access_tool_reports_automatic_activation(
 async def test_auto_approved_request_reports_reviewer_outage_during_activation(isolated_db, monkeypatch):
     from host_access import supervisor
     from host_access.errors import ReviewerOutage, ReviewerUnavailableError
-    from test_host_access_supervisor import _configure_review_fakes, _seed_session
+    from test_host_access_supervisor import _configure_review_fakes, _seed_thread
     from tools.host_access import RequestHostAccessTool
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(supervisor, "get_host_access_auto_approve", lambda: True)
 

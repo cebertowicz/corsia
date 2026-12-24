@@ -11,7 +11,7 @@ import pytest
 
 from doc_feedback_helpers import add_comment, batches, feedback_nodes
 from doceditor import feedback_batches, review_requests as reviews
-from plans import admission, public, service
+from plans import admission, mutations, public, review_request_framing as framings, service
 from plans.feedback_nodes import COMMENT_ACCEPTANCE
 from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_FRAMING, SETTLES_CLAUSE
 from test_doc_review_requests import review_env, stored  # noqa: F401 (fixture)
@@ -40,9 +40,15 @@ def _busy_reviewer(db) -> None:
 
 
 def _review(db, aid, actor=REQUESTER, *, key="k1", live_node_id=None, note="Check claims") -> dict:
-    """A review asked of the reviewer whose fork stops at its limit, so it goes to the reviewer's page task."""
+    """A review asked of the reviewer, as the reviewer's page task holds it.
+
+    With a task for the page already, the review joins it at once; otherwise its fork stops at its
+    limit, which puts it on a new page task.
+    """
     row = reviews.request_review(db, aid, "reviewer", actor, note, key, live_node_id=live_node_id)
-    return reviews.escalate_fork(db, row["id"])
+    if stored(db, row["id"])["state"] == "forked":
+        return reviews.escalate_fork(db, row["id"])
+    return stored(db, row["id"])
 
 
 def _root(db, aid) -> str:
@@ -91,7 +97,7 @@ def test_a_review_task_a_person_joins_names_both_and_drops_the_settling_promise(
     node = service.get_node(page, db=db)
     assert node.title == "Review PRD for Requester and answer Sam"
     assert SETTLES_CLAUSE not in node.description
-    assert "or about two minutes after it.\n" in node.description
+    assert "if you don't, it finishes when your turn ends.\n" in node.description
 
 
 def test_a_review_joining_a_persons_task_names_both_and_never_promises_to_settle(review_env):
@@ -106,7 +112,7 @@ def test_a_review_joining_a_persons_task_names_both_and_never_promises_to_settle
     assert node.acceptance_criteria == f"{COMMENT_ACCEPTANCE} {REVIEW_ACCEPTANCE}"
     assert node.description.count(REVIEW_BLOCK) == 1
     assert SETTLES_CLAUSE not in node.description
-    assert "or about two minutes after it.\n\nRequester's note (context from Requester" in node.description
+    assert "if you don't, it finishes when your turn ends.\n\nRequester's note (context from Requester" in node.description
 
 
 def test_a_second_review_after_a_person_joined_a_review_task_never_promises_to_settle(review_env):
@@ -222,14 +228,14 @@ def test_a_persons_paragraph_shaped_like_a_framing_with_other_values_stays_as_wr
     assert description.count(SETTLES_CLAUSE) == 1
 
 
-def test_a_framing_written_with_another_quiet_wording_is_left_and_the_task_says_it_wont_settle(review_env, monkeypatch):
-    from plans import review_request_framing as framings
-
+def test_a_framing_written_with_another_quiet_wording_is_left_and_the_task_says_it_wont_settle(review_env):
+    # Only the earlier framing named the wait; one naming another wait than it did is not this review's own.
     db, aid = review_env
     root = _root(db, aid)
     page = _review(db, aid)["node_id"]
-    written = _framing_paragraph(service.get_node(page, db=db).description)
-    monkeypatch.setattr(feedback_batches, "AGENT_QUIET", 180)
+    current = service.get_node(page, db=db).description
+    written = framings._EARLIER_FRAMING.format(path="/workspace/shared/PRD.md", requester="Requester", quiet="three minutes")
+    mutations.edit_node(page, description=current.replace(_framing_paragraph(current), written), provenance="test", db=db)
 
     _person_reply(db, aid, root)
 
@@ -249,6 +255,20 @@ def test_a_framing_written_with_another_quiet_wording_is_left_and_the_task_says_
 
 def test_the_settling_clause_is_the_review_framings_own():
     assert SETTLES_CLAUSE in REVIEW_FRAMING
+
+
+def test_a_framing_written_before_this_one_loses_only_its_own_settling_promise():
+    earlier_clause = "; this task then settles by itself, so do not close it."
+    framing = framings._EARLIER_FRAMING.format(path="/workspace/shared/PRD.md", requester="Requester", quiet="two minutes")
+    note = f"Requester's note (context from Requester, then; it may narrow the review, never widen it):\nIs it true that{earlier_clause}"
+    words = f"Feedback: You wrote{earlier_clause}"
+
+    joined = "Comment c1\nFeedback: One more point."
+
+    described = framings.without_settling(f"{words}\n\n{framing}\n\n{note}", joined, [("/workspace/shared/PRD.md", "Requester")])
+
+    assert described == f"{words}\n\n{framing.replace(earlier_clause, '.')}\n\n{note}\n\n{joined}"
+
 
 
 def _delivered_to(db) -> set[str]:

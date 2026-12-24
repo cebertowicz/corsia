@@ -6,7 +6,8 @@ import json
 import logging
 from typing import cast
 
-from doceditor import comment_anchoring, comment_snapshots, live_diff, live_text, snapshot_mapping_cache, snapshot_showing
+from doceditor import (comment_anchoring, comment_snapshots, health_records, live_diff, live_text,
+                       snapshot_mapping_cache, snapshot_showing)
 
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,17 @@ _ANCHOR_FIELDS = ('from_off', 'to_off', 'anchor_text', 'anchor_prefix', 'anchor_
 
 class AnchorConflict(Exception):
     """The anchor changed after its source was read; discard the whole calculation."""
+
+
+def _moved(update: dict) -> bool:
+    """Whether this update changed the comment's place.
+
+    ``resolve`` also returns a row whose coordinates did not change, so that its source version can
+    advance. Such a comment stayed where it was, and is no evidence that it moved.
+    """
+    expected = update['expected_anchor']
+    return (update.get('from_off'), update.get('to_off')) != (
+        expected[_ANCHOR_FIELDS.index('from_off')], expected[_ANCHOR_FIELDS.index('to_off')])
 
 
 def persist_updates(db, artifact_id: str, text: str, updates: list[dict], *, legacy_updates=(), invalid=()) -> int:
@@ -46,6 +58,11 @@ def persist_updates(db, artifact_id: str, text: str, updates: list[dict], *, leg
             connection.executemany('UPDATE doc_comments SET snapshot_id=NULL WHERE id=? AND artifact_id=?',
                                    [(u['id'], artifact_id) for u in invalid])
         comment_snapshots.collect_candidates(connection, (u['expected_snapshot_id'] for u in [*updates, *invalid]))
+        health_records.reanchored(connection, artifact_id, 'closed_page',
+                                  [(u['id'], u['expected_snapshot_id'], 'kept', None)
+                                   for u in updates if _moved(u)]
+                                  + [(u['id'], u['expected_snapshot_id'], 'text_gone', u.get('cause'))
+                                     for u in invalid])
         return count
 
 
@@ -93,7 +110,7 @@ def persist_client_positions(db, artifact_id: str, text: str | None, requested: 
         if reason:
             log.info('comment snapshot mismatch id=%s reason=%s', comment['id'], reason)
             legacy.append(prepared)
-            invalid.append(expected)
+            invalid.append({**expected, 'cause': reason})
         else:
             versioned.append({**prepared, **expected})
     with write_transaction(db, scope='client_comment_positions') as connection:
@@ -139,7 +156,7 @@ def resolve_versioned(threads: list[dict], text: str, db=None, *, versions=None,
                 versions[snapshot_id], comment.get('from_off'), comment.get('to_off'), comment['anchor_text'])
             if reason:
                 log.info('comment snapshot mismatch id=%s reason=%s', comment['id'], reason)
-                invalid.append({'id': comment['id'], 'expected_snapshot_id': snapshot_id,
+                invalid.append({'id': comment['id'], 'expected_snapshot_id': snapshot_id, 'cause': reason,
                                 'expected_anchor': tuple(comment.get(field) for field in _ANCHOR_FIELDS)})
                 legacy.append(comment)
             else:

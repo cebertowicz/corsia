@@ -90,6 +90,21 @@ class TestWebhookEndpoint:
         resp = self.client.post("/webhooks/github", content=body, headers=headers)
         assert resp.status_code == 401
 
+    @pytest.mark.parametrize("path", ["/webhooks", "/webhooks/github", "/webhooks/github/x"])
+    def test_get_on_a_webhook_path_gets_404_not_the_app_page(self, path, tmp_path, monkeypatch):
+        import main
+
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_text("app page")
+        monkeypatch.setattr(main, "FRONTEND_DIR", dist)
+
+        resp = self.client.get(path)
+        assert resp.status_code == 404
+        assert "app page" not in resp.text
+        # The same build still answers an app route with the start page.
+        assert self.client.get("/chat").text == "app page"
+
     def test_invalid_signature_returns_401(self):
         resp = self._post_webhook(
             _pr_opened_payload(),

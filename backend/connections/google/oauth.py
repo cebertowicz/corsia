@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 
 from connections.app_reach import AppReach
 from connections.account_state import CONSENT_CANCELLED, PROVIDER_UNAVAILABLE, emit_lifecycle_event
+from connections.account_state import mark_signed_in, record_audit
 from connections.connected_accounts import Actor
 from connections.google import client
 from connections.google.client import STATUS_CONNECTED, GoogleError
@@ -281,7 +282,6 @@ def _store(
 ) -> None:
     """Write only this flow's row: create it (an add) or sign it in again, with its audit."""
     from connections.connected_accounts import ConnectedAccountError, get_account, store_credentials
-    from connections.account_state import mark_signed_in, record_audit
 
     bundle: dict[str, object] = {"client": "published" if pending.published else "own", "client_id": pending.client_id, "refresh_token": refresh_token, "scopes": scopes}
     if not pending.published:

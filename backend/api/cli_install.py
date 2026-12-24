@@ -22,6 +22,7 @@ import infra.build_info as build_info
 from cli_location import package_manager_for, path_shadowed_binary, service_binary, service_path
 from connections.vendor_accounts import VENDORS
 from infra.auth import require_user
+from infra.background_tasks import track_background_task
 from infra.failure_reference import new_reference
 from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
@@ -346,7 +347,9 @@ async def _start_job(vendor: str, operation: str) -> dict[str, str | None] | JSO
         return _status(vendor)
     job = InstallJob(operation=operation)
     _jobs[vendor] = job
-    job.task = asyncio.create_task(_complete_job(vendor, job))
+    task = asyncio.create_task(_complete_job(vendor, job), name=f"cli_install:vendor_install:{vendor}")
+    job.task = task
+    track_background_task(task)
     return _status(vendor)
 
 

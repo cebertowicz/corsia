@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import type { PanelState } from '$lib/stores/measurement';
 	import MeasurementBarChart from './MeasurementBarChart.svelte';
+	import Button from './ui/Button.svelte';
 	import type { BarPoint } from './measurementBarChart';
 	import { periodChange, periodView } from './measurementPeriodView';
 	import { MIN_N, grainChart } from './measurementSize';
@@ -58,7 +59,7 @@
 <section class="card" aria-labelledby={`${id}-title`}>
 	<div class="sh"><h3 id={`${id}-title`}>{title}</h3></div>
 	{#if state.loading && !state.rows.length}<div class="skeleton" aria-label={`Loading ${title}`}></div>
-	{:else if state.error && !state.rows.length}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+	{:else if state.error && !state.rows.length}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 	{:else if !state.rows.length}<p class="empty">Nothing was recorded in this range.</p>
 	{:else if !view.periods.length}<p class="empty">Nothing was measured for this selection.</p>
 	{:else}
@@ -83,7 +84,7 @@
 		/>
 		{/if}
 		{@render after?.()}
-		{#if state.error}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+		{#if state.error}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 		{:else if state.loading}<p class="refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
 </section>
@@ -98,6 +99,4 @@
 	.stat b { font-size: 20px; color: var(--text-primary); margin-right: 4px; }
 	.skeleton { height: 48px; border-radius: var(--radius-xs); background: var(--bg-hover); }
 	.empty, .refreshing { color: var(--text-secondary); font-size: 13px; }
-	.panel-error { color: var(--red-text); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	.panel-error button { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; cursor: pointer; }
 </style>

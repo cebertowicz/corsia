@@ -39,7 +39,7 @@
 	const hasEmail = $derived(!!label.email && label.email !== label.name);
 	const usageLimit = $derived(account.usage?.state === 'limited' ? formatUsageLimit(account.usage) : null);
 	const checking = $derived(!!account.usage?.checking);
-	const checkError = $derived(account.usage?.check?.error ? "Couldn't verify account" : null);
+	const checkError = $derived(account.usage?.check?.error ? "Couldn’t verify account" : null);
 	const spending = $derived(accountSpendingSegment(account));
 	const segments = $derived(spending ? [spending] : (account.usage?.windows ?? []).map(accountWindowSegment));
 	const usageLabel = $derived(segments.map((segment) => segment.label ?? segment.text).join(', '));

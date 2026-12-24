@@ -161,7 +161,6 @@ def _omlx_state(membership: tuple[set[str], set[str]] | None = None,
         _project_local_flight(result, None)
         return result
 
-    name = "Local model"
     servers = local_omlx_servers(omlx_rows)
     if not servers:
         install_error = managed_omlx_install_error()

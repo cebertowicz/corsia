@@ -138,7 +138,7 @@
 		// A user with no conductor has nothing to land on, so the chat surface stays.
 		if (conductorLookup.kind === 'absent') { resetSurface('chat'); return true; }
 		// Unresolved lookup: keep the surface, leave the rail retryable.
-		toasts.show(`Couldn't load ${scope ? 'the conductor' : 'the CORSIA agent'} — try again`, 'error');
+		toasts.show(`Couldn’t load ${scope ? 'the conductor' : 'the CORSIA agent'} — try again`, 'error');
 		return false;
 	}
 
@@ -188,7 +188,7 @@
 				if (moved) await enterThreadScope(moved);
 			}
 		} catch {
-			toasts.show("Couldn't move the conversation — try again", 'error');
+			toasts.show("Couldn’t move the conversation — try again", 'error');
 		}
 	}
 
@@ -449,7 +449,7 @@
 <CorsiaMessageRequestHandler {goConductor} chatPanel={chatPanelRef} />
 <FirstRunHandoff
 	authenticated={$isAuthenticated} token={$token} scope={$uiScope} {selectionIntent} {setupFinishedHandoff} {setupFinishedIntent}
-	chatPanelReady={!!chatPanelRef} activeThread={$activeThreadId} {activeView} {selectThread} bind:conductorLookup
+	chatPanelReady={!!chatPanelRef} hasUnsentDraft={() => chatPanelRef?.hasUnsentDraft() ?? false} activeThread={$activeThreadId} {activeView} {selectThread} bind:conductorLookup
 />
 
 <HomePageView

@@ -43,7 +43,7 @@ def carry_passive_source_inputs(
         "SELECT id,role,metadata,seq,active_turn_id,delivery_state,write_started_at,"
         "write_outcome,delivery_attempt_id FROM messages WHERE thread_id=? "
         "AND target_execution_epoch=? AND delivery_state='queued' "
-        "AND active_turn_id IS NULL ORDER BY input_order",
+        "AND input_order IS NOT NULL AND active_turn_id IS NULL ORDER BY input_order",
         (str(row["id"]), int(row["execution_epoch"])),
     ).fetchall()
     moved = tuple(str(item["id"]) for item in carried if rides_switch(item))
@@ -83,8 +83,8 @@ def adopt_first_model(
     held = db.execute(
         "SELECT id,seq,active_turn_id,delivery_state,write_started_at,write_outcome,"
         "delivery_attempt_id FROM messages WHERE thread_id=? "
-        "AND delivery_state='queued' AND COALESCE(TRIM(target_model),'')='' "
-        "ORDER BY input_order", (thread_id,),
+        "AND delivery_state='queued' AND input_order IS NOT NULL "
+        "AND COALESCE(TRIM(target_model),'')='' ORDER BY input_order", (thread_id,),
     ).fetchall()
     adopted = tuple(str(item["id"]) for item in held if _wholly_unstarted(item))
     for message_id in adopted:
@@ -111,6 +111,7 @@ def retarget_unwritten_suffix(db: sqlite3.Connection, row: sqlite3.Row) -> tuple
         return row, ()
     if db.execute(
         "SELECT 1 FROM messages WHERE thread_id=? AND delivery_state='queued' "
+        "AND input_order IS NOT NULL "
         "AND (active_turn_id IS NOT NULL OR (write_started_at IS NOT NULL "
         "AND write_outcome IS NULL)) LIMIT 1", (thread_id,),
     ).fetchone() is not None:
@@ -184,7 +185,8 @@ def return_unstarted_suffix_to_source(
     stranded = db.execute(
         "SELECT id,seq,active_turn_id,delivery_state,write_started_at,write_outcome,"
         "delivery_attempt_id FROM messages WHERE thread_id=? "
-        "AND target_execution_epoch=? AND delivery_state!='cancelled' "
+        "AND target_execution_epoch=? AND input_order IS NOT NULL "
+        "AND delivery_state!='cancelled' "
         "ORDER BY input_order", (str(row["id"]), int(pending_epoch)),
     ).fetchall()
     returned: list[str] = []

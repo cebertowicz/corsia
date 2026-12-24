@@ -22,7 +22,8 @@ import sqlite3
 import pytest
 
 from infra.schema import SCHEMA_SQL
-from plans import archival, operator_node_state, service
+from plans import archival, service
+from plans import operator_display_state
 from plans.boundary import PlanActor, mutate
 from plans.current import read_current_status
 from tests.test_attention_queue import _mid, _seed, raise_decision  # noqa: F401
@@ -156,6 +157,6 @@ def test_a_retired_node_in_another_plan_is_still_refused_by_name(db):
 def test_every_terminal_state_has_a_retired_display():
     """A new terminal state cannot reach the retired read as a KeyError."""
     for state in service._TERMINAL_STATES:
-        display = operator_node_state.retired_display(state)
-        assert display["label_key"] in operator_node_state.NODE_LABEL_KEYS
-        assert display["tone_key"] in operator_node_state.TONE_KEYS
+        display = operator_display_state.retired_display(state)
+        assert display["label_key"] in operator_display_state.NODE_LABEL_KEYS
+        assert display["tone_key"] in operator_display_state.TONE_KEYS

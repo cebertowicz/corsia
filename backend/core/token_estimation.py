@@ -261,15 +261,6 @@ def _estimate_message_tokens(msg: dict, *, model: str | None = None) -> int:
     return tokens
 
 
-def estimate_message_tokens(msg: dict, *, model: str | None = None) -> int:
-    """Estimate tokens for a single LLM-format message (public seam).
-
-    Cross-module callers use this name; the underscore-prefixed helpers stay
-    module-internal.
-    """
-    return _estimate_message_tokens(msg, model=model)
-
-
 def _estimate_messages_tokens(messages: list[dict], *, model: str | None = None) -> int:
     """Estimate total tokens for a list of LLM-format messages."""
     return sum(_estimate_message_tokens(m, model=model) for m in messages)
@@ -329,18 +320,18 @@ def compute_memory_window(
 
     if tool_ratio >= _TOOL_HEAVY_THRESHOLD:
         avg_tokens = _AVG_TOKENS_TOOL_HEAVY
-        session_type = "tool-heavy"
+        history_kind = "tool-heavy"
     else:
         blend = tool_ratio / _TOOL_HEAVY_THRESHOLD
         avg_tokens = int(_AVG_TOKENS_QA + blend * (_AVG_TOKENS_TOOL_HEAVY - _AVG_TOKENS_QA))
-        session_type = "qa" if tool_ratio < 0.1 else "mixed"
+        history_kind = "qa" if tool_ratio < 0.1 else "mixed"
 
     history_token_budget = int(ctx_window * _HISTORY_LOAD_FRACTION)
     window = max(_WINDOW_MIN, min(_WINDOW_MAX, history_token_budget // avg_tokens))
 
     logger.debug(
         f"compute_memory_window: model={model}, ctx={ctx_window}, "
-        f"tool_ratio={tool_ratio:.2f} ({session_type}), "
+        f"tool_ratio={tool_ratio:.2f} ({history_kind}), "
         f"avg_tokens/msg={avg_tokens}, window={window}"
     )
     return window

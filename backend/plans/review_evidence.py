@@ -31,8 +31,8 @@ def stop_reason(db, node, *, paused_plan_binds: bool = True) -> str | None:
     Requesting review is a state transition like any other, so a paused plan
     or a live hold must block it. Without this, `request_review` would settle
     work the user has explicitly stopped, moving the node past its recorded
-    pause or blocker instead of leaving that stop binding. Acceptance already
-    refuses under exactly these conditions. A caller that has already ended
+    pause or blocker instead of leaving that stop binding. Acceptance refuses
+    these too, and also an armed watch (``node_waits.has_armed_watch``). A caller that has already ended
     the node's holds may set ``paused_plan_binds`` False, which skips only the
     paused-plan refusal; a live hold still refuses.
 

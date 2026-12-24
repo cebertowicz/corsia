@@ -79,6 +79,7 @@ def test_ended_continuation_quiet_closer_delivers_all_ordinary_comments(review_e
 
 @pytest.mark.parametrize("reason", ["limit", "target_unavailable"])
 def test_quiet_delivery_of_the_forks_own_comments_does_not_answer_its_continuation(review_env, reason):
+    """The continuation's own comment goes to the owner at once and does not finish it; its turn end does."""
     db, aid = review_env
     row = request(db, aid)
     fork_comment(db, aid, row["id"])
@@ -92,6 +93,10 @@ def test_quiet_delivery_of_the_forks_own_comments_does_not_answer_its_continuati
     assert [listed["id"] for listed in review_requests.for_document(db, aid)] == [row["id"]]
     ordinary_comment(db, aid)
     feedback_batches.close_due("9999-01-01T00:00:00+00:00", db=db)
+    assert stored(db, row["id"])["state"] == continuation["state"]
+    assert public.review_is_open(db, continuation["node_id"])
+    with write_transaction(db, scope="test_continuation_turn_end"):
+        feedback_batches.close_for_turn_end(db, "reviewer")
     assert stored(db, row["id"])["state"] == "submitted"
     assert not public.review_is_open(db, continuation["node_id"])
 

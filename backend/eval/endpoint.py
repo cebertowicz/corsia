@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
 from dataclasses import dataclass
@@ -11,10 +10,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.thread_input_types import FailedInputBatch
 from eval.otel import (
-    setup_tracing, get_recorder, current_trace_id_hex, env_says_eval_mode,
+    setup_tracing, get_recorder, current_trace_id_hex,
+    get_tracer,
 )
 from eval.null_tool import NullProbeTool, NULL_TOOL_NAME
 from eval.turn_result import EvalTurnResult, read_turn_result
@@ -63,7 +63,7 @@ async def _build_eval_agent(
     return agent, added_tools
 
 
-def _new_eval_session_id() -> str:
+def _new_eval_thread_id() -> str:
     return f"eval-{uuid.uuid4().hex[:12]}"
 
 
@@ -79,7 +79,7 @@ async def open_eval_thread(
     from infra.db_async import run_in_db
     from infra.fresh_threads import create_fresh_thread
 
-    thread_id = thread_id or _new_eval_session_id()
+    thread_id = thread_id or _new_eval_thread_id()
     await run_in_db(partial(
         create_fresh_thread, user_id=user_id, thread_id=thread_id,
         title=title, model=model, project_id=project_id,
@@ -247,7 +247,7 @@ async def eval_turn(
     response: Response,
     token: str = "",
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
@@ -267,7 +267,6 @@ async def eval_turn(
 
     t0 = time.perf_counter()
 
-    from eval.otel import get_tracer
     tracer = get_tracer("corsia.eval.endpoint")
     trace_id_hex: str | None = None
     err: EvalTurnFailure | None = None

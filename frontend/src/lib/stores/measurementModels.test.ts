@@ -61,6 +61,6 @@ describe('measurement Models store', () => {
 		measurementModels.set({ loading: false, error: null, rows: payload.rows.map((item) => ({ ...item, includes_local: false, recording_gap: false, sizes: [] })), minTasks: 14, tokenShares: payload.token_shares, unmatchedFailedTurns: 0, unresolvedTokenShare: .02, totalSpendUsd: 410.5, period: null, scopeKey: 'all:none', grain: 'days' });
 		measurementScope.set({ project: 'p', agent: null }); vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
 		await loadMeasurementModels();
-		expect(get(measurementModels)).toMatchObject({ rows: [], tokenShares: [], scopeKey: null, error: 'Could not load models.' });
+		expect(get(measurementModels)).toMatchObject({ rows: [], tokenShares: [], scopeKey: null, error: 'Couldn’t load models.' });
 	});
 });

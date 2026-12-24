@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 import { comment, seed } from '../support/reviewFixtures';
 import { raiseAsk } from '../support/reviewAsk';
 import { isolatedDb } from '../support/imageRegionComments';
@@ -13,7 +13,7 @@ for (const width of [1440, 393]) {
  test(`Activity tabs frame capture at ${width}`, async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium-desktop');
   test.setTimeout(150_000);
-  if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+  test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
   fs.mkdirSync(out, { recursive: true });
   const doc = await seed(request, `Activity frame ${width}`);
   doc.text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, i) =>
@@ -171,11 +171,11 @@ for (const width of [1440, 393]) {
 test('five replies from three agents, dark desktop', async ({ page, request }, info) => {
  test.skip(info.project.name !== 'chromium-desktop');
  test.setTimeout(150_000);
- if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+ test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
  fs.mkdirSync(out, { recursive: true });
  const doc = await seed(request, 'Multiple replies');
- const agentB = await createSession(request, 'Second agent');
- const agentC = await createSession(request, 'Third agent');
+ const agentB = await createThread(request, 'Second agent');
+ const agentC = await createThread(request, 'Third agent');
  const agents = [doc.threadId, agentB, agentC, agentB, doc.threadId];
  for (let i = 0; i < 5; i++) {
   const rootId = await comment(request, doc, `Question ${i + 1}`, i + 5);
@@ -212,13 +212,13 @@ for (const width of [1440, 393] as const) {
  test(`paired document frame ${width}`, async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium-desktop');
   test.setTimeout(150_000);
-  if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+  test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
   fs.mkdirSync(out, { recursive: true });
   const doc = await seed(request, 'Multiple replies');
   doc.text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, i) =>
    `Step ${i + 1}: the rollout proceeds to the next ring.\n\n` + 'The team checks the result before proceeding. '.repeat(12) + '\n\n').join('');
   expect((await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: doc.docPath, text: doc.text, thread_id: doc.threadId } })).ok()).toBeTruthy();
-  const agents = [doc.threadId, await createSession(request, 'Second agent'), await createSession(request, 'Third agent')];
+  const agents = [doc.threadId, await createThread(request, 'Second agent'), await createThread(request, 'Third agent')];
   for (let i = 0; i < 5; i++) {
    const rootId = await comment(request, doc, `Question ${i + 1}`, i + 5);
    const response = await request.post(`/api/artifacts/${doc.artifactId}/comments`, {

@@ -7,7 +7,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from automation.turn_end_effects import TurnEndEffects
+from automation.turn_end_effects import TurnEndEffects, deliver_turn_end_after
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def start_terminal_driver(session, settlement) -> asyncio.Task:
     from core.turn_core import drive_turn_settlement
 
     if session is None:
-        from ws.ingress import track_background_task
+        from infra.background_tasks import track_background_task
 
         task = asyncio.create_task(drive_turn_settlement(settlement))
         track_background_task(task)
@@ -105,7 +105,6 @@ def observe_terminal_event(session, task: asyncio.Task[object | None]) -> None:
         )
         terminal = terminal.settlement
     if effects is not None:
-        from automation.turn_end_effects import deliver_turn_end_after
         from core.turn_core import drive_turn_settlement
 
         session._terminal_driver = retain_terminal_driver(

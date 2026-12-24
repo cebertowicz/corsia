@@ -113,12 +113,15 @@ async def _until(condition, seconds: float = 10) -> None:
 
 
 async def _settled() -> None:
-    from ws import section_turn
+    from infra.background_tasks import background_tasks
 
+    loop = asyncio.get_running_loop()
     for _ in range(5):
         await asyncio.sleep(0)
-        if section_turn._tasks:
-            await asyncio.gather(*tuple(section_turn._tasks))
+        served = [task for task in background_tasks
+                  if task.get_name() == "section_turn:serve" and task.get_loop() is loop]
+        if served:
+            await asyncio.gather(*served)
 
 
 def _rows(sql: str, *args) -> list[dict]:

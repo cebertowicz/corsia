@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from infra.fs_durability import write_atomic
 
 log = logging.getLogger(__name__)
 
 #: The oldest oMLX release whose recommender CORSIA reads, the one the test
 #: recording comes from; an oMLX older than it has no recommender. The bundle
 #: ships ``omlx_release.OMLX_VERSION``, which must be this release or newer.
-#: 0.7.3's, 0.8.0rc1's, 0.8.0's and 0.8.5's ``admin/model_recommender.py`` are byte-identical to this release's.
+#: 0.7.3's through 0.8.5's ``admin/model_recommender.py`` are byte-identical to this release's;
+#: 0.8.7's, unchanged in 0.8.8, adds Jundot-uploaded mlx-community builds and new size estimates, with the same row keys.
 OMLX_RECOMMENDER_MIN = "0.7.1rc1"
 
 GIB = 1024**3
@@ -30,7 +32,6 @@ GIB = 1024**3
 MIN_RAM_GIB = 32
 #: CORSIA's agent minimum, and oMLX's own "comfortable" bar.
 MIN_CONTEXT = 32_768
-MAX_CONTEXT = 262_144
 
 # The build suffix of a model repository: an oQ quantization with its optional
 # MTP head, or an ``mlx-<bits>`` build.
@@ -127,8 +128,8 @@ def omlx_has_recommender(version: str | None) -> bool:
 def from_recommendation(raw: object) -> LocalModel | None:
     """One recommender row as a model, or None when it is malformed or below the context minimum.
 
-    The window is the row's ``max_context`` capped at 256K: oMLX already priced
-    the KV cache into it, so CORSIA takes no extra memory deduction.
+    The window is the row's ``max_context`` as given: oMLX already priced the KV
+    cache into it, so CORSIA takes no extra memory deduction and sets no cap.
     """
     if not isinstance(raw, dict):
         return None
@@ -149,7 +150,7 @@ def from_recommendation(raw: object) -> LocalModel | None:
     raw_smarts = raw.get("smarts")
     table_bytes = raw.get("table_bytes")
     return LocalModel(
-        repository, size, min(context, MAX_CONTEXT), name if isinstance(name, str) and name.strip() else None,
+        repository, size, context, name if isinstance(name, str) and name.strip() else None,
         float(level) if isinstance(level, (int, float)) and not isinstance(level, bool) else None,
         fp16 if isinstance(fp16, bool) else None,
         float(relative_speed) if isinstance(relative_speed, (int, float)) and not isinstance(relative_speed, bool) else None,
@@ -296,12 +297,7 @@ def record_set_up(model: LocalModel) -> None:
     """Keep the model a finished setup installed, for readers in later processes."""
     target = _record_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    try:
-        staged.write_text(json.dumps(to_record(model), sort_keys=True), encoding="utf-8")
-        os.replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
+    write_atomic(target, json.dumps(to_record(model), sort_keys=True).encode("utf-8"))
 
 
 def _starter_installed(starter: LocalModel) -> bool:

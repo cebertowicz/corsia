@@ -5,7 +5,7 @@ import { compareMessageOrder, mergeChronologicalMessageHistory, mergeFetchedHist
 function message(index: number, overrides: Record<string, unknown> = {}) {
 	return {
 		id: `message-${String(index).padStart(3, '0')}`,
-		thread_id: 'session-1',
+		thread_id: 'thread-1',
 		role: 'assistant' as const,
 		content: `message ${index}`,
 		created_at: new Date(Date.UTC(2026, 6, 27, 0, index)).toISOString(),
@@ -236,7 +236,7 @@ describe('a queued message keeps the position its delivery earned', () => {
 
 describe('merging a refetched page into a live row', () => {
 	const liveRow = {
-		id: 'step', thread_id: 'session-1', role: 'assistant', content: 'streamed answer',
+		id: 'step', thread_id: 'thread-1', role: 'assistant', content: 'streamed answer',
 		created_at: '2026-09-27T20:00:00Z', seq: 4, typewriterPos: 12, reasoning: 'why',
 		metadata: {
 			turn_id: 'turn-1', reasoning: 'why',
@@ -244,7 +244,7 @@ describe('merging a refetched page into a live row', () => {
 		},
 	};
 	const pageRow = {
-		id: 'step', thread_id: 'session-1', role: 'assistant', content: 'persisted answer',
+		id: 'step', thread_id: 'thread-1', role: 'assistant', content: 'persisted answer',
 		created_at: '2026-09-27T20:00:00Z', seq: 4,
 		metadata: { turn_id: 'turn-1', tool_calls: [{ id: 'call-1', result_state: 'deferred' }] },
 	};

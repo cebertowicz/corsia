@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
 
 from core.guidance_manifest import record_dispatch_manifest
 from core.installed_context import persist_prepared_installed_context
+from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.failed_wake_surface import drive_failed_wake_owners
 from infra.input_render import PreparedBatch
-from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, settle_batch_write
+from infra.input_writes import ProviderWriteEvidence, dispatch_fenced_batch, lift_batch_fence, settle_batch_write
 from infra.plan_dispatch_events import report_terminal_unknown
 from infra.queries import message_transcript_seq
 from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batch, broadcast_newest_error
 from infra.send_types import InboxQueuedInput, InputReceipt, SendResult
+from infra.shutdown_claims import shutdown_cancelled
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
 from infra.turn_effort import turn_effort as _turn_effort
@@ -125,6 +128,9 @@ async def _dispatch_prepared(
         if evidence.accepted or evidence.ambiguous or evidence.proved_no_write:
             return
         evidence.mark_proved_no_write()
+        if shutdown_cancelled(outcome, error):
+            await run_in_db(lift_batch_fence, batch, attempt_id=attempt_id)
+            return
         detail = error
         if outcome == "completed" and detail is None:
             detail = "Native Turn completed without provider-write acceptance"
@@ -155,6 +161,10 @@ async def _dispatch_prepared(
         settle=settle,
         settle_terminal=settle_terminal,
     )
+    if prepared.provider != "native":
+        from core.native_last_send import forget_last_send
+
+        forget_last_send(batch.thread_id)  # Native's held send stops being the agent's last send
     return await send_dispatch.dispatch(prepared.provider, context)
 
 
@@ -174,12 +184,10 @@ async def execute_claimed_batch(
     target,
     user: dict | None = None,
     ws=None,
-    dispatch_content: str | None = None,
     after_persist_before_dispatch=None,
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    del dispatch_content
     await _broadcast_batch(batch)
     if announce_claim:
         await announce_successor_turn(batch)
@@ -196,14 +204,14 @@ async def execute_claimed_batch(
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
     except BaseException as error:
-        if evidence.turn_owned:
+        if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery ends it
             raise
         from infra.failed_child_admission import settle_failed_batch
 
         await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
         raise
     finally:
-        if not evidence.turn_owned:
+        if not (evidence.turn_owned or sys.exc_info()[0] is GeneratorExit):
             await _broadcast_batch(batch)
 
 
@@ -219,7 +227,11 @@ async def _execute_claimed_batch(
     after_manifest_before_dispatch=None,
 ) -> SendResult | InboxQueuedInput:
     latest = batch.items[-1]
+    queued = InboxQueuedInput(InputReceipt(batch.thread_id, latest.message_id, latest.input_order,
+                                           latest.revision, latest.created_at))
     prepared = await _prepare_batch(batch, thread_row=thread_row, target=target)
+    if shutting_down():  # nothing is written yet: the next startup claims this input again
+        return queued
     batch = prepared.batch or batch
     attempt_id = str(uuid.uuid4())
 
@@ -245,13 +257,8 @@ async def _execute_claimed_batch(
     if identity != batch.identity:
         raise RuntimeError("provider accepted a different Turn identity")
     if latest.message_id != batch.items[-1].message_id:
-        return InboxQueuedInput(InputReceipt(
-            batch.thread_id, latest.message_id, latest.input_order,
-            latest.revision, latest.created_at,
-        ))
-    seq = await run_in_db(
-        message_transcript_seq, batch.thread_id, latest.message_id,
-    )
+        return queued
+    seq = await run_in_db(message_transcript_seq, batch.thread_id, latest.message_id)
     return SendResult(
         driver=driver,
         message_id=latest.message_id,
@@ -278,15 +285,15 @@ def _load_thread(thread_id: str) -> dict:
         connection.close()
 
 
-async def drive_claimed_batch(
-    batch: ClaimedBatch,
-) -> SendResult | InboxQueuedInput:
+async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput:
     """Execute runnable work returned by the transition transaction."""
     from infra.unavailable_model_recovery import resolve_or_hold
 
     try:
         thread_row = await run_in_db(_load_thread, batch.thread_id)
         resolved = await resolve_or_hold(batch.target_model, batch)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
     except BaseException as error:
         from infra.failed_child_admission import settle_failed_batch
 
@@ -327,11 +334,11 @@ async def drive_thread(
 async def drive_idle_thread(
     thread_id: str, *, connection_limit_subject=None,
 ) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head without changing a running Turn's boundary."""
+    """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
     from infra.thread_inputs import start_idle_turn
 
-    admission = await run_in_db(
+    admission = None if shutting_down() else await run_in_db(
         start_idle_turn,
         thread_id,
         turn_id=str(uuid.uuid4()),

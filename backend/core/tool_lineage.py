@@ -163,7 +163,7 @@ def resolve_tool_lineage(
             if not lenient:
                 raise
             logger.warning(
-                "display lineage skipped tool result {} in session {}: {}",
+                "display lineage skipped tool result {} in thread {}: {}",
                 row.get("id"),
                 row.get("thread_id"),
                 error,

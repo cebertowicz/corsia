@@ -11,13 +11,6 @@ if TYPE_CHECKING:
     from infra.thread_input_types import HeldAdmission
 
 
-class ProviderDeliveryOutcome(str, Enum):
-    """Evidence reported at the provider-write boundary."""
-
-    CONFIRMED = "confirmed"
-    AMBIGUOUS = "ambiguous"
-
-
 class DeliveryFailureSide(str, Enum):
     """Authority for deciding whether an exact provider retry is possible."""
 

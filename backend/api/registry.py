@@ -14,7 +14,7 @@ The thread pane, reconcile and relocate routes live in
 ``api/registry_pane.py``; explicit ownership transfer lives in
 ``api/registry_ownership.py``.
 
-Ownership is checked the same way as the rest of the session routes.
+Ownership is checked the same way as the rest of the thread routes.
 """
 
 from __future__ import annotations
@@ -23,10 +23,9 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from infra.auth import (
-    authenticate,
+    authenticate_async,
     is_owner_sentinel,
     may_access_artifact,
-    owns_thread,
 )
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
@@ -57,7 +56,7 @@ async def get_project_artifacts(
     project's sentinel-owned rows (bootload designations). Defaults to the
     active, durable-retention view; ``type=document`` is the documents lens.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -136,7 +135,7 @@ async def register_artifact(token: str, body: RegisterBody):
     (registering something already owned does not re-home it). A path outside
     the registrable roots is a loud 400.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -211,7 +210,7 @@ async def resolve_artifact(
     path: str | None = None,
 ):
     """Resolve an exact identity or a registered file's physical path."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     identity_fields = (integration, type, external_id)
@@ -236,7 +235,7 @@ async def resolve_artifact(
 @router.get("/artifacts/{artifact_id}")
 async def get_artifact(artifact_id: str, token: str):
     """Resolve an accessible, active artifact independently of pane visibility."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -279,7 +278,7 @@ async def patch_artifact(artifact_id: str, token: str, body: ArtifactPatch):
     ``POST /register`` requires. A 404 (not 403) on a foreign or absent
     artifact keeps cross-user ids non-enumerable.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -307,7 +306,7 @@ async def patch_artifact_display(
     body: ArtifactDisplayPatch,
 ):
     """Hide or unhide an artifact from its owning thread pane view."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -366,7 +365,7 @@ async def patch_artifact_pinned(
     body: ArtifactPinnedPatch,
 ):
     """Set whether an owner registration persists past task settlement."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.thread_id.strip():

@@ -158,7 +158,7 @@ async def test_native_api_and_omlx_router_seams_refuse_missing_ledger(
             api_key=api_key,
             api_base=api_base,
             max_tokens=32,
-            thread_id="active-turn-session",
+            thread_id="active-turn-thread",
         )
 
 

@@ -283,12 +283,12 @@ describe('document review toolbar and popover', () => {
 		expect(document.body.textContent).toContain('No agents in this project can review right now.');
 		component!.$destroy(); host.remove();
 		rosterError = true; render(); await picker();
-		expect(document.body.textContent).toContain("Couldn't load reviewers"); expect(document.body.textContent).not.toContain('No agents in this project');
+		expect(document.body.textContent).toContain("Couldn’t load reviewers"); expect(document.body.textContent).not.toContain('No agents in this project');
 		expect(maybeButton('Retry')).toBeTruthy();
 	});
 	it('shows a load failure as a failure, not a confirmed empty list', async () => {
 		fetchMock.mockImplementationOnce(async () => { throw new TypeError('offline'); }); render(); await picker();
-		expect(document.body.textContent).toContain("Couldn't load review requests"); expect(document.body.textContent).not.toContain('No agents in this project');
+		expect(document.body.textContent).toContain("Couldn’t load review requests"); expect(document.body.textContent).not.toContain('No agents in this project');
 	});
 	it('bounds the note with a visible near-limit counter and disables Send over the limit', async () => {
 		render(); const search = await picker(); choose(search, 'quality'); await settle();

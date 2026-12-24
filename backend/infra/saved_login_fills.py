@@ -188,7 +188,14 @@ def end_for_login(login_id: str, *, deleted: bool) -> None:
                    "login_deleted" if deleted else "login_out_of_date"), deleted)
 
 
+def _ask_left(items: list[_Approval], how: str, by: str) -> None:
+    from plans.public import ask_place_settle  # waiting requests left Activity (a grant is no ask): outside the lock
+    for item in items:
+        ask_place_settle.fill_ended(item, how=how, by=by)
+
+
 def _ended(ended: list[_Approval], deleted: bool) -> None:
+    _ask_left([item for item in ended if item.state == AWAITING_USER], "settled_elsewhere", "platform")
     for item in ended:
         _emit("fill_revoked" if deleted else "fill_expired", item)
         logger.info("saved-{} fill ended with its {}: approval {}", item.kind, item.kind, item.id)
@@ -240,6 +247,7 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     kind = fields.get('kind', LOGIN)
     credential_id = fields.get('login_id') if kind == LOGIN else fields.get('item')
     locked = False
+    replaced: list[_Approval] = []
     try:
         with write_transaction(None, scope='saved_fill_request') as db:
             root_agent, generation, scope_revision, thread_sequence, thread_removed = request_state(
@@ -256,7 +264,7 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
                     from host_access.browser_grant_effects import end
                     end(old, lambda: _approvals.pop(old.id), "login_out_of_date")
                 else:
-                    _approvals.pop(old.id)
+                    replaced.append(_approvals.pop(old.id))
         if existing is None:
             item = _Approval(
                 id=uuid.uuid4().hex, thread_id=clean_thread, root_thread_id=root, user_id=user_id, agent=agent,
@@ -269,6 +277,7 @@ def open_request(clean_thread: str, record: tuple[str, str, str], requested: int
     finally:
         if locked:
             _lock.release()
+    _ask_left(replaced, "settled_elsewhere", "platform")
     _emit_expired(expired)
     if existing is not None:
         return _public(existing)
@@ -359,6 +368,7 @@ def approve_fill(
     finally:
         if locked:
             _lock.release()
+    _ask_left([item], "acted", "person")  # it was waiting: _current took it in AWAITING_USER
     _emit("fill_approved", item, {"standing": True} if seconds is None else {"duration_minutes": _minutes(seconds)})
     logger.info("saved-{} fill approved: approval {} for {}", item.kind, item.id, "until revoked" if seconds is None else f"{seconds}s")
     _notify(item)
@@ -373,6 +383,7 @@ def _end(approval_id: str, user_id: str, state: str, revision: int, application_
             end(item, lambda: _approvals.pop(item.id), verb)
         else:
             del _approvals[item.id]
+    _ask_left([item] if state == AWAITING_USER else [], "acted", "person")
     _emit(f"fill_{verb}", item)
     logger.info("saved-{} fill {}: approval {}", item.kind, verb, item.id)
     _notify(item)

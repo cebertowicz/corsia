@@ -2,7 +2,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	sendChatMessage,
@@ -57,8 +57,8 @@ test.describe('@flow:doc-presence @surface:doc-presence @surface:documents docum
 		const readers = [`Presence Reader A ${stamp}`, `Presence Reader B ${stamp}`];
 		// The viewer is not in their own presence row, so a first reader keeps three avatars in the stack.
 		const firstReader = `Presence Reader 0 ${stamp}`;
-		const viewerId = await createSession(request, viewerTitle);
-		for (const title of [firstReader, ...readers]) await createSession(request, title);
+		const viewerId = await createThread(request, viewerTitle);
+		for (const title of [firstReader, ...readers]) await createThread(request, title);
 
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const tree = await request.get(`/api/files/tree?token=${tok}`);

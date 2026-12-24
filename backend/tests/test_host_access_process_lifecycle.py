@@ -58,7 +58,7 @@ async def test_native_stop_cleans_exact_turn_then_persists_completed_tool_result
     async def commit_terminal(turn_id, outcome, error, *, quarantine):
         assert (turn_id, outcome, error, quarantine) == ("native-turn", "cancelled", None, None)
         events.append("terminal_persist")
-        return TerminalSettlement(TurnTerminalResult.APPLIED, "native-session")
+        return TerminalSettlement(TurnTerminalResult.APPLIED, "native-thread")
 
     monkeypatch.setattr(processes, "PROCESS_OWNER", _ProcessOwner())
     monkeypatch.setattr(
@@ -76,14 +76,14 @@ async def test_native_stop_cleans_exact_turn_then_persists_completed_tool_result
         "drive_turn_settlement",
         lambda _settlement: asyncio.sleep(0),
     )
-    monkeypatch.setattr(state, "_active_turns", {"native-session": cancel})
+    monkeypatch.setattr(state, "_active_turns", {"native-thread": cancel})
     llm_task = asyncio.create_task(asyncio.Event().wait())
-    monkeypatch.setattr(state, "_active_llm_tasks", {"native-session": llm_task})
+    monkeypatch.setattr(state, "_active_llm_tasks", {"native-thread": llm_task})
     monkeypatch.setattr(state, "_active_turn_tasks", {})
 
     turn = native_turn_runtime.NativeTurn(
         agent=SimpleNamespace(),
-        thread_id="native-session",
+        thread_id="native-thread",
         content="run",
         model="test/model",
         turn_provider={},
@@ -92,17 +92,17 @@ async def test_native_stop_cleans_exact_turn_then_persists_completed_tool_result
         identity=identity,
     )
     task = asyncio.create_task(native_turn_runtime.run_tracked_turn(turn))
-    state._active_turn_tasks["native-session"] = task
+    state._active_turn_tasks["native-thread"] = task
 
     assert await native_turn_control.cancel_and_join_native_turn(
-        "native-session"
+        "native-thread"
     ) is True
     assert await task is True
     with pytest.raises(asyncio.CancelledError):
         await llm_task
     assert events.count((
         "process_cleanup",
-        "native-session",
+        "native-thread",
         "native-turn",
         True,
         "native_turn_interrupted",
@@ -140,15 +140,15 @@ async def test_active_native_stop_requires_exact_turn_identity(
     from core import native_turn_control
     from infra import state
 
-    monkeypatch.setattr(state, "_active_turns", {"native-session": cancel_event})
+    monkeypatch.setattr(state, "_active_turns", {"native-thread": cancel_event})
     monkeypatch.setattr(state, "_active_llm_tasks", {})
     monkeypatch.setattr(state, "_active_turn_tasks", {})
 
     with pytest.raises(
         RuntimeError,
-        match="active turn on session native-session has no exact turn identity",
+        match="active turn on thread native-thread has no exact turn identity",
     ):
-        await native_turn_control.cancel_and_join_native_turn("native-session")
+        await native_turn_control.cancel_and_join_native_turn("native-thread")
 
     if isinstance(cancel_event, asyncio.Event):
         assert cancel_event.is_set() is False
@@ -184,7 +184,7 @@ async def test_native_process_cleanup_finishes_before_caller_cancellation_propag
                 "time.sleep(30)"
             ),
         ],
-        thread_id="native-session",
+        thread_id="native-thread",
         turn_id=identity.turn_id,
         cwd=Path.cwd(),
         env=os.environ,
@@ -198,13 +198,13 @@ async def test_native_process_cleanup_finishes_before_caller_cancellation_propag
         await asyncio.sleep(0.01)
     llm_task = asyncio.create_task(asyncio.Event().wait())
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(state, "_active_turns", {"native-session": cancel})
-    monkeypatch.setattr(state, "_active_llm_tasks", {"native-session": llm_task})
+    monkeypatch.setattr(state, "_active_turns", {"native-thread": cancel})
+    monkeypatch.setattr(state, "_active_llm_tasks", {"native-thread": llm_task})
     monkeypatch.setattr(state, "_active_turn_tasks", {})
 
     try:
         stop_task = asyncio.create_task(
-            native_turn_control.cancel_and_join_native_turn("native-session"),
+            native_turn_control.cancel_and_join_native_turn("native-thread"),
         )
         while not cancel.is_set():
             await asyncio.sleep(0)
@@ -258,7 +258,7 @@ async def test_cc_admitted_bash_cancellation_converges_on_process_owner_cleanup(
         try:
             await owner.spawn(
                 [sys.executable, "-c", "import time;time.sleep(30)"],
-                thread_id="cc-session",
+                thread_id="cc-thread",
                 turn_id=identity.turn_id,
                 cwd=Path.cwd(),
                 env=os.environ,
@@ -276,7 +276,7 @@ async def test_cc_admitted_bash_cancellation_converges_on_process_owner_cleanup(
         await asyncio.sleep(0.01)
 
     assert await quiesce_live_tools(
-        "cc-session",
+        "cc-thread",
         live,
         identity,
         timeout_s=2.0,
@@ -355,7 +355,7 @@ async def test_retirement_pass_after_turn_end_is_not_a_stop_failure(
     from subagents import cc_runtime, codex_runtime
     from ws import stop_runtime
 
-    sid = "retired-native-session"
+    sid = "retired-native-thread"
     identity = TurnIdentity("retired-turn", 4)
     cancel_event = TurnCancelEvent()
     cancel_event.bind_turn_identity(identity)

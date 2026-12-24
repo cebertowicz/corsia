@@ -42,9 +42,9 @@ def _create_body(client, scope: str) -> dict:
     name = f"{_unique('unowned')}.md"
     if scope == "workspace":
         return {"scope": scope, "path": f"context/{name}", "content": "# note\n"}
-    session = client.post(f"/api/threads?token={_TOKEN}", json={"title": _unique("ctx-unowned")})
-    assert session.status_code == 200, session.text
-    return {"scope": scope, "thread_id": session.json()["thread_id"], "path": name, "content": "# note\n"}
+    resp = client.post(f"/api/threads?token={_TOKEN}", json={"title": _unique("ctx-unowned")})
+    assert resp.status_code == 200, resp.text
+    return {"scope": scope, "thread_id": resp.json()["thread_id"], "path": name, "content": "# note\n"}
 
 
 def _context_state(body: dict) -> tuple[list[str], int]:
@@ -66,7 +66,6 @@ def _context_state(body: dict) -> tuple[list[str], int]:
         db.close()
 
 
-@pytest.mark.integration
 class TestContextBootloaderManagement:
     def test_http_context_change_cannot_claim_task_actor(self, integration_client):
         actor = integration_client.post(
@@ -316,12 +315,12 @@ class TestContextBootloaderManagement:
         import thread.runtime_boundary as runtime_boundary
         from infra.database import get_db
 
-        session = integration_client.post(
+        resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": _unique("ctx-thread")},
         )
-        assert session.status_code == 200, session.text
-        sid = session.json()["thread_id"]
+        assert resp.status_code == 200, resp.text
+        sid = resp.json()["thread_id"]
         retirements: list[str] = []
 
         async def _fake_retire(thread_id: str, **kwargs):
@@ -381,12 +380,12 @@ class TestContextBootloaderManagement:
         assert stored in json.loads(events[-1]["files_json"])
 
     def test_invalid_bootloader_paths_fail_loud(self, integration_client):
-        session = integration_client.post(
+        create_resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": _unique("ctx-invalid")},
         )
-        assert session.status_code == 200, session.text
-        sid = session.json()["thread_id"]
+        assert create_resp.status_code == 200, create_resp.text
+        sid = create_resp.json()["thread_id"]
 
         for bad in ("/etc/passwd", "../escape.md", "script.py"):
             resp = integration_client.post(

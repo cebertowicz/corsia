@@ -209,6 +209,12 @@
 		background: var(--bg-primary); color: var(--text-primary); cursor: pointer; font: inherit; font-size: var(--text-footnote);
 	}
 	.picker-trigger:hover { background: var(--bg-hover); }
+	/* The design system's focus marks (#3957): the shared outline, outside the trigger and inset on
+	   the option rows. The search is a text field, so it takes the text field's mark from
+	   ui/text-field.css instead: an accent border and the focus ring. */
+	.picker-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.picker-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+	.picker-search:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
 	.picker-label { overflow-wrap: anywhere; text-align: left; }
 	/* Popover owns the overlay surface; the picker only lays out its contents. */
 	.picker-panel { display: flex; flex-direction: column; gap: 6px; }

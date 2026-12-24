@@ -101,12 +101,24 @@ async def test_a_key_off_the_list_is_refused_with_the_allowed_keys(saved, args):
     await saved.owner.shutdown()
 
 
+@pytest.mark.parametrize("args", [["open", "https://example.com"], ["click", "@e1"], ["snapshot"]])
+async def test_any_command_refused_for_launch_scripts_names_that_cause_and_says_to_stop(saved, monkeypatch, args):
+    """The saved-sign-in text blamed the sign-in and pointed back at the browser tools, which are all refused too."""
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", args)
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert "No browser command can run" in verbs.LAUNCH_SCRIPTS_REFUSAL and "Don't try other browser tools" in verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert saved.calls == []
+    await saved.owner.shutdown()
+
+
 async def test_a_listed_key_refused_for_launch_scripts_gets_the_script_refusal(saved, monkeypatch):
     """With init scripts configured every command is refused; the key-list message would name Enter as allowed."""
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["press", "Enter"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 
@@ -126,7 +138,7 @@ async def test_eval_with_launch_scripts_names_no_tool_since_every_command_is_ref
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["eval", "document.title"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 

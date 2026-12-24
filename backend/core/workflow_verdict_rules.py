@@ -16,7 +16,7 @@ from core.workflow_verdicts import (
 )
 from core.workflow_verdict_looks import LOOK_MULTIPLES, look_confidence, planned_mdc
 from core.workflow_verdict_types import (
-    Definition, Evaluation, FrozenPlan, Snapshot, TwoArms, Verdict, WorkflowHistory, subject_of,
+    Definition, Evaluation, FrozenPlan, PlanTooLong, Snapshot, TwoArms, Verdict, WorkflowHistory, subject_of,
 )
 from infra.measure_validation import deciding_refusal
 
@@ -254,11 +254,12 @@ def decide_arms(plan: FrozenPlan, arms: TwoArms, now: datetime, *, inputs: Mappi
 def decide(history: WorkflowHistory, plan: FrozenPlan, now: datetime,
            replaced_by: tuple[str, str] | None = None) -> Verdict:
     """Adapt the workflow-version history into the generic two-arm verdict rule."""
+    skipped = {"skipped": list(plan.skipped), **({"skipped_more": plan.skipped_more} if plan.skipped_more else {})}
     if plan.baseline is None:
-        return Verdict("not_enough_data", "no_baseline", 0, (), {"minimum": plan.minimum, "skipped": list(plan.skipped)})
+        return Verdict("not_enough_data", "no_baseline", 0, (), {"minimum": plan.minimum, **skipped})
     window = max(measure.window_days for measure in plan.measures)
     control, changed = sides(history, plan)
-    inputs = {"baseline": plan.baseline, "skipped": list(plan.skipped)}
+    inputs = {"baseline": plan.baseline, **skipped}
     if replaced_by is not None and all(run.settled(window, now) for run in _side(history, plan.version)):
         reached = decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)
         # A replaced version gets no more runs, so a look it is still waiting for never comes.
@@ -267,6 +268,14 @@ def decide(history: WorkflowHistory, plan: FrozenPlan, now: datetime,
                            {**inputs, "version": plan.version, "k": len(changed), "next": replaced_by[0]})
         return reached
     return decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)
+
+
+def _as_recorded(plan: FrozenPlan) -> FrozenPlan:
+    """A new plan in the form its record will keep, so its first verdict decides on the inputs stored with it."""
+    try:
+        return plan.fitted()
+    except PlanTooLong:
+        return plan  # the writer logs it, counts it and skips this subject
 
 
 def compute(snapshot: Snapshot) -> list[Evaluation]:
@@ -279,7 +288,9 @@ def compute(snapshot: Snapshot) -> list[Evaluation]:
                 continue
             existing = snapshot.plans.get(subject)
             plan = existing or freeze_plan(history, version)
+            # A new plan is decided in the form the writer stores (``encoded`` fits it again and logs any trim).
+            decided_on = existing or _as_recorded(plan)
             replaced_by = history.successor(version)
-            evaluations.append(Evaluation(subject, history.owner, plan, decide(history, plan, now, replaced_by),
-                                          existing is None))
+            evaluations.append(Evaluation(subject, history.owner, plan,
+                                          decide(history, decided_on, now, replaced_by), existing is None))
     return evaluations

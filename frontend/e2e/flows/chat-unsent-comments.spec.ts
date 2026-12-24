@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type Route } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { commentEditor } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -32,7 +32,7 @@ async function shot(page: Page, name: string) {
 type Chat = { thread: string; title: string; ids: string[] };
 
 async function seedChat(request: APIRequestContext, title: string, bodies: string[]): Promise<Chat> {
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	const ids: string[] = [];
 	for (const content of bodies) ids.push(await injectMessage(request, thread, { role: 'assistant', content, metadata: { for_user: true } }, TEST_TOKEN));
 	return { thread, title, ids };

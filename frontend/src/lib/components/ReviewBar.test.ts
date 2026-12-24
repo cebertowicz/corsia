@@ -151,7 +151,7 @@ describe('ReviewBar', () => {
 			comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 1, system_task: true },
 		};
 		docsApi.dismissCommentAttention.mockReset().mockResolvedValue(undefined);
-		api.fetchReviewBar.mockResolvedValueOnce({ ...read(0), ask_raised: false, person_step: step })
+		api.fetchReviewBar.mockResolvedValueOnce({ ...read(0), ask_raised: false, comment_task: step })
 			.mockResolvedValue({ ...read(0), ask_raised: false });
 		const bar = createReviewBarState();
 		bar.setTarget('doc-1');
@@ -168,9 +168,29 @@ describe('ReviewBar', () => {
 		expect(planApi.mutateUserTask).not.toHaveBeenCalled();
 	});
 
+	it('keeps the person step and its Done on the bar beside the document\'s comment task, which keeps Dismiss all', async () => {
+		const owner = { node_revision: 1, plan_id: 'plan-1', owner_thread_id: 'agent-1', owner_name: 'Docs agent' };
+		api.fetchReviewBar.mockResolvedValue({
+			...read(0), ask_raised: false,
+			person_step: { ...owner, node_id: 'step-1', node_title: 'Set up the workspace' },
+			comment_task: { ...owner, node_id: 'task-1', node_title: 'Launch plan.md', comment_attention: { artifact_id: 'doc-1', comments: 1, suggestions: 0, system_task: true } },
+		});
+		const bar = createReviewBarState();
+		component = mount(ReviewBar, { target: host, props: { artifactId: 'doc-1', bar } });
+		await vi.waitFor(() => expect(button('Done')).toBeTruthy());
+		expect(host.querySelector('.rb-ask-full')?.textContent).toBe('Needs you to do this: Set up the workspace');
+		expect(button('Dismiss all')).toBeUndefined();
+		await unmount(component!);
+		component = mount(CommentTaskDismiss, { target: host, props: { bar } });
+		flushSync();
+		expect(host.textContent).toContain('1 comment to review');
+		expect(button('Dismiss all')).toBeTruthy();
+		expect(button('Done')).toBeUndefined();
+	});
+
 	it('keeps the dismissal busy, reports failure and allows retry', async () => {
 		const step = { node_id: 'task-1', node_title: 'Launch plan.md', node_revision: 1, plan_id: 'plan-1', owner_thread_id: 'agent-1', owner_name: 'Docs agent', comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true } };
-		api.fetchReviewBar.mockResolvedValue({ ...read(0), ask_raised: false, person_step: step });
+		api.fetchReviewBar.mockResolvedValue({ ...read(0), ask_raised: false, comment_task: step });
 		let reject!: (error: Error) => void;
 		docsApi.dismissCommentAttention.mockReset().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; })).mockResolvedValueOnce(undefined);
 		const bar = createReviewBarState();

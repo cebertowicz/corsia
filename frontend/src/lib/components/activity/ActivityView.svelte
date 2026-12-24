@@ -12,10 +12,14 @@
 	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
-	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, readThrough, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { isLater } from './activityPlace';
+	import { createPlacing } from './activityPlacing.svelte';
+	import { createNoteActions } from './activityNoteActions.svelte';
+	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
 	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
@@ -53,10 +57,6 @@
 	let seen: Record<ActivityTab, string[]> = { tasks: [], notifications: [] };
 	/** Each tab's own scroll, restored when the person comes back to it. */
 	const scrolls: Record<ActivityTab, number> = { tasks: 0, notifications: 0 };
-	/** Rows whose dismiss failed, with the line they show; Mark all read's own failure line. */
-	let dismissFailed = $state<Record<string, string>>({});
-	let markAllFailed = $state(false);
-	let markingAll = $state(false);
 	/** The open item, kept where it was while the person reads why the server let it go; released when they move on. */
 	let kept = $state<ActivityQueueItem | null>(null);
 	let arrived = false;
@@ -75,8 +75,7 @@
 			phoneOpen = false;
 			tab = 'tasks';
 			seen = { tasks: [], notifications: [] };
-			dismissFailed = {};
-			markAllFailed = false;
+			notes.reset();
 			kept = null;
 			lastOpen = null;
 			refusedKeep = false;
@@ -90,6 +89,13 @@
 	});
 
 	const keptIn = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
+	// The person's moves, sent to the server and read back; setting aside the open item moves on to the next Today item.
+	const placing = createPlacing({
+		queue: () => store.queue, reload: () => store.reload(), openKey: () => openKey,
+		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => item.key !== key), key); },
+	});
+	const todayCount = $derived(store.queue?.count ?? 0);
+	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
 	const tasks = $derived(keepInPlace(store.queue?.items ?? [], keptIn('tasks'), seen.tasks));
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
@@ -139,7 +145,7 @@
 			}
 			if (!arrived) {
 				arrived = true;
-				openKey = lists.tasks[0]?.key ?? null;
+				openKey = (lists.tasks.find((item) => !isLater(item)) ?? null)?.key ?? null;
 			} else if (openKey && !keys.includes(openKey) && advancing === openKey && lastOpen) {
 				advance(lists[tabOf(lastOpen)], openKey);
 			} else if (openKey && !keys.includes(openKey) && lastOpen) {
@@ -148,7 +154,7 @@
 					openKey = matches[0].key;
 					kept = null;
 				} else kept = lastOpen;
-			} else if (!openKey && lists[tab].length && !holdOpen) openKey = lists[tab][0].key;
+			} else if (!openKey && !holdOpen) openKey = (lists[tab].find((item) => !isLater(item)) ?? null)?.key ?? null;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
 			seen = {
@@ -156,9 +162,7 @@
 				notifications: keepInPlace(lists.notifications, keptFor('notifications'), seen.notifications).map((item) => item.key),
 			};
 			const listed = new Set(keys);
-			if (Object.keys(dismissFailed).some((key) => !listed.has(key))) {
-				dismissFailed = Object.fromEntries(Object.entries(dismissFailed).filter(([key]) => listed.has(key)));
-			}
+			notes.keepListed(listed);
 			if (row && top !== undefined && row.getClientRects().length) void tick().then(() => {
 				if (paneInstance !== instance) return;
 				const updated = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
@@ -185,7 +189,7 @@
 		openKey = key;
 	}
 
-	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	/** Keep an approved review's unread document open; otherwise advance within its list. A Later item opens only when picked. */
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
@@ -193,7 +197,7 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current.filter((item) => !isLater(item)));
 		if (following) moveTo(following);
 		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
@@ -227,7 +231,7 @@
 	}
 
 	function open(key: string) {
-		markAllFailed = false;
+		notes.clearMarkAllFailed();
 		const kind = [...tasks, ...notifications].find((item) => item.key === key)?.kind;
 		moveTo(key);
 		if (get(isMobile)) phoneOpen = true;
@@ -239,53 +243,19 @@
 		if (to === tab) return;
 		scrolls[tab] = listScroll?.scrollTop ?? 0;
 		tab = to;
-		const first = (to === 'tasks' ? tasks : notifications)[0];
+		const first = (to === 'tasks' ? tasks : notifications).find((item) => !isLater(item));
 		if (!openKey && first && !holdOpen) moveTo(first.key);
 		emitProductEvent('activity', 'tab_opened', { tab: to });
 		await tick();
 		if (listScroll) listScroll.scrollTop = scrolls[to];
 	}
 
-	/** × or a swipe: the same call as Done, without opening the document. The open one is acted on as Done is. */
-	async function dismiss(key: string) {
-		markAllFailed = false;
-		const item = notifications.find((row) => row.key === key);
-		const read = item && readThrough(item);
-		if (!read) return;
-		const { [key]: _, ...rest } = dismissFailed;
-		dismissFailed = rest;
-		try {
-			await markDocumentsRead([read]);
-		} catch {
-			dismissFailed = { ...dismissFailed, [key]: 'Couldn’t mark these replies read. Try again.' };
-			return;
-		}
-		emitProductEvent('activity', 'dismissed');
-		if (key === openKey) await acted(paneInstance);
-		else await store.reload();
-	}
-
-	/** Every listed document in one call; the open one stays open, reading "All replies read." */
-	async function markAllRead() {
-		if (markingAll) return;
-		const documents = notifications.map(readThrough).filter((read) => read !== null);
-		if (!documents.length) return;
-		markingAll = true;
-		markAllFailed = false;
-		try {
-			await markDocumentsRead(documents);
-			emitProductEvent('activity', 'marked_all_read', { count: documents.length });
-			await store.reload();
-		} catch {
-			markAllFailed = true;
-		} finally {
-			markingAll = false;
-		}
-	}
-
 	function openChat(threadId: string) {
 		void onSelectThread(threadId);
 	}
+
+	// The open item's set-aside control, in the app header; a phone's list screen has none (its rows open the menu).
+	const asideItem = $derived(openItem && openItem.kind !== 'document' && !openGone && (!$isMobile || phoneOpen) ? openItem : null);
 
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
@@ -324,6 +294,7 @@
 	});
 </script>
 
+{#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
 		<div class="list-scroll" bind:this={listScroll}>
@@ -332,21 +303,23 @@
 				{tab}
 				{tasks}
 				{notifications}
-				taskCount={store.queue?.count ?? 0}
+				taskCount={todayCount}
+				today={placing.today}
+				onSetAside={(item, choice) => placing.choose(item, choice)}
 				notificationCount={store.queue?.notifications.count ?? 0}
 				ranker={store.queue?.ranker ?? null}
 				{openKey}
 				{allReadKey}
-				{dismissFailed}
-				{markingAll}
-				markAllFailed={markAllFailed ? 'Couldn’t mark these read. Try again.' : null}
+				dismissFailed={notes.dismissFailed}
+				markingAll={notes.markingAll}
+				markAllFailed={notes.markAllFailed ? 'Couldn’t mark these read. Try again.' : null}
 				{loading}
 				failure={store.status === 'error' ? store.failure : null}
 				stale={store.status === 'ready' && store.failure !== null}
 				onTab={(to) => void switchTab(to)}
 				onOpen={open}
-				onDismiss={(key) => void dismiss(key)}
-				onMarkAllRead={() => void markAllRead()}
+				onDismiss={(key) => void notes.dismiss(key)}
+				onMarkAllRead={() => void notes.markAllRead()}
 				onOpenRanker={() => { const ranker = store.queue?.ranker; if (ranker) openChat(ranker.thread_id); }}
 				onRetry={() => void store.reload()}
 			/>
@@ -357,11 +330,10 @@
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
-			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length)}</div>
+			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
 		{/if}
 	</section>
 </div>

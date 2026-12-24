@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage } from '../support/corsia';
 import { openLiveDocument } from '../support/liveDocument';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
 import { seedMockResponses } from '../support/mock';
@@ -19,7 +19,7 @@ test.afterEach(async ({ request }) => {
 });
 
 async function openAgent(request: APIRequestContext, viewer: Page, title: string, promote: boolean) {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	if (promote) promoted.push(id);
 	const page = await viewer.context().newPage();
 	await loginByUrl(page);

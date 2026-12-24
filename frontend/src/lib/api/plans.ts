@@ -98,7 +98,7 @@ export async function mutatePlanLifecycle(
 		operation,
 		mutation_id: mutationId,
 		params: { expected_revision: expectedRevision },
-	}, 'Could not update this plan.');
+	}, 'Couldn’t update this plan.');
 }
 
 /** Apply the user's control on a task: Mark done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
@@ -120,7 +120,7 @@ export async function mutateUserTask(
 			...(reason ? { reason } : {}),
 			...(orderKey === undefined ? {} : { order_key: orderKey }),
 		},
-	}, 'Could not update this task.', true);
+	}, 'Couldn’t update this task.', true);
 }
 
 

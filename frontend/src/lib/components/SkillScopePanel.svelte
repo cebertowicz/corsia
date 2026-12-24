@@ -68,7 +68,7 @@
 			const data = await fetchSkills({ scope, projectId, threadId });
 			rows = Array.isArray(data.skills) ? data.skills : [];
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : 'Could not load skills';
+			error = exc instanceof Error ? exc.message : 'Couldn’t load skills';
 		} finally {
 			loading = false;
 		}
@@ -108,7 +108,7 @@
 			createOpen = false;
 			openSkill(row);
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : 'Could not create skill';
+			error = exc instanceof Error ? exc.message : 'Couldn’t create skill';
 		} finally {
 			creating = false;
 		}
@@ -141,7 +141,7 @@
 		</div>
 		{#if home.unavailable}<p class="skills-empty">Open a chat to view this.</p>{/if}
 		{#if home.failed}
-			<p class="skills-error" role="alert">Couldn't find where to open these. <Button size="sm" variant="ghost" onclick={home.retry}>Retry</Button></p>
+			<p class="skills-error" role="alert">Couldn’t find where to open these. <Button size="sm" variant="ghost" onclick={home.retry}>Retry</Button></p>
 		{/if}
 	{/if}
 

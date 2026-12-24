@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from plans import node_states, service
+from plans import node_states, person_comment_task, service
 
 PROVENANCE = "plans.person_step_instructions"
 
@@ -54,13 +54,19 @@ def link_requested(node_id: str, params: dict, actor, *, db) -> None:
     )
 
 
-def _bar_steps_from() -> str:
-    """Open person steps that take a document as input; the newest link's step owns its bar."""
+def _bar_steps_from(*, comment_task: bool = False) -> str:
+    """Open person steps that take a document as input; the newest link's step owns its bar.
+
+    The document's own comment task is no such step: it is linked whenever an agent replies, so
+    it would take the document and its Done from the step the person is on. ``comment_task`` reads
+    that task instead.
+    """
     return f"""FROM plan_node_artifact_links l
              CROSS JOIN plan_nodes n ON n.id=l.node_id
              CROSS JOIN plans p ON p.id=n.plan_id
              LEFT JOIN threads t ON t.id=p.owner_id
             WHERE l.role='input' AND n.kind='task' AND n.assignee='user'
+              AND l.provenance{'=' if comment_task else '<>'}'{person_comment_task.PROVENANCE}'
               AND {node_states.open_sql('n')}"""
 
 
@@ -89,11 +95,11 @@ def for_nodes(db, node_ids) -> dict[str, str]:
     return {str(row["node_id"]): str(row["artifact_id"]) for row in rows}
 
 
-def read_for_artifact(artifact_id: str, *, db) -> dict | None:
-    """Return the one open person step whose input is this instructions document."""
+def read_for_artifact(artifact_id: str, *, db, comment_task: bool = False) -> dict | None:
+    """The one open person step whose input is this document, or with ``comment_task`` its comment task."""
     row = db.execute(
         f"""SELECT n.id,n.title,n.revision,n.plan_id,p.owner_id,t.title AS owner_title
-             {_bar_steps_from()} AND l.artifact_id=?
+             {_bar_steps_from(comment_task=comment_task)} AND l.artifact_id=?
             ORDER BY {_BAR_ORDER} LIMIT 1""",
         (artifact_id,),
     ).fetchone()

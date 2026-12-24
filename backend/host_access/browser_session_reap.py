@@ -44,7 +44,8 @@ def _daemon_birth(binding: Any) -> float | None:
 
 def _still_recorded(binding: Any, birth: float, socket_dir: Any, session: str) -> bool | None:
     """True only while the pid is the daemon recorded at launch: same birth, owner, group, executable and session
-    environment, the identity launch bound. None for anything else, so nothing else is ever signalled."""
+    environment, the identity launch bound. None for anything else, so nothing else is ever sent SIGTERM;
+    ``group_probe.holds_recorded_member`` says when SIGKILL follows."""
     try:
         process = identity.process_for_identity(binding.pid)
         if (not process.is_running() or identity.process_create_time(process) != birth

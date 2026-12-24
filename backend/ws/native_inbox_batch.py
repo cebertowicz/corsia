@@ -12,7 +12,8 @@ from infra.input_writes import (
     release_batch_before_write,
     settle_batch_write,
 )
-from infra.thread_inputs import ClaimedBatch, claim_safe_boundary, safe_input_prefixes
+from infra.thread_inputs import ClaimedBatch, claim_safe_boundary
+from infra.thread_input_types import safe_input_prefixes
 from infra.time import utc_now_iso
 
 

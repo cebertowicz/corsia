@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.fork_fit import soft_pressure_remaining
+from core.fork_pressure import soft_pressure_remaining
 from core.fork_types import FORK_TOOL_ROUND_TRIP_TOKENS
 
 

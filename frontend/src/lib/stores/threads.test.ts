@@ -35,14 +35,14 @@ afterEach(() => {
 });
 
 describe('adoptCreatedThread reasoning_effort', () => {
-	it('preserves reasoning_effort on the adopted session row', () => {
+	it('preserves reasoning_effort on the adopted thread row', () => {
 		const s = makeThread({ reasoning_effort: 'high' });
 		adoptCreatedThread(s);
 		const row = get(threads).find((r) => r.id === s.id);
 		expect(row?.reasoning_effort).toBe('high');
 	});
 
-	it('session row with null effort survives upsert', () => {
+	it('thread row with null effort survives upsert', () => {
 		const s = makeThread({ reasoning_effort: null });
 		adoptCreatedThread(s);
 		const row = get(threads).find((r) => r.id === s.id);
@@ -56,7 +56,7 @@ describe('adoptCreatedThread reasoning_effort', () => {
 		expect(row?.reasoning_effort).toBe('medium');
 	});
 
-	it('upsert of same session id preserves latest reasoning_effort', () => {
+	it('upsert of same thread id preserves latest reasoning_effort', () => {
 		const s = makeThread({ reasoning_effort: 'low' });
 		upsertVisibleThread(s);
 		upsertVisibleThread({ ...s, reasoning_effort: 'high', updated_at: new Date(Date.now() + 1000).toISOString() });
@@ -67,7 +67,7 @@ describe('adoptCreatedThread reasoning_effort', () => {
 });
 
 describe('saveThreadTitle', () => {
-	it('updates the shared session row and persists the title', async () => {
+	it('updates the shared thread row and persists the title', async () => {
 		const thread = makeThread({ id: 'agent-1', title: 'Old title' });
 		threads.set([thread]);
 		const fetchMock = vi.fn().mockResolvedValue({ ok: true });

@@ -93,7 +93,7 @@
 			updateThreadFiles(body.files ?? files);
 		} catch (exc) {
 			updateThreadFiles(previous);
-			error = exc instanceof Error ? exc.message : "Couldn't update thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t update thread context";
 		} finally {
 			busy = false;
 		}
@@ -119,7 +119,7 @@
 			createOpen = false;
 			updateThreadFiles(body.files ?? threadFiles);
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't create thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t create thread context";
 		} finally {
 			busy = false;
 		}
@@ -316,7 +316,7 @@
 		border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
 		border-radius: var(--radius-sm);
 		background: color-mix(in srgb, var(--red) 8%, transparent);
-		color: var(--red);
+		color: var(--red-text);
 		font-size: var(--text-footnote);
 		padding: var(--space-2);
 	}

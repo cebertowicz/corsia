@@ -76,11 +76,6 @@ def to_dynamic_tool_specs(
     return specs
 
 
-def text_input(text: str) -> dict:
-    """Build a Codex app-server text input item."""
-    return {"type": "text", "text": text, "text_elements": []}
-
-
 def _first_present(mapping: dict, *keys: str, default: Any = None) -> Any:
     for key in keys:
         if key in mapping:

@@ -380,7 +380,7 @@ describe('DocViewerStatus toolbar', () => {
 
 	it('carries a comment task in Details: named on the entry while closed, Dismiss all in the panel once open', () => {
 		const step = { node_id: 'task-1', node_title: 'Launch plan.md', node_revision: 1, plan_id: 'plan-1', owner_thread_id: 'agent-1', owner_name: 'Docs agent', comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true } };
-		const commentTaskBar = { read: { person_step: step }, artifactId: 'doc-1', load: vi.fn() };
+		const commentTaskBar = { read: { comment_task: step }, artifactId: 'doc-1', load: vi.fn() };
 		render(value(), vi.fn().mockResolvedValue(undefined), { commentTaskBar });
 		const entry = host.querySelector<HTMLButtonElement>('[data-document-details]')!;
 		expect(entry.getAttribute('aria-label')).toBe('Document details · 2 comments to review');

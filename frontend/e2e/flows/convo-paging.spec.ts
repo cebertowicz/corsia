@@ -1,15 +1,15 @@
 
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, saveEvidenceScreenshot, waitForWsConnected, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, saveEvidenceScreenshot, waitForWsConnected, sidebarThread } from '../support/corsia';
 import { focusSetting } from '../support/focusOutcomeProof';
 import { setFocusMode } from '../support/focusMode';
 
 // OlderHistoryRow.svelte: the explicit way out when scrolling cannot page, shown while older history remains.
 const olderRow = (page: Page) => page.getByRole('button', { name: 'Load older messages' });
 
-function makeMsg(id: string, sessionId: string, role: 'user' | 'assistant', content: string, ts: string) {
-	return { id, thread_id: sessionId, role, content, created_at: ts, metadata: null };
+function makeMsg(id: string, threadId: string, role: 'user' | 'assistant', content: string, ts: string) {
+	return { id, thread_id: threadId, role, content, created_at: ts, metadata: null };
 }
 
 test.describe('@flow:paging @surface:chat conversation message paging', () => {
@@ -19,19 +19,19 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	});
 
 	test('long conversation stays bounded and scrolls with wheel input', async ({ page, request }) => {
-		const sessionTitle = `e2e convo-scroll-container ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-scroll-container ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 		const rows = Array.from({ length: 30 }, (_, i) =>
 			makeMsg(
 				`msg-scroll-${String(i).padStart(2, '0')}`,
-				sessionId,
+				threadId,
 				i % 2 === 0 ? 'user' : 'assistant',
 				`Scrollable message ${i}: ${'history detail '.repeat(24)}`,
 				`2026-06-12T01:00:00.${String(i).padStart(6, '0')}`,
 			),
 		);
 
-		await page.route(`**/api/threads/${sessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${threadId}/messages**`, async (route) => {
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
@@ -45,7 +45,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-title', { hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-title', { hasText: threadTitle }).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 		await expect(page.locator('.message')).toHaveCount(rows.length);
 
@@ -65,13 +65,13 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	test('scroll-up triggers paging and prepends older messages', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
 
-		const sessionTitle = `e2e convo-paging-scroll ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-scroll ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 
 		const newMsgs = Array.from({ length: 10 }, (_, i) =>
 			makeMsg(
 				`msg-new-${String(i).padStart(2, '0')}`,
-				sessionId,
+				threadId,
 				i % 2 === 0 ? 'user' : 'assistant',
 				`Recent message ${i}`,
 				`2026-06-12T01:00:00.${String(i).padStart(6, '0')}`,
@@ -80,7 +80,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		const oldMsgs = Array.from({ length: 5 }, (_, i) =>
 			makeMsg(
 				`msg-old-${String(i).padStart(2, '0')}`,
-				sessionId,
+				threadId,
 				i % 2 === 0 ? 'user' : 'assistant',
 				`Older message ${i}`,
 				`2026-06-12T00:00:00.${String(i).padStart(6, '0')}`,
@@ -92,7 +92,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 			releaseOlderFetch = resolve;
 		});
 
-		await page.route(`**/api/threads/${sessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${threadId}/messages**`, async (route) => {
 			const url = route.request().url();
 			if (url.includes('before=')) {
 				await olderFetchGate;
@@ -120,7 +120,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 
 		// MessageList.svelte pages on its own when the view cannot scroll (10 short rows), so the held fetch is already
@@ -143,24 +143,24 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	test('failed older-page fetch shows retry pill; retry recovers', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
 
-		const sessionTitle = `e2e convo-paging-retry ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-retry ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 
 		const newMsgs = Array.from({ length: 10 }, (_, i) =>
 			makeMsg(
 				`msg-new-${String(i).padStart(2, '0')}`,
-				sessionId,
+				threadId,
 				i % 2 === 0 ? 'user' : 'assistant',
 				`Message ${i}`,
 				`2026-06-12T01:00:00.${String(i).padStart(6, '0')}`,
 			),
 		);
 		const oldMsgs = [
-			makeMsg('msg-old-00', sessionId, 'user', 'Recovered older message', '2026-06-12T00:00:00.000000'),
+			makeMsg('msg-old-00', threadId, 'user', 'Recovered older message', '2026-06-12T00:00:00.000000'),
 		];
 
 		let olderCallCount = 0;
-		await page.route(`**/api/threads/${sessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${threadId}/messages**`, async (route) => {
 			const url = route.request().url();
 			if (url.includes('before=')) {
 				olderCallCount++;
@@ -192,7 +192,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 
 		// The view cannot scroll, so MessageList.svelte pages on its own and the first (failing) fetch runs unprompted.
@@ -216,13 +216,13 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 
 	test('visibility refetch keeps an overlapping older page unique and ordered', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
-		const sessionTitle = `e2e convo-paging-visibility-overlap ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-visibility-overlap ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 		const rows = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, offset) => {
 			const index = start + offset;
 			return makeMsg(
 				`message-${String(index).padStart(3, '0')}`,
-				sessionId,
+				threadId,
 				index % 2 === 0 ? 'user' : 'assistant',
 				`Transcript message ${index}`,
 				new Date(Date.UTC(2026, 6, 27, 0, index)).toISOString(),
@@ -232,7 +232,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		const older = rows(1, 50);
 		let firstPageFetches = 0;
 		let olderFetches = 0;
-		await page.route(`**/api/threads/${sessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${threadId}/messages**`, async (route) => {
 			if (route.request().url().includes('before=')) {
 				olderFetches += 1;
 				await route.fulfill({
@@ -254,7 +254,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 		await expect(page.locator('.message')).toHaveCount(50);
 

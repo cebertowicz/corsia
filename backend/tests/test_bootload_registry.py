@@ -97,7 +97,7 @@ def test_existing_thread_owned_row_keeps_owner(db, tmp_path):
 
     legacy = models.register_artifact(
         integration="workspace", type="document", external_id=ext,
-        parent_thread_id="session-abc", title="PROJECT.md", path=ext, db=db,
+        parent_thread_id="thread-abc", title="PROJECT.md", path=ext, db=db,
     )
     bootload.sync_bootload_documents("p1", ws, ["PROJECT.md"], db=db)
 
@@ -106,7 +106,7 @@ def test_existing_thread_owned_row_keeps_owner(db, tmp_path):
     row = service.resolve_file_identity(ext, db=db)
     assert row["id"] == legacy["id"]
     assert row["external_id"].startswith("workspace://bootload-workspace/")
-    assert row["parent_thread_id"] == "session-abc", "registration must not re-home"
+    assert row["parent_thread_id"] == "thread-abc", "registration must not re-home"
     assert "bootload" not in _meta(row)
 
 
@@ -160,7 +160,6 @@ def test_update_metadata_merge_and_delete(db, tmp_path):
 
 
 
-@pytest.mark.integration
 class TestProjectFilesSyncRegistry:
     def test_directory_context_create_mirrors_into_rows(self, integration_client):
         name = f"breg-{uuid.uuid4().hex[:8]}"

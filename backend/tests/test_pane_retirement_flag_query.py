@@ -8,7 +8,7 @@ from infra import config
 from infra.database import get_db
 from infra.platform_paths import WorkspaceSelection
 from registry import models, view
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 class _NoCloseConnection:
@@ -66,7 +66,7 @@ def _pull_request(db, thread_id: str, name: str, state: str) -> dict:
 
 
 def test_pane_flags_visible_rows_by_the_retirement_exemption(db, monkeypatch):
-    thread_id = make_session(db, prefix="pane-flag-query")
+    thread_id = make_thread(db, prefix="pane-flag-query")
     shared = _document(db, thread_id, "shared", shared=True)
     ordinary = _document(db, thread_id, "ordinary")
     pinned_retired = _document(db, thread_id, "pinned-retired")

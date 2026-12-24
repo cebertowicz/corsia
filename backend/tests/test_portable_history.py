@@ -7,6 +7,7 @@ from dataclasses import asdict
 import pytest
 
 from infra.schema import ARTIFACT_IDENTITY_SCHEMA_SQL
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 
 
 def _db() -> sqlite3.Connection:
@@ -40,6 +41,7 @@ def _db() -> sqlite3.Connection:
         );
         """
         + ARTIFACT_IDENTITY_SCHEMA_SQL
+        + SCOPED_HISTORY_INDEX_SQL
     )
     db.execute("INSERT INTO threads (id, history_epoch) VALUES ('thread-1', 7)")
     return db
@@ -520,7 +522,7 @@ def _seed_terminal_turn_with_lost_result(db: sqlite3.Connection) -> None:
     """One completed Turn whose second declared call never got a result row.
 
     This is the exact durable shape a mid-batch provider death leaves behind
-    (session af204877, 2026-08-13): the Assistant Step declares the batch, some
+    (thread af204877, 2026-08-13): the Assistant Step declares the batch, some
     results landed, the process died before the rest, and no repair row exists.
     """
     _turn(db, "turn-1", "completed")

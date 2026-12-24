@@ -32,7 +32,7 @@ def priced_scope_runs(db: sqlite3.Connection, part: Snapshot, keep: frozenset[st
 
     narrowed = narrow(part, keep)
     among = [run for history in narrow(full, root_ids).workflows for run in history.runs]
-    return price_snapshot(db, narrowed, among=among) if keep else narrowed
+    return price_snapshot(db, narrowed, among=among, nested_runs=True) if keep else narrowed
 
 
 def verdicts(db: sqlite3.Connection, full: Snapshot) -> tuple[dict[str, dict[str, Any] | None], dict[str, list[dict[str, Any]]]]:

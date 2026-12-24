@@ -6,7 +6,7 @@ import {
 	captureConsoleErrors,
 	captureFailedRequests,
 	chatComposer,
-	createSession,
+	createThread,
 	lastAssistantMessage,
 	lastUserMessage,
 	saveEvidenceScreenshot,
@@ -42,18 +42,18 @@ const CHECKPOINT_REPLY = {
 	finish_reason: 'stop',
 };
 
-async function openPressuredSession(
+async function openPressuredThread(
 	page: Page,
 	request: APIRequestContext,
 	titlePrefix: string,
 ): Promise<{ contextWindow: number; userMessageCount: number }> {
-	const sessionTitle = `${titlePrefix} ${Date.now()}`;
-	const sessionId = await createSession(request, sessionTitle);
-	const pressureFixture = await seedPressuredHistory(request, sessionId, TEST_TOKEN);
+	const threadTitle = `${titlePrefix} ${Date.now()}`;
+	const threadId = await createThread(request, threadTitle);
+	const pressureFixture = await seedPressuredHistory(request, threadId, TEST_TOKEN);
 
 	await page.goto('/?token=' + TEST_TOKEN);
 	await focusSetting(page, false);
-	await openOutcomeThread(page, sessionTitle);
+	await openOutcomeThread(page, threadTitle);
 	await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 	await waitForWsConnected(page);
 	await expect(userMessages(page)).toHaveCount(pressureFixture.userMessageCount, { timeout: 10_000 });
@@ -72,8 +72,8 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 			url.includes('/api/turn') || url.includes('/ws'),
 		);
 
-		const sessionTitle = `e2e chat-send-receive ${Date.now()}`;
-		await createSession(request, sessionTitle);
+		const threadTitle = `e2e chat-send-receive ${Date.now()}`;
+		await createThread(request, threadTitle);
 
 		// A signed-in person holds a session; lease reads refuse an API credential (backend/infra/auth.py require_human_user).
 		await page.goto(`/?token=${encodeURIComponent(TEST_SESSION_TOKEN)}`);
@@ -85,7 +85,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
 
-		await page.locator('.thread-item').filter({ hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-item').filter({ hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 
 		await waitForWsConnected(page);
@@ -118,9 +118,9 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 	});
 
 	test('input-bar Stop ends a held Native turn and leaves the task reusable', async ({ page, request }) => {
-		const sessionTitle = `e2e input-bar stop ${Date.now()}`;
+		const threadTitle = `e2e input-bar stop ${Date.now()}`;
 		const completionGate = `input-bar-stop-${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadId = await createThread(request, threadTitle);
 
 		await page.goto(`/?token=${encodeURIComponent(TEST_TOKEN)}`);
 		await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible({ timeout: 20_000 });
@@ -128,7 +128,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-title', { hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-title', { hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 		await waitForWsConnected(page);
 		await seedMockResponses(request, [
@@ -154,7 +154,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 		// only unfenced input is cancelled and a fenced write with no outcome is ambiguous
 		// (same file, test_ownerless_stop_settles_input_from_its_write_evidence). Accepted input has no delivery caption.
 		await expect(lastUserMessage(page).locator('.delivery-status')).toHaveCount(0);
-		const stoppedMessages = await request.get(`/api/threads/${sessionId}/messages?token=${encodeURIComponent(TEST_TOKEN)}`);
+		const stoppedMessages = await request.get(`/api/threads/${threadId}/messages?token=${encodeURIComponent(TEST_TOKEN)}`);
 		expect(stoppedMessages.ok()).toBeTruthy();
 		const stoppedInput = (await stoppedMessages.json()).messages.find((row: { role: string }) => row.role === 'user');
 		expect(stoppedInput).toMatchObject({
@@ -172,7 +172,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 
 	test('repairable pressured send checkpoints once and delivers the accepted head', async ({ page, request }, testInfo) => {
 		test.setTimeout(90_000);
-		const pressureFixture = await openPressuredSession(page, request, 'e2e repairable pressured-send');
+		const pressureFixture = await openPressuredThread(page, request, 'e2e repairable pressured-send');
 		await seedMockResponses(request, [
 			CHECKPOINT_REPLY,
 			{ content: 'PRESSURED_HEAD_DELIVERED', finish_reason: 'stop' },
@@ -193,7 +193,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 
 	test('model choice remains actionable while a checkpoint owns the thread', async ({ page, request }) => {
 		test.setTimeout(90_000);
-		await openPressuredSession(page, request, 'e2e checkpoint model-choice');
+		await openPressuredThread(page, request, 'e2e checkpoint model-choice');
 		await seedMockResponses(request, [
 			{ ...CHECKPOINT_REPLY, completion_gate: 'hold-checkpoint' },
 			{ content: 'FIRST_HEAD_DELIVERED', finish_reason: 'stop' },
@@ -230,7 +230,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 
 	test('irreparable pressured send settles the accepted head as failed without a retry loop', async ({ page, request }, testInfo) => {
 		test.setTimeout(90_000);
-		const pressureFixture = await openPressuredSession(
+		const pressureFixture = await openPressuredThread(
 			page,
 			request,
 			'e2e irreparable pressured-send',

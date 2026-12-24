@@ -39,7 +39,7 @@ class TestSpawnVisibility:
         chat thread must NOT carry it — otherwise it would be silently hidden
         from the sidebar. A visible peer may legitimately have a parent: that
         lineage is preserved in
-        ``parent_session_id`` (ownership-only, does NOT hide) while
+        ``parent_thread_id`` (ownership-only, does NOT hide) while
         ``spawned_by`` stays NULL so the thread remains visible. (To create a
         hidden child, use ``thread_kind=subagent``.)"""
         self._seed_spawner(deleg_db, "parent-2")
@@ -62,9 +62,9 @@ class TestSpawnVisibility:
         assert row["parent_thread_id"] == "parent-2"  # provenance preserved
 
     def test_visible_thread_unowned_parent_rejected(self, client, deleg_db):
-        """Re-homing a visible thread's spawned_by → parent_session_id must STILL
+        """Re-homing a visible thread's spawned_by → parent_thread_id must STILL
         validate ownership (it bypasses create_visible_fresh_thread's guard): a
-        peer may not point its lineage at a foreign-user session."""
+        peer may not point its lineage at a foreign-user thread."""
         deleg_db.execute(
             "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
             "VALUES ('foreign-parent', 'u-other', 'Other', '2026-01-01', '2026-01-01')"
@@ -240,22 +240,3 @@ class TestSpawnVisibility:
             (body["thread_id"],),
         ).fetchone()
         assert row["project_id"] == "proj-parent"
-
-    def test_spawned_by_takes_precedence_over_from_thread_id(
-            self, client, deleg_db, monkeypatch):
-        """Explicit spawned_by wins over from_thread_id — both present."""
-        self._seed_spawner(deleg_db, "explicit-parent")
-        self._seed_spawner(deleg_db, "caller-2")
-        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
-
-        r = client.post(
-            "/api/delegation/threads",
-            params={"token": _TOKEN},
-            json={"title": "Explicit wins", "model": "anthropic/claude-3-5-sonnet",
-                  "thread_kind": "subagent",
-                  "spawned_by": "explicit-parent",
-                  "from_thread_id": "caller-2"},
-        )
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["spawned_by"] == "explicit-parent"

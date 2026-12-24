@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page, type WebSocket, type WebSocketRoute } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { enterDocumentEdit } from './documentReading';
 
 export interface LiveDocument {
@@ -77,7 +77,7 @@ export async function expectLiveSocketsClosed(log: LiveFrameLog): Promise<void> 
 
 export async function seedLiveDocument(request: APIRequestContext, label: string, body: string): Promise<LiveDocument> {
 	const title = `live-${label}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await request.get(`/api/files/tree?token=${encodeURIComponent(TEST_TOKEN)}`);
 	expect(tree.ok(), await tree.text()).toBeTruthy();
 	const roots: Array<{ kind: string; path: string }> = (await tree.json()).roots;
@@ -119,7 +119,8 @@ export async function openLiveDocument(page: Page, document: LiveDocument, expec
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(document.title, { exact: true }).first().click();
 	// The editor renders Markdown headings and each line separately; its DOM text is not the source file.
-	for (const line of expectedText.split('\n').filter(line => line.trim())) {
+	// An image embed renders as an image, so its source line is never DOM text: wait for the plain-text lines.
+	for (const line of expectedText.split('\n').filter(line => line.trim() && !/^!\[[^\]]*\]\([^)]*\)$/.test(line.trim()))) {
 		await expect(page.locator('.cm-content')).toContainText(line.replace(/^#{1,6}\s+/, ''));
 	}
 	await expect.poll(() => frames.opened.has(document.artifactId), { timeout: 20_000 }).toBe(true);

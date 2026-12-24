@@ -1,5 +1,5 @@
 import { expect, test } from './support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses, setMockDeliveryDelay } from './support/mock';
 import { commentEditor, commentEditorClosed, commentOnMessage, openCommentThread } from './support/chatComments';
 import { framesWithBoth } from './support/sentOnceFrames';
@@ -19,7 +19,7 @@ test('a sent comment and its reply are never in the box and the thread together'
   test.setTimeout(120_000);
   const quote = 'selected phrase';
   const title = 'Sent once';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);
   await page.addStyleTag({ content: '.version-overlay { display: none !important; }' });

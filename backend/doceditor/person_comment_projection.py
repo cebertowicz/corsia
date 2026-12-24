@@ -7,10 +7,8 @@ from doceditor import person_comment_attention
 from plans import public
 
 
-def person_step_attention(db, node_id: str, artifact_id: str, user_id: str) -> dict | None:
+def comment_task_attention(db, artifact_id: str, user_id: str) -> dict:
     """The counts a document's comment task carries in its review bar, as its plan row shows them."""
-    if public.comment_tasks(db, [node_id]).get(node_id) != artifact_id:
-        return None
     comments, suggestions = person_comment_attention.counts(db, artifact_id, user_id)
     return {'artifact_id': artifact_id, 'comments': comments, 'suggestions': suggestions, 'system_task': True}
 

@@ -5,7 +5,7 @@ import re
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 REFERENCE = (
     Path(__file__).parents[1]
@@ -37,7 +37,7 @@ def first_run(isolated_db, tmp_path, monkeypatch):
     ))
     monkeypatch.setattr(service, "get_allowed_dirs_rw", lambda **_kwargs: [workspace])
     db = get_db()
-    agent = make_session(db, title="CORSIA", prefix="corsia")
+    agent = make_thread(db, title="CORSIA", prefix="corsia")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (agent,))
     set_scope_coordinator(WORKSPACE_SCOPE, agent, db=db)
     db.commit()

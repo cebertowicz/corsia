@@ -74,7 +74,7 @@ def test_assistant_with_paired_tool_result_is_kept():
 
 
 
-def test_long_agent_workstream_350_msg_session_returns_user_anchored_history():
+def test_long_agent_workstream_350_msg_thread_returns_user_anchored_history():
     msgs = [_user("kick off the long task")]
     for i in range(349):
         if i % 2 == 0:
@@ -95,7 +95,7 @@ def test_long_agent_workstream_350_msg_session_returns_user_anchored_history():
     assert out[0]["role"] == "user"
 
 
-def test_long_agent_workstream_1008_msg_session_returns_user_anchored_history():
+def test_long_agent_workstream_1008_msg_thread_returns_user_anchored_history():
     msgs = [_user("session opener")]
     for i in range(4):  # 4 asst/tool steps
         msgs.append(_asst(f"opener-step-{i}"))

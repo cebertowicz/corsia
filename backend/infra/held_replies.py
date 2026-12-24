@@ -97,4 +97,8 @@ def settle(
             "decided_at=CASE WHEN ?='held' THEN NULL ELSE ? END WHERE id=? AND state=?",
             (state, error, error_ref, state, state, utc_now_iso(), held_id, expect),
         )
+        if moved.rowcount == 1 and expect == HELD and state != HELD:
+            from plans import public
+
+            public.ask_place_settle.held_reply_settled(connection, held_id, state)
     return moved.rowcount == 1

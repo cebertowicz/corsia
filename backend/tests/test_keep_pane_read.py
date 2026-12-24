@@ -6,7 +6,7 @@ import pytest
 
 from infra.database import get_db
 from registry import models
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _setup(monkeypatch):
@@ -14,7 +14,7 @@ def _setup(monkeypatch):
     from registry import keep_pane
 
     db = get_db()
-    thread = make_session(db, prefix='pane-read')
+    thread = make_thread(db, prefix='pane-read')
     root = config.WORKSPACE / '.threads' / thread / 'working'
     entries = [root / f'entry-{number}.md' for number in range(2)]
     root.mkdir(parents=True, exist_ok=True)

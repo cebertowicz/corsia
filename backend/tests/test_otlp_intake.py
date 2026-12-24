@@ -19,7 +19,7 @@ from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
 from infra.measure_status import status
 from infra.otlp_listener import PORT_ENV, OtlpListener
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.measure_keys import MeasureKeyTool
 
 OWNER, OTHER = "otlp-owner", "otlp-other"
@@ -52,8 +52,8 @@ async def world(isolated_db, tmp_path: Path, monkeypatch):
     REGISTRY.reset()
     otlp_state.REFUSALS.reset()
     otlp_state.CAPS.__init__()
-    mk_session(OWNER, project_id="project-a")
-    mk_session(OTHER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
+    mk_thread(OTHER, project_id="project-a")
     folder = tmp_path / ".threads" / OWNER
     folder.mkdir(parents=True)
     path = folder / "measures.yaml"
@@ -317,7 +317,7 @@ async def test_measure_key_tool_mints_once_lists_and_revokes(world) -> None:
 @pytest.mark.asyncio
 async def test_mint_refuses_while_not_listening(isolated_db) -> None:
     otlp_state.set_port(None)
-    mk_session(OWNER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
     assert (await MeasureKeyTool().execute(_thread_id=OWNER, action="mint", label="x")).startswith("Error: the measure receiver is not listening")
 
 
@@ -328,7 +328,9 @@ async def test_deleting_the_thread_deletes_its_measure_keys(world, monkeypatch) 
     async def _quiesce(_thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _credential: {"id": "user-1"})
+    async def _auth_stub(_credential):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce)
     client, measure_key, _ = world
     assert (await send(client, measure_key, request_of({"event.name": "qa.rec", "code": "d1", "n": 1}))).status_code == 200
@@ -402,7 +404,7 @@ async def test_an_array_map_or_bytes_value_is_refused_as_a_stamp_and_noted_as_an
 async def test_a_plan_node_run_id_stamps_its_workflow_and_another_agents_node_is_refused(world) -> None:
     from tests.plan_writer_authorizer import raw_plan_seed
 
-    mk_session("otlp-worker", spawned_by=OWNER, project_id="project-a")
+    mk_thread("otlp-worker", spawned_by=OWNER, project_id="project-a")
     db = get_db()
     with raw_plan_seed(db):
         for plan, owner in (("p-own", OWNER), ("p-worker", "otlp-worker"), ("p-other", OTHER)):
@@ -438,6 +440,20 @@ async def test_a_bad_subject_is_refused_and_other_corsia_attributes_reach_admiss
     kept = await send(client, measure_key, request_of({"event.name": "qa.rec", "code": "s2", "n": 1, "corsia.extra": "x"}))
     assert rejected(kept) == (0, "") and rows("qa.rec") == 1
     assert any("corsia.extra" in note for note in REGISTRY.refusals[OWNER])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent, shown", [("n" * 500, "n" * 60), ("password=" + "a1B2c3D4" * 5, "[credential]")])
+@pytest.mark.parametrize("bad, reason", [
+    ({"corsia.project_id": "project-b"}, "corsia.project_id does not match the project this key is bound to"),
+    ({"corsia.subject": "no spaces allowed"}, "corsia.subject is not an id"),
+])
+async def test_a_senders_event_name_is_shortened_and_masked_in_a_refusal(world, sent: str, shown: str, bad: dict, reason: str) -> None:
+    client, measure_key, _ = world
+    count, text = rejected(await send(client, measure_key, request_of({"event.name": sent, "code": "c1", **bad})))
+    note = REGISTRY.refusals[OWNER][-1]
+    assert count == 1 and note.startswith(f"{shown}: {reason}")
+    assert sent not in note and sent not in text
 
 
 @pytest.mark.asyncio

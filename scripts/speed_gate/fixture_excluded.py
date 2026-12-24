@@ -53,11 +53,19 @@ EXCLUDED: dict[str, str] = {
     "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
     **{table: NOT_IN_CENSUS for table in (
         "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
+    "doc_page_claims": ("new in schema 223, so no production census; at most one row per page task (node_id is "
+                        "its key), only while a run of the agent has that task's page or the page is blocked after a "
+                        "side run stopped at a usage limit; a run's row goes when that side run ends, the main run "
+                        "moves to unrelated work, or the main run's turn ends on a settled task, and a blocked row "
+                        "lasts until the thread's next break hands the page on"),
+    "doc_page_news": ("new in schema 223, so no production census; a row is written only while a side run or a "
+                      "blocked page keeps the main run from hearing it live, and the thread's next break that "
+                      "delivers its note deletes all of that thread's rows"),
 
     "comment_identity_moves": ("written once by schema step 199 -> 200 and read only by its reverse script; "
                                "no request path reads it"),
     **{table: NOT_IN_CENSUS for table in (
-        "action_drafts", "activity_draft_acknowledgements", "activity_rank_nudges", "activity_ranks", "artifact_relocation_intents", "chat_comment_answers", "chat_comment_views", "chat_comments",
+        "action_drafts", "activity_draft_acknowledgements", "activity_rank_nudges", "activity_ranks", "artifact_relocation_intents", "ask_places", "chat_comment_answers", "chat_comment_views", "chat_comments",
         "chat_visible_content",
         "connected_account_audit",
         "connected_account_reach", "connected_accounts",
@@ -67,7 +75,7 @@ EXCLUDED: dict[str, str] = {
         "doc_feedback_edit_items", "doc_suggestion_history", "durable_write_intents", "event_intake_records", "event_route_decisions",
         "event_rules",
         "email_screens", "held_replies", "key_store_entries", "key_write_attempts", "lesson_placement_checks",
-        "limit_observations", "managed_process_retirements", "measure_breaks", "measure_definitions", "measure_keys", "plan_ask_deferrals",
+        "limit_observations", "managed_process_retirements", "person_settings", "measure_breaks", "measure_definitions", "measure_keys",
         "plan_markdown_import_issues", "plan_markdown_imports",
         "plan_status_dirty", "project_inference_policies", "provider_availability",
         "saved_login_fill_audit", "saved_logins", "self_caused_events", "step_script_runs", "step_standards_receipts",

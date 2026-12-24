@@ -1,9 +1,42 @@
+<script lang="ts" module>
+	import type { ArtifactTab as Tab } from '$lib/stores/artifactWorkspace';
+
+	export type TabIconKind = 'decision' | 'browser' | 'conversation' | 'email' | 'image' | 'document';
+
+	/**
+	 * The one pick of a side-panel item's glyph, for the strip and the phone's open-items sheet alike: a decision has
+	 * the plan pane's own decision mark (the circled "!" its row carries), a browser the globe, a conversation the
+	 * chat bubble; a document is an email draft, an image, or a page.
+	 */
+	export function tabIconKind(tab: Tab, known: { email: boolean; image: boolean }): TabIconKind {
+		if (tab.kind === 'decision') return 'decision';
+		if (tab.kind === 'browser') return 'browser';
+		if (tab.kind !== 'document') return 'conversation';
+		if (known.email) return 'email';
+		return known.image ? 'image' : 'document';
+	}
+
+	export { tabIcon };
+</script>
+
+{#snippet tabIcon(kind: TabIconKind, size: number, stroke: number, className: string | undefined)}
+	<svg class={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={stroke} stroke-linecap="round" stroke-linejoin="round">
+		{#if kind === 'decision'}<circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5h.01" />
+		{:else if kind === 'browser'}<circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9S14.4 18.5 12 21M12 3C9.6 5.5 8.4 8.5 8.4 12S9.6 18.5 12 21" />
+		{:else if kind === 'conversation'}<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
+		{:else if kind === 'email'}<rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+		{:else if kind === 'image'}<rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="m21 16-5-5-8 9" />
+		{:else}<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />{/if}
+	</svg>
+{/snippet}
+
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { isTabChanged, type ArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { documentBar } from '$lib/stores/documentBar';
+	import { headerAside } from '$lib/stores/headerAside';
 	import MiddleName from './MiddleName.svelte';
 
 	let { tabs, activeKey, imageTabIds = new Set<string>(), onSelect, onClose, onCollapse }: {
@@ -131,20 +164,10 @@
 					onfocus={() => revealTab(key)}
 					onkeydown={(e) => onKeydown(e, i)}
 				>
-					{#if t.kind === 'browser'}
-							<svg class="tab-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9S14.4 18.5 12 21M12 3C9.6 5.5 8.4 8.5 8.4 12S9.6 18.5 12 21" /></svg>
-					{:else if t.kind !== 'document'}
-							<svg class="tab-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" /></svg>
-						{:else if t.artifactId && $emailDraftHeaders[t.artifactId]}
-							<svg class="tab-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>
-						{:else if imageTabIds.has(key)}
-							<svg class="tab-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="m21 16-5-5-8 9" /></svg>
-						{:else}
-							<svg class="tab-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
-						{/if}
+					{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: imageTabIds.has(key) }), 13, 1.8, 'tab-ico')}
 					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} /></span>
 					{#if t.status === 'error'}
-						<span class="tab-err" title="Couldn't load this document">!</span>
+						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}
 						<span class="tab-err" title="This document is unavailable">!</span>
 					{:else if t.status === 'readonly'}
@@ -163,6 +186,7 @@
 	</div>
 	<!-- The open document's Comments and Details sit after the tabs, before Collapse. -->
 	<div class="end-controls">
+		{#if $documentBar && $headerAside}<span class="strip-aside">{@render $headerAside()}</span>{/if}
 		{#if $documentBar}<span class="doc-tools">{@render $documentBar.tools()}</span>{/if}
 		{#if onCollapse}
 			<button class="collapse-btn" onclick={onCollapse} aria-label="Collapse Files" title="Collapse">
@@ -216,7 +240,7 @@
 	.tab-err {
 		flex-shrink: 0; width: 14px; height: 14px; border-radius: var(--radius-circle);
 		display: flex; align-items: center; justify-content: center;
-		font-size: 10px; font-weight: var(--fw-bold); color: var(--red); background: var(--red-bg);
+		font-size: 10px; font-weight: var(--fw-bold); color: var(--red-text); background: var(--red-bg);
 	}
 	.tab-dot {
 		flex-shrink: 0; width: 7px; height: 7px; border-radius: var(--radius-circle);
@@ -231,6 +255,9 @@
 	.tab-close:hover { opacity: 1; background: var(--bg-hover); color: var(--red); }
 
 	.end-controls { display: flex; align-items: center; flex: none; }
+	/* A view's own control, first among the item's tools, 14px from its neighbours: these margins add to the space
+	 * already beside it (12px before, the tools' 8px padding after). */
+	.strip-aside { display: inline-flex; flex: none; margin-inline: var(--space-px-2) calc(var(--space-1) + var(--space-px-2)); }
 	.doc-tools { display: inline-flex; flex: none; padding-inline: var(--space-2); }
 	/* The thresholds are in rem, not px: what this row needs is set by its text, so it has to move with the reader's
 	 * font size. 35.5rem = 568px, 27rem = 432px at the default 16px root. */

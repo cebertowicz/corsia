@@ -112,6 +112,23 @@ def load_feedback_items(db, batch: Any) -> list[dict[str, Any]]:
     )
 
 
+def with_delivered_edit(db, batch: Any, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A delivered batch's items, with one line for the edit it held when it held one.
+
+    Delivery clears a batch's edit item into its task's description, so a batch whose count exceeds
+    its comments held one; the line names who made it and points at that description.
+    """
+    if int(batch_value(batch, "item_count")) <= len(items):
+        return items
+    by_user = str(batch_value(batch, "author_kind")) == "user"
+    return [*items, {
+        "kind": "edit", "delivered": True, "id": str(batch_value(batch, "id")),
+        "sort_at": str(batch_value(batch, "created_at")), "sort_id": str(batch_value(batch, "id")),
+        "actor_display": "the user" if by_user else "another agent",
+        "doc": artifact_name(db, str(batch_value(batch, "artifact_id"))),
+    }]
+
+
 def feedback_display(
     db,
     batch: Any,

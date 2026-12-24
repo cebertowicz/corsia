@@ -257,9 +257,13 @@ def request_review(db, artifact_id: str, reviewer_thread_id: str, requester: Rev
             (request["id"], artifact_id, requester.kind, requester.id, reviewer_thread_id,
              note, json.dumps([key]), request["fork_id"], requesting, request["created_at"], request["created_at"]),
         )
-        # Recheck admission under the same write lock. A request is fork-first:
-        # Plans is reserved for terminal fallback only.
+        # Recheck admission under the same write lock.
         _reviewer(connection, artifact, reviewer_thread_id, requester)
+        page = public.page_task(connection, reviewer_thread_id, artifact_id)
+        if page is not None:
+            from doceditor import page_reviews
+
+            page_reviews.land(connection, request_id, page)
         result = get_request(connection, request_id)
         notify_change(connection, result, artifact)
         return result
@@ -296,30 +300,47 @@ def may_cancel(db, artifact, row, actor: ReviewActor) -> bool:
     return get_thread_for_user(owner_id, actor.user_id, db=db) is not None
 
 
+def hand_to_task(connection, row, *, note: str | None, state: str, reason: str, keep_fork: bool = False) -> dict:
+    """Put a forked request on its reviewer's task for the page, joining the page's one task, and
+    hand it back with ``reason``. A request already on an open task stays there. ``keep_fork`` keeps
+    the fork id a waiting review would run as. Returns the request as the task reads it."""
+    from doceditor.page_breaks import settled
+
+    request = {**dict(row), "requester_display": requester_name(connection, row) or "the requester", "note": note}
+    node_id = row["node_id"]
+    if node_id is None or settled(connection, str(node_id)):
+        node_id = public.create_review_node(connection, row["reviewer_thread_id"], request).node_id
+    connection.execute("UPDATE doc_review_requests SET node_id=?,fork_id=? WHERE id=?",
+                       (node_id, row["fork_id"] if keep_fork else None, row["id"]))
+    transition(connection, row["id"], state, reason=reason)
+    plan_id = public.get_node(node_id, db=connection).plan_id
+    after_commit(connection, lambda: public.notify_after_commit((plan_id,), db=connection))
+    return request
+
+
 def escalate_fork(db, request_id: str, *, reason: str = "limit",
                   state: Literal["handed_back", "failed"] | None = None) -> dict | None:
-    """Turn an unfinished fork into the established reviewer node exactly once."""
+    """Turn an unfinished fork into the established reviewer node exactly once.
+
+    A fork that held its page's claim lets go with no last read, and the failure starts no run, whatever
+    the reason; at an account usage limit the page is blocked until the reviewer's
+    next break.
+    """
+    from doceditor import page_reviews
+
     with write_transaction(db, scope="escalate_document_review_fork") as connection:
         row = connection.execute("SELECT * FROM doc_review_requests WHERE id=?", (request_id,)).fetchone()
         if row is None or row["state"] != "forked":
             return None
         comment_count = request_comment_count(connection, row)
         state = state or ("handed_back" if reason == "limit" else "failed")
-        request = {
-            **dict(row),
-            "requester_display": requester_name(connection, row) or "the requester",
-            "note": "\n\n".join(part for part in (row["note"], continuation(comment_count, reason)) if part),
-        }
-        node = public.create_review_node(connection, row["reviewer_thread_id"], request)
-        connection.execute(
-            "UPDATE doc_review_requests SET node_id=?,fork_id=NULL WHERE id=?",
-            (node.node_id, request_id),
-        )
-        transition(connection, request_id, state, reason=reason)
+        note = "\n\n".join(part for part in (row["note"], continuation(comment_count, reason)) if part)
+        joined = page_reviews.open_page_task(connection, row)
+        request = hand_to_task(connection, row, note=note, state=state, reason=reason)
+        page_reviews.let_go(connection, row, reason=reason, joined=(joined, request))
         artifact = models.get_artifact(row["artifact_id"], db=connection)
         if artifact is not None:
             notify_change(connection, request, artifact)
-        after_commit(connection, lambda: public.notify_after_commit((public.get_node(node.node_id, db=connection).plan_id,), db=connection))
         return get_request(connection, request_id)
 
 
@@ -334,6 +355,9 @@ def cancel(db, request_id: str, actor: ReviewActor) -> dict:
         if not is_open(connection, row):
             return _view(connection, row)
         transition(connection, request_id, "withdrawn")
+        from doceditor import page_reviews
+
+        page_reviews.let_go(connection, row, withdrawn=True)
         if row["state"] in FALLBACK_STATES:
             # On the page's one task, a cancel ends only this review while anything else there is open.
             if feedback_settlement.holds_other_open_input(connection, row["node_id"], request_id=row["id"]):

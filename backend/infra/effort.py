@@ -113,7 +113,7 @@ def resolve_effort(passed: str | None, runtime: str) -> str:
     """Resolve the reasoning effort for a spawn.
 
     Resolution order:
-    1. Explicitly passed value (caller or session context) — highest priority.
+    1. Explicitly passed value (caller or thread context) — highest priority.
     2. Operator-configured ``delegation.effort_defaults.<runtime>`` setting.
     3. Seed default from ``delegation_defaults.json``.
 

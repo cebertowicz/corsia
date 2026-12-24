@@ -7,7 +7,7 @@ from typing import Any, Awaitable
 
 import litellm
 
-from llm.error_cause import mark_own_server
+from llm.error_cause import mark_own_server, USAGE_LIMIT, native_error_kind, reset_iso
 from llm.providers.omlx_messages import shape_messages
 
 litellm.suppress_debug_info = True
@@ -101,7 +101,6 @@ class LLMResponse:
 
 def provider_error_response(error: Exception, content: str) -> LLMResponse:
     """The terminal response for a provider call that failed with ``error``."""
-    from llm.error_cause import USAGE_LIMIT, native_error_kind, reset_iso
     from llm.server_observation import endpoint_failure_of
     from llm.stream_idle import error_kind_of
 

@@ -14,13 +14,13 @@ from registry import models, pinning
 from registry.node_retirement import after_commit, capture_event_floor
 from registry.registration_writer import RegistrationOrigin
 from tests.plan_review_helpers import submit_review_evidence
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_plan_decisions import _DbProxy, _immediate
 from tests.test_plan_decision_answer import _client, _raised_decision, db  # noqa: F401
 
 
 def _node_and_artifact(db, operation: str):
-    thread_id = make_session(db, prefix=f"retire-{operation}")
+    thread_id = make_thread(db, prefix=f"retire-{operation}")
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(
         plan.id,

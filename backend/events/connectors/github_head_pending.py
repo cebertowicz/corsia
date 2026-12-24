@@ -1,8 +1,9 @@
-"""Heads waiting in the check aggregator's debounce window, kept across a backend restart.
+"""Heads the check aggregator still waits on, kept across a backend restart.
 
 One settings row maps ``repo@head_sha`` to the branch and PR the head was observed with.
 A key is written when a head starts waiting and removed once it settles or is dropped; a
-newer observation, a shutdown, or a settled head that could not be admitted keeps it.  A
+newer observation, a shutdown, a read that finds suites still running (the last one can
+finish while the backend is down), or a settled head that could not be admitted keeps it.  A
 key older than ``MAX_AGE_SECONDS`` is never re-armed and is pruned, so the row cannot grow
 without bound.  A re-arm keeps the first observation's time.  The settled event keeps its
 ``_event_id``, so a head that already emitted dedupes at intake after a re-arm.

@@ -27,7 +27,7 @@ os.environ.setdefault("CORSIA_WORKSPACE", "/tmp/corsia-test-title-early")
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _insert_session(thread_id: str, *, title: str = "New Chat", user_id: str = "user-1", model: str | None = "oMLX/qwen") -> None:
+def _insert_thread(thread_id: str, *, title: str = "New Chat", user_id: str = "user-1", model: str | None = "oMLX/qwen") -> None:
     from infra.database import get_db
     now = datetime.now(timezone.utc).isoformat()
     db = get_db()
@@ -73,8 +73,8 @@ def _get_title(thread_id: str) -> str | None:
 
 @pytest.mark.asyncio
 async def test_start_title_early_generates_for_new_chat(isolated_db):
-    """Early trigger generates and persists a title for a 'New Chat' session."""
-    _insert_session("s-early-1", title="New Chat")
+    """Early trigger generates and persists a title for a 'New Chat' thread."""
+    _insert_thread("s-early-1", title="New Chat")
     _insert_message("s-early-1", "user", "Help me debug the login flow")
 
     broadcasts: list[dict] = []
@@ -86,7 +86,7 @@ async def test_start_title_early_generates_for_new_chat(isolated_db):
             await start_title_early("s-early-1", "user-1")
 
     assert _get_title("s-early-1") == "Login Flow Debug"
-    updated = [m for m in broadcasts if m.get("type") == "session_updated"]
+    updated = [m for m in broadcasts if m.get("type") == "thread_updated"]
     assert len(updated) == 1
     assert updated[0]["title"] == "Login Flow Debug"
     assert updated[0]["thread_id"] == "s-early-1"
@@ -97,7 +97,7 @@ async def test_confined_thread_does_not_generate_title_from_turn(isolated_db):
     from infra.database import get_db
     from ws.post_turn import ensure_thread_title
 
-    _insert_session("s-confined-title")
+    _insert_thread("s-confined-title")
     db = get_db()
     db.execute("UPDATE threads SET confinement='untrusted' WHERE id=?", ("s-confined-title",))
     db.commit()
@@ -112,7 +112,7 @@ async def test_confined_thread_does_not_generate_title_from_turn(isolated_db):
 @pytest.mark.asyncio
 async def test_start_title_early_skips_explicit_title(isolated_db):
     """Early trigger does not overwrite an already-set thread title."""
-    _insert_session("s-early-2", title="Existing Custom Title")
+    _insert_thread("s-early-2", title="Existing Custom Title")
     _insert_message("s-early-2", "user", "Some follow-up message")
 
     broadcasts: list[dict] = []
@@ -125,13 +125,13 @@ async def test_start_title_early_skips_explicit_title(isolated_db):
 
     assert _get_title("s-early-2") == "Existing Custom Title"
     mock_llm.assert_not_called()
-    assert not any(m.get("type") == "session_updated" for m in broadcasts)
+    assert not any(m.get("type") == "thread_updated" for m in broadcasts)
 
 
 @pytest.mark.asyncio
 async def test_start_title_early_skips_spawn_title(isolated_db):
     """Spawn-created threads with non-placeholder titles are not overwritten."""
-    _insert_session("s-spawn-1", title="Feature Impl Worker")
+    _insert_thread("s-spawn-1", title="Feature Impl Worker")
     _insert_message("s-spawn-1", "user", "Implement the auth module")
 
     from infra import state
@@ -148,7 +148,7 @@ async def test_start_title_early_skips_spawn_title(isolated_db):
 @pytest.mark.asyncio
 async def test_no_duplicate_save_when_post_turn_fires_after_early(isolated_db):
     """Post-turn ensure_thread_title skips the DB write when early trigger already set the title."""
-    _insert_session("s-nodup-1", title="New Chat")
+    _insert_thread("s-nodup-1", title="New Chat")
     _insert_message("s-nodup-1", "user", "Fix the auth bug")
 
     from infra import state
@@ -186,7 +186,7 @@ async def test_no_duplicate_save_when_post_turn_fires_after_early(isolated_db):
 @pytest.mark.asyncio
 async def test_failed_title_keeps_the_placeholder_until_a_later_turn_names_it(isolated_db):
     """A failed generation saves nothing; the post-turn call after the next turn retries."""
-    _insert_session("s-retry-1", title="New Chat")
+    _insert_thread("s-retry-1", title="New Chat")
     _insert_message("s-retry-1", "user", "A" * 80)
 
     from infra import state
@@ -208,7 +208,7 @@ async def test_failed_title_keeps_the_placeholder_until_a_later_turn_names_it(is
 
     assert _get_title("s-retry-1") == "Long Message Title"
     assert sends == [
-        {"type": "session_updated", "thread_id": "s-retry-1", "title": "Long Message Title"}
+        {"type": "thread_updated", "thread_id": "s-retry-1", "title": "Long Message Title"}
     ]
 
 
@@ -226,7 +226,7 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
     isolated_db, monkeypatch
 ):
     # Use model=None so the native dispatch safety net (is_dispatchable_model) is skipped
-    _insert_session("ws-native-1", title="New Chat", user_id="user-n", model=None)
+    _insert_thread("ws-native-1", title="New Chat", user_id="user-n", model=None)
     _insert_message("ws-native-1", "user", "Help me build a REST API")
 
     from ws.message_dispatch import handle_message
@@ -244,12 +244,12 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
             pass
 
     fake_ws = _FakeWS()
-    # Use a plain dict so handle_message's session["reasoning_effort"] access
+    # Use a plain dict so handle_message's thread["reasoning_effort"] access
     # doesn't depend on the migration columns missing from isolated_db.
-    session = {
+    thread = {
         "id": "ws-native-1", "title": "New Chat", "model": None,
         "user_id": "user-n", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -284,11 +284,9 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
         },
         get_db_fn=_real_get_db,
         run_in_db_fn=_run_in_db_sync,
-        get_thread_for_user_fn=lambda *a, **k: session,
+        get_thread_for_user_fn=lambda *a, **k: thread,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
-        handle_cc_main_message_fn=AsyncMock(),
-        handle_codex_main_message_fn=AsyncMock(),
     )
 
     await asyncio.sleep(0)  # let tasks run
@@ -300,7 +298,7 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
 @pytest.mark.asyncio
 async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
     """handle_message does NOT fire start_title_early for retries."""
-    _insert_session("ws-retry-1", title="New Chat", user_id="user-r", model=None)
+    _insert_thread("ws-retry-1", title="New Chat", user_id="user-r", model=None)
 
     from ws.message_dispatch import handle_message
     import ws.post_turn as post_turn_mod
@@ -317,10 +315,10 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
             pass
 
     fake_ws = _FakeWS()
-    session = {
+    thread = {
         "id": "ws-retry-1", "title": "New Chat", "model": None,
         "user_id": "user-r", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -356,11 +354,9 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
         },
         get_db_fn=_real_get_db,
         run_in_db_fn=_run_in_db_sync,
-        get_thread_for_user_fn=lambda *a, **k: session,
+        get_thread_for_user_fn=lambda *a, **k: thread,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
-        handle_cc_main_message_fn=AsyncMock(),
-        handle_codex_main_message_fn=AsyncMock(),
     )
 
     await asyncio.sleep(0)
@@ -372,7 +368,7 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
 async def test_cc_defers_new_chat_title_until_send_acceptance(
     isolated_db, monkeypatch
 ):
-    _insert_session("cc-1", title="New Chat", user_id="user-cc")
+    _insert_thread("cc-1", title="New Chat", user_id="user-cc")
 
     from ws.message_dispatch import handle_cc_main_message
     import ws.post_turn as post_turn_mod
@@ -388,10 +384,10 @@ async def test_cc_defers_new_chat_title_until_send_acceptance(
         async def send_json(self, _):
             pass
 
-    session = {
+    thread = {
         "id": "cc-1", "title": "New Chat", "user_id": "user-cc",
         "model": "claude-code/sonnet", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -407,7 +403,7 @@ async def test_cc_defers_new_chat_title_until_send_acceptance(
 
     await handle_cc_main_message(
         _FakeWS(),
-        session,
+        thread,
         "cc-1",
         "build a feature",
         [],
@@ -426,7 +422,7 @@ async def test_cc_defers_new_chat_title_until_send_acceptance(
 @pytest.mark.asyncio
 async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
     """handle_cc_main_message does NOT fire start_title_early when send fails."""
-    _insert_session("cc-fail-1", title="New Chat", user_id="user-cf")
+    _insert_thread("cc-fail-1", title="New Chat", user_id="user-cf")
 
     from ws.message_dispatch import handle_cc_main_message
     from infra.send_service import SendRejected
@@ -444,10 +440,10 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
         async def send_json(self, msg):
             self.sent.append(msg)
 
-    session = {
+    thread = {
         "id": "cc-fail-1", "title": "New Chat", "user_id": "user-cf",
         "model": "claude-code/sonnet", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
     fake_ws = _FakeWS()
 
@@ -456,7 +452,7 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 
     await handle_cc_main_message(
         fake_ws,
-        session,
+        thread,
         "cc-fail-1",
         "some content",
         [],
@@ -475,10 +471,16 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 # title call usage ledger
 # ---------------------------------------------------------------------------
 
-async def _drain_usage_writes():
-    from core.thread_naming import _usage_writes
+def _title_usage_writes() -> list[asyncio.Task]:
+    from infra.background_tasks import background_tasks
 
-    await asyncio.gather(*list(_usage_writes))
+    loop = asyncio.get_running_loop()
+    return [task for task in background_tasks
+            if task.get_name() == "thread_naming:title_usage" and task.get_loop() is loop]
+
+
+async def _drain_usage_writes():
+    await asyncio.gather(*_title_usage_writes())
 
 
 def _title_call_patches(monkeypatch, *, usage_write=None):
@@ -509,7 +511,7 @@ async def test_title_call_records_one_usage_row(isolated_db, monkeypatch):
     from core.thread_naming import _call_title_llm
     from infra.database import get_db
 
-    _insert_session("s-usage-1")
+    _insert_thread("s-usage-1")
     _title_call_patches(monkeypatch)
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-1") == "Login Flow Debug"
@@ -533,7 +535,7 @@ async def test_title_usage_write_failure_still_returns_title(isolated_db, monkey
     def failing_write(*args, **kwargs):
         raise RuntimeError("ledger unavailable")
 
-    _insert_session("s-usage-2")
+    _insert_thread("s-usage-2")
     _title_call_patches(monkeypatch, usage_write=failing_write)
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-2") == "Login Flow Debug"
@@ -544,7 +546,7 @@ async def test_title_usage_write_failure_still_returns_title(isolated_db, monkey
 async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch):
     import threading
 
-    from core.thread_naming import _call_title_llm, _usage_writes
+    from core.thread_naming import _call_title_llm
 
     release = threading.Event()
     written = []
@@ -553,24 +555,24 @@ async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch
         release.wait(timeout=10)
         written.append(args[0])
 
-    _insert_session("s-usage-3")
+    _insert_thread("s-usage-3")
     _title_call_patches(monkeypatch, usage_write=slow_write)
 
     title = await asyncio.wait_for(_call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-3"), timeout=5)
     assert title == "Login Flow Debug"
-    assert written == [] and len(_usage_writes) == 1
+    assert written == [] and len(_title_usage_writes()) == 1
 
     release.set()
     await _drain_usage_writes()
-    assert written == ["s-usage-3"] and not _usage_writes
+    assert written == ["s-usage-3"] and not _title_usage_writes()
 
 
 @pytest.mark.asyncio
 async def test_title_call_without_thread_writes_no_usage(isolated_db, monkeypatch):
-    from core.thread_naming import _call_title_llm, _usage_writes
+    from core.thread_naming import _call_title_llm
 
     calls = []
     _title_call_patches(monkeypatch, usage_write=lambda *a, **k: calls.append(a))
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id=None) == "Login Flow Debug"
-    assert not _usage_writes and calls == []
+    assert not _title_usage_writes() and calls == []

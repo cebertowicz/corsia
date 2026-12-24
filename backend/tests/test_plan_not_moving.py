@@ -33,7 +33,7 @@ def _clock(monkeypatch):
 
 _LABELS = {
     "waiting": "waiting", "blocked": "waiting", "paused": "waiting",
-    "review": "working", "running": "working", "ready": "working",
+    "review": "working", "running": "working", "ready": "waiting",
 }
 
 
@@ -141,7 +141,8 @@ def test_moving_work_keeps_its_lead():
 def test_a_ready_task_is_not_parts():
     lead, display = _header([_leaf("w", "waiting", _wait(SOON)), _leaf("go", "ready")])
     assert lead == "open"
-    assert display["label_key"] == "working"
+    # Ready work nobody is moving reads Waiting (operator_display_state.display_from_facts).
+    assert display["label_key"] == "waiting"
 
 
 def test_a_ready_task_assigned_to_the_user_is_not_motion_for_the_agent():
@@ -156,7 +157,7 @@ def test_a_ready_task_assigned_to_the_user_is_not_motion_for_the_agent():
     }
     # Beside a ready task of the agent's own, the plan still reads Ready.
     lead, display = _header([_leaf("u", "ready"), _leaf("go", "ready")], users=frozenset({"u"}))
-    assert (lead, display["label_key"]) == ("open", "working")
+    assert (lead, display["label_key"]) == ("open", "waiting")
 
 
 def test_a_finished_user_task_no_longer_needs_the_user(db):

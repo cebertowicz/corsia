@@ -17,6 +17,6 @@ export async function togglePin(
 		await setArtifactPinned(artifactId, threadId, pinned);
 		await reload();
 	} catch {
-		toasts.show(pinned ? "Couldn't pin" : "Couldn't unpin", 'error');
+		toasts.show(pinned ? "Couldn’t pin" : "Couldn’t unpin", 'error');
 	}
 }

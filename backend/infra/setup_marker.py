@@ -35,10 +35,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 
 from infra import config
+from infra.fs_durability import write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +96,7 @@ def _record(relative: str, sha256: str, *, only_if_recorded: bool) -> None:
         raise OSError("setup files are recorded for another work folder, so this one cannot be added")
     data = {**data, "files_root": root, "files": {**files, relative: sha256}}
     path = marker_path()
-    staged = path.with_name(f"{MARKER_FILE}.tmp")
-    staged.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(staged, path)
+    write_atomic(path, json.dumps(data, indent=2).encode("utf-8"))
 
 
 def remove() -> None:

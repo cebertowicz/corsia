@@ -30,7 +30,7 @@ def _validate_start_target(row: Any, target: ExecutionTarget) -> None:
     if target.harness != "claude-code" or not target.transport_model:
         raise ValueError("CC start received a non-Claude Code target")
     if row["model"] != target.catalog_id:
-        raise ValueError("CC start target does not match the session's selected model")
+        raise ValueError("CC start target does not match the thread's selected model")
 
 
 def _resolve_binary(binary: str | None, db: Any) -> str:
@@ -55,6 +55,7 @@ async def _start_with_db(
     *,
     target: ExecutionTarget,
     effort: str | None,
+    turn_id: str | None,
     claude_dir: str | None,
     binary: str | None,
     broadcast: Any,
@@ -87,6 +88,10 @@ async def _start_with_db(
         is_subagent=role,
         prepared_context=prepared_context,
         db=db,
+        manifest_turn_id=(
+            continuing_identity.turn_id if continuing_identity is not None
+            else turn_id
+        ),
     )
     # The seed facts are durable writes: they run on the DB pool, not the loop.
     seed_file, artifacts = await run_in_db(
@@ -116,6 +121,7 @@ async def start_cc_for_row(
     *,
     target: ExecutionTarget,
     effort: str | None = None,
+    turn_id: str | None = None,
     claude_dir: str | None = None,
     binary: str | None = None,
     broadcast: Any = None,
@@ -144,6 +150,7 @@ async def start_cc_for_row(
         thread_id,
         target=target,
         effort=effort,
+        turn_id=turn_id,
         claude_dir=claude_dir,
         binary=binary,
         broadcast=broadcast,

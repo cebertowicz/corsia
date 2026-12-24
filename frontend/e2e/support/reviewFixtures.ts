@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from './test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { syntheticPng } from './syntheticImages';
 
 /** Seeded documents, images and comments for the review bar and the comments drawer, shared by their specs. */
@@ -12,7 +12,7 @@ const seededThreadIds: string[] = [];
 
 export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string } = {}) {
 	const title = uniqueTitle(baseTitle);
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	seededThreadIds.push(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
@@ -36,7 +36,7 @@ export type Doc = Awaited<ReturnType<typeof seed>>;
 /** A registered image the owning thread asks about; the same fixture shape as a document, with no text. */
 export async function seedImage(request: APIRequestContext, baseTitle: string, exact?: { title: string; file: string }): Promise<Doc> {
 	const title = exact?.title ?? uniqueTitle(baseTitle);
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	seededThreadIds.push(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
@@ -49,12 +49,16 @@ export async function seedImage(request: APIRequestContext, baseTitle: string, e
 	return { threadId, title, name, docPath, text: '', artifactId: artifact.id as string };
 }
 
-/** A comment on the real text of "Step <n>", anchored the way the editor anchors a selection. */
-export async function comment(request: APIRequestContext, doc: Doc, body: string, step: number) {
-	const from = doc.text.indexOf(`Step ${step}:`), to = from + 'Step'.length;
-	expect(from).toBeGreaterThan(-1);
+/**
+ * A comment anchored the way the editor anchors a selection: on the "Step" of "Step <n>:" for a step number, or on
+ * the given words for a file whose text the spec does not control (a seeded read-only file).
+ */
+export async function comment(request: APIRequestContext, doc: Doc, body: string, at: number | string) {
+	const passage = typeof at === 'number' ? 'Step' : at;
+	const from = doc.text.indexOf(typeof at === 'number' ? `Step ${at}:` : at), to = from + passage.length;
+	expect(from, `the document holds ${typeof at === 'number' ? `step ${at}` : `"${at}"`}`).toBeGreaterThan(-1);
 	const created = await request.post(`/api/artifacts/${doc.artifactId}/comments`, {
-		params: { token: TEST_TOKEN }, data: { body, anchor_text: 'Step', from_off: from, to_off: to, delivery_policy: 'immediate' },
+		params: { token: TEST_TOKEN }, data: { body, anchor_text: passage, from_off: from, to_off: to, delivery_policy: 'immediate' },
 	});
 	expect(created.ok(), await created.text()).toBeTruthy();
 	return (await created.json()).comment.id as string;
@@ -87,12 +91,25 @@ export async function open(page: Page, doc: Doc, mode: Mode, theme: 'light' | 'd
 		await expect(page.locator('.pane')).toHaveClass(/\bcollapsed\b/);
 	}
 }
+/** The first line of a document that is prose: no heading, list, quote or code marker at its start. */
+const firstProseLine = (text: string) => text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry)) ?? text;
+/** A plain line of the document's own text the editor renders: the seeded plan's "Step 1:", or, for a seeded read-only file the fixture never writes, the first prose line. */
+function loadMarker(text: string): string {
+	if (text.includes('Step 1:')) return 'Step 1:';
+	return firstProseLine(text).replace(/[*_`#\[\]()]/g, '').slice(0, 60);
+}
+/** The first word of the document's first prose line: an anchor passage for a fixture file the caller does not write. */
+export function anchorPassage(text: string): string {
+	return firstProseLine(text).split(/\s+/)[0];
+}
 export async function selectThread(page: Page, doc: Doc, mode: Mode) {
 	const image = doc.name.endsWith('.png');
 	if (mode === 'phone') await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.locator('.thread-item').filter({ hasText: doc.title }).click();
 	if (image) await expect(page.getByRole('img', { name: doc.name })).toBeVisible();
-	else await expect(page.locator('.cm-content')).toContainText('Step 1:');
+	// The load wait reads the document's own text: the seeded plan's "Step 1:", or for a seeded read-only
+	// file whose text the fixture does not write, a plain line of that file.
+	else await expect(page.locator('.cm-content')).toContainText(loadMarker(doc.text));
 }
 
 export const shot = (page: Page, name: string, info: TestInfo) => page.screenshot({ path: info.outputPath(`${name}.png`), animations: 'disabled' });

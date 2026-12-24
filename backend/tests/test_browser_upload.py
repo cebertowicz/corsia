@@ -7,6 +7,7 @@ the refusal of a field inside another site's frame, are in test_browser_upload_e
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -104,7 +105,7 @@ async def test_the_site_is_the_one_the_upload_itself_checked_with_no_address_rea
     ({"url": PAGE, "now": "https://other.test/next"}, "it now shows other.test"),
     ({"url": PAGE, "now": None}, "what it shows now couldn't be read"),
 ])
-async def test_a_page_that_changed_around_the_upload_names_no_site_as_the_receiver(setup, monkeypatch, landed, after):
+async def test_a_page_that_changed_as_the_files_were_attached_says_so(setup, monkeypatch, landed, after):
     workspace, _other, staging, calls = setup
     (workspace / "a.txt").write_text("a")
 
@@ -115,10 +116,45 @@ async def test_a_page_that_changed_around_the_upload_names_no_site_as_the_receiv
     monkeypatch.setattr(upload_tool, "_run", run)
     reply = await _upload(workspace, "@e1", "a.txt")
     assert not reply.startswith("Attached to")
-    assert reply == (f"Attached a.txt (1 bytes), but the page changed around the upload (example.com when checked; "
-                     f"{after}), so it isn't known which site received the files. Check the page before going on.")
+    assert reply == (f"Attached a.txt (1 bytes) to the field checked on example.com, but the page changed as they "
+                     f"were attached ({after}). Check the page before going on.")
     # The files may already be with a page, which reads them only when it sends them, so the copies stay.
     assert len(_copies(staging)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", [
+    "The browser isn't set up on this computer yet.",
+    "{}",
+    json.dumps({"url": 5}),
+    json.dumps({"url": PAGE, "now": 5}),
+    json.dumps({"success": True, "data": {"url": PAGE}}),
+    "",
+    "Error: the browser stopped.",
+])
+async def test_a_result_that_isnt_the_upload_checks_own_never_reads_as_an_attach_or_a_changed_page(
+        setup, monkeypatch, events, result):
+    # Only attach() answers with the checked page's landing. Any other result doesn't confirm an attach: an error
+    # is passed on as it came, and anything else says the files may not be attached (#3830).
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+
+    async def run(args, **_kwargs):
+        calls.append(list(args))
+        return result
+
+    monkeypatch.setattr(upload_tool, "_run", run)
+    reply = await _upload(workspace, "@e1", "a.txt")
+    if result.startswith("Error"):
+        assert reply == result
+    else:
+        assert reply.startswith("Error: the browser's answer to the upload isn't one that confirms")
+        assert "Check the file field" in reply and "page changed" not in reply
+        if result:
+            assert reply.endswith(f"The browser answered: {result}")
+        else:
+            assert "answered" not in reply
+    assert not _copies(staging) and not events
 
 
 @pytest.mark.asyncio
@@ -332,13 +368,21 @@ def test_an_agent_that_loads_the_browser_pack_is_pointed_to_browser_upload():
 
 
 class _Page:
-    """A stand-in page target: the main frame's document (loader and address) each getFrameTree reads."""
+    """A stand-in page connection: each getFrameTree reads the next document, the mark is read from the marking
+    call, and the attach is recorded with the order of every call."""
 
-    def __init__(self, *documents: tuple[str, str]):
+    def __init__(self, *documents: tuple[str, str], unreadable_after_attach: bool = False, gone: str = "",
+                 hangs: str = ""):
         self.documents = list(documents)
-        self.evaluated = 0
+        self.unreadable_after_attach = unreadable_after_attach
+        self.gone = gone
+        self.hangs = hangs
+        self.calls: list[str] = []
+        self.marked = ""
+        self.attached: dict = {}
 
-    def __call__(self, _endpoint):
+    def __call__(self, endpoint):
+        assert endpoint == "ws://checked"
         return self
 
     async def __aenter__(self):
@@ -347,84 +391,132 @@ class _Page:
     async def __aexit__(self, *_exc):
         return False
 
-    async def call(self, method, **_params):
+    async def call(self, method, **params):
+        expression = params.get("expression", "")
+        self.calls.append("mark" if "setAttribute" in expression else "unmark" if "removeAttribute" in expression
+                          else "field" if "getAttribute" in expression else method)
         if method == "Page.getFrameTree":
+            if self.attached and self.unreadable_after_attach:
+                raise OSError("connection reset")
             loader, url = self.documents.pop(0) if len(self.documents) > 1 else self.documents[0]
             return {"frameTree": {"frame": {"loaderId": loader, "url": url}}}
-        self.evaluated += 1
+        if self.calls[-1] == self.gone:  # the document went away before this call
+            raise browser_upload.BrowserSessionError("This page couldn't be checked")
+        if self.calls[-1] == self.hangs:  # the renderer stopped answering
+            await asyncio.Event().wait()
+        if method == "DOM.setFileInputFiles":
+            self.attached = params
+            return {}
+        if self.calls[-1] == "mark":
+            self.marked = json.loads(expression[expression.rindex("(") + 1:-1])
+        if self.calls[-1] == "field":
+            wanted = json.loads(expression[expression.rindex("(") + 1:-1])
+            if wanted == f"{self.marked} 1":
+                return {"result": {"type": "object", "subtype": "node", "objectId": "field-1"}}
+            return {"result": {"type": "object", "subtype": "null", "value": None}}
         return {"result": {"value": True}}
 
 
-@pytest.mark.asyncio
-async def test_a_page_with_no_website_is_refused_before_any_field_is_marked(monkeypatch, events):
-    page = _Page(("L1", "about:blank"))
-    monkeypatch.setattr(browser_upload, "CdpClient", page)
+def _reads(page: _Page, read: str | None):
+    """agent-browser's `get attr` for the target: the second field's mark, a stranger's value, or nothing."""
+    async def run(args, _timeout):
+        assert args[:2] == ("get", "attr")
+        value = f"{page.marked} 1" if read == "ours" else read
+        return browser_cli.CommandResult(0, json.dumps({"success": True, "data": {"value": value}}), "")
+    return run
+
+
+@pytest.fixture
+def refusals(monkeypatch, events):
     monkeypatch.setattr(browser_upload, "emit_product_event",
                         lambda category, action, **kwargs: events.append((action, kwargs["properties"])))
+    return events
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_no_website_is_refused_before_any_field_is_marked(monkeypatch, refusals):
+    page = _Page(("L1", "about:blank"))
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
 
     async def run(*_args):
         raise AssertionError("no field is read on a page with no website")
 
     with pytest.raises(browser_upload.BrowserSessionError) as refused:
-        await browser_upload.require_top_document_field(run, "ws://page", "@e1", 5, THREAD)
+        await browser_upload.attach(run, "ws://checked", "@e1", ["/copies/a.txt"], 5, THREAD)
     assert f"Error: {refused.value}" == browser_upload.NO_WEBSITE
-    assert page.evaluated == 0
-    assert events == [("agent_upload_refused", {"reason": "no_website"})]
+    assert page.calls == ["Page.getFrameTree"]
+    assert refusals == [("agent_upload_refused", {"reason": "no_website"})]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("after", "expected"), [
-    (("L1", PAGE + "#done"), {"url": PAGE}),
-    (("L2", "https://other.test/next"), {"url": PAGE, "now": "https://other.test/next"}),
-    (("", ""), {"url": PAGE, "now": ""}),
+async def test_the_files_go_to_the_marked_field_on_the_checked_connection_after_the_marks_are_gone(monkeypatch):
+    page = _Page(("L1", PAGE))
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    result = await browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 5, THREAD)
+    assert json.loads(result) == {"url": PAGE}
+    # The field the agent's target carries the mark of is taken on the checked page's own connection, and the files
+    # are attached to it there, never by agent-browser, which follows a popup (#3849).
+    assert page.attached == {"files": ["/copies/a.txt"], "objectId": "field-1"}
+    assert page.calls == ["Page.getFrameTree", "mark", "field", "unmark", "DOM.setFileInputFiles", "Page.getFrameTree"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [None, "not-ours 1", "x"])
+async def test_a_target_without_this_checks_mark_is_refused_and_gets_nothing(monkeypatch, refusals, read):
+    page = _Page(("L1", PAGE))
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    with pytest.raises(browser_upload.BrowserSessionError) as refused:
+        await browser_upload.attach(_reads(page, read), "ws://checked", "#inner", ["/copies/a.txt"], 5, THREAD)
+    assert f"Error: {refused.value}" == browser_upload.NOT_TOP_DOCUMENT
+    assert not page.attached and "unmark" in page.calls
+    assert refusals == [("agent_upload_refused", {"reason": "not_top_document"})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("after", "unreadable", "expected"), [
+    (("L1", PAGE + "#done"), False, {"url": PAGE}),
+    (("L2", "https://other.test/next"), False, {"url": PAGE, "now": "https://other.test/next"}),
+    (("", ""), False, {"url": PAGE, "now": ""}),
+    (("L1", PAGE), True, {"url": PAGE, "now": None}),
 ])
-async def test_the_upload_names_the_checked_document_only_while_it_is_still_showing(monkeypatch, after, expected):
-    opened = []
-    page = _Page(after)
-
-    def client(endpoint):
-        opened.append(endpoint)
-        return page
-
-    async def shown_now(run):
-        assert run is _runs_nothing
-        return "ws://shown-now"
-
-    monkeypatch.setattr(browser_upload, "CdpClient", client)
-    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
-    assert json.loads(landed) == expected
-    # Read on the page agent-browser shows after the upload (a popup can have become it), not the one checked.
-    assert opened == ["ws://shown-now"]
+async def test_the_result_names_what_shows_after_the_attach_if_the_document_changed(monkeypatch, after, unreadable,
+                                                                                     expected):
+    page = _Page(("L1", PAGE), after, unreadable_after_attach=unreadable)
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    result = await browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 5, THREAD)
+    assert json.loads(result) == expected
 
 
 @pytest.mark.asyncio
-async def test_a_page_that_cant_be_read_after_the_upload_confirms_nothing(monkeypatch):
-    def unreachable(_endpoint):
-        raise OSError("connection refused")
-
-    async def shown_now(_run):
-        return "ws://shown-now"
-
-    monkeypatch.setattr(browser_upload, "CdpClient", unreachable)
-    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
-    assert json.loads(landed) == {"url": PAGE, "now": None}
+@pytest.mark.parametrize("gone", ["field", "unmark", "DOM.setFileInputFiles"])
+async def test_a_field_whose_document_went_away_before_the_attach_reports_nothing_uploaded(monkeypatch, refusals,
+                                                                                           gone):
+    page = _Page(("L1", PAGE), gone=gone)
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    with pytest.raises(browser_upload.BrowserSessionError) as refused:
+        await browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 5, THREAD)
+    assert f"Error: {refused.value}" == browser_upload.PAGE_CHANGED
+    assert not page.attached
+    assert refusals == [("agent_upload_refused", {"reason": "page_changed"})]
 
 
 @pytest.mark.asyncio
-async def test_a_page_that_cant_be_resolved_after_the_upload_confirms_nothing(monkeypatch):
-    async def unresolved(_run):
-        raise browser_upload.BrowserSessionError("This page couldn't be checked")
+@pytest.mark.parametrize("hangs", ["field", "DOM.setFileInputFiles"])
+async def test_taking_the_field_and_attaching_end_at_the_command_timeout_as_agent_browsers_upload_did(monkeypatch,
+                                                                                                      refusals, hangs):
+    page = _Page(("L1", PAGE), hangs=hangs)
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    with pytest.raises(browser_upload.BrowserSessionError) as busy:
+        await asyncio.wait_for(
+            browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 0.05, THREAD), 5)
+    assert str(busy.value) == browser_cli.BROWSER_BUSY
+    assert "unmark" in page.calls and not refusals
 
-    def never_opened(_endpoint):
-        raise AssertionError("no page is read when none could be resolved")
 
-    monkeypatch.setattr(browser_upload, "page_endpoint", unresolved)
-    monkeypatch.setattr(browser_upload, "CdpClient", never_opened)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
-    assert json.loads(landed) == {"url": PAGE, "now": None}
-
-
-async def _runs_nothing(*_args):  # the session's command runner; landed() only hands it to the page resolver
-    raise AssertionError("landed() runs no command itself")
+async def _context(_cdp) -> int:
+    return 7

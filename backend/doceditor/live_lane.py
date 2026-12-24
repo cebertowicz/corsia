@@ -9,11 +9,12 @@ import logging
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
-from doceditor import live_events
+from doceditor import health_records, live_events
 from doceditor.live_author import agent_author
 from doceditor.live_candidate import build_candidate
-from doceditor.live_comments import candidate_ranges
+from doceditor.live_comments import candidate_ranges, judge_outside_write, settle_places
 from doceditor.live_document import LiveDocument, file_hash
+from doceditor.live_file_gone import FileGoneNotice
 from doceditor.live_store import StoreRefused
 from doceditor.live_lane_record import record_candidate
 from doceditor.live_publication_record import Publication, WriteActor
@@ -71,6 +72,7 @@ class DocumentLane:
         self._queue: deque[_Queued] = deque()
         self._worker: asyncio.Task | None = None
         self.closed = False
+        self.file_gone = FileGoneNotice(live)
         from doceditor.live_retry import LaneRecoveryRetry
         self.retry = LaneRecoveryRetry(self)
 
@@ -226,23 +228,38 @@ class DocumentLane:
             update = fork.get_update(previous)
             state = fork.get_update()
             async with live.committer_lock:
+                judgement, fell_back = await judge_outside_write(live, fork, self.artifact_id)
                 await asyncio.to_thread(live.store.commit_import, update, state, current_hash)
                 await live.apply_committed(update, state, current_hash)
+                # No await since the merge was announced: a browser asking where the comments are sees these.
+                fell_back = fell_back or settle_places(live, judgement)
+            # on_disk is set before the record below awaits: a database write can wait seconds on the
+            # write lock, and another coroutine must never read a stale hash in that window.
             live.on_disk = (current_hash, text)
+            if fell_back and self.artifact_id:
+                # Recorded off the lane and never under the committer lock: the comments have already
+                # followed the diff, and this never fails the import.
+                await asyncio.to_thread(health_records.outside_write_reanchored, self.artifact_id)
         return current_hash
 
     async def take_outside_change(self) -> None:
         """Bring a change written to the file from outside CORSIA into the open document now.
 
         With a write pending, recovery settles it against the file, and an outside change found then
-        is held for the person's choice, so nothing is done here. A file moved or removed is the move hold's to handle.
+        is held for the person's choice, so nothing is taken in here. CORSIA's own moves close the document
+        first (the move hold); a file another program removed or renamed is shown as gone, the text kept, until
+        it is back. That is looked for with a write pending too: recovery can't settle one with no file to read.
         """
-        if await asyncio.to_thread(self.live.store.pending) is not None:
-            return
         try:
-            await self._import()
-        except FileNotFoundError:
+            if await asyncio.to_thread(self.live.store.pending) is not None:
+                await asyncio.to_thread(self.live.path.stat)
+            else:
+                await self._import()
+        except FileNotFoundError as error:
+            if error.filename == str(self.live.path) and await self.file_gone.gone() and self.artifact_id:
+                await asyncio.to_thread(health_records.file_gone_while_open, self.artifact_id)
             return
+        await self.file_gone.back()
 
     # Candidate construction stays in live_candidate; durable recording in live_lane_record.
 

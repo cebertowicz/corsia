@@ -39,6 +39,37 @@ def _bounded_history(thread_id, previous, *, db):
     return projection
 
 
+# Why a fork has no cold start to fall back on, besides history_tail_bound: no sealed boundary yet (the
+# agent's first turn is still running), or a saved checkpoint that leaves the model's window no room for
+# a cold start (a review stored that last case under this name before forks started from the last send).
+NO_SEALED_BOUNDARY = "no_sealed_boundary"
+CHECKPOINT_TOO_LARGE = "cold_request_build:ColdFoldInputTooLarge"
+
+
+def cold_source(thread_id, previous, *, target, instruction: str, db):
+    """The cold start a review fork falls back on when no exact copy of the agent's last send can launch, as
+    ``(ColdForkSource, '')``, or ``(None, reason)`` when there is none. A review pass starts from the copy and
+    doesn't need this to start; a comment side run never starts cold. Unexpected errors reading history raise."""
+    from core.checkpoint_render import render_prior_checkpoint
+    from core.fork_fit import ColdFoldInputTooLarge
+    from core.fork_render import require_cold_fork_room
+    from core.fork_types import ColdForkSource
+
+    try:
+        projection = bounded_review_history(thread_id, previous, db=db)
+    except ReviewForkFailure as error:  # more history than a cold start reads
+        return None, error.reason
+    if projection.sealed_boundary is None:
+        return None, NO_SEALED_BOUNDARY
+    protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
+    if protected:
+        try:
+            require_cold_fork_room(target.context_window, instruction, writer=target, protected=protected)
+        except ColdFoldInputTooLarge:  # an instruction too big on its own is still refused, at the build
+            return None, CHECKPOINT_TOO_LARGE
+    return ColdForkSource(projection, protected), ""
+
+
 def bounded_review_history(thread_id, previous, *, db):
     """Render a tail only when its full validation source has at most 1,024 rows.
 

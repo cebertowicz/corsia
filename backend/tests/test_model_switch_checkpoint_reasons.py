@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from loguru import logger
 
-from core.fork_fit import soft_pressure_remaining
+from core.fork_pressure import soft_pressure_remaining
 from thread import model_prepare
 from thread.model_state import ModelSwitchCheckpointRequired
 

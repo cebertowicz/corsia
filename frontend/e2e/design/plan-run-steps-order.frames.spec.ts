@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createSession, openAppByUrl } from '../support/corsia';
+import { createThread, openAppByUrl } from '../support/corsia';
 import { settleMotion, settleRect } from '../support/sheetSettle';
 import { expect, test } from '../support/test';
 import { operatorNode, withPlanContract } from '../../src/lib/__tests__/fixtures/operatorPlan';
@@ -80,11 +80,11 @@ const ORDER = [
 async function openPlan(page: Page, request: APIRequestContext, width: number, theme: 'light' | 'dark') {
 	await page.addInitScript((value) => localStorage.setItem('corsia_theme', value), theme);
 	const title = `run-steps-order-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const entry = withPlanContract({
 		plan: { id: `plan-${threadId}`, owner_kind: 'thread', owner_id: threadId, state: 'active', revision: 1, updated_at: ago(0) },
 		owner: { label: 'Conversation', project_id: null, thread_id: threadId },
-		progress: { done: 4, total: NODES.length, open: NODES.length - 4, liveness: 'advancing' },
+		progress: { done: 4, total: NODES.length, open: NODES.length - 4, open_above: NODES.length - 4, liveness: 'advancing' },
 		current_node_ids: ['check'], next_node_ids: [], nodes: NODES,
 	} as never);
 	await page.route(`**/api/plans/operator/threads/${threadId}**`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

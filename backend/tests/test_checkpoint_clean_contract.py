@@ -88,7 +88,7 @@ def test_all_harnesses_share_one_boundary_decision(case) -> None:
     ),
 )
 def test_soft_pressure_is_one_static_bounded_formula(window, expected) -> None:
-    from core.fork_fit import soft_pressure_remaining
+    from core.fork_pressure import soft_pressure_remaining
 
     assert soft_pressure_remaining(window) == expected
 
@@ -97,11 +97,11 @@ def test_soft_pressure_is_one_static_bounded_formula(window, expected) -> None:
 def test_soft_zone_entry_leaves_a_warm_fork_room_to_finish(window) -> None:
     """R08: soft pressure starts a checkpoint with room to finish, one tool round trip included."""
     from core.fork_fit import (
-        CHECKPOINT_INSTRUCTION_BUDGET_TOKENS,
         ProviderPayload,
         evaluate_boundary,
-        soft_pressure_remaining,
     )
+    from core.fork_pressure import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
     from core.fork_types import FORK_OUTPUT_TOKENS, FORK_TOOL_ROUND_TRIP_TOKENS
 
     entry = window - soft_pressure_remaining(window)
@@ -133,7 +133,8 @@ def test_warm_fork_room_is_a_stated_limit_below_115k(window, fits) -> None:
     Raising the reserve past a quarter of the window would fold a small model
     at low occupancy and loop, so its warm fork at soft entry cannot fit.
     """
-    from core.fork_fit import WARM_FORK_RESERVE_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import WARM_FORK_RESERVE_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
 
     assert WARM_FORK_RESERVE_TOKENS * 4 == 114_688
     assert soft_pressure_remaining(window) <= max(window // 4, 8_192)
@@ -286,7 +287,7 @@ async def test_hard_wall_takes_one_newer_fold_when_installed_tail_no_longer_fits
         record.status = "installed"
         return record
 
-    async def request_checkpoint(request, _provider_request):
+    async def request_checkpoint(request, _provider_request, *, owned):
         assert request.id != old.id
         new.id = request.id
         return new

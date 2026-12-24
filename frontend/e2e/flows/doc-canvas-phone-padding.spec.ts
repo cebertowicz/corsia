@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 
 /**
  * The document canvas's side padding. At phone width with a touch pointer the text keeps the same 24px inset on both
@@ -27,7 +27,7 @@ for (const width of WIDTHS) {
 		const request = page.request;
 		const params = { token: TEST_TOKEN };
 		const title = `phone-padding-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const tree = await request.get('/api/files/tree', { params });
 		expect(tree.ok()).toBeTruthy();
 		const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { closeComments, showAllThreads, openComments, openResolved } from '../support/commentDrawer';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { deliveredBatches, headerSend, headerSent, headerSentStatus, heldIn, leaveUnsent, setDeliveryPreference, shownHeaderSend } from '../support/heldComments';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -81,7 +81,7 @@ test('@surface:doc-feedback-delivery sends a held user batch from the header in 
 	});
 	const stamp = Date.now();
 	const title = `feedback-delivery-${stamp}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	// The commented text sits by the lower viewport edge: body text may sit under the transient notice, but a comment card may not.
 	const longDocument = [...Array.from({ length: 28 }, (_, index) => `Paragraph ${index + 1} fills the canvas behind the transient delivery notice.`), 'A comment that will become due.'].join('\n\n');
@@ -154,7 +154,7 @@ test('@surface:doc-feedback-delivery sends a held user batch from the header in 
 for (const deliverImmediately of [false, true]) test(`@surface:doc-reopen-feedback-delivery sends a re-opened comment to the document owner (deliver immediately ${deliverImmediately ? 'on' : 'off'})`, async ({ page, request }) => {
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 	const title = `reopen-feedback-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = TEST_TOKEN;
 	const rootsResponse = await request.get(`/api/files/tree?token=${token}`);
 	expect(rootsResponse.ok()).toBeTruthy();

@@ -98,7 +98,7 @@
 			if (current.ok && current.signin) {
 				rememberSignin(current.signin);
 				if (current.error) refreshError = current.error;
-			} else if (!current.absent) actionError = current.error ?? 'Could not check sign-in.';
+			} else if (!current.absent) actionError = current.error ?? 'Couldn’t check sign-in.';
 		}
 	});
 
@@ -144,7 +144,7 @@
 		const added = await addVendorAccount(provider.name, name);
 		endAction('add');
 		if (!added.ok || !added.account) {
-			actionError = added.error ?? 'Could not add account.';
+			actionError = added.error ?? 'Couldn’t add account.';
 			return;
 		}
 		adding = false; addName = '';
@@ -157,7 +157,7 @@
 		const result = await startVendorSignin(accountId);
 		endAction(accountId);
 		if (!result.ok || !result.signin) {
-			actionError = result.error ?? 'Could not start sign-in.';
+			actionError = result.error ?? 'Couldn’t start sign-in.';
 			return;
 		}
 		if (result.signin.status === 'superseded' && result.signin.cause === 'account_refresh_superseded') clearSignin(accountId);
@@ -181,7 +181,7 @@
 		const result = await checkVendorSignin(accountId);
 		endAction(accountId);
 		if (!result.ok || !result.signin) {
-			actionError = result.error ?? 'Could not check sign-in.';
+			actionError = result.error ?? 'Couldn’t check sign-in.';
 			return;
 		}
 		rememberSignin(result.signin);
@@ -194,7 +194,7 @@
 		const result = await cancelVendorSignin(accountId);
 		endAction(accountId);
 		if (!result.ok || !result.signin) {
-			actionError = result.error ?? 'Could not cancel sign-in.';
+			actionError = result.error ?? 'Couldn’t cancel sign-in.';
 			return;
 		}
 		rememberSignin(result.signin);
@@ -215,7 +215,7 @@
 		editError = '';
 		const result = await renameVendorAccount(account, name);
 		endAction(account.id);
-		if (!result.ok) { editError = result.error ?? 'Could not rename account.'; return; }
+		if (!result.ok) { editError = result.error ?? 'Couldn’t rename account.'; return; }
 		editingId = null;
 	}
 
@@ -232,7 +232,7 @@
 		accountMenu.close(); actionError = '';
 		const result = await signOutVendorAccount(account);
 		endAction(account.id);
-		if (!result.ok) { actionError = result.error ?? 'Could not sign out.'; return; }
+		if (!result.ok) { actionError = result.error ?? 'Couldn’t sign out.'; return; }
 		clearSignin(account.id);
 		if (result.error) actionError = result.error;
 	}
@@ -244,7 +244,7 @@
 		removeTarget = null; accountMenu.close(); actionError = '';
 		const result = await removeVendorAccount(account);
 		endAction(account.id);
-		if (!result.ok) { actionError = result.error ?? 'Could not remove account.'; return; }
+		if (!result.ok) { actionError = result.error ?? 'Couldn’t remove account.'; return; }
 		clearSignin(account.id);
 		if (result.error) actionError = result.error;
 		if (showHistorical) await openHistoricalAccounts();

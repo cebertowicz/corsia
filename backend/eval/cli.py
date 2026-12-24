@@ -30,7 +30,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Run workflow-eval tasks. Value: 'all' runs every registered "
              "task; otherwise pass a comma-separated list of "
-             "task names (e.g. 'corsia_full_session,corsia_error_recovery'). "
+             "task names (e.g. 'corsia_full_thread,corsia_error_recovery'). "
              "Tasks live in backend/eval/workflow_tasks/.",
     )
     parser.add_argument(
@@ -175,4 +175,7 @@ __all__ = ["main"]
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())

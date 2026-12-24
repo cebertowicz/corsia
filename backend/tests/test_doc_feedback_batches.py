@@ -71,7 +71,7 @@ def test_person_reply_announces_at_commit_and_once_after_all_recipient_batches_c
         db.close()
 
 
-def test_agent_comments_keep_their_quiet_batch_after_an_earlier_delivery(isolated_db):
+def test_agent_comments_are_due_as_written_and_keep_their_batch_after_an_earlier_delivery(isolated_db):
     db = get_db()
     try:
         seed_thread(db, "owner", title="Documents")
@@ -83,10 +83,8 @@ def test_agent_comments_keep_their_quiet_batch_after_an_earlier_delivery(isolate
         assert len(open_rows) == 1
         assert open_rows[0]["item_count"] == 3
         assert linked_comment_ids(db, open_rows[0]["id"]) == sorted(row["id"] for row in comments)
-        assert (
-            datetime.fromisoformat(open_rows[0]["closes_at"])
-            - datetime.fromisoformat(open_rows[0]["last_item_at"])
-        ).total_seconds() == feedback_batches.AGENT_QUIET
+        # An agent's comment is due as it is written; no quiet window holds it back.
+        assert open_rows[0]["closes_at"] == open_rows[0]["last_item_at"]
 
         assert feedback_batches.close_batch(db, open_rows[0]["id"], "quiet")[0]
         fourth, _feedback = add_comment(db, artifact_id)
@@ -131,8 +129,8 @@ def test_comment_while_the_pages_task_is_selected_joins_it_without_a_second_sele
         assert linked_comment_ids(db, rows[0]["id"]) == [first["id"]]
         assert linked_comment_ids(db, rows[1]["id"]) == [second["id"]]
         assert rows[0]["delivered_node_id"] == rows[1]["delivered_node_id"]
-        # Nothing new is selected, so admission wakes no one; the owner hears it as one plan input.
-        assert queued["woken"] == []
+        # Nothing new is selected; the owner hears it as one plan input and is named to start on it.
+        assert queued["woken"] == ["owner"]
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchone()[0] == 1
@@ -234,8 +232,8 @@ def test_person_batch_deadlines_keep_immediate_retries_fast_and_held_lanes_open(
         }
 
         assert deadlines == {
-            feedback_batches.IMMEDIATE: feedback_batches.IMMEDIATE_IDLE,
-            feedback_batches.DOCUMENT_HELD: feedback_batches.USER_IDLE,
+            feedback_batches.IMMEDIATE: feedback_batch_core.IMMEDIATE_IDLE,
+            feedback_batches.DOCUMENT_HELD: feedback_batch_core.USER_IDLE,
         }
     finally:
         db.close()

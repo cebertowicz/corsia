@@ -4,7 +4,7 @@ import { activeThreadId, messages } from '$lib/stores/threads';
 import { applyLifecycle, _resetTurnStateForTests } from '$lib/ws/turnState';
 import { startTypewriter } from '$lib/ws/typewriter';
 
-const THREAD_ID = 'typewriter-session';
+const THREAD_ID = 'typewriter-thread';
 const IDENTITY = { turnId: 'turn-1', turnOrder: 1 };
 
 function seedMessage(pos: number | undefined, content: string) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -22,7 +23,7 @@ def _broadcast_model_selection(
     from infra import state
 
     update = {
-        "type": "session_updated",
+        "type": "thread_updated",
         "thread_id": thread_id,
         "model": new_model,
         "pending_model": None,
@@ -61,7 +62,7 @@ def broadcast_pending_switch(request, *, error: str | None = None) -> None:
     from infra import state
 
     state.broadcast_to_thread(request.thread_id, {
-        "type": "session_updated",
+        "type": "thread_updated",
         "thread_id": request.thread_id,
         "pending_model": request.destination_model,
         "switch_status": "failed" if error is not None else request.status,
@@ -278,7 +279,8 @@ async def post_model_switch_effects(
         user_id=user_id,
         committed_at=committed_at,
     )
-    emit_product_event(
+    await asyncio.to_thread(
+        emit_product_event,
         "model",
         "switched",
         thread_id=thread_id,

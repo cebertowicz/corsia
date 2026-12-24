@@ -9,7 +9,7 @@ from events.connectors.github_screen import install
 from infra.conductor import set_project_conductor
 from infra.database import get_db, write_transaction
 from infra.measure_registry import REGISTRY
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _rows(db, table, where, args):
@@ -27,7 +27,7 @@ def _assert_rule_ids(rows):
 
 
 def test_designation_installs_screen_and_observe_sync_preserves_it(isolated_db, tmp_path, monkeypatch):
-    mk_session("screen-owner", project_id="screen-project")
+    mk_thread("screen-owner", project_id="screen-project")
     db = get_db()
     db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('screen-project','Screen','t','t')")
     db.commit()
@@ -44,8 +44,8 @@ def test_designation_installs_screen_and_observe_sync_preserves_it(isolated_db, 
 
 
 def test_screen_reconciles_full_set_and_conductor_changes(isolated_db, tmp_path, monkeypatch):
-    mk_session("screen-owner", project_id="screen-project")
-    mk_session("screen-new-owner", project_id="screen-project")
+    mk_thread("screen-owner", project_id="screen-project")
+    mk_thread("screen-new-owner", project_id="screen-project")
     db = get_db()
     db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('screen-project','Screen','t','t')")
     db.commit()

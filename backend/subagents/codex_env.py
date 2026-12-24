@@ -24,6 +24,8 @@ import os
 import uuid
 from pathlib import Path
 
+from infra.fs_durability import write_atomic
+
 _log = logging.getLogger(__name__)
 
 _STRIP_PREFIXES = ("OPENAI_",)
@@ -243,20 +245,16 @@ def _write_governed_model_catalog(*, source: Path, destination: Path,
                 model["tool_mode"] = "direct"
                 model["supports_search_tool"] = False
                 model["use_responses_lite"] = False
+                model["defer_environment_context"] = False
             if model.get("tool_mode") == _FORCED_CODE_MODE_TOOL_MODE:
                 model["tool_mode"] = None
 
     governed = governed_codex_model_catalog_path(destination, confined=confined)
-    temporary = destination / f".{governed.name}-{uuid.uuid4().hex}.tmp"
-    try:
-        temporary.write_text(
-            json.dumps(catalog, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        temporary.chmod(0o600)
-        os.replace(temporary, governed)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_atomic(
+        governed,
+        json.dumps(catalog, separators=(",", ":")).encode("utf-8"),
+        mode=0o600,
+    )
     return governed
 
 
@@ -310,13 +308,7 @@ def clean_codex_app_server_env(
     # A stable runtime home must not turn a stale/poisoned config into a second
     # source of tool truth. Replace even a symlink with CORSIA's empty config.
     controlled_config = destination / "config.toml"
-    temporary_config = destination / f".config-{uuid.uuid4().hex}.tmp"
-    try:
-        temporary_config.write_text("")
-        temporary_config.chmod(0o600)
-        os.replace(temporary_config, controlled_config)
-    finally:
-        temporary_config.unlink(missing_ok=True)
+    write_atomic(controlled_config, b"", mode=0o600)
     # Codex delivers home-level AGENTS files as user instructions. CORSIA
     # never writes them here, so any present are foreign and must not load.
     for instructions in _HOME_INSTRUCTION_FILENAMES:

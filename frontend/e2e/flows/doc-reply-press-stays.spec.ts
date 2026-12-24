@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { comment, open, seed, settled, type Doc, type Mode } from '../support/reviewFixtures';
 import { openComments } from '../support/commentDrawer';
 import { setDebugVersionOverlay, setMockCorsiaAgentModel } from '../support/heldComments';
@@ -22,7 +22,7 @@ async function seedThread(request: APIRequestContext, name: string, position: ke
 	const put = await request.put('/api/files/content', { params, data: { path: longPath, text: LONG, thread_id: base.threadId, create: true } });
 	expect(put.ok(), await put.text()).toBeTruthy();
 	const doc: Doc = { ...base, docPath: longPath, name: base.name.replace(/\.md$/, ' long.md'), text: LONG, artifactId: (await put.json()).artifact.id as string };
-	const agents = [await createSession(request, `Agent N ${Math.random().toString(36).slice(2, 6)}`), await createSession(request, `Agent S ${Math.random().toString(36).slice(2, 6)}`)];
+	const agents = [await createThread(request, `Agent N ${Math.random().toString(36).slice(2, 6)}`), await createThread(request, `Agent S ${Math.random().toString(36).slice(2, 6)}`)];
 	const root = await comment(request, doc, 'Is the owner of this ring confirmed?', POSITIONS[position]);
 	let lastReply = root;
 	for (let index = 0; index < count; index++) {

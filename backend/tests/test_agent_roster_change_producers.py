@@ -236,7 +236,7 @@ def test_roster_map_survives_the_passive_detail_bound(isolated_db, monkeypatch):
         db.close()
 
 
-def test_session_title_change_journals_only_a_visible_owner(isolated_db):
+def test_thread_title_change_journals_only_a_visible_owner(isolated_db):
     from api.thread_mutations import _write_metadata_patch
 
     _insert_thread("visible")
@@ -322,7 +322,7 @@ def test_project_metadata_write_skips_workspace_conductor_lookup(
     ]
 
 
-def test_session_project_move_journals_old_and_new_exact_scopes(isolated_db):
+def test_thread_project_move_journals_old_and_new_exact_scopes(isolated_db):
     from api.thread_mutations import _write_metadata_patch
 
     _insert_project("old")
@@ -338,7 +338,7 @@ def test_session_project_move_journals_old_and_new_exact_scopes(isolated_db):
     ]
 
 
-def test_session_archive_and_unarchive_each_journal_visible_transition(isolated_db):
+def test_thread_archive_and_unarchive_each_journal_visible_transition(isolated_db):
     from api.thread_mutations import _write_metadata_patch
 
     _insert_thread("owner")

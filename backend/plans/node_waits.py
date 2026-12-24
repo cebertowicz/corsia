@@ -217,6 +217,18 @@ def armed_watches(
     return dict(found)
 
 
+def has_armed_watch(connection: sqlite3.Connection, node_id: str) -> bool:
+    """Whether the node has an armed watch: ``armed_watches``'s predicate for one node.
+
+    Acceptance refuses a node while this holds, so a writer that settles work
+    asks it before accepting rather than keeping its own copy of the query.
+    """
+    return connection.execute(
+        "SELECT 1 FROM expected_event_watches WHERE plan_node_id=? AND status='armed' LIMIT 1",
+        (str(node_id),),
+    ).fetchone() is not None
+
+
 def armed_in_plans(connection: sqlite3.Connection, plan_ids) -> dict[str, list[tuple]]:
     """Each listed plan's armed watches (``armed_watches`` rows), each with its task's title, in two reads.
 

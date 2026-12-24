@@ -13,7 +13,7 @@ from infra.conductor import set_project_conductor
 from infra.database import get_db
 from infra.measure_registry import WorkflowOwner
 from jobs.kpi_moves import normal_range
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_agent_kpi_api import definition, fact
 from tests.test_measurement_api import _seed_thread
 
@@ -38,7 +38,7 @@ def seeded(isolated_db, monkeypatch, tmp_path):
     fact(db, "demo.esc", 14, {"workflow_version": "v2"})
     db.commit()
     db.close()
-    conductor = mk_session("conductor")
+    conductor = mk_thread("conductor")
     assert set_project_conductor("p", conductor)
     return tmp_path, conductor
 
@@ -205,14 +205,14 @@ def test_an_agent_report_to_a_missing_owner_is_dead_lettered(isolated_db):
 
 
 def test_a_move_that_is_not_the_reports_agent_is_refused(isolated_db):
-    mk_session("someone")
+    mk_thread("someone")
     with pytest.raises(MalformedMovementReport, match="own agent's moves"):
         deliver_movement_report_sync(_report("agent:someone"))
     assert _wakes("someone") == 0
 
 
 def test_an_agent_report_wakes_the_named_thread_and_repeats_are_noops(isolated_db):
-    mk_session("ghost")
+    mk_thread("ghost")
     first = deliver_movement_report_sync(_report("agent:ghost"))
     again = deliver_movement_report_sync(_report("agent:ghost"))
     assert [d.thread_id for d in first] == ["ghost"] and _wakes("ghost") == 1

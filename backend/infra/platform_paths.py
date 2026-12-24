@@ -6,13 +6,13 @@ import json
 import os
 import shlex
 import sys
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from infra.fs_durability import fsync_directory as _fsync_directory
+from infra.fs_durability import write_atomic
 
 # The packaged app's folder under Application Support. Held equal to the Rust
 # shell's APP_FOLDER and the launcher's CORSIA_APP_FOLDER by a parity test.
@@ -271,6 +271,23 @@ def move_preview_layout(app_dir: Path, state_root: Path) -> list[str]:
     return moved
 
 
+def stat_bootstrap(path: Path) -> bool | None:
+    """Whether the bootstrap config exists: True/False, or None when this
+    process is not allowed to look, as in a sandbox that denies the home folder.
+
+    Asks ``os.stat`` rather than ``Path.exists()``, which returns False for a
+    denied file from Python 3.14 on, so "denied" would read as "not set up".
+    Any other error is raised: it says nothing about whether the file exists.
+    """
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        return None
+    return True
+
+
 def load_bootstrap(path: Path) -> RuntimePaths | LegacyRuntimePaths:
     """Load a v2 bootstrap or an explicit pre-G4 legacy selection."""
     bootstrap_path = Path(path)
@@ -347,26 +364,7 @@ def write_bootstrap(
         **(exposure or {}),
     }
     encoded = json.dumps(payload, indent=2) + "\n"
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=bootstrap_path.parent,
-        prefix=f".{bootstrap_path.name}.",
-        suffix=".tmp",
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
-            temporary.write(encoded)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(temporary_path, bootstrap_path)
-        _fsync_directory(bootstrap_path.parent)
-    except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
-        temporary_path.unlink(missing_ok=True)
-        raise
+    write_atomic(bootstrap_path, encoded.encode("utf-8"), mode=0o600)
 
 
 def _legacy_workspace_id(root: Path) -> str:

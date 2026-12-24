@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 from loguru import logger
 
 from core.workflow_verdict_read import PLANNED_EVENT, REACHED_EVENT, json_ids
 from core.workflow_verdict_rules import Evaluation, Verdict
-from core.workflow_verdict_types import split_subject
+from core.workflow_verdict_types import PlanTooLong, split_subject
 from infra.outcome_events import record_outcome_event
 from infra.queries import thread_available_sql
 from infra.send_types import SendRejected
@@ -82,18 +82,31 @@ def reached_detail(db: sqlite3.Connection, subjects: Iterable[str]) -> dict[str,
     return found
 
 
-def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluation]) -> int:
+class Written(NamedTuple):
+    recorded: int  # reached verdicts newly recorded
+    plans_too_long: int  # subjects skipped because their new plan does not fit its record
+
+
+def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluation]) -> Written:
     """Record new frozen plans and reached verdicts; :func:`wake_owners` tells their owners.
 
-    Idempotent through each record's dedupe key, so a reached verdict is never replaced (VR-3).
+    Idempotent through each record's dedupe key, so a reached verdict is never replaced (VR-3). A new plan too long
+    for its record is logged, counted and that subject skipped, plan and verdict both; the rest of the batch is
+    recorded and the skipped subject is tried again next run.
     """
-    now, recorded = datetime.now(timezone.utc).isoformat(), 0
+    now, recorded, too_long_count = datetime.now(timezone.utc).isoformat(), 0, 0
     for evaluation in evaluations:
         plan, verdict = evaluation.plan, evaluation.verdict
         if evaluation.plan_is_new:
+            try:
+                text = plan.encoded()
+            except PlanTooLong as too_long:
+                logger.warning("verdict_plan: {} not recorded: {}", plan.subject, too_long)
+                too_long_count += 1
+                continue
             record_outcome_event(connection, dedupe_key=f"verdict:planned:{plan.subject}", event_name=PLANNED_EVENT,
                                  source="corsia", provenance="instrumented", ts=now, subject_key=plan.subject,
-                                 agent_thread_id=evaluation.owner, attributes={"plan": plan.encoded()})
+                                 agent_thread_id=evaluation.owner, attributes={"plan": text})
         if verdict.word in STORED:
             result = record_outcome_event(connection, dedupe_key=f"verdict:reached:{plan.subject}",
                                           event_name=REACHED_EVENT, source="corsia", provenance="instrumented",
@@ -103,7 +116,7 @@ def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluat
             recorded += int(result.inserted)
             if result.inserted and evaluation.owner is None:
                 logger.warning("verdict_wake: no owner to wake for {}", plan.subject)
-    return recorded
+    return Written(recorded, too_long_count)
 
 
 def wake_owners(connection: sqlite3.Connection) -> int:

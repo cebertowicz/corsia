@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -46,23 +46,23 @@ def assignment_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(
+    owner = make_thread(
         db, project_id="project-alpha", title="Owner Lane", prefix="owner",
     )
-    existing = make_session(
+    existing = make_thread(
         db, project_id="project-alpha", title="Existing Lane", prefix="existing",
     )
-    directory = make_session(
+    directory = make_thread(
         db, project_id="project-alpha", title="Documents & Artifacts",
         prefix="directory",
     )
-    conductor = make_session(
+    conductor = make_thread(
         db, project_id="project-alpha", title="Conductor", prefix="conductor",
     )
-    temporary = make_session(
+    temporary = make_thread(
         db, project_id="project-alpha", title="Temporary", prefix="temporary",
     )
-    outsider = make_session(
+    outsider = make_thread(
         db, project_id="project-alpha", title="Outsider", prefix="outsider",
     )
     db.execute(
@@ -529,7 +529,7 @@ def test_temporary_owner_without_persistent_ancestor_falls_through(assignment_sc
     from registry.shared_ownership_assignment import inventory_shared_ownership
 
     scope = assignment_scope
-    orphan_owner = make_session(
+    orphan_owner = make_thread(
         scope["db"], project_id="project-alpha", title="Chat", prefix="chat",
     )
     registered = scope["records"] / "chat-written.md"
@@ -596,7 +596,7 @@ def test_assignment_and_flag_roll_back_together(assignment_scope, monkeypatch):
 def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
     assignment_scope, tmp_path, monkeypatch, capsys,
 ):
-    from registry import shared_ownership_assignment as assignment
+    from registry import shared_ownership_dry_run
 
     scope = assignment_scope
     _build_rule_tree(scope)
@@ -611,7 +611,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
         sys,
         "argv",
         [
-            "shared_ownership_assignment",
+            "shared_ownership_dry_run",
             "--dry-run",
             "--workspace",
             str(scope["workspace"]),
@@ -621,7 +621,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
             "project-alpha",
         ],
     )
-    assert assignment.main() == 0
+    assert shared_ownership_dry_run.main() == 0
     output = capsys.readouterr().out
     assert "Conductor fallback:" in output
     assert "| shared/documents/header.md |" in output
@@ -630,7 +630,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
 
 
 def test_cli_rejects_database_without_registry_schema(tmp_path):
-    from registry.shared_ownership_assignment import _open_readonly_database
+    from registry.shared_ownership_dry_run import _open_readonly_database
 
     path = tmp_path / "empty.sqlite"
     sqlite3.connect(path).close()

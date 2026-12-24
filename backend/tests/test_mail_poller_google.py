@@ -169,10 +169,10 @@ async def test_retry_after_a_partial_page_wakes_each_message_once(monkeypatch, a
     from connections import binder
     from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
     from registry import artifact_record as records
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
     monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
-    workspace = mk_session("ws")
+    workspace = mk_thread("ws")
     assert set_scope_coordinator(WORKSPACE_SCOPE, workspace)
     assert binder.ensure_designation_rule(connector="gmail", fact="label", value="INBOX") is not None
     for message_id in ("a", "b"):
@@ -391,9 +391,9 @@ def test_inbox_delivery_only_reaches_the_account_scope_and_counts_the_drop(accou
     """A resolved owner outside an account's reach receives no wake or fallback delivery."""
     from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
     from registry import artifact_record as records
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    outside = mk_session("outside")
+    outside = mk_thread("outside")
     blocked_thread = f"google:{account}:thread:thread-1"
     records.register_or_resolve(
         {"integration": "gmail", "type": "email-thread", "external_id": blocked_thread},
@@ -416,7 +416,7 @@ def test_inbox_delivery_only_reaches_the_account_scope_and_counts_the_drop(accou
         "delivered": 0, "excluded": 1, "outcomes": {"filtered": 1},
     }
 
-    workspace = mk_session("workspace")
+    workspace = mk_thread("workspace")
     assert set_scope_coordinator(WORKSPACE_SCOPE, workspace)
     allowed_thread = f"google:{account}:thread:thread-2"
     records.register_or_resolve(

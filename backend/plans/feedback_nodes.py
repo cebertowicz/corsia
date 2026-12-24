@@ -8,11 +8,10 @@ from typing import Any
 
 from doceditor import diagram_pins
 from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
-from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
-from plans import admission, artifact_links, feedback_join, intent_creation, person_input, review_requests, service
+from plans import admission, artifact_links, feedback_join, intent_creation, review_requests, service
 from plans.feedback_items import (
     artifact_name, artifact_row, batch_value, feedback_display, feedback_kind_counts,
-    load_feedback_items, wake_key,
+    load_feedback_items,
 )
 from plans.feedback_titles import held_text, task_title, trim_title
 from plans.plan_write import transaction
@@ -35,8 +34,8 @@ AGENT_FRAMING = (
     "disagree, so they decide it."
 )
 STOPPED_NOTE = (
-    "{evidence}\n\nThe user settled every item while this task was paused or held, so it is still open. "
-    "Mark it done once it resumes."
+    "{evidence}\n\nThe user settled every item while this task was paused, held or waiting on a watch, "
+    "so it is still open. Mark it done once that ends."
 )
 USER_FRAMING = (
     "The user's comments. They state the user's intent; still check factual claims against "
@@ -68,15 +67,11 @@ class EmptyFeedbackBatchError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class FeedbackNodeResult:
-    """The idempotent node plus any executor newly selected by its admission.
-
-    ``woke`` when the batch joined a task its owner is working and that owner was woken with it.
-    """
+    """The idempotent node plus any executor newly selected by its admission."""
 
     node_id: str
     selected_threads: tuple[str, ...]
     created: bool
-    woke: bool = False
 
 
 # The line item_blocks writes for a person's edit; delivery deletes the edit itself, so this keeps its name.
@@ -170,6 +165,9 @@ def item_blocks(batch: Any, items: list[dict[str, Any]]) -> str:
             if item.get("replacement") is not None:
                 label = "Suggested insertion after the quote" if item.get("insert_after") else "Suggested replacement"
                 lines.append(f"{label}: {item['replacement']}")
+        elif item.get("delivered"):
+            lines = [f"Edit by {item['actor_display']} on {item['doc']}, already applied; "
+                     "its diff is in this task's description."]
         else:
             lines = [
                 (
@@ -234,9 +232,10 @@ def create_feedback_node(
 
     Every batch joins the recipient's one open task for the page when it has one,
     whoever wrote it and whatever it holds (``plans.feedback_join``). When its owner
-    is working on that task, the owner keeps its selection and receives a wake with
-    the person's comments; otherwise the person's new comments restate the task's intent from the
-    person's comments the task holds, and agents' comments stay listed items. A
+    is working on that task, the owner keeps its selection and the task's intent stays;
+    otherwise the person's new comments restate the task's intent from the
+    person's comments the task holds, and agents' comments stay listed items. Who
+    hears the batch now is the page claim's call (``doceditor.page_claims.route``). A
     joining batch of comments brings its author kind's framing unless an earlier batch there from the same
     kind of author held comments. The title names everyone who wrote what the task holds.
     """
@@ -266,27 +265,7 @@ def create_feedback_node(
             intent=_document_comment_intent(_person_comments(batch, held), document) if restate else None,
             provenance=PROVENANCE, settles=settles,
         )
-        contexts = [str(item["thread_context"]) for item in loaded if item.get("thread_context")]
-        wake_blocks = item_blocks(batch, [{key: value for key, value in item.items() if key != "thread_context"}
-                                          for item in loaded])
-        if len(contexts) > 1:
-            from prompts.plan_tools import bounded_text
-            roots = dict.fromkeys(str(item["parent_id"]) for item in loaded if item.get("thread_context"))
-            marker = '… threads cut; read each with ' + ', '.join(
-                f'doc_comments_list(comment_id="{root}")' for root in roots
-            )
-            if len(marker.encode("utf-8")) > person_input.WORDS_MAX_BYTES:
-                marker = '… threads cut; read them with doc_comments_list per thread'
-            contexts = [bounded_text("\n\n".join(contexts), person_input.WORDS_MAX_BYTES,
-                                     measure=lambda value: len(value.encode("utf-8")), marker=marker)]
-        said = [item for item in loaded if item["kind"] == "comment"]
-        woke = joined.working and person_input.joined_reply(
-            db, joined.node_id,
-            person_input.Source(SOURCE_KIND_DOC_COMMENT, wake_key([batch_id]), (wake_blocks,),
-                                str(said[0]["sort_at"]), recipient_thread_id, None),
-            [str(item["id"]) for item in said], context=contexts[0] if contexts else "",
-        ) is not None
-        return FeedbackNodeResult(joined.node_id, (), False, woke)
+        return FeedbackNodeResult(joined.node_id, (), False)
     count = _person_comments(batch, loaded)
     return _create_linked_node(
         db, recipient_thread_id, artifact_id, batch_id, PROVENANCE,
@@ -342,9 +321,10 @@ def _create_linked_node(db, recipient_thread_id, artifact_id, source_id, provena
 def create_review_node(db, reviewer_thread_id: str, request: Any) -> FeedbackNodeResult:
     """Join the reviewer's open task for the page, or open one by the same trusted route; once per request.
 
-    Its one caller, ``escalate_fork``, makes this call and writes the task into the request's
-    ``node_id`` in one write transaction, behind its check that the request is still forked, so a
-    request is placed once by construction. A request whose ``node_id`` already names an open task
+    Its one caller, ``review_requests.hand_to_task``, makes this call and writes the task into the
+    request's ``node_id`` in one write transaction: under ``escalate_fork``'s check that the request is
+    still forked, or in ``request_review``'s transaction that inserts the request, so a request is
+    placed once by construction. A request whose ``node_id`` already names an open task
     gets that task back; one that opened its own task is also found by that task's request-keyed link.
     """
     from plans.review_request_framing import REVIEW_ACCEPTANCE, REVIEW_PROVENANCE, description

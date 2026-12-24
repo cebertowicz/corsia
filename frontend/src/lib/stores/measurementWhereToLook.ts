@@ -30,7 +30,7 @@ export interface WhereToLookState {
 	scopeKey: string | null;
 }
 
-const LOAD_ERROR = 'Could not load the biggest changes.';
+const LOAD_ERROR = 'Couldn’t load the biggest changes.';
 const key = (scope: MeasurementScope): string => `${scope.project}:${scope.agent ?? 'none'}`;
 const finite = (value: unknown): number => {
 	if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('where-to-look row carried an invalid number');

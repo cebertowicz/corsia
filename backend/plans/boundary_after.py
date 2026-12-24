@@ -23,6 +23,7 @@ def _raised_in(actor) -> dict[str, str]:
 
 def after_transition(
     node_id: str, reason: str, common: dict, *, executor: str | None = None,
+    executor_hears_elsewhere: bool = False,
 ) -> dict:
     """Release a task's selection and admit the next eligible task without preemption.
 
@@ -32,6 +33,11 @@ def after_transition(
 
     ``executor`` is the thread acting, when one is: it is told nothing here,
     because its own result already carries these facts.
+
+    ``executor_hears_elsewhere``: the task's executor already hears of this
+    close another way, so it gets no closed wake; the next task it is given
+    still wakes it. A comment side run is that executor's own fork, and its
+    main run hears the side run's end in its progress note or a news row.
     """
     from plans import admission, plan_wake
 
@@ -43,11 +49,12 @@ def after_transition(
         node["plan_id"], actor_id=common["actor_id"],
         provenance=common["provenance"], causing_executor=executor, db=db,
     )
-    plan_wake.notify_closed(
-        db, node_id, plan_id=str(node["plan_id"]),
-        executor=admission.resolve_executor(db, node, plan),
-        causing_executor=executor,
-    )
+    if not executor_hears_elsewhere:
+        plan_wake.notify_closed(
+            db, node_id, plan_id=str(node["plan_id"]),
+            executor=admission.resolve_executor(db, node, plan),
+            causing_executor=executor,
+        )
     return admission.result(node_id, db=db)
 
 

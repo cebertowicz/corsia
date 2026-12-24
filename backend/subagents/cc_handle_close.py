@@ -25,7 +25,6 @@ from subagents.cc_runtime_state import (
     _Live,
     purge_tool_token_grace,
 )
-from subagents.cc_stop import stop
 
 log = logging.getLogger("subagents.cc_runtime")
 

@@ -18,7 +18,7 @@ from automation.watches import (
 )
 from registry import attention
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 _DEADLINE = {"type": "deadline", "value": "2026-06-27T09:00:00Z"}
 
@@ -29,7 +29,7 @@ def _disable_analytics(monkeypatch):
 
 
 def _user_raise(external_id: str) -> str:
-    owner = mk_session("owner")
+    owner = mk_thread("owner")
     models.register_artifact(integration="local", type="user-raise",
                              external_id=external_id, parent_thread_id=owner)
     return owner
@@ -53,7 +53,7 @@ class TestWatchLifecycle:
         from registry import artifact_record
 
         owner = _user_raise("w-11")
-        other = mk_session("other")
+        other = mk_thread("other")
         twin = {"integration": "remote", "type": "user-raise", "external_id": "w-11"}
         models.register_artifact(**twin, parent_thread_id=other)
         twin_id = artifact_record.register_or_resolve(twin).identity["id"]
@@ -145,8 +145,8 @@ class TestSweepAndStartup:
 class TestRestartDrain:
     def test_startup_materializes_live_and_surfaces_dead(self, isolated_db):
         from infra.database import get_db
-        live = mk_session("live")
-        dead = mk_session("dead")
+        live = mk_thread("live")
+        dead = mk_thread("dead")
         db = get_db()
         db.execute(
             "UPDATE threads SET lifecycle_state='archived', "
@@ -167,7 +167,7 @@ class TestRestartDrain:
             db.close()
 
     def test_startup_materialization_is_idempotent(self, isolated_db):
-        live = mk_session("live")
+        live = mk_thread("live")
         restart_wakes.register_hard_recovery(live, "turn-live")
         first = restart_wakes.materialize_pending_registrations()
         second = restart_wakes.materialize_pending_registrations()
@@ -233,7 +233,7 @@ class TestDeadlineCanonicalComparison:
     def test_due_watches_compares_chronologically_across_formats(self, isolated_db):
         for eid, owner in (("w-past", "own-past"), ("w-future", "own-future")):
             models.register_artifact(integration="local", type="user-raise",
-                                     external_id=eid, parent_thread_id=mk_session(owner))
+                                     external_id=eid, parent_thread_id=mk_thread(owner))
         arm_watch("w-past", {"type": "deadline", "value": "2020-01-01T00:00:00+00:00"})
         arm_watch("w-future", {"type": "deadline", "value": "2099-01-01T00:00:00+00:00"})
         due = due_watches("2026-06-26T00:00:00Z")  # 'Z' now vs stored '+00:00'
@@ -251,7 +251,7 @@ class TestDrainConcurrency:
 
     def test_concurrent_drain_reports_exactly_once(self, isolated_db):
         import threading
-        live = mk_session("live-c")
+        live = mk_thread("live-c")
         restart_wakes.register_hard_recovery(live, "turn-live-c")
         results: list = []
         lock = threading.Lock()
@@ -296,7 +296,7 @@ class TestMissingArtifactAtExpiry:
         look the node id up as an artifact and park a false dead letter.
         """
         from events import dead_letter
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         w = arm_watch("node-505", _DEADLINE, owner_thread=owner, plan_node_id="node-505")
         assert w.artifact_ref["integration"] is None
 

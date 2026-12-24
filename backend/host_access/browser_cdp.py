@@ -13,7 +13,7 @@ import websockets
 from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, CdpCallError
 
 RunCommand = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
 Rect = dict[str, float]
@@ -95,10 +95,10 @@ class CdpClient:
                 continue
             result = response.get("result")
             if "error" in response or not isinstance(result, dict):
-                code = response["error"].get("code") if isinstance(response.get("error"), dict) else None
+                code = (error := response["error"] if isinstance(response.get("error"), dict) else {}).get("code")
                 # Method, id and numeric code only: an error's message can quote the request's params.
                 log.debug("CDP %s (id %s) failed with code %s", method, request_id, code if isinstance(code, int) else None)
-                raise BrowserSessionError("This page couldn't be checked")
+                raise CdpCallError("This page couldn't be checked", str(error.get("message", "")))
             return result
 
     def _event(self, event: dict) -> None:

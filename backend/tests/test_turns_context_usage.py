@@ -338,7 +338,7 @@ async def test_native_turn_emits_final_call_occupancy_for_terminal_persistence(m
         broadcasts.append(payload)
 
     handler = StepHandler(
-        "session-native-final-call",
+        "thread-native-final-call",
         {"model": "openai/test-model"},
         broadcast,
         "turn-native-final-call",
@@ -370,9 +370,9 @@ async def test_native_turn_emits_final_call_occupancy_for_terminal_persistence(m
     await turns.run_turn_with_steps(
         _FakeAgent(),
         "go",
-        "session-native-final-call",
+        "thread-native-final-call",
         "web",
-        "session-native-final-call",
+        "thread-native-final-call",
         on_step,
         asyncio.Event(),
         model="openai/test-model",
@@ -430,9 +430,9 @@ async def test_native_terminal_without_measurement_is_unavailable_not_preflight_
     await turns.run_turn_with_steps(
         _FakeAgent(),
         "go",
-        "session-native-unmeasured",
+        "thread-native-unmeasured",
         "web",
-        "session-native-unmeasured",
+        "thread-native-unmeasured",
         on_step,
         asyncio.Event(),
         model="openai/test-model",
@@ -488,7 +488,7 @@ async def test_native_cancellation_persists_last_measured_call_occupancy(monkeyp
 
     identity = TurnIdentity("turn-native-cancelled-occupancy", 1)
     handler = StepHandler(
-        "session-native-cancelled-occupancy",
+        "thread-native-cancelled-occupancy",
         {"model": "openai/test-model"},
         broadcast,
         identity.turn_id,
@@ -515,7 +515,7 @@ async def test_native_cancellation_persists_last_measured_call_occupancy(monkeyp
 
     was_cancelled = await native_turn_runtime.run_tracked_turn(native_turn_runtime.NativeTurn(
         agent=_FakeAgent(),
-        thread_id="session-native-cancelled-occupancy",
+        thread_id="thread-native-cancelled-occupancy",
         content="go",
         model="openai/test-model",
         turn_provider={"uses_streaming": False},
@@ -593,7 +593,7 @@ async def test_native_provider_error_persists_last_successful_call_occupancy(mon
 
     identity = TurnIdentity("turn-native-error-occupancy", 1)
     handler = StepHandler(
-        "session-native-error-occupancy",
+        "thread-native-error-occupancy",
         {"model": "openai/test-model"},
         broadcast,
         identity.turn_id,
@@ -622,7 +622,7 @@ async def test_native_provider_error_persists_last_successful_call_occupancy(mon
     with pytest.raises(turn_iteration.TurnProviderError, match="provider failed"):
         await native_turn_runtime.run_tracked_turn(native_turn_runtime.NativeTurn(
             agent=_FakeAgent(),
-            thread_id="session-native-error-occupancy",
+            thread_id="thread-native-error-occupancy",
             content="go",
             model="openai/test-model",
             turn_provider={"uses_streaming": False},
@@ -698,7 +698,7 @@ async def test_native_unexpected_terminal_retains_last_measured_occupancy(
     with pytest.raises(type(failure)):
         await native_turn_runtime.run_tracked_turn(native_turn_runtime.NativeTurn(
             agent=_FakeAgent(),
-            thread_id=f"session-native-unexpected-{effect_kind}",
+            thread_id=f"thread-native-unexpected-{effect_kind}",
             content="go",
             model="openai/test-model",
             turn_provider={"uses_streaming": False},
@@ -756,7 +756,7 @@ async def test_native_telemetry_failure_retains_returned_call_occupancy(monkeypa
     with pytest.raises(RuntimeError, match="usage telemetry unavailable"):
         await native_turn_runtime.run_tracked_turn(native_turn_runtime.NativeTurn(
             agent=_FakeAgent(),
-            thread_id="session-native-telemetry-failure",
+            thread_id="thread-native-telemetry-failure",
             content="go",
             model="openai/test-model",
             turn_provider={"uses_streaming": False},
@@ -816,7 +816,7 @@ async def test_native_cancel_during_final_text_selects_cancel_terminal(monkeypat
 
     was_cancelled = await native_turn_runtime.run_tracked_turn(native_turn_runtime.NativeTurn(
         agent=_FakeAgent(),
-        thread_id="session-native-final-text-cancel",
+        thread_id="thread-native-final-text-cancel",
         content="go",
         model="openai/test-model",
         turn_provider={"uses_streaming": False},

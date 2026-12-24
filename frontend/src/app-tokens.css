@@ -35,6 +35,8 @@
   /* The fine steps the recipient line's padding and underline offset sit on, between --space-1 and --space-3. */
   --space-px-2: 2px;
   --space-px-3: 3px;
+  /* One border line's width: for an offset that must land on, or just clear, a 1px border. */
+  --hairline: 1px;
   --space-8: 48px;
   /* A labelled field's label column and the gap after it; the dialogs' key foot lines up under them. */
   --field-label-column: 140px;

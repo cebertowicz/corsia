@@ -11,7 +11,6 @@ from core.workspace_layout import resolve_project_root
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
 from infra.path_resolve import resolve_with_memo
 from infra.queries import thread_available_sql
-from infra.workspace_paths import WorkspaceReference, workspace_selection_for_root
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 
 UI_PRINCIPAL = "ui"

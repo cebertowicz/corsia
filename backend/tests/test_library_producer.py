@@ -15,7 +15,7 @@ import yaml
 
 from core.skill_sidecar import installed_digest
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +81,7 @@ def test_producer_handles_1000_copies_under_five_seconds_on_an_indexed_query(iso
     from infra.database import get_db
     from library import producer
 
-    owner = mk_session("library-scale-owner")
+    owner = mk_thread("library-scale-owner")
     items = []
     for number in range(1000):
         name = f"pdf-{number}"
@@ -116,7 +116,7 @@ def test_producer_handles_1000_copies_under_five_seconds_on_an_indexed_query(iso
 def test_producer_reads_installed_artifacts_and_delivers_each_change_once(isolated_db, tmp_path, monkeypatch):
     from library import producer
 
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     skill = tmp_path / "skills" / "pdf"
     _copy(skill)
     models.register_artifact(
@@ -138,7 +138,7 @@ def test_producer_skips_change_notices_without_consent_but_sends_withdrawals(
     from infra.user_profile import PROFILE_RELATIVE_PATH, USE_COMMUNITY_LABEL
     from library import producer
 
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     skill = tmp_path / "skills" / "pdf"
     _copy(skill)
     models.register_artifact(
@@ -168,7 +168,7 @@ def test_producer_notices_a_version_change_at_the_same_source(isolated_db, tmp_p
     from library import producer
     from library.items import item_manifest, source_ref
 
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     skill = tmp_path / "skills" / "pdf"
     _copy(skill)
     current = _item()
@@ -201,7 +201,7 @@ def test_withdrawal_leaves_an_installed_copy_current():
 def test_producer_delivers_withdrawal_again_after_a_reinstatement(isolated_db, tmp_path, monkeypatch):
     from library import producer
 
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     skill = tmp_path / "skills" / "pdf"
     _copy(skill)
     models.register_artifact(
@@ -230,7 +230,7 @@ def test_producer_delivers_withdrawal_again_after_a_reinstatement(isolated_db, t
 def test_producer_withdrawal_wakes_the_registered_owner_once(isolated_db, tmp_path, monkeypatch):
     from library import producer
 
-    owner = mk_session("library-owner")
+    owner = mk_thread("library-owner")
     skill = tmp_path / "skills" / "pdf"
     _copy(skill)
     models.register_artifact(
@@ -293,16 +293,16 @@ async def _wait_for(event: threading.Event, *, timeout: float = 5) -> None:
 
 async def _producer_task(entrypoint: str):
     from infra import app_loop
+    from infra.background_tasks import background_tasks
     from library import producer
-    from ws import ingress
 
     if entrypoint == "daily":
         return asyncio.create_task(producer.library_refresh_loop()), False
     app_loop.capture(asyncio.get_running_loop())
     producer.request_refresh()
-    while not ingress.background_tasks:
+    while not background_tasks:
         await asyncio.sleep(0)
-    return next(iter(ingress.background_tasks)), True
+    return next(iter(background_tasks)), True
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 
 test.afterEach(async ({ request }) => {
@@ -21,7 +21,7 @@ for (const theme of ['light', 'dark'] as const) {
 		if (process.env.CORSIA_E2E_MOCK !== '1' || !process.env.CORSIA_E2E_STATE_DIR || !process.env.CORSIA_E2E_WORKSPACE) throw new Error('Requires isolated mock roots');
 		const mobile = info.project.name === 'chromium-mobile';
 		await setFocusMode(request, false);
-		const thread = await createSession(request, `Relative runtime ${theme} ${info.project.name}`);
+		const thread = await createThread(request, `Relative runtime ${theme} ${info.project.name}`);
 		const workspace = process.env.CORSIA_E2E_WORKSPACE;
 		const ref = theme === 'light' && !mobile ? example : `runtime-${theme}-${mobile ? 'phone' : 'desktop'}/${example}`;
 		const actual = path.join(workspace, ref);

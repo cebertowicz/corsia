@@ -16,7 +16,7 @@ let component: Record<string, unknown> | null = null;
 beforeEach(() => {
 	host = document.createElement('div');
 	document.body.appendChild(host);
-	activeThreadId.set('collapse-session');
+	activeThreadId.set('collapse-thread');
 });
 
 afterEach(() => {
@@ -52,7 +52,7 @@ function mountUser(metadata: Record<string, unknown> = {}) {
 		props: {
 			msg: {
 				id: 'user-long',
-				thread_id: 'collapse-session',
+				thread_id: 'collapse-thread',
 				role: 'user',
 				content: LONG_TEXT,
 				created_at: '2026-06-18T00:00:00',

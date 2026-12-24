@@ -12,7 +12,7 @@ EFFORT_FIELD: dict[str, Any] = {
     "description": (
         "Optional: how hard the worker thinks. Leave it out unless your instructions or the person name a "
         "level; the worker then runs at its model's usual level. When you set it, use one of the levels its "
-        "model takes, listed in its model_catalog row at capabilities.reasoning_config.values."
+        "model takes, listed in its model_catalog row at effort."
     ),
 }
 

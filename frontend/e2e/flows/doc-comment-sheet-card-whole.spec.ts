@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { installWorkspace, openThread, seedTextDocument, setDebugVersionOverlay, setMockCorsiaAgentModel } from '../support/heldComments';
 import { settled } from '../support/reviewFixtures';
 
@@ -35,7 +35,7 @@ test('@flow:doc-comment-sheet keeps reply controls visible and the card top reac
 	await setMockCorsiaAgentModel(request);
 	await setDebugVersionOverlay(request, false);
 	const title = `comment-sheet-card-whole-${Date.now()}`;
-	const owner = await createSession(request, title);
+	const owner = await createThread(request, title);
 	const doc = await seedTextDocument(request, owner, title, 'plan', TEXT);
 	const ids: Record<string, string> = {};
 	for (const anchor of ANCHORS) {

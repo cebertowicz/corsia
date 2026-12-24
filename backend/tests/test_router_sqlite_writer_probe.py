@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tests.event_routing_helpers import mk_session, pr_payload, register_pr
+from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 _WATCHDOG_BOUND_SECONDS = 2
 # This must exceed the watchdog bound: expiry is a harness failure, never a release path.
@@ -115,7 +115,7 @@ async def test_no_held_writer_services_callback_after_real_begin(
     """Control: an independent callback is served after an uncontended real BEGIN."""
     from events import router
 
-    owner = mk_session("router-writer-control")
+    owner = mk_thread("router-writer-control")
     register_pr("o/r", 441, owner)
     begin_entered = threading.Event()
     begin_acquired = threading.Event()
@@ -165,7 +165,7 @@ async def test_held_writer_does_not_starve_callback_before_release(
     from events import router
     from infra.config import DB_PATH
 
-    owner = mk_session("router-writer-held")
+    owner = mk_thread("router-writer-held")
     register_pr("o/r", 442, owner)
     begin_entered = threading.Event()
     begin_acquired = threading.Event()

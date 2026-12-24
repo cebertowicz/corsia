@@ -284,7 +284,7 @@ async def test_event_success_uses_d3_lifecycle_once(
         "turn_activity",
         "step_text",
         "turn_complete",
-        "session_updated",
+        "thread_updated",
     ]
     # The native all-ingress admission frame names the running Turn's visible
     # root (the thread itself for a chat row): the same lineage contract the

@@ -16,7 +16,7 @@ from plans import service
 from registry import models, pinning, pr_lifecycle, view
 from registry.node_retirement import retire_registrations_for_node
 from registry.registration_writer import RegistrationOrigin
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -26,7 +26,7 @@ def db(isolated_db):
 
 def _thread_with_active_node(db, tag: str):
     """A thread whose current Turn is bound to an active plan task."""
-    thread_id = make_session(db, prefix=f"pr-exempt-{tag}")
+    thread_id = make_thread(db, prefix=f"pr-exempt-{tag}")
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(
         plan.id,
@@ -187,7 +187,7 @@ def test_a_fresh_subscription_to_an_already_ended_pull_request_starts_retired(db
     )
     _merge(db, "cebertowicz/corsia#1829")
 
-    subscriber_thread = make_session(db, prefix="pr-exempt-fresh-sub-subscriber")
+    subscriber_thread = make_thread(db, prefix="pr-exempt-fresh-sub-subscriber")
     models.register_artifact(
         integration="github",
         type="pull-request",

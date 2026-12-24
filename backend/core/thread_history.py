@@ -219,7 +219,7 @@ def _trim_to_window(messages: list[dict], window: int) -> list[dict]:
     - Trailing assistant-with-tool-calls pairs are stripped if no tool_results
       follow, to avoid handing the LLM a dangling tool_call.
     - When ``messages`` has zero user-role entries (synthetic / corrupted
-      session), returns ``[]`` — caller can detect and handle.
+      thread), returns ``[]`` — caller can detect and handle.
     """
     if not messages:
         return []

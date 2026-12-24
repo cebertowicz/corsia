@@ -133,13 +133,13 @@ describe('SettingsContext', () => {
 		component = mount(SettingsContext, { target: host, props: {} });
 		flushSync();
 
-		await vi.waitFor(() => expect(host.textContent).toContain("Couldn't find where to open these."));
+		await vi.waitFor(() => expect(host.textContent).toContain("Couldn’t find where to open these."));
 		expect(host.textContent).not.toContain('Open a chat to view this.');
 		expect(row('AGENTS.md')!.querySelector('button')).toBeNull();
 
 		lookupOk = true;
 		Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === 'Retry')!.click();
 		await vi.waitFor(() => expect(row('AGENTS.md')!.querySelector('button')).toBeTruthy());
-		expect(host.textContent).not.toContain("Couldn't find where to open these.");
+		expect(host.textContent).not.toContain("Couldn’t find where to open these.");
 	});
 });

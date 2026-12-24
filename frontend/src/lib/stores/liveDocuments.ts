@@ -185,7 +185,7 @@ async function opened(frame: DocumentFrame): Promise<void> {
 	} catch (error) {
 		// A closed opening is already settled; one cut by a disconnect waits under a new request.
 		if (openings.get(frame.request_id!) !== request) return;
-		request.reject(error instanceof Error ? error : new Error('Could not open live document'));
+		request.reject(error instanceof Error ? error : new Error('Couldn’t open live document'));
 	} finally {
 		openings.delete(frame.request_id!);
 	}
@@ -198,7 +198,7 @@ async function handle(frame: DocumentFrame): Promise<void> {
 	if (frame.type === 'doc_error' && opening) {
 		openings.delete(frame.request_id!);
 		const refusal = docOpenRefusal(frame);
-		opening.reject(refusal ? new DocOpenError(refusal) : new LiveOperationError(frame.kind, frame.message ?? 'Could not open live document'));
+		opening.reject(refusal ? new DocOpenError(refusal) : new LiveOperationError(frame.kind, frame.message ?? 'Couldn’t open live document'));
 		return;
 	}
 	if (frame.artifact_id) sessions.get(frame.artifact_id)?.handle(frame);

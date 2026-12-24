@@ -187,11 +187,6 @@ async function localServerLifecycle(action: 'start' | 'stop'): Promise<Lifecycle
 	return { ok: body?.ok !== false, ref: typeof body?.ref === 'string' ? body.ref : undefined };
 }
 
-/** Start the person's stopped local server through the existing lifecycle route. */
-export async function startLocalServer(): Promise<boolean> {
-	return (await localServerLifecycle('start')).ok;
-}
-
 /** Turn the person's local server off: the setup toggle's off once the local model is Ready. */
 export async function stopLocalServer(): Promise<LifecycleResult> {
 	return localServerLifecycle('stop');

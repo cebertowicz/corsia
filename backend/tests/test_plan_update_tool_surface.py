@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _registry(tmp_path):
@@ -70,7 +70,7 @@ async def test_a_codex_thread_whose_handle_was_reset_starts_fresh_with_plan_upda
     from subagents.codex_runtime_state import _CODEX_THREADS
     from subagents.codex_runtime_support import restore_thread_id
 
-    thread_id = mk_session("codex-before-v15")
+    thread_id = mk_thread("codex-before-v15")
     register_codex_thread(
         thread_id, "provider-before-v15", rollout_path="/rollouts/before-v15.jsonl",
     )

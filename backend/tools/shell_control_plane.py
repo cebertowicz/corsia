@@ -1,7 +1,7 @@
 """Whether a shell command runs a CORSIA control-plane operation.
 
 The operation's words anywhere in a simple command are refused:
-``timeout 5 corsia restart`` and ``find . -exec corsia restart \;``.
+``timeout 5 corsia restart`` and ``find . -exec corsia restart \\;``.
 Otherwise the raw-text pattern, which fails closed, judges the whole
 command. Its match is cleared only when the text can do nothing but be
 printed or searched: every simple command is a text program (``echo``,

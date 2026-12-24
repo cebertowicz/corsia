@@ -29,14 +29,12 @@ release still gets the validation error, never a silent drop.
 
 from __future__ import annotations
 
-import os
 import re
 import stat
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any, Literal, get_args
 
 import yaml
@@ -63,6 +61,7 @@ from core.skill_validation import (
 )
 from core.workspace_layout import THREADS_DIR, resolve_workspace_root
 from infra.database import get_db
+from infra.fs_durability import write_atomic
 from infra.settings import get_setting, set_setting
 
 COMPLETED_SETTING = "skill_corsia_data_conversion"
@@ -229,18 +228,11 @@ def _skill_roots(scope_root: Path, unresolved: list[str]) -> list[Path]:
 
 def _replace(path: Path, expected: bytes | None, raw: bytes, mode: int) -> bool:
     """Atomically swap in ``raw``; False when the file is not as ``expected`` (None: absent)."""
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
-        handle.write(raw)
-        temporary = Path(handle.name)
-    try:
-        os.chmod(temporary, mode)
-        current = path.read_bytes() if path.exists() or path.is_symlink() else None
-        if current != expected:
-            return False
-        os.replace(temporary, path)
-        return True
-    finally:
-        temporary.unlink(missing_ok=True)
+    current = path.read_bytes() if path.exists() or path.is_symlink() else None
+    if current != expected:
+        return False
+    write_atomic(path, raw, mode=mode)
+    return True
 
 
 def _refuse(path: Path, reason: str) -> Outcome:

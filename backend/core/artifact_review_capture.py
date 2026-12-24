@@ -60,8 +60,11 @@ def failure_reason(error) -> str:
     """Classify without persisting provider output or credential material."""
     from core.fork_codex_control import ForkItemLimitReached
     from core.fork_runtime import ForkStepLimitReached
-    from core.fork_failures import ForkBinaryResolutionError, ForkCredentialsUnavailable
+    from core.fork_failures import ForkBinaryResolutionError, ForkCredentialsUnavailable, ForkUsageLimit
+    from doceditor.page_reviews import USAGE_LIMIT
 
+    if isinstance(error, ForkUsageLimit):
+        return USAGE_LIMIT
     if isinstance(error, ForkItemLimitReached):
         return "completed_item_missing_identity" if error.identity_missing else "limit"
     if isinstance(error, ReviewForkFailure):
@@ -111,10 +114,12 @@ async def preserve_on_shutdown(fork_id: str) -> None:
 
 
 def provider_failure(harness: str, detail: str, cause: str | None = None) -> None:
-    """A review's provider error cannot count as its successful submission."""
-    from core.fork_types import ProviderForkRejected
+    """A review's provider error cannot count as its successful submission; an account usage limit
+    is named as one (``ForkUsageLimit``), so its page is blocked until the agent next starts, sets
+    aside, finishes or switches a task."""
+    from core.fork_failures import provider_failure as fork_provider_failure
 
-    raise ProviderForkRejected(detail)
+    fork_provider_failure(harness, detail, cause)
 
 
 async def review_end_handler(request_id: str, result=None) -> None:

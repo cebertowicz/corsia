@@ -36,9 +36,9 @@ def untrusted_working_dir(thread_id: str, project_id: str | None, db) -> str:
 
 
 def require_readable_dirs(paths: list[str], workspace: str | None, thread_id: str | None = None) -> tuple[str, ...]:
-    """Resolve each path under the launched session's read checks, or refuse one by name.
+    """Resolve each path under the launched thread's read checks, or refuse one by name.
 
-    These are the checks every filesystem tool applies to the session: the
+    These are the checks every filesystem tool applies to the thread: the
     protected host-path denial, then the workspace and repository scope.
     """
     from tools.filesystem_gate import resolve_path

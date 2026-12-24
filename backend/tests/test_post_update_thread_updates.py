@@ -65,6 +65,7 @@ def nudges(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_message_and_its_update_share_one_commit_and_timestamp(deleg_db, nudges):
     from infra import presence
+    from infra import presence_time
     from tools.post_update import PostUpdateTool
 
     result = await PostUpdateTool().execute(
@@ -81,7 +82,7 @@ async def test_the_message_and_its_update_share_one_commit_and_timestamp(deleg_d
     )
     assert update["title"] is None and update["node_id"] is None
     assert update["after_seq"] == message["seq"]
-    assert update["created_at"] == presence.iso(presence.parse(message["created_at"]))
+    assert update["created_at"] == presence.iso(presence_time.parse(message["created_at"]))
     assert nudges == [("u-test", {"type": "thread_updates_changed", "thread_ids": ["sender-self"]})]
 
 

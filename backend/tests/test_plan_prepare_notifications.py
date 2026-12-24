@@ -92,7 +92,7 @@ def ws_registry():
         ws_state._ws_user_clients.update(previous)
 
 
-def _session(db, thread_id, user_id, project_id, spawned_by=None) -> None:
+def _insert_thread(db, thread_id, user_id, project_id, spawned_by=None) -> None:
     db.execute(
         """INSERT OR IGNORE INTO threads
            (id,user_id,project_id,spawned_by,model,created_at,updated_at)
@@ -122,8 +122,8 @@ def _seed_attachment(
     project_id: str = "project-1",
     terminal: bool = True,
 ):
-    _session(db, parent_id, user_id, project_id)
-    _session(db, child_id, user_id, project_id, spawned_by=parent_id)
+    _insert_thread(db, parent_id, user_id, project_id)
+    _insert_thread(db, child_id, user_id, project_id, spawned_by=parent_id)
     db.commit()
     parent = service.ensure_plan("thread", parent_id, db=db)
     parent_node = service.add_node(

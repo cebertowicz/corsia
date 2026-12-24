@@ -22,7 +22,7 @@ import pytest
 from infra.database import get_db
 from plans import admission, holds, service, tool_dispatches
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ProbeTool,
     add_task,
@@ -39,7 +39,7 @@ from tests.plan_execution_helpers import (
 )
 
 
-#: The ``mk_session`` user, who alone pauses without a relay (#1969).
+#: The ``mk_thread`` user, who alone pauses without a relay (#1969).
 USER = PlanActor(None, "user-1", None, kind="user")
 
 
@@ -55,7 +55,7 @@ def _mutate(db, thread_id: str, plan_id: str, operation: str, params: dict, *, a
 
 
 def _pending_task(db) -> str:
-    thread_id = mk_session("no-selection-pending")
+    thread_id = mk_thread("no-selection-pending")
     plan = service.ensure_plan("thread", thread_id, db=db)
     add_task(db, plan.id, "Not started yet")
     db.commit()
@@ -63,7 +63,7 @@ def _pending_task(db) -> str:
 
 
 def _paused_task(db) -> str:
-    thread_id = mk_session("no-selection-pause-node")
+    thread_id = mk_thread("no-selection-pause-node")
     plan, selected = selected_plan(db, thread_id)
     _mutate(db, thread_id, plan.id, "pause_node", {
         "node_id": selected["node"]["id"], "reason": "Wait for the operator",
@@ -73,7 +73,7 @@ def _paused_task(db) -> str:
 
 
 def _blocked_task(db) -> str:
-    thread_id = mk_session("no-selection-block-node")
+    thread_id = mk_thread("no-selection-block-node")
     plan, selected = selected_plan(db, thread_id)
     _mutate(db, thread_id, plan.id, "block_node", {
         "node_id": selected["node"]["id"], "reason_key": "missing_instructions",
@@ -84,7 +84,7 @@ def _blocked_task(db) -> str:
 
 
 def _paused_plan(db) -> str:
-    thread_id = mk_session("no-selection-paused-plan")
+    thread_id = mk_thread("no-selection-paused-plan")
     plan, _selected = selected_plan(db, thread_id)
     _mutate(db, thread_id, plan.id, "pause", {
         "expected_revision": service._plan_row(db, plan.id)["revision"],
@@ -93,7 +93,7 @@ def _paused_plan(db) -> str:
 
 
 def _review_in_paused_plan(db) -> str:
-    thread_id = mk_session("no-selection-review-paused")
+    thread_id = mk_thread("no-selection-review-paused")
     plan, selected = selected_plan(db, thread_id)
     service.transition_node(selected["node"]["id"], "review_requested", db=db)
     db.commit()
@@ -112,7 +112,7 @@ def _uncertain_effect_hold_in_paused_plan(db) -> str:
     one; `test_plan_turn_terminal_recovery` shows existing hold rows stay
     unchanged byte for byte.
     """
-    thread_id = mk_session("no-selection-uncertain-hold")
+    thread_id = mk_thread("no-selection-uncertain-hold")
     plan, selected = selected_plan(db, thread_id)
     holds.block(
         selected["node"]["id"], reason_key="uncertain_effect",
@@ -129,14 +129,14 @@ def _uncertain_effect_hold_in_paused_plan(db) -> str:
 
 
 def _empty_plan(db) -> str:
-    thread_id = mk_session("no-selection-empty")
+    thread_id = mk_thread("no-selection-empty")
     service.ensure_plan("thread", thread_id, db=db)
     db.commit()
     return thread_id
 
 
 def _settled_plan(db) -> str:
-    thread_id = mk_session("no-selection-settled")
+    thread_id = mk_thread("no-selection-settled")
     plan, selected = selected_plan(db, thread_id)
     _mutate(db, thread_id, plan.id, "fail", {
         "node_id": selected["node"]["id"],
@@ -151,8 +151,8 @@ def _child_beside_its_parents_selection(db) -> str:
     Only a plan's owner runs its tasks, so the parent's valid selection never
     serves the child's calls.
     """
-    parent_id = mk_session("no-selection-parent")
-    child_id = mk_session("no-selection-child", spawned_by=parent_id)
+    parent_id = mk_thread("no-selection-parent")
+    child_id = mk_thread("no-selection-child", spawned_by=parent_id)
     selected_plan(db, parent_id)
     return child_id
 
@@ -264,7 +264,7 @@ async def test_a_call_without_turn_identity_runs_unrecorded_under_a_selection(
     isolated_db,
 ):
     """A checkpoint-shaped call has no Turn to account to, so it runs unlinked."""
-    thread_id = mk_session("no-turn-identity")
+    thread_id = mk_thread("no-turn-identity")
     db = get_db()
     open_turn(db, thread_id)
     _plan, selected = selected_plan(db, thread_id)
@@ -305,7 +305,7 @@ def _record_locks(db, thread_id: str, turn_id: str, dispatch_id: str) -> tuple[b
 
 def test_ready_unselected_work_stays_unselected_by_a_tool_call(isolated_db):
     """A directly opened Turn's call records nothing and selects nothing."""
-    thread_id = mk_session("dispatch-never-selects-ready")
+    thread_id = mk_thread("dispatch-never-selects-ready")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)
@@ -328,7 +328,7 @@ def test_ready_unselected_work_stays_unselected_by_a_tool_call(isolated_db):
 
 def test_an_unreconciled_release_is_not_repaired_by_a_tool_call(isolated_db):
     """A release that skipped reconciliation leaves the next task for admission."""
-    thread_id = mk_session("dispatch-never-selects-release")
+    thread_id = mk_thread("dispatch-never-selects-release")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", thread_id, db=db)

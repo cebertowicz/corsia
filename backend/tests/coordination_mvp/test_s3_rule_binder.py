@@ -18,7 +18,7 @@ from connections.binder import StaleRuleFieldError
 from events.envelope import normalize
 from registry import artifact_record as AR
 from tests.coordination_mvp import fixtures as F
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture(autouse=True)
@@ -43,8 +43,8 @@ def _identity_metadata(identity: dict) -> dict:
 
 class TestFirstTouchRuleBind:
     def test_gmail_first_touch_registers_and_owns(self, isolated_db):
-        owner = mk_session("proj-a")
-        repair = mk_session("conductor")
+        owner = mk_thread("proj-a")
+        repair = mk_thread("conductor")
         binder.create_rule(connector="gmail", fact="from",
                            value="user_1@example.com", destination_thread_id=owner)
         env = normalize("gmail", F.scenario("gmail_first_touch").raw_payload)
@@ -54,8 +54,8 @@ class TestFirstTouchRuleBind:
         assert result.matched_rule_id is not None
 
     def test_matched_rule_provenance_recorded(self, isolated_db):
-        owner = mk_session("proj-a")
-        repair = mk_session("conductor")
+        owner = mk_thread("proj-a")
+        repair = mk_thread("conductor")
         rule = binder.create_rule(connector="gmail", fact="from",
                                   value="user_1@example.com",
                                   destination_thread_id=owner)
@@ -68,8 +68,8 @@ class TestFirstTouchRuleBind:
 
 class TestExistingRoutesByOwnership:
     def test_gmail_repeat_routes_by_ownership_not_rule(self, isolated_db):
-        owner = mk_session("proj-a")
-        repair = mk_session("conductor")
+        owner = mk_thread("proj-a")
+        repair = mk_thread("conductor")
         rule = binder.create_rule(connector="gmail", fact="from",
                                   value="user_1@example.com",
                                   destination_thread_id=owner)
@@ -91,8 +91,8 @@ class TestExistingRoutesByOwnership:
     ])
     def test_preregistered_artifact_routes_by_ownership(self, isolated_db,
                                                         scenario_name, identity):
-        owner = mk_session("worker")
-        repair = mk_session("conductor")
+        owner = mk_thread("worker")
+        repair = mk_thread("conductor")
         AR.register_or_resolve(identity, owner_intent=owner)
         scn = F.scenario(scenario_name)
         env = normalize(scn.connector, scn.raw_payload)
@@ -103,9 +103,9 @@ class TestExistingRoutesByOwnership:
 
 class TestPrecedence:
     def test_lower_precedence_wins(self, isolated_db):
-        win = mk_session("high-prio")
-        lose = mk_session("low-prio")
-        repair = mk_session("conductor")
+        win = mk_thread("high-prio")
+        lose = mk_thread("low-prio")
+        repair = mk_thread("conductor")
         binder.create_rule(connector="gmail", fact="label", value="INBOX",
                            destination_thread_id=lose, precedence=200)
         winner = binder.create_rule(connector="gmail", fact="from",
@@ -120,9 +120,9 @@ class TestPrecedence:
 
 class TestEqualPrecedenceRepair:
     def test_equal_precedence_conflict_creates_repair_artifact(self, isolated_db):
-        a = mk_session("proj-a")
-        b = mk_session("proj-b")
-        repair = mk_session("conductor")
+        a = mk_thread("proj-a")
+        b = mk_thread("proj-b")
+        repair = mk_thread("conductor")
         binder.create_rule(connector="gmail", fact="from",
                            value="user_1@example.com", destination_thread_id=a,
                            precedence=50)
@@ -141,13 +141,13 @@ class TestEqualPrecedenceRepair:
 
 class TestStaleFieldsFailLoud:
     def test_create_rule_rejects_undeclared_field(self, isolated_db):
-        owner = mk_session("proj-a")
+        owner = mk_thread("proj-a")
         with pytest.raises(StaleRuleFieldError):
             binder.create_rule(connector="gmail", fact="not_a_field",
                                value="x", destination_thread_id=owner)
 
     def test_stale_rules_detects_removed_field(self, isolated_db):
-        owner = mk_session("proj-a")
+        owner = mk_thread("proj-a")
         # Insert a rule directly (bypassing create-time validation) to simulate a
         # field the connector declared at create time but later removed.
         from datetime import datetime, timezone
@@ -172,8 +172,8 @@ class TestStaleFieldsFailLoud:
 
 class TestDeclarationBind:
     def test_declaration_beats_matching_rule_and_records_provenance(self, isolated_db):
-        declared = mk_session("declared")
-        rule_owner = mk_session("rule-owner")
+        declared = mk_thread("declared")
+        rule_owner = mk_thread("rule-owner")
         binder.create_rule(
             connector="gmail", fact="from", value="user_1@example.com",
             destination_thread_id=rule_owner,

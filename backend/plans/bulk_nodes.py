@@ -67,30 +67,42 @@ def edit_many(
 
     Returns:
         ``{"changed": [{"node_id", "revision"}], "refused": [{"node_id", "reason"}]}``,
-        each in the caller's order, plus ``next`` when the call freed a slot, and
+        each in the caller's order, plus ``next`` when the call freed a slot,
         ``landing`` when a pull back moved other items to Later to make room, as the
-        single edit names them.
+        single edit names them, and ``moved_with_it`` when the call moved the rest of
+        an item's tasks with the ones it named, as the single edit names them.
     """
-    from plans import later_fields, mutations
+    from plans import later_fields, later_moved, mutations
+    from prompts import plan_top as top_text
 
     # As the single edit does (``later_fields.edit_across_cut``): only an edit that
     # puts work in Later takes the slot off it, from whichever task of each named
     # item holds one; a regroup or a promotion keeps it.
     owners = later_fields.item_task_ids(db, node_ids) if changed.get("later") is True else {}
     held = _held_slots(db, list(owners))
-    applied, reasons = _apply(db, node_ids, "edit", lambda node_id: mutations.edit_node(
-        node_id, **changed, **common, reconcile_move=False,
-    ))
+    # What each write flipped, kept by item; a refused write's savepoint takes back its flip
+    # and it records nothing, since edit_node fills ``flipped`` only as its last step.
+    moved_with = later_moved.Moved()
+
+    def edit_one(node_id: str):
+        flipped: list[str] = []
+        node = mutations.edit_node(node_id, **changed, **common, reconcile_move=False, moved_with=flipped)
+        moved_with.add(db, node_id, flipped)
+        return node
+
+    applied, reasons = _apply(db, node_ids, "edit", edit_one)
     landing: dict[str, str] = {}
     if changed.get("later") is False:
         from plans import plan_cap
-        from prompts import plan_top as top_text
 
         made_room = plan_cap.pulled_back(db, [entry["node_id"] for entry in applied], actor_id=common["actor_id"])
         if made_room:
             landing["landing"] = top_text.top_made_room(
                 [str(service._node_row(db, root)["title"]) for root in made_room], cap=plan_cap.CAP,
             )
+    moved_names = moved_with.names(db, [entry["node_id"] for entry in applied])
+    if moved_names:
+        landing["moved_with_it"] = top_text.top_moved_with_it(moved_names, later=bool(changed["later"]))
     # Each move's own reconcile is deferred to this one, after every row is placed.
     moved = "parent_id" in changed and bool(applied)
     return {

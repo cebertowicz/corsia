@@ -12,7 +12,7 @@ import pytest
 from infra.database import get_db
 from plans import admission, holds, service
 from plans.boundary import mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ERROR_HINT,
     add_task,
@@ -66,8 +66,8 @@ def _uncleared(db, hold_id: str) -> bool:
 
 
 def test_child_cannot_resolve_a_parent_owned_blocker_at_the_boundary(isolated_db):
-    parent_id = mk_session("protect-boundary-parent")
-    child_id = mk_session("protect-boundary-child", spawned_by=parent_id)
+    parent_id = mk_thread("protect-boundary-parent")
+    child_id = mk_thread("protect-boundary-child", spawned_by=parent_id)
     db = get_db()
     plan, task, hold_id = _parent_blocked_task(db, parent_id)
 
@@ -87,8 +87,8 @@ def test_child_cannot_resolve_a_parent_owned_blocker_at_the_boundary(isolated_db
 async def test_child_plan_update_on_the_parent_plan_is_denied_by_plans_boundary(
     isolated_db,
 ):
-    parent_id = mk_session("protect-tool-parent")
-    child_id = mk_session("protect-tool-child", spawned_by=parent_id)
+    parent_id = mk_thread("protect-tool-parent")
+    child_id = mk_thread("protect-tool-child", spawned_by=parent_id)
     db = get_db()
     plan, task, hold_id = _parent_blocked_task(db, parent_id)
     identity = open_turn(db, child_id)
@@ -112,9 +112,9 @@ async def test_child_plan_update_on_the_parent_plan_is_denied_by_plans_boundary(
 @pytest.mark.asyncio
 async def test_forged_completion_is_rejected_by_delegation_identity(isolated_db):
     """The child has live plan work, so only delegation identity may refuse."""
-    parent_id = mk_session("protect-completion-parent")
-    child_id = mk_session("protect-completion-child", spawned_by=parent_id)
-    wrong_parent_id = mk_session("protect-completion-stranger")
+    parent_id = mk_thread("protect-completion-parent")
+    child_id = mk_thread("protect-completion-child", spawned_by=parent_id)
+    wrong_parent_id = mk_thread("protect-completion-stranger")
     db = get_db()
     plan = service.ensure_plan("thread", child_id, db=db)
     add_task(db, plan.id, "Child obligation")

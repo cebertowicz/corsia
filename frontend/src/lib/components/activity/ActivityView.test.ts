@@ -150,13 +150,221 @@ describe('Activity browser steps', () => {
 		await settle();
 		const key = activityWorkspaceKey('project-1');
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
-		expect(pane().textContent).toContain('Enter your password.');
+		// Nothing of the task sits above the browser: the leaf's notice slot is empty, and the bar docks under it.
+		const leaf = pane().querySelector<HTMLElement>('.leaf')!;
+		expect(leaf.querySelector('.leaf-body')!.compareDocumentPosition(leaf.querySelector('.leaf-bottom')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const above = [...leaf.children].filter((el) => el.compareDocumentPosition(leaf.querySelector('.leaf-body')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(above.some((el) => el.textContent?.includes('Enter your password.') || el.querySelector('[data-ask-card]'))).toBe(false);
+		const bar = leaf.querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.getAttribute('aria-label')).toBe('Task for you');
+		expect(bar.textContent).toContain('Done');
+		// Folded, the bar's line is what names the task: the asker, then the task's title.
+		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Packaging & Onboarding');
+		expect(bar.querySelector('.rb-dock-q')?.textContent).toBe('Continue in browser');
+		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
+		expect(bar.classList.contains('inline')).toBe(true);
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(line.getAttribute('aria-controls')).toBe(steps.id);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
+		expect(steps.classList.contains('open')).toBe(false);
+		const chevron = line.querySelector('.rb-dock-chev')!;
+		expect(chevron.classList.contains('open')).toBe(false);
+		line.click();
+		await settle();
+		expect(chevron.classList.contains('open')).toBe(true);
+		expect(line.getAttribute('aria-expanded')).toBe('true');
+		expect(steps.classList.contains('open')).toBe(true);
+		expect(steps.textContent).toContain('Enter your password.');
+		// Only the steps open: the bar's own line keeps its height, so the page under it is not resized.
+		expect(bar.classList.contains('open')).toBe(false);
+		// The person works in the page: a press there leaves the steps open, so the next step stays readable.
+		const page = leaf.querySelector('.leaf-body')!;
+		page.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		page.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// Escape inside the steps closes them and puts focus back on the line.
+		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		expect(document.activeElement).toBe(line);
+		// Escape with focus in the bar closes them too; Escape in the page does not reach the bar.
+		line.click();
+		await settle();
+		page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		bar.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		// The chevron closes them as well.
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
 		expect(buttonNamed('Done')).toBeDefined();
 		closeArtifactTab(key, tab.instanceId);
 		await settle();
 		expect(get(threadWorkspaces)[key]?.tabs.some((entry) => entry.kind === 'browser')).not.toBe(true);
 		expect(pane().textContent).toContain('Enter your password.');
 		expect(buttonNamed('Done')).toBeDefined();
+	});
+
+	const longTitle = 'Sign in to the Apple developer site and approve the two-factor prompt on your trusted iPhone';
+	async function openBrowserTask(lineWidth: number) {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: longTitle,
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		// jsdom lays nothing out; the line's text is given a width beyond its (zero) box to read as cut.
+		const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('rb-dock-text') ? lineWidth : 0; });
+		try {
+			render();
+			await settle();
+			rows()[0].click();
+			await settle();
+			return pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		} finally {
+			width.mockRestore();
+		}
+	}
+
+	it('starts the open steps with the whole title when the bar’s line cuts it', async () => {
+		const bar = await openBrowserTask(500);
+		const details = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(details.firstElementChild?.classList.contains('rb-details-heading')).toBe(true);
+		expect(details.firstElementChild?.textContent).toBe(longTitle);
+		expect(details.textContent).toContain('Enter your password.');
+	});
+
+	it('adds no heading when the line fits, and keeps the asker for the answers’ row on a narrow screen', async () => {
+		const bar = await openBrowserTask(0);
+		expect(bar.querySelector('.rb-details-heading')).toBeNull();
+		expect(bar.querySelector('.rb-dock-asker')?.getAttribute('aria-hidden')).toBe('true');
+		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Packaging');
+	});
+
+	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)', media: query, addEventListener() {}, removeEventListener() {} }));
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(steps.getAttribute('aria-label')).toBe('Task for you: steps');
+		// The field the pane adds over a page field when it is tapped (BrowserPaneTouch): focus there is typing, whichever
+		// way the browser makes room for the keyboard.
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		expect(bar.classList.contains('details-open')).toBe(true);
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
+		expect(bar.classList.contains('details-open')).toBe(false);
+		// Done typing: they come back open, as the person left them.
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// Closed before typing, they stay closed after it.
+		line.click();
+		await settle();
+		field.focus();
+		await settle();
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		// A press on the line while typing wins: the steps open, and the end of typing leaves them open.
+		field.focus();
+		await settle();
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// A tap on the line that ends typing (focus moves onto the line, then its click) opens them, once.
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
+	});
+
+	it('leaves the steps alone when typing on a screen with a fine pointer (a hardware keyboard raises nothing)', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
+		bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!.click();
+		await settle();
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
+	});
+
+	it('shows no chevron or steps on a browser task whose description is empty, and keeps Done', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: '', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.textContent).toContain('Done');
+		expect(bar.querySelector('.rb-dock-chev')).toBeNull();
+		expect(bar.querySelector('.rb-dock-details')).toBeNull();
+		expect(bar.querySelector('.rb-dock-ask')!.hasAttribute('aria-controls')).toBe(false);
+	});
+
+	it('keeps the task bar docked to the canvas edge, with no chevron, when the task has no browser', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [ordinary];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('[data-ask-card]')!;
+		expect(bar.closest('.leaf-bottom')).toBeNull();
+		expect(bar.classList.contains('inline')).toBe(false);
+		expect(pane().querySelector('.rb-dock-chev')).toBeNull();
 	});
 
 	it('stays on the shared browser when its thread has no browser page yet, as a chat does', async () => {
@@ -771,6 +979,41 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(selectThread).not.toHaveBeenCalled();
 	});
 
+	it('keeps the choice on the next decision when the answer before it lands late', async () => {
+		const first = served[1];
+		const second = { ...first, key: 'decision:second', external_id: 'decision-second', title: 'Second decision',
+			detail: { ...decisionOf(first)!, id: 'decision-second', title: 'Second decision' } };
+		served = [first, second, ...served.filter((item) => item !== first)];
+		let land: (value: Response) => void = () => {};
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => new Promise((resolve) => { land = resolve; }));
+		const rowOf = (title: string) => rows().find((row) => row.textContent?.includes(title))!;
+		const choice = () => pane().querySelector<HTMLInputElement>('input[value="ship"]')!;
+		render();
+		await settle();
+		rowOf(first.title).click();
+		await settle();
+		choice().click();
+		await settle();
+		buttonNamed('Answer')!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		choice().click();
+		await settle();
+		const reads = queueReads;
+		dropServed(first.key);
+		land(respond(200, { status: 'success', decision: {} }));
+		await vi.waitFor(() => expect(queueReads).toBeGreaterThan(reads));
+		await settle();
+		rows().at(-1)!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		expect(choice().checked).toBe(true);
+	});
+
 	it('keeps the stale decision in place when the server refuses an answer after a failed re-read', async () => {
 		let failRead = false;
 		const base = vi.mocked(fetch).getMockImplementation()!;
@@ -838,6 +1081,90 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(alert()).toBeNull();
 	});
 
+	/**
+	 * A keyboard press as a browser runs it: the button has focus, and loses it to the page once it is disabled.
+	 * jsdom neither drops focus from a disabled button nor blurs one, so focus goes to the page the way removing a
+	 * focused element sends it there.
+	 */
+	async function keyboardPress(name: string, browser: 'drops focus' | 'keeps focus' = 'drops focus') {
+		const button = buttonNamed(name)!;
+		button.focus();
+		button.click();
+		await Promise.resolve();
+		expect(button.disabled).toBe(true);
+		if (browser === 'keeps focus') return settle();
+		const sink = document.createElement('input');
+		document.body.append(sink);
+		sink.focus();
+		sink.remove();
+		expect(document.activeElement).toBe(document.body);
+		await settle();
+	}
+
+	it('returns focus to the pressed button after a press that fails', async () => {
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => respond(500, {}));
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+		await settle();
+		await keyboardPress('Answer');
+		expect(alert()).toBe('Couldn’t save your answer. Try again.');
+		expect(document.activeElement).toBe(buttonNamed('Try again'));
+	});
+
+	it.each(['drops focus', 'keeps focus'] as const)(
+		'returns focus to the button after a refusal that leaves it usable, when the browser %s', async (browser) => {
+			alsoServe('/api/plans/decisions/decision-docs/answer', () => respond(409, {}));
+			render();
+			await settle();
+			rows()[1].click();
+			await settle();
+			pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+			await settle();
+			await keyboardPress('Answer', browser);
+			// A refusal re-reads the list before the press ends.
+			await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
+			expect(alert()).toBe('This decision changed. Showing the latest.');
+			expect(buttonNamed('Answer')!.disabled).toBe(false);
+			expect(document.activeElement).toBe(buttonNamed('Answer'));
+		},
+	);
+
+	it('leaves focus alone when a refusal lets the item go, and the reason takes no focus', async () => {
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => {
+			dropServed('decision:docs-review');
+			return respond(410, { detail: 'This decision was answered in another chat.' });
+		});
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+		await settle();
+		await keyboardPress('Answer');
+		await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
+		expect(buttonNamed('Answer')!.disabled).toBe(true);
+		expect(document.activeElement).toBe(document.body);
+		expect(pane().querySelector('[role="alert"]')!.hasAttribute('tabindex')).toBe(false);
+	});
+
+	it('leaves focus the person moved elsewhere during a press', async () => {
+		alsoServe('/api/held-replies/held-intel/decline', () => respond(500, {}));
+		render();
+		await settle();
+		rows()[5].click();
+		await settle();
+		const elsewhere = rows()[0];
+		buttonNamed('Don’t send')!.focus();
+		buttonNamed('Don’t send')!.click();
+		elsewhere.focus();
+		await settle();
+		expect(alert()).toBe('Couldn’t decline this message. Try again.');
+		expect(document.activeElement).toBe(elsewhere);
+	});
+
 	it('puts Try again on the button that failed', async () => {
 		alsoServe('/api/held-replies/held-intel/decline', () => respond(500, {}));
 		render();
@@ -875,7 +1202,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(alert()).toBe('This task is already finished.');
 		expect(buttonNamed('Try again')).toBeUndefined();
-		expect(emit).toHaveBeenCalledWith('activity', 'acted', { kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
+		expect(emit).toHaveBeenCalledWith('activity', 'acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
 	});
 
 	it('shows a failed Send’s reference and retries the same message', async () => {
@@ -1317,8 +1644,8 @@ describe('product events', () => {
 		expect(events()).toEqual([
 			['activity.opened', { scope: 'project' }],
 			['activity.row_opened', { kind: 'task' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'failed' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'succeeded' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'failed' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'succeeded' }],
 		]);
 	});
 
@@ -1352,7 +1679,7 @@ describe('product events', () => {
 		await settle();
 		buttonNamed('Send')!.click();
 		await settle();
-		expect(events()).toContainEqual(['activity.acted', { kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
+		expect(events()).toContainEqual(['activity.acted', { surface: 'activity', kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
 	});
 });
 
@@ -1677,6 +2004,14 @@ describe('Activity on a phone', () => {
 			'\t:global(.activity.phone) .by { min-height: var(--touch-target); padding-block: 0; align-items: center; }',
 		]);
 		expect(listSource).toMatch(/\.link::after \{\n[^}]*height: var\(--touch-target\)/);
+	});
+
+	it('keeps a row’s meta line to one line: only the source name shortens', () => {
+		// jsdom does not lay out, so read the rule and the markup from the source.
+		expect(listSource).toMatch(/\.sub\.indent \{[^}]*display: flex;[^}]*white-space: nowrap;/);
+		expect(listSource).toMatch(/\.sub \.src \{[^}]*overflow: hidden; text-overflow: ellipsis;/);
+		expect(listSource).toMatch(/\.sub \.tail \{ flex: none; white-space: pre; \}/);
+		expect(listSource).toMatch(/<span class="src">\{item\.source\.thread_label\}<\/span><span class="tail">/);
 	});
 
 	it('keeps an opened document’s Done at least 44 px high on a phone, on the bar’s own line', () => {

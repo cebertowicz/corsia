@@ -116,7 +116,13 @@ def test_every_deferred_tool_has_one_pack_and_one_index_line(tmp_path):
 
     assert sorted(packed + CORE) == sorted(registry.tool_names)
     assert len(packed) == len(set(packed))
-    assert all(0 < len(names) <= 10 for names in members.values())
+    # A pack holds at most ten tools, so its index stays one screen. `artifacts` alone may hold
+    # eleven: the existing ten plus keep_file, kept together so agents still find every artifacts
+    # tool in one place rather than split across two packs.
+    assert all(
+        0 < len(names) <= (11 if pack == "artifacts" else 10)
+        for pack, names in members.items()
+    )
     assert list(members) == list(TOOL_PACKS)
     for name in packed:
         assert TOOL_CATALOG[name].summary

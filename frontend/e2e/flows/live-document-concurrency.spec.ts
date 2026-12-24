@@ -4,7 +4,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 import { TEST_TOKEN } from '../support/corsia';
 import { createComment, documentCount, renderedCount, seedLiveDocument, serverText, typeAtDocumentEnd, type LiveDocument } from '../support/liveDocument';
 import {
-	agentComment, holdPositionsAnswer, holdRequest, layouts, markTexts, openLivePair, recordMarkTexts, reviewerSession, suggest, textDigest, watchPlacementReports,
+	agentComment, holdPositionsAnswer, holdRequest, layouts, markTexts, openLivePair, recordMarkTexts, reviewerThread, suggest, textDigest, watchPlacementReports,
 } from '../support/liveConcurrency';
 
 /**
@@ -129,7 +129,7 @@ for (const [width, height, project] of layouts) {
 		const quote = `held quote ${stamp}`;
 		const shift = `shifted ${stamp} `;
 		const document = await seedLiveDocument(request, `stale-${stamp}`, `# Stale ${stamp}\n\nlead line ${stamp}\n\n${quote}\n`);
-		const agent = await reviewerSession(request, stamp);
+		const agent = await reviewerThread(request, stamp);
 		let hold!: Awaited<ReturnType<typeof holdPositionsAnswer>>;
 		const pair = await openLivePair(browser, document, width, height, async context => { hold = await holdPositionsAnswer(context); });
 		try {
@@ -179,7 +179,7 @@ for (const [width, height, project] of layouts) {
 		const stamp = `${width}-${Date.now()}`;
 		const sentence = `The quick brown fox jumps ${stamp}.`;
 		const document = await seedLiveDocument(request, `overlap-${stamp}`, `# Overlap ${stamp}\n\n${sentence}\n\nwriter line ${stamp}\n`);
-		const reviewer = await reviewerSession(request, stamp);
+		const reviewer = await reviewerThread(request, stamp);
 		const red = await personSuggestion(request, document, 'quick brown fox', 'quick red fox', `Red ${stamp}`);
 		await expectOverlapRefusal(request, document, reviewer.id, red.id);
 		const dog = await personSuggestion(request, document, 'brown fox jumps', 'brown dog jumps', `Dog ${stamp}`);
@@ -211,7 +211,7 @@ for (const [width, height, project] of layouts) {
 		test.setTimeout(120_000);
 		const stamp = `${width}-${Date.now()}`;
 		const document = await seedLiveDocument(request, `overlap-all-${stamp}`, `# Overlap all ${stamp}\n\nThe quick brown fox jumps ${stamp}.\n`);
-		const reviewer = await reviewerSession(request, stamp);
+		const reviewer = await reviewerThread(request, stamp);
 		const red = await personSuggestion(request, document, 'quick brown fox', 'quick red fox', `Red ${stamp}`);
 		await expectOverlapRefusal(request, document, reviewer.id, red.id);
 		const dog = await personSuggestion(request, document, 'brown fox jumps', 'brown dog jumps', `Dog ${stamp}`);
@@ -237,7 +237,7 @@ for (const [width, height, project] of layouts) {
 		test.setTimeout(120_000);
 		const stamp = `${width}-${Date.now()}`;
 		const document = await seedLiveDocument(request, `reply-accept-${stamp}`, `# Reply ${stamp}\n\nThe loose line ${stamp}.\n\nreply anchor ${stamp}\n`);
-		const reviewer = await reviewerSession(request, stamp);
+		const reviewer = await reviewerThread(request, stamp);
 		const loose = await suggest(request, document, reviewer.id, 'loose line', 'tight line', `Tighten ${stamp}`);
 		await createComment(request, document, `reply anchor ${stamp}`, `Reply ${stamp}`);
 		const pair = await openLivePair(browser, document, width, height);

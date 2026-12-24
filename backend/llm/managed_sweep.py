@@ -9,13 +9,13 @@ from __future__ import annotations
 import httpx
 
 from llm.server_observation import record_reachable, record_unreachable, set_key_refusal
+from llm.server_observation import record_load
 
 
 async def sweep_managed(client: httpx.AsyncClient, server: dict) -> None:
     """Ping known endpoints and aggregate the managed (oMLX) server status."""
     from llm import network_discovery as nd
     from llm.providers.omlx_public_probe import probe_registered_with_cause
-    from llm.server_observation import record_load
 
     sid = server["id"]
     generation = nd.observation_generation(sid)

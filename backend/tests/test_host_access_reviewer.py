@@ -91,7 +91,7 @@ def _action_output(**overrides: Any) -> dict[str, Any]:
 
 def _telemetry(target, **overrides: Any):
     from llm.isolated_contract import normalize_subscription_telemetry
-    from llm.isolated_structured import IsolatedStructuredTelemetry
+    from llm.isolated_contract import IsolatedStructuredTelemetry
 
     values = {
         "catalog_id": target.catalog_id,

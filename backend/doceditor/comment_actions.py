@@ -20,10 +20,10 @@ from weakref import WeakValueDictionary
 
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
-from doceditor.comment_validation import validate_create
+from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
 from doceditor.quote_anchor import _cp_at_u16, reanchor
-from doceditor.comment_permissions import check_agent_update, check_decider, owner_row
+from doceditor.comment_permissions import check_agent_update as check_agent_update, check_decider, owner_row
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models
@@ -145,9 +145,10 @@ def _record_decision_row(
     if row is None:
         raise CommentActionError("not_found", "Comment not found")
     if decided_by_thread_id:
-        from doceditor import writer_line
+        from doceditor import feedback_answered, writer_line
         from doceditor.comment_recipients import reset_action
         reset_action(connection, row, decided_by_thread_id)
+        feedback_answered.mark_thread(connection, comment_id, decided_by_thread_id)
         # A decision made holding the thread's writer turn settles the agent's saved row in this write.
         writer_line.landed(connection, str(row.get("parent_id") or row["id"]), decided_by_thread_id)
     return row
@@ -209,7 +210,7 @@ def reopen_fields(comment: dict[str, Any], fields: dict[str, Any]) -> dict[str, 
     - Re-open (this patch): re-opening a rejected suggestion clears its decision. An
       accepted one cannot re-open, because its edit is already in the text.
     - Reply (``comments.create_with_status``): the first reply to a suggestion its
-      decision closed re-opens it and keeps the decision (``comments.closed_by_decision``). A
+      decision closed re-opens it and keeps the decision (``comment_closure.closed_by_decision``). A
       thread a person resolved stays resolved whatever replies follow, as for any comment.
     """
     if fields.get("resolved") is True:

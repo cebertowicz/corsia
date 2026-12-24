@@ -8,7 +8,7 @@ from infra import config
 from infra.database import get_db
 from registry import ownership
 from registry.view import _artifacts_for_thread
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 _THREADS = ("owner", "target", "bystander")
 
@@ -16,7 +16,7 @@ _THREADS = ("owner", "target", "bystander")
 @pytest.fixture
 def owned(isolated_db):
     db = get_db()
-    threads = {name: make_session(db, prefix=name) for name in _THREADS}
+    threads = {name: make_thread(db, prefix=name) for name in _THREADS}
     seed_artifact(
         db, artifact_id="doc", integration="test", type="document",
         external_id="doc", parent_thread_id=threads["owner"], title="A document",

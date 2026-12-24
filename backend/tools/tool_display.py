@@ -21,7 +21,7 @@ from infra.delivery_states import (
     UNDISPATCHED_TOOL_REASON,
     USER_INTERRUPTION_REASON,
 )
-from infra.tool_result_errors import is_error_result
+from infra.tool_result_errors import is_error_from_tool, is_error_result
 from tools.catalog import normalize_tool_name
 from tools.tool_activity import resolve_display_call, tool_activity
 
@@ -35,6 +35,8 @@ class SettledResult:
     content: str
     is_error: bool = False
     synthetic_reason: str | None = None
+    # ``is_error`` was settled when the tool returned, so the text is never read for one.
+    is_error_from_tool: bool = False
 
     @classmethod
     def from_row(cls, content: object, metadata: dict) -> SettledResult:
@@ -43,6 +45,7 @@ class SettledResult:
             content=content if isinstance(content, str) else "",
             is_error=metadata.get("is_error") is True,
             synthetic_reason=reason if isinstance(reason, str) else None,
+            is_error_from_tool=is_error_from_tool(metadata),
         )
 
     @classmethod
@@ -53,6 +56,7 @@ class SettledResult:
             content=content if isinstance(content, str) else "",
             is_error=getattr(result, "is_error", False) is True,
             synthetic_reason=getattr(result, "synthetic_reason", None),
+            is_error_from_tool=getattr(result, "is_error_from_tool", False) is True,
         )
 
 
@@ -83,9 +87,10 @@ class ToolDisplay:
 def _outcome(settled: SettledResult) -> ToolOutcome | None:
     """Read a settled row's outcome.
 
-    Every executed call in every harness returns a CORSIA tool result, whose
-    error convention is ``is_error_result``; a row's stored flag also counts,
-    since no writer sets it on a success. CORSIA-authored stubs say what
+    A row's stored ``is_error`` counts, since no writer sets it on a success.
+    When that flag was settled as the tool returned (``is_error_from_tool``) it is the
+    whole answer; any other row also keeps the prefix convention of
+    ``is_error_result``. CORSIA-authored stubs say what
     happened through their synthetic reason: a stub standing in for a result
     nobody saw is ``unknown``, never ``failed``, since the call may have run.
     """
@@ -97,7 +102,7 @@ def _outcome(settled: SettledResult) -> ToolOutcome | None:
         return "unknown"
     if settled.synthetic_reason == UNDISPATCHED_TOOL_REASON:
         return "refused"
-    if settled.is_error or is_error_result(settled.content):
+    if settled.is_error or (not settled.is_error_from_tool and is_error_result(settled.content)):
         return "failed"
     return "done"
 

@@ -12,11 +12,12 @@ vi.mock('$lib/stores/docSaveQueue', () => queue);
 
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import { createSuggestionDecisions } from './docSuggestionDecisions.svelte';
+import { createSuggestionBusy } from './docViewerSuggestionHistory.svelte';
 
 const target: DocViewerTarget = { instanceId: 'tab1', path: 'a.md', name: 'a.md', projectId: null, threadId: null, artifactId: 'art1' };
 const FALLBACK = 'Couldn’t accept this suggestion. Try again.';
 
-function setup(callbacks: { onSuggestionAccepted?: (text: string) => void; onDocumentChanged?: () => void } = {}) {
+function setup(callbacks: { onSuggestionAccepted?: (text: string) => void; onDocumentChanged?: () => void; onSuggestionBusy?: (busy: boolean, id?: string) => void } = {}) {
 	let decisions!: ReturnType<typeof createSuggestionDecisions>;
 	const stop = $effect.root(() => {
 		decisions = createSuggestionDecisions({ comments: () => [], artifactId: () => 'art1', target: () => target, open: () => true, ...callbacks });
@@ -97,6 +98,40 @@ describe('a suggestion decision the server applied or refused', () => {
 			await test.decisions.acceptAllFrom('ana', 'c1');
 			expect(test.decisions.outcome.acceptAllError).toBe('Couldn’t accept the suggestions. Try again.');
 			expect(error).toHaveBeenCalledWith('[suggestion decision] failed', { id: 'c1', decision: 'accept', allFromAuthor: true }, failure);
+		} finally { test.stop(); }
+	});
+
+	// #3049: the editor turned writable when the first of two overlapping accepts answered, while the second was still running.
+	it('keeps the viewer busy until the last of overlapping decisions ends, marking the one still running', async () => {
+		const answers: Record<string, (value: unknown) => void> = {};
+		api.decideSuggestion.mockImplementation((id: string) => new Promise((resolve) => { answers[id] = resolve; }));
+		let busy!: ReturnType<typeof createSuggestionBusy>;
+		const root = $effect.root(() => { busy = createSuggestionBusy(); });
+		// Wired as DocViewer wires it.
+		const test = setup({ onSuggestionBusy: (held, id) => busy.hold(held, id) });
+		try {
+			const first = test.decisions.decideOne('c1', 'accept');
+			const second = test.decisions.decideOne('c2', 'accept');
+			const reject = test.decisions.decideOne('c3', 'reject');
+			// A reject saves nothing first, so it can reach the server before the accepts do.
+			await vi.waitFor(() => expect(Object.keys(answers).sort()).toEqual(['c1', 'c2', 'c3']));
+			expect(busy.id).toBe('');
+			answers.c3({}); await reject;
+			expect(busy.id).toBe('c2');
+			answers.c1({ text: 'one', revision: 'r2' }); await first;
+			expect(busy.id).toBe('c2');
+			answers.c2({ text: 'two', revision: 'r3' }); await second;
+			expect(busy.id).toBeNull();
+		} finally { test.stop(); root(); }
+	});
+
+	it('releases a failed decision’s hold too', async () => {
+		api.decideSuggestion.mockRejectedValue(new TypeError('Failed to fetch'));
+		const onSuggestionBusy = vi.fn();
+		const test = setup({ onSuggestionBusy });
+		try {
+			await test.decisions.decideOne('c1', 'accept');
+			expect(onSuggestionBusy.mock.calls).toEqual([[true, 'c1'], [false, 'c1']]);
 		} finally { test.stop(); }
 	});
 

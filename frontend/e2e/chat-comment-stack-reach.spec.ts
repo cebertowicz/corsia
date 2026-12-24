@@ -1,5 +1,5 @@
 import { expect, test } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses, waitForThreadReply } from './support/mock';
 import { commentEditor, commentEditorClosed } from './support/chatComments';
 
@@ -20,7 +20,7 @@ for (const panes of ['open', 'closed', 'landscape'] as const) test(`every commen
 	test.skip(!phone && panes === 'landscape', 'A phone turned sideways (852 x 393) is the touch project');
 	test.setTimeout(180_000);
 	const title = `Stack reach ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	await openAppPastLanding(page);

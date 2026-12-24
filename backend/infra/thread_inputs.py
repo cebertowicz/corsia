@@ -13,7 +13,7 @@ from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
 from infra.idle_checkpoints import cancel_timer_and_record
 from infra.queries import thread_unavailable_reason
-from infra.queued_input_settlement import still_claimable
+from infra.queued_input_settlement import still_claimable, fail_queued
 from infra.send_types import SendRejected
 from infra.thread_input_rows import starts_turn
 from infra.turn_errors import last_turn_error_id
@@ -22,8 +22,6 @@ from infra.thread_input_types import (
     ClaimedBatch, ClaimedInput,
     FailedInputBatch,
     TurnAdmission,
-    TurnIdentity,
-    safe_input_prefixes,
 )
 from infra.write_effects import after_commit
 from infra.input_turn_assignment import assign_turn as _assign_turn
@@ -241,7 +239,6 @@ def fail_claimable_prefix(
     prefix = _claimable_prefix(connection, thread_id)
     if prefix is None:
         return None
-    from infra.queued_input_settlement import fail_queued
     from infra.failed_child_admission import record_failed_child
 
     message_ids = fail_queued(connection, thread_id, prefix[2], error=error)
@@ -367,9 +364,9 @@ def claim_safe_boundary(
                 thread_id, turn_id,
             )
             return None
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
 
-        if restart_holds_new_work(db=connection):  # draining toward a restart: queued input waits for it
+        if holds_new_turns(db=connection):  # stopping, or draining toward a restart: queued input waits for it
             return None
         epoch = int(turn["execution_epoch"])
         model = str(turn["model"])

@@ -58,7 +58,6 @@ OFF_LIMITS_ROWS = (
     ("B16", ".*", r"^/api/mcp/servers/[^/]+/(?:sign-in|sign-out)$",
      "only the signed-in person may start, cancel or read a sign-in to a connected app, or sign out of it"),
 )
-OFF_LIMITS = tuple((method, path) for _, method, path, _ in OFF_LIMITS_ROWS)
 
 # Routes only the CORSIA agent may call through corsia_api, whatever
 # the caller's conductor role. Each row is (row, method, path pattern, refusal

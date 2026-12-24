@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSession, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { agentsBody, createAgent, createProject, kpiBody, mockAveragePeriods, mockPeriod, mockWindows, selectProjectScope, sizeCoverage } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 
@@ -269,7 +269,7 @@ async function seed(
 	const agentTitle = `Phone guard agent ${suffix}-${'y'.repeat(28)}`;
 	const agentId = await createAgent(request, agentTitle, project.id);
 	const chatTitle = `Phone guard workspace chat ${suffix}`;
-	await createSession(request, chatTitle);
+	await createThread(request, chatTitle);
 	await page.route('**/api/measurement/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname.endsWith('/agents')) {

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
+from infra.tool_result_errors import ToolResultText
 from tools.glob_walk import Traversal
 from tools.search_scope import THREADS_NOTICE
 
@@ -22,11 +23,13 @@ def render_glob_result(
     search_dir: Path,
     newest_first: list[str],
     traversal: Traversal,
-) -> str:
+) -> ToolResultText:
     """Render matches newest first, declaring truncation, skips and an early stop.
 
     A complete, untruncated, non-empty result is exactly the listing; the extra
-    lines appear only when the listing is empty, truncated or incomplete.
+    lines appear only when the listing is empty, truncated or incomplete. A
+    listing never reports failure, whatever its first path is called; a partial
+    one says so in its ``INCOMPLETE`` header.
     """
     if newest_first:
         result = "\n".join(newest_first[:LIST_CAP])
@@ -42,16 +45,16 @@ def render_glob_result(
         if traversal.skipped_threads:
             result += "\n" + THREADS_NOTICE
     if traversal.stopped:
-        return (
+        result = (
             f"INCOMPLETE: stopped after examining {traversal.examined} entries; "
             f"results are partial — narrow path or pattern\n\n{result}"
         )
-    return result
+    return ToolResultText(result, failed=False)
 
 
-def other_thread_result(pattern: str, search_dir: Path) -> str:
+def other_thread_result(pattern: str, search_dir: Path) -> ToolResultText:
     """The answer for a search started inside another thread's folder."""
-    return f"No files matching '{pattern}' in {search_dir}\n{THREADS_NOTICE}"
+    return ToolResultText(f"No files matching '{pattern}' in {search_dir}\n{THREADS_NOTICE}", failed=False)
 
 
 def folder_breakdown(paths: list[str]) -> str:

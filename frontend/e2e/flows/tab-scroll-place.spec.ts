@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -183,14 +183,14 @@ for (const width of [1440, 393]) {
 				});
 				const page = await context.newPage();
 				await page.emulateMedia({ colorScheme: scheme });
-				const sessionTitle = `tab-scroll-place-${width}-${scheme}-${Date.now()}`;
-				const sessionId = await createSession(request, sessionTitle);
+				const threadTitle = `tab-scroll-place-${width}-${scheme}-${Date.now()}`;
+				const threadId = await createThread(request, threadTitle);
 
 				const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 				const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 				const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 				expect(workspaceRoot).toEqual(expect.any(String));
-				const dir = path.join(workspaceRoot, sessionTitle);
+				const dir = path.join(workspaceRoot, threadTitle);
 				const indexPath = path.join(dir, 'INDEX.md');
 				fs.mkdirSync(dir, { recursive: true });
 				fs.writeFileSync(indexPath, INDEX);
@@ -198,7 +198,7 @@ for (const width of [1440, 393]) {
 
 				try {
 					const registered = await request.post(`/api/files/register?${query()}`, {
-						data: { path: indexPath, thread_id: sessionId },
+						data: { path: indexPath, thread_id: threadId },
 					});
 					expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 					const artifact = (await registered.json()).artifact;
@@ -215,12 +215,12 @@ for (const width of [1440, 393]) {
 							},
 							splitWidth: null,
 						})),
-						{ threadId: sessionId, artifactId: artifact.id, tabPath: indexPath },
+						{ threadId, artifactId: artifact.id, tabPath: indexPath },
 					);
 
 					await loginByUrl(page);
 					if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-					await page.getByText(sessionTitle).first().click();
+					await page.getByText(threadTitle).first().click();
 					const scroller = page.locator('.cm-scroller');
 					await expect(scroller).toBeVisible();
 					await heightSettled(page, scroller);
@@ -445,13 +445,13 @@ for (const width of [1440, 393]) {
 			test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 			const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL, viewport: { width, height }, hasTouch: touch });
 			const page = await context.newPage();
-			const sessionTitle = `tab-image-place-${width}-${Date.now()}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `tab-image-place-${width}-${Date.now()}`;
+			const threadId = await createThread(request, threadTitle);
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 			const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 			expect(workspaceRoot).toEqual(expect.any(String));
-			const dir = path.join(workspaceRoot, sessionTitle);
+			const dir = path.join(workspaceRoot, threadTitle);
 			fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'walkthrough.md'), WALKTHROUGH);
 			fs.writeFileSync(path.join(dir, 'OTHER.md'), ['# Other', '', wrapped('Other', 6)].join('\n'));
@@ -461,7 +461,7 @@ for (const width of [1440, 393]) {
 			try {
 				const tabs = [];
 				for (const title of ['walkthrough.md', 'OTHER.md']) {
-					const registered = await request.post(`/api/files/register?${query()}`, { data: { path: path.join(dir, title), thread_id: sessionId } });
+					const registered = await request.post(`/api/files/register?${query()}`, { data: { path: path.join(dir, title), thread_id: threadId } });
 					expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 					tabs.push({
 						instanceId: `tab-${title}`, artifactId: (await registered.json()).artifact.id, path: path.join(dir, title), title,
@@ -476,11 +476,11 @@ for (const width of [1440, 393]) {
 						threads: { [threadId]: { tabs, activeTabId: 'tab-walkthrough.md', visible: true, activeSurface: 'artifact' } },
 						splitWidth: null,
 					}));
-				}, { threadId: sessionId, tabs });
+				}, { threadId, tabs });
 
 				await loginByUrl(page);
 				if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await page.getByText(sessionTitle).first().click();
+				await page.getByText(threadTitle).first().click();
 				const scroller = page.locator('.cm-scroller').first();
 				await expect(page.locator('.cm-content').first()).toContainText('Walkthrough paragraph 1');
 				const docImage = page.locator('.cm-md-image img').first();

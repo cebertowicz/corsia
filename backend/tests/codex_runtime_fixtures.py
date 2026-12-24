@@ -49,13 +49,13 @@ def _reset_runtime():
     codex_runtime._APP_SESSIONS.clear()
 
 
-def _seed_runtime_sessions(*session_ids: str) -> None:
+def _seed_runtime_threads(*thread_ids: str) -> None:
     """Give transport-focused tests real thread owners without shared state."""
     from infra.database import get_db
 
     db = get_db()
     try:
-        for thread_id in session_ids:
+        for thread_id in thread_ids:
             db.execute(
                 "INSERT OR IGNORE INTO threads "
                 "(id,user_id,model,created_at,updated_at) VALUES (?,?,?,'t','t')",
@@ -141,10 +141,10 @@ class _FenceSession:
 
 def _active_live(thread_id: str, session: object, *, pending_tool: bool = True):
     """One registered Codex handle owning one durable active Turn."""
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
     from subagents import codex_runtime
 
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id)
     live = codex_runtime._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",

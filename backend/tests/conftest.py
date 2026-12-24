@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import faulthandler
 import functools
 import gc
 import os
@@ -195,6 +196,24 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
+def denied_bootstrap(tmp_path):
+    """A saved workspace config in a folder this process may not open.
+
+    Really denied, not a fake path that raises: ``Path.exists()`` stopped
+    raising for a denied file in Python 3.14, and a fake hid that.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    folder = tmp_path / "denied-home"
+    folder.mkdir()
+    config = folder / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    folder.chmod(0)
+    yield config
+    folder.chmod(0o700)
+
+
+@pytest.fixture
 def measurement_clock(monkeypatch):
     """Pin the Measurement page's today to Tuesday 2026-09-29, so seeded September data sits in
     known periods: the last completed week is 2026-09-21 and the last completed day 2026-09-28."""
@@ -214,6 +233,33 @@ def newer_build_available(monkeypatch):
     )
     monkeypatch.setattr(update_status, "update_status", lambda force=False: status)
     return status
+
+
+@pytest.fixture
+def use_database(monkeypatch):
+    """``use_database(path)`` points the real opener at a database file the test has made.
+
+    Never replace ``infra.database.get_db`` instead: a module first imported during the test
+    would keep the replacement after the patch is undone (#4385). The pool is reset before and
+    after because ``get_db`` reopens only when the path changes, and pytest can give the next
+    case of a parametrized test the same path once it has deleted this one's folder.
+    """
+    from infra import config, database
+
+    def use(path) -> None:
+        # See the note in the isolated_db fixture: WAL here, so no pooled connection converts the file.
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+        def reconfigure() -> None:
+            monkeypatch.setattr(config, "DB_PATH", path)
+            monkeypatch.setattr(database, "DB_PATH", path)
+
+        _reset_db_pool(database, reconfigure=reconfigure)
+
+    yield use
+
+    _reset_db_pool(database)
 
 
 @pytest.fixture()
@@ -258,6 +304,29 @@ def isolated_db(tmp_path, monkeypatch):
     yield db_path
 
     _reset_db_pool(db_mod)
+
+
+@pytest.fixture
+def unfinished_statement_refusal(tmp_path):
+    """The refusal SQLite really raises when a commit meets one of the writer's own statements
+    still running (#3725): SQLITE_BUSY, and no other writer holding anything, so waiting it out
+    clears nothing. Returns the error; each call makes its own database."""
+
+    def refusal() -> sqlite3.OperationalError:
+        db = sqlite3.connect(tmp_path / "unfinished-statement.db")
+        try:
+            db.execute("CREATE TABLE unfinished_rows (id INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO unfinished_rows VALUES (?)", [(1,), (2,)])
+            db.commit()
+            cursor = db.execute("UPDATE unfinished_rows SET id=id RETURNING id")
+            assert cursor.fetchone() is not None  # a row is left, so the statement is still running
+            with pytest.raises(sqlite3.OperationalError, match="SQL statements in progress") as refused:
+                db.commit()
+        finally:
+            db.close()
+        return refused.value
+
+    return refusal
 
 
 @pytest.fixture
@@ -596,7 +665,11 @@ _TEARDOWN_LIMIT_SECONDS = 180.0
 
 
 def _report_stuck_teardown(item) -> None:
-    """Name the stuck test and its pending tasks, then interrupt the run."""
+    """Name the stuck test, its pending tasks and every thread's stack, then interrupt the run.
+
+    A teardown stuck in a blocking call or a thread join has no pending task to
+    show, so the thread stacks are what name the stuck call (#4223).
+    """
     capture = item.config.pluginmanager.getplugin("capturemanager")
     try:
         # Teardown output is captured; the report must reach the real stderr.
@@ -607,7 +680,9 @@ def _report_stuck_teardown(item) -> None:
                          if isinstance(obj, asyncio.Task) and not obj.done()]:
                 print(f"--- {task!r}", file=sys.stderr)
                 task.print_stack(file=sys.stderr)
+            print("thread stacks:", file=sys.stderr)
             sys.stderr.flush()
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
     finally:
         signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 

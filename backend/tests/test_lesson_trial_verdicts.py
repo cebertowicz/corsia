@@ -388,7 +388,7 @@ def test_the_plan_is_frozen_once_and_a_later_evaluation_reuses_it(db, workspace,
     deliver(db, trial, "w", "with", 20)
     deliver(db, trial, "o", "without", 20, flagged=20)
     first = evaluate(db)
-    assert evaluator.write_verdicts(db, [first]) == 1
+    assert evaluator.write_verdicts(db, [first]).recorded == 1
     names = {row["event_name"] for row in db.execute("SELECT event_name FROM outcome_events").fetchall()}
     assert names == {evaluator.PLANNED_EVENT, evaluator.REACHED_EVENT}
     assert lessons.evaluate_trials(db, NOW) == []  # reached: no longer open

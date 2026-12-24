@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from shared_send_fixtures import _insert_native_model, _insert_session
+from shared_send_fixtures import _insert_native_model, _insert_thread
 from vendor_account_fixtures import signed_in_default
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")
@@ -56,7 +56,7 @@ def _register_uploads(tmp_path, monkeypatch):
 def _thread_row(model: str) -> dict:
     from infra.database import get_db
 
-    _insert_session(_THREAD, user_id="u-test", model=model, spawned_by=None)
+    _insert_thread(_THREAD, user_id="u-test", model=model, spawned_by=None)
     db = get_db()
     try:
         harness = model.split("/")[0]

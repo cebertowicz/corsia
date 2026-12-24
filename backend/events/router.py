@@ -15,17 +15,15 @@ from events.identity import (
     check_suite_pr_metadata_from_event, resolve_identity,
 )
 from events.resolve import resolve_targets
-from events.connectors import github_pr_notice
 from events.connectors.github_content_facts import content_facts
 from events.connectors.github import (
     GITHUB_ROUTED_EVENTS,
-    github_event_class as _github_event_class,
     github_routing_envelope,
     identity_from_check_pr_metadata,
 )
 from events.github_mapper import pr_terminal_state, reopens_artifact, unruled_reason
 from events.connectors.github_route_preparation import (
-    _chip_line, prepare_route_ordered, settle_routed_delivery, summary_facts,
+    prepare_route_ordered, settle_routed_delivery, summary_facts,
 )
 from infra.product_events import emit_product_event
 from infra.worktree_reaper_pr import schedule_merged_pr_reap

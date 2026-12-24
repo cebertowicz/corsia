@@ -139,7 +139,7 @@ async def test_cc_dispatch_forwards_same_projection(
         adapter,
     )
     ctx = DispatchContext(
-        thread_id="cc-session",
+        thread_id="cc-thread",
         thread_row={
             "model": "claude-code/vision-test",
             "project_id": None,
@@ -160,6 +160,7 @@ async def test_cc_dispatch_forwards_same_projection(
 @pytest.mark.asyncio
 async def test_cc_runtime_cold_and_live_paths_forward_fresh_projection(monkeypatch) -> None:
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_state
     from subagents import cc_feed, cc_feed_transition
 
     runtime._LIVE.reset()
@@ -173,7 +174,7 @@ async def test_cc_runtime_cold_and_live_paths_forward_fresh_projection(monkeypat
         return SimpleNamespace(turn_text=text)
 
     async def resume(thread_id: str, **_kwargs):
-        live = runtime._Live(
+        live = cc_runtime_state._Live(
             session=SimpleNamespace(working_dir=None, returncode=None),
             parent_thread_id=None,
             name="cc",
@@ -247,12 +248,12 @@ async def test_cc_queued_image_is_idempotent_and_revalidated_on_restart(
     from infra.send_types import InboxQueuedInput
     from infra.thread_driver import admit_input
     from infra.thread_recovery import recover_threads
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
     thread_id = "cc-queued-image"
     owner_id = "owner"
     model_id = "claude-code/sonnet"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id=owner_id,
         model=model_id,

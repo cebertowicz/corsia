@@ -49,7 +49,7 @@ describe('a 200 that cannot support the surface is a failed load', () => {
 		delete body.rows;
 		vi.stubGlobal('fetch', serve(body));
 		const state = await load();
-		expect(state.error).toBe('Could not load the agents table.');
+		expect(state.error).toBe('Couldn’t load the agents table.');
 		expect(state.rows).toEqual([]);
 		expect(state.loading).toBe(false);
 	});
@@ -57,7 +57,7 @@ describe('a 200 that cannot support the surface is a failed load', () => {
 	it('does not keep an order claim for bytes whose echo names a different sort', async () => {
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST, { rows: [servedRow(REQUEST)], sort: 'worsening' })));
 		const state = await load();
-		expect(state.error).toBe('Could not load the agents table.');
+		expect(state.error).toBe('Couldn’t load the agents table.');
 		expect(state.sort).toBeNull();
 		expect(state.rows).toEqual([]);
 	});
@@ -65,14 +65,14 @@ describe('a 200 that cannot support the surface is a failed load', () => {
 	it('does not key project lists to a grain the response never answered for', async () => {
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST, { period: { grain: 'weeks' } })));
 		const state = await load();
-		expect(state.error).toBe('Could not load the agents table.');
+		expect(state.error).toBe('Couldn’t load the agents table.');
 		expect(state.summariesKey).toBeNull();
 		expect(state.projectSummaries).toEqual([]);
 	});
 
 	it('does not treat a null row member as an agent', async () => {
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST, { rows: [null] })));
-		expect((await load()).error).toBe('Could not load the agents table.');
+		expect((await load()).error).toBe('Couldn’t load the agents table.');
 	});
 
 	it('does not claim a findings state the producer never decided, and keeps what the scope already answered', async () => {
@@ -86,7 +86,7 @@ describe('a 200 that cannot support the surface is a failed load', () => {
 		vi.stubGlobal('fetch', serve(broken));
 		await loadMeasurementAgents();
 		const state = get(measurementAgents);
-		expect(state.error).toBe('Could not load the agents table.');
+		expect(state.error).toBe('Couldn’t load the agents table.');
 		expect(state.findingsState).toBe('flagged');
 		expect(state.findings).toHaveLength(1);
 		expect(state.rows).toEqual([]);
@@ -95,12 +95,12 @@ describe('a 200 that cannot support the surface is a failed load', () => {
 
 	it('does not accept bytes that belong to another scope', async () => {
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST, { scope: { project: 'project-2', agent: 'agent-2' } })));
-		expect((await load()).error).toBe('Could not load the agents table.');
+		expect((await load()).error).toBe('Couldn’t load the agents table.');
 	});
 
 	it('offers the retry the failed-load path already provides', async () => {
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST, { findings: [servedFinding({ standardized_size: Number.NaN })] })));
-		expect((await load()).error).toBe('Could not load the agents table.');
+		expect((await load()).error).toBe('Couldn’t load the agents table.');
 		vi.stubGlobal('fetch', serve(servedBody(REQUEST)));
 		await loadMeasurementAgents();
 		const state = get(measurementAgents);

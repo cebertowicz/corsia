@@ -17,10 +17,10 @@ _ATTENTION_STATE_SQL = f"""CASE
 END"""
 # Whether the link still asks the person, as its look in the plan. A pause
 # defers only an ask's attention (``ask_deferred``: badges, counts, the dock),
-# never its look, so this ignores it; the person's own deferral still clears it.
+# never its look, so this ignores it. The person's Later only moves the ask in Activity.
 _ASKS_PERSON_SQL = f"""CASE
     WHEN l.role!='attention' THEN 0
-    WHEN {askable_sql('i')} THEN {ask_exists_sql('l.artifact_id', 'l.node_id', deferred=False)}
+    WHEN {askable_sql('i')} THEN {ask_exists_sql('l.artifact_id', 'l.node_id')}
     ELSE COALESCE(json_extract(i.metadata, '$.attention_state')='raised', 0)
 END"""
 LINK_IDENTITY_COLUMNS = f"""i.integration,i.type,i.external_id,i.title,i.path,i.state,

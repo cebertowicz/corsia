@@ -16,19 +16,18 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from api.measurement_queries import outcome_ctes
-from api.measurement_scope import query_params, scope_cte
-from core.correction_attribution import attributed_facts, workflow_run_of
+from core.correction_attribution import (SERVED_STEP, attributed_facts, run_parents, run_roots, served_cte,
+                                         workflow_run_of)
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
 from plans.public import run_end_records
+from core.workflow_run_work import sort_costs, turned, worked
 from core.workflow_verdict_rules import Definition, FrozenPlan, Snapshot, WorkflowHistory
 from core.workflow_verdict_types import split_subject, subject_of
 from core.workflow_verdicts import MIXED, OUTCOME_STATES, TERMINAL_STATES, CorrectionFact, KpiRow, Run, parse_ts
@@ -108,48 +107,19 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
         refs = json_ids(workflow_refs)
         if refs == "[]":
             return []
-        query = """
-            WITH selected_plans AS (
-              SELECT DISTINCT plan_id FROM plan_nodes
-              WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))
-            )
-            SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
-            WHERE plan_id IN selected_plans
-        """
         params = {"workflow_refs": refs}
+        plans = """SELECT DISTINCT plan_id FROM plan_nodes
+                   WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))"""
+    elif plan_ids is not None:
+        params, plans = {"plans": json_ids(plan_ids)}, "SELECT value FROM json_each(:plans)"
     else:
-        query = """
-            SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
-        """
-        params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
-        if plan_ids is not None:
-            query += " WHERE plan_id IN (SELECT value FROM json_each(:plans))"
-    return [dict(row) for row in fetch_all(db, query, params)]
-
-
-def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
-
-    A send-back's revision and an accepted step's follow-up keep their source's workflow
-    and continue that run.
-    """
-    by_id = {node["id"]: node for node in nodes}
-    roots = []
-    for node in nodes:
-        if not node["workflow_ref"]:
-            continue
-        source = by_id.get(node["follow_up_of"])
-        if source is not None and source["workflow_ref"] == node["workflow_ref"]:
-            continue
-        parent, seen = by_id.get(node["parent_id"]), set()
-        while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
-            seen.add(parent["id"])
-            parent = by_id.get(parent["parent_id"])
-        if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
-            roots.append(node)
-    return roots
+        params, plans = {}, "SELECT id FROM plans"
+    return [dict(row) for row in fetch_all(db, f"""
+        WITH selected_plans(plan_id) AS ({plans}), {served_cte("SELECT plan_id FROM selected_plans")}
+        SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
+          {SERVED_STEP} AS served_step, created_at, updated_at FROM plan_nodes n
+        WHERE plan_id IN (SELECT plan_id FROM selected_plans)
+    """, params)]
 
 
 def workflow_definitions(db: sqlite3.Connection) -> tuple[dict[str, list[Definition]], dict[str, str]]:
@@ -245,7 +215,7 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
     selected = None if workflow_refs is None else frozenset(workflow_refs)
     definitions, owners = workflow_definitions(db)
     nodes = _nodes(db, workflow_refs=selected)
-    parents = {node["id"]: node["parent_id"] for node in nodes}
+    parents = run_parents(nodes)
     roots = run_roots(nodes)
     if selected is not None:
         roots = [root for root in roots if root["workflow_ref"] in selected]
@@ -256,7 +226,11 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
         run_id = workflow_run_of(fact.node_id, parents, root_ids)
         facts[run_id].append(CorrectionFact(
             fact.source_kind, fact.source_id, fact.source_at or "", fact.counter, fact.is_correction,
+            fact.sent_back_by_person,
         ))
+    members: dict[str, list[str]] = defaultdict(list)
+    for node_id in parents:
+        members[workflow_run_of(node_id, parents, root_ids)].append(node_id)
     judged = [node for node in roots if judged_version(node["workflow_version"])]
     judged_ids = {node["id"] for node in judged}
     trees = _subtrees(nodes, root_ids)
@@ -279,7 +253,8 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
             terminal, state = node_terminal_at(node, times), node["state"]
         by_workflow[node["workflow_ref"]].append(Run(
             node["id"], node["workflow_version"], group, node["created_at"], terminal, state,
-            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id)))))
+            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id))),
+            node_ids=tuple(members[node["id"]])))
     histories = []
     for ref in sorted(set(by_workflow) | set(excluded)):
         runs = by_workflow.get(ref, [])
@@ -337,17 +312,29 @@ def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
     return trees
 
 
-def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = ()) -> Snapshot:
+def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = (),
+                   nested_runs: bool = False) -> Snapshot:
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
     Measurement's own walk (``measurement_chain``) prices each accepted task, its non-accepted descendants and
-    sent-back predecessors included, so every recorded call is counted once, in the chain that holds it. A
-    terminal task that no accepted chain reaches and no revision replaced (failed, closed, corrected) is walked
-    the same way as a seed and read to its own terminal time.
+    sent-back predecessors included, so every recorded call is counted once, in the chain that holds it. A terminal
+    task (failed, closed, corrected) that no revision replaced, and that no accepted chain reaches or only accepted
+    tasks in no run reach (a helper's run), is walked the same way as a seed, to its own terminal time; with
+    ``nested_runs`` (the workflow reads) so is one that only another plan's accepted step reaches (``chain_ctes``).
+
+    A local-model call has no API price: it adds no dollars and is not unknown, as plan accounting reads it
+    (``plans.usage_cost``). So a run's cost is its priced calls' dollars, and a run whose only calls are local
+    has no price (None), as an all-local task reads ``known`` None there. A run with both is marked
+    ``cost_without_local``: the table shows its priced dollars, and a verdict reads its cost as unknown
+    (``Run.comparable_cost``), since a local call is not $0.
 
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
-    failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no
-    chain of the subtree (still open, a revision still open, or counted in another run's chain).
+    failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
+    of the subtree (still open, a revision still open, or reached by an accepted step of another run; with
+    ``nested_runs``, of another run in its own plan).
+
+    ``worked`` is False for a run with no recorded work: no call, recording gap or turn on one of its tasks or any
+    node their chains hold. Its cost is a true 0, but the per-run resource averages leave it out (``measures``).
 
     ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
     time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a
@@ -368,33 +355,40 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     first = min(parse_ts(run.started_at) for run in [*runs, *others]).date()
     grain = history_grain(first, parse_ts(snapshot.now))
     unknown: set[str] = set()
+    local: set[str] = set()  # tasks with a local-model call
+    priced: set[str] = set()  # tasks with a call that has an API price
     dollars: defaultdict[str, float] = defaultdict(float)
     held: defaultdict[str, set[str]] = defaultdict(set)  # a chain's task id -> the nodes of its chain
     for user_id in set(owner_of.values()):
         tasks = {node["id"] for run in runs if owner_of.get(plan_of.get(run.run_id)) == user_id
                  for node in trees[run.run_id]}
         params = {"user_id": user_id, "scope_project": "all", "scope_agent": None, "grain": grain}
-        chain = materialize_chain(db, params, tasks, seeded=True)
+        chain = materialize_chain(db, params, tasks, seeded=True, nested_runs=nested_runs)
         try:
-            for row in query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain):
-                if row["dollars"] is None:
-                    unknown.add(row["task_id"])
-                else:
-                    dollars[row["task_id"]] += float(row["dollars"])
+            sort_costs(query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain),
+                        local, unknown, priced, dollars)
             unknown |= query_recording_gaps(db, params, task_ids=tasks, chain_rows=chain)
             for row in db.execute(f"SELECT task_id, node_id FROM {chain}").fetchall():
                 held[row["task_id"]].add(row["node_id"])
         finally:
             clear_chain(db)
+    turned_ids = turned(db, set().union(*held.values(), *({node["id"] for node in tree} for tree in trees.values())))
 
-    def cost(run: Run) -> float | None:
-        ids = {node["id"] for node in trees.get(run.run_id, ())}
+    def cost(run: Run, ids: set[str]) -> float | None:
         if not ids or ids & unknown or owner_of.get(plan_of.get(run.run_id)) is None:
             return None
         if not ids <= set().union(*(held[task_id] for task_id in ids)):
             return None
+        if ids & local and not ids & priced:
+            return None
         return sum(dollars[task_id] for task_id in ids)
 
+    def priced_run(run: Run) -> Run:
+        ids = {node["id"] for node in trees.get(run.run_id, ())}
+        value = cost(run, ids)
+        return replace(run, cost=value, cost_without_local=value is not None and bool(ids & local),
+                       worked=worked(ids, held, local | priced | unknown, turned_ids))
+
     return replace(snapshot, workflows=tuple(
-        replace(history, runs=tuple(replace(run, cost=cost(run)) if run.terminal_at else run for run in history.runs))
+        replace(history, runs=tuple(priced_run(run) if run.terminal_at else run for run in history.runs))
         for history in snapshot.workflows))

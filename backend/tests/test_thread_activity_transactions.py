@@ -177,7 +177,6 @@ async def test_retry_uses_the_standalone_timestamp_owner(owner, foreign_owner):
         get_db_fn=get_db, run_in_db_fn=run_job,
         get_thread_for_user_fn=get_thread_for_user, touch_thread_fn=touch_thread,
         send_thread_input_fn=send,
-        handle_cc_main_message_fn=None, handle_codex_main_message_fn=None,
     )
     assert len(frames) == 1
     assert frames[0]["input_id"] == "retry-input"

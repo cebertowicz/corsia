@@ -380,6 +380,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Release an artifact's ownership",
         activity="Releasing artifact",
     ),
+    "keep_file": _Entry(
+        "artifacts", authority="keep-write",
+        summary="Keep a file or folder from cleanup",
+        activity="Keeping file",
+    ),
     **HOST_ACCESS_CATALOG_ENTRIES,
     **MICROSOFT_CATALOG_ENTRIES, **MAILHOST_CATALOG_ENTRIES, **MESSAGES_CATALOG_ENTRIES,
     **LIBRARY_CATALOG_ENTRIES,

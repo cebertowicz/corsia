@@ -7,6 +7,7 @@ so the route layer stays provider-runtime agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -28,6 +29,7 @@ from api.network_server_helpers import (
     update_external_server,
     update_omlx_key,
 )
+from infra.background_tasks import track_background_task
 from infra.auth import require_user
 from infra.db_async import run_in_db
 from infra.key_store_servers import server_keys
@@ -100,6 +102,13 @@ async def list_servers():
         s.update(await run_in_db(_network_view, s["id"]))
         s.update(billing[s["id"]])
         s["corsia_omlx"] = own is not None and s["id"] == own["id"]
+        if s["corsia_omlx"]:
+            # Agent-readable only: an adopted server can run an older build than this app ships until it is
+            # replaced. "running" is the build its spawn record names; None when that record can't say.
+            from llm.omlx_release import OMLX_VERSION
+            from llm.providers.omlx_upgrade import recorded_version
+
+            s["omlx_version"] = {"running": await recorded_version(s["id"]), "bundled": OMLX_VERSION}
         if s["provider"] == "omlx":
             from llm.providers.omlx_supervisor import is_restarting
 
@@ -263,8 +272,7 @@ async def load_model(server_id: str, body: ModelBody):
         raise HTTPException(status, detail=result.get("message", "Load failed"))
 
     notify_cached_model_loaded(server_id, body.model, generation)
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
 
     emit_product_event(
         "model", "load.completed",
@@ -299,8 +307,7 @@ async def unload_model(server_id: str, body: ModelBody):
             "server_id": server_id,
         },
     )
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
     return result
 
 

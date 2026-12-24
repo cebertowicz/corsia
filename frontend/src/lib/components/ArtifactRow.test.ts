@@ -86,7 +86,7 @@ describe('ArtifactRow external links', () => {
 
 		expect(openExternalUrl).toHaveBeenCalledWith(HREF);
 		expect(get(toasts).map((toast) => [toast.message, toast.type])).toEqual([
-			["Couldn't open the external link", 'error'],
+			["Couldn’t open the external link", 'error'],
 		]);
 	});
 

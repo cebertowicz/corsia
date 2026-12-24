@@ -1,7 +1,7 @@
 """The shared retained head keeps FIFO, model and account exclusions."""
 import pytest
 
-from test_clean_turn_terminal import _db, _session
+from test_clean_turn_terminal import _db, _insert_thread
 
 
 @pytest.mark.parametrize('case,expected', [
@@ -15,7 +15,7 @@ def test_retained_head_classification(case, expected):
 
     db = _db()
     try:
-        _session(db, 'thread-1')
+        _insert_thread(db, 'thread-1')
         rows = []
 
         def row(identity, order, *, error='account_signed_out', outcome='proved_no_write',

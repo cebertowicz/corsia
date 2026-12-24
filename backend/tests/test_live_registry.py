@@ -35,13 +35,13 @@ def test_put_get_contains_pop_roundtrip():
     assert "s1" not in reg and reg.pop("s1") is None
 
 
-def test_lock_is_stable_per_session_and_distinct_across_sessions():
+def test_lock_is_stable_per_thread_and_distinct_across_threads():
     reg: LiveRegistry[_CodexLike] = LiveRegistry()
     a1 = reg.lock("a")
     a2 = reg.lock("a")
     b1 = reg.lock("b")
-    assert a1 is a2  # same lock object for the same session
-    assert a1 is not b1  # distinct per session
+    assert a1 is a2  # same lock object for the same thread
+    assert a1 is not b1  # distinct per thread
 
 
 def test_existing_lock_lookup_does_not_create_a_lock():
@@ -94,7 +94,7 @@ def test_subclass_carries_provider_fields_and_shared_buffers():
 
 
 @pytest.mark.asyncio
-async def test_lock_serializes_transitions_for_one_session():
+async def test_lock_serializes_transitions_for_one_thread():
     reg: LiveRegistry[_CCLike] = LiveRegistry()
     order: list[str] = []
 
@@ -141,7 +141,9 @@ async def test_abandon_retires_a_held_generation_and_detaches_its_turn():
 
     assert reg.abandon("s1", "turn-2") is None
     assert reg.get("s1") is handle
+    assert reg.abandoned_at(reg.lock("s1")) is None
     assert reg.abandon("s1", "turn-1") is handle
+    assert reg.abandoned_at(stalled) is not None
 
     assert reg.get("s1") is None
     # The harness caller releases the checkpoint wait it knows how to stop.

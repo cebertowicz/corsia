@@ -50,7 +50,7 @@ def open_db() -> sqlite3.Connection:
     except PermissionError:
         raise MessagesError(texts.NO_FDA) from None
     try:
-        db = sqlite3.connect(f"file:{CHAT_DB}?mode=ro", uri=True)
+        db = sqlite3.connect(CHAT_DB.as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         raise MessagesError(texts.NO_FDA) from None
     try:

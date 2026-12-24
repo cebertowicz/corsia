@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 
 /**
@@ -68,7 +68,7 @@ function open(url: string, showWindow: boolean) {
 
 async function seed(request: APIRequestContext, label: string): Promise<Seed> {
 	const title = `Browser chip ${label} ${Math.random().toString(36).slice(2, 7)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 	const name = `${title}.md`;
@@ -91,7 +91,7 @@ async function seed(request: APIRequestContext, label: string): Promise<Seed> {
 // The way agents tell the person: the open is one step, and post_update is a separate said-to-you row after it.
 async function seedOpenThenUpdate(request: APIRequestContext, label: string): Promise<Seed> {
 	const title = `Browser chip ${label} ${Math.random().toString(36).slice(2, 7)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	insertStep(threadId, 'Opening the repository.', { turn_id: 't1' }, [open('https://www.github.com/cebertowicz/corsia', true)]);
 	insertStep(threadId, 'I put the repository in front of you.', { turn_id: 't1', for_user: true });
 	return { threadId, title };
@@ -100,7 +100,7 @@ async function seedOpenThenUpdate(request: APIRequestContext, label: string): Pr
 // The update says it first and the open comes after it, with nothing said since.
 async function seedUpdateThenOpen(request: APIRequestContext, label: string): Promise<Seed> {
 	const title = `Browser chip ${label} ${Math.random().toString(36).slice(2, 7)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	insertStep(threadId, 'I will put the repository in front of you.', { turn_id: 't1', for_user: true });
 	insertStep(threadId, 'Opening the repository.', { turn_id: 't1' }, [open('https://www.github.com/cebertowicz/corsia', true)]);
 	return { threadId, title };

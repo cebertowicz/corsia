@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -273,7 +274,7 @@ def drive_after_response(value) -> None:
     """
     if not getattr(value, "drives", None):
         return
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     track_background_task(
         asyncio.get_running_loop().create_task(drive_deferred(value)),
@@ -290,7 +291,7 @@ async def drive_threads(threads: Iterable[str]) -> None:
     for, and waits on the write lock its own caller holds.
     """
     pending = tuple(dict.fromkeys(threads))
-    if not pending:
+    if not pending or sys.exc_info()[0] is GeneratorExit:  # its caller is discarded: no await can finish
         return
     from infra.send_types import SendRejected
     from infra.thread_execution import drive_thread

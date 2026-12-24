@@ -721,8 +721,10 @@ def test_review_bar_reads_the_comment_task_with_its_counts(isolated_db):
             task = person_comment_task.reconcile(connection, artifact)
     finally:
         db.close()
-    step = _review_bar(artifact, "owner-token")["person_step"]
-    # The bar and the plan menu read the same marker, so neither offers Done or Won't do for this task.
+    bar = _review_bar(artifact, "owner-token")
+    step = bar["comment_task"]
+    # Never the bar's person step: neither the bar nor the plan menu offers Done or Won't do for this task.
+    assert "person_step" not in bar
     assert step["node_id"] == task
     assert step["comment_attention"] == {
         "artifact_id": artifact, "comments": 1, "suggestions": 0, "system_task": True,

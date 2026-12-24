@@ -613,9 +613,10 @@ def test_a_later_row_carries_the_reason_of_its_latest_crossing(db):
     assert nodes[now.id]["later_reason"] is None
 
 
-def _phase(db, plan_id: str, title: str):
+def _phase(db, plan_id: str, title: str, *, parent_id: str | None = None):
     node = service.add_node(
-        plan_id, kind="phase", title=title, acceptance_criteria=f"{title} is verified", db=db,
+        plan_id, kind="phase", title=title, acceptance_criteria=f"{title} is verified",
+        parent_id=parent_id, db=db,
     )
     db.commit()
     return node
@@ -697,6 +698,276 @@ def test_pulling_back_one_step_brings_back_the_whole_item(db):
 
     assert [_later(db, step.id) for step in steps] == [0, 0, 0]
     assert _pane_nodes(db)[phase.id]["later"] is False
+
+
+#: What an edit with `later` gets when the rest of its item moved with it, word for
+#: word. Restated here rather than read from `prompts.plan_top`, so a change to the
+#: sentence fails a test instead of moving the assertion with it.
+_TAIL = (
+    "the other open tasks of '{item}'. Later takes or releases a whole item: an edit"
+    " with later true or false on any one of its tasks moves all of them. To move one"
+    " task alone, first edit it with parent_id null so it becomes an item of its own."
+)
+
+
+def test_an_edit_that_moves_an_item_names_the_tasks_that_moved_with_it(db):
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id),
+        "later": True, "reason": "After launch",
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Review'; 'Ship', " + _TAIL.format(item="Launch")
+    )
+    assert [_later(db, step.id) for step in steps] == [1, 1, 1]
+
+
+def test_pulling_an_item_back_names_the_tasks_it_brought_with_it(db):
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+    _item_to_later(db, plan.id, steps[0])
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[1].id, "expected_revision": revision(db, steps[1].id), "later": False,
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved out of Later with it: 'Draft'; 'Ship', " + _TAIL.format(item="Launch")
+    )
+    assert [_later(db, step.id) for step in steps] == [0, 0, 0]
+
+
+def test_a_pull_back_that_makes_room_still_names_the_items_it_moved(db):
+    """The new key rides along the pull back's own `landing`; neither replaces the other."""
+    from plans import plan_cap
+
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+    _item_to_later(db, plan.id, steps[0])
+    for index in range(plan_cap.CAP + 1):
+        task(db, plan.id, f"Waiting {index}")
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id), "later": False,
+    })
+
+    assert result["landing"] == (
+        f"To keep {plan_cap.CAP} items waiting to start,"
+        # The cap moves the bottom of plan order first, and the pulled-back item stays.
+        " this moved to Later: 'Waiting 5'; 'Waiting 4'."
+    )
+    assert result["moved_with_it"].startswith("Also moved out of Later with it: 'Review'; 'Ship'")
+
+
+def test_an_edit_with_nothing_to_move_with_it_names_nothing(db):
+    plan = owner_plan(db)
+    alone = task(db, plan.id, "Alone")
+    _phase, steps = _item(db, plan.id)
+    _item_to_later(db, plan.id, steps[0])
+
+    for node_id in (alone.id, steps[0].id):
+        result = plan_update(db, plan.id, "edit", {
+            "node_id": node_id, "expected_revision": revision(db, node_id), "later": True,
+        })
+        assert "moved_with_it" not in result
+
+
+def test_an_edit_on_a_phase_names_the_tasks_outside_it_and_not_its_own(db):
+    """The phase's own tasks are the work the agent named, so they are not moved with it."""
+    plan = owner_plan(db)
+    launch = _phase(db, plan.id, "Launch")
+    task(db, plan.id, "Wrap up", parent_id=launch.id)
+    build = _phase(db, plan.id, "Build", parent_id=launch.id)
+    task(db, plan.id, "Write the code", parent_id=build.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": build.id, "expected_revision": revision(db, build.id), "later": True,
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Wrap up', " + _TAIL.format(item="Launch")
+    )
+
+
+def _raised_decision(db, plan_id: str, phase) -> dict:
+    """A decision raised to the person from a task of ``phase``; its node sits in the item."""
+    from plans import decisions
+
+    source = task(db, plan_id, "Name the feature", parent_id=phase.id)
+    common = {"actor": OWNER, "provenance": "test.later", "db": db}
+    drafted = decisions.draft(
+        plan_id, source_node_id=source.id, mutation_id="decision-draft",
+        title="Which name?", context="Two names fit.", tradeoff="One is shorter.",
+        recommendation="A", rationale="Clarity wins.", other_enabled=True,
+        options=[{"id": "A", "label": "Plans"}, {"id": "B", "label": "Structured plans"}],
+        **common,
+    ).result["decision"]
+    reviewed = decisions.parent_review(
+        drafted["id"], expected_revision=drafted["revision"], mutation_id="decision-review", **common,
+    ).result["decision"]
+    decisions.raise_to_user(
+        reviewed["id"], expected_revision=reviewed["revision"], mutation_id="decision-raise", **common,
+    )
+    db.commit()
+    return reviewed
+
+
+@pytest.mark.parametrize("decision_first", [True, False])
+def test_a_refused_decision_a_bulk_later_moved_anyway_is_named(db, decision_first):
+    """A named node whose own edit is refused still moves when another named task's write
+    flips its item; the answer names it, because its refusal is all the agent would see."""
+    plan = owner_plan(db)
+    phase, steps = _item(db, plan.id)
+    decision = _raised_decision(db, plan.id, phase)["node_id"]
+    named = [decision, steps[0].id] if decision_first else [steps[0].id, decision]
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": named, "later": True})
+
+    assert [entry["node_id"] for entry in result["refused"]] == [decision]
+    assert _later(db, decision) == 1
+    assert "'Which name?'" in result["moved_with_it"]
+
+
+def test_a_raised_decision_under_the_item_is_named_when_it_moves(db):
+    """A decision the agent raised for the person sits under its source's parent, so it moves with the item."""
+    plan = owner_plan(db)
+    phase, steps = _item(db, plan.id)
+    reviewed = _raised_decision(db, plan.id, phase)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id), "later": True,
+    })
+
+    assert "'Which name?'" in result["moved_with_it"]
+    assert _later(db, reviewed["node_id"]) == 1
+
+
+def test_a_bulk_later_names_only_the_task_it_did_not_name(db):
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_ids": [steps[0].id, steps[1].id], "later": True,
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Ship', " + _TAIL.format(item="Launch")
+    )
+    assert [_later(db, step.id) for step in steps] == [1, 1, 1]
+
+
+def test_a_refused_id_in_a_bulk_later_names_nothing(db):
+    """The read runs before each node's own write, so a write the savepoint took back says nothing."""
+    from plans import mutations, service
+
+    plan = owner_plan(db)
+    launch = _phase(db, plan.id, "Launch")
+    draft = task(db, plan.id, "Draft", parent_id=launch.id)
+    task(db, plan.id, "Recap", parent_id=launch.id)
+    wrap = _phase(db, plan.id, "Wrap")
+    archive = task(db, plan.id, "Archive", parent_id=wrap.id)
+    # A live helper on `draft` refuses its own move, after the read already ran.
+    child_plan = service.ensure_plan("thread", "worker", db=db)
+    mutations.attach_spawned_thread(draft.id, "worker", actor_id="root", db=db)
+    service.add_node(child_plan.id, kind="task", title="Child work", acceptance_criteria="Done", db=db)
+    db.commit()
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": [draft.id, archive.id], "later": True})
+
+    assert [entry["node_id"] for entry in result["changed"]] == [archive.id]
+    assert [entry["node_id"] for entry in result["refused"]] == [draft.id]
+    assert "moved_with_it" not in result
+
+
+def test_a_bulk_later_over_two_items_names_each_items_own_tasks(db):
+    """One sentence per item, joined by a space: an item's tasks move with their own item only."""
+    plan = owner_plan(db)
+    launch = _phase(db, plan.id, "Launch")
+    draft = task(db, plan.id, "Draft", parent_id=launch.id)
+    task(db, plan.id, "Review", parent_id=launch.id)
+    wrap = _phase(db, plan.id, "Wrap")
+    archive = task(db, plan.id, "Archive", parent_id=wrap.id)
+    task(db, plan.id, "Send the notes", parent_id=wrap.id)
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": [draft.id, archive.id], "later": True})
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Review', " + _TAIL.format(item="Launch") + " "
+        + "Also moved to Later with it: 'Send the notes', " + _TAIL.format(item="Wrap")
+    )
+
+
+def test_an_edit_that_moves_a_task_out_of_its_item_names_nothing(db):
+    """Promoting a task makes it its own item, so no task of the item it left moves with it."""
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id),
+        "parent_id": None, "later": True,
+    })
+
+    assert "moved_with_it" not in result
+    assert row(db, steps[0].id)["parent_id"] is None
+    assert [_later(db, step.id) for step in steps] == [1, 0, 0]
+
+
+def test_an_edit_that_moves_a_task_into_an_item_names_that_items_tasks(db):
+    """The node is placed first and the item it lands in flips after, so the old item is not what moves."""
+    plan = owner_plan(db)
+    launch, steps = _item(db, plan.id)
+    wrap = _phase(db, plan.id, "Wrap")
+    sent = task(db, plan.id, "Send the notes", parent_id=wrap.id)
+    archived = task(db, plan.id, "Archive the drafts", parent_id=wrap.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id),
+        "parent_id": wrap.id, "later": True,
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Send the notes'; 'Archive the drafts', "
+        + _TAIL.format(item="Wrap")
+    )
+    assert [_later(db, step.id) for step in steps] == [1, 0, 0]
+    assert [_later(db, node.id) for node in (sent, archived)] == [1, 1]
+    assert row(db, steps[0].id)["parent_id"] == wrap.id
+
+
+def test_a_bulk_later_lists_two_tasks_that_share_a_title_once_each(db):
+    """The tasks are told apart by id: two of one item may carry the same title."""
+    plan = owner_plan(db)
+    launch = _phase(db, plan.id, "Launch")
+    first = task(db, plan.id, "Draft", parent_id=launch.id)
+    second = task(db, plan.id, "Draft", parent_id=launch.id)
+    task(db, plan.id, "Review", parent_id=launch.id)
+    task(db, plan.id, "Review", parent_id=launch.id)
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": [first.id, second.id], "later": True})
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Review'; 'Review', " + _TAIL.format(item="Launch")
+    )
+
+
+def test_a_park_that_moves_an_item_names_what_moved_with_it(db):
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+    other = task(db, plan.id, "Next thing")
+    select(db, plan.id, steps[0].id)
+    queue_active(db, other.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "later": True, "expected_revision": revision(db, steps[0].id),
+    })
+
+    assert next_block(result)["selected"]["id"] == other.id
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Review'; 'Ship', " + _TAIL.format(item="Launch")
+    )
 
 
 def test_a_step_added_to_an_item_in_later_is_born_there(db):

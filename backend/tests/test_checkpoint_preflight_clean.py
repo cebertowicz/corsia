@@ -53,7 +53,7 @@ def test_retired_registration_preserves_only_active_turn_steer(
     expected: bool,
 ) -> None:
     """Retirement changes the next idle send, not this Turn's steer path."""
-    from infra.send_preflight import _provider_resume_available
+    from infra.provider_resume import provider_resume_available as _provider_resume_available
 
     assert _provider_resume_available(
         provider,

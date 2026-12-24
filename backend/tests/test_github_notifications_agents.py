@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from github_notifications_fixtures import FLOOR, FakeGh, comment_object
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 
 
 @pytest.fixture(autouse=True)
@@ -48,12 +49,11 @@ def test_agents_comment_is_admitted_once_across_both_feeds():
         routed.append(args)
 
     async def run():
-        from events.connectors.github_webhook import _BG_DISPATCH
         with patch("events.ingress.route_leg", side_effect=route):
             assert (await poller.run_cycle(agent, agents=True))[1] == 0
             assert (await poller.run_cycle(person))[1] == 0
-            if _BG_DISPATCH:
-                await asyncio.gather(*list(_BG_DISPATCH))
+            if webhook_dispatch_tasks():
+                await asyncio.gather(*webhook_dispatch_tasks())
 
     asyncio.run(run())
     rows = get_db().execute("SELECT object_key FROM webhook_deliveries").fetchall()

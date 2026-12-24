@@ -394,6 +394,6 @@ def notify_parent(live, child_id: str, content: str, bcast, db) -> None:
         await run_in_db(insert_message, parent, "system", content, metadata, msg_id=message_id)
         await broadcast_message_rows(parent, (message_id,), broadcast=bcast)
 
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     track_background_task(loop.create_task(write_off_loop()))

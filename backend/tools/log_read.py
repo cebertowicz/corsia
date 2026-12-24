@@ -15,12 +15,14 @@ from typing import Any
 from infra.db_async import run_in_db
 from infra.otel_logs.capture import SEVERITY_NUMBERS
 from infra.otel_logs.lifecycle import capture_status, default_store_path
+from infra.otel_logs import store as log_store
 from infra.otel_logs.store import (
     ReadQuery,
     ReadTimeout,
     StoreUnavailable,
     read_records,
 )
+from infra.sqlite_deadline import interrupt_at
 from tools.base import Tool
 
 MAX_RESPONSE_BYTES = 16 * 1024
@@ -203,7 +205,13 @@ class LogReadTool(Tool):
                 contains=kwargs.get("contains"),
                 limit=limit,
             )
-            rows = await run_in_db(lambda: read_records(default_store_path(), query))
+            # The loop's own timer interrupts the read when the deadline passes, so a read whose
+            # steps are slow stops near the deadline instead of running on (#4049). The timeout
+            # is read from the module that owns it, so one value governs the read and its timer.
+            async with interrupt_at(log_store.READ_DEADLINE_SECONDS) as deadline:
+                rows = await run_in_db(
+                    lambda: read_records(default_store_path(), query, deadline=deadline)
+                )
         except LogReadError as exc:
             return f"Error: {exc}."
         except StoreUnavailable as exc:

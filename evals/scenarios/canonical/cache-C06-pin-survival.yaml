@@ -45,15 +45,15 @@ pre_conditions:
   - fixture: omlx_unloaded_model
     args:
       model: "qwen-3.6-27b-instruct"
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c06_pin
+      thread_id: sess_c06_pin
 
 steps:
   - action: run_seeded_dialog
     args:
-      session_id: sess_c06_pin
+      thread_id: sess_c06_pin
       model: "qwen-3.6-35b-a3b"
       length: 5
       timeout_ms_per_turn: 60000
@@ -64,7 +64,7 @@ steps:
       timeout_ms: 120000
   - action: run_seeded_dialog
     args:
-      session_id: sess_c06_pin
+      thread_id: sess_c06_pin
       model: "qwen-3.6-35b-a3b"
       length: 5
       starting_turn: 6

@@ -337,12 +337,13 @@ async def test_cc_stale_stop_cannot_poison_successor_bound_under_transition_lock
     """An inactive predecessor cannot kill or lend its Stop scope to a successor."""
     from core.turn_core import TurnIdentity
     from subagents import cc_accept, cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stale-stop-during-successor-bind"
     predecessor = TurnIdentity("turn-cc-predecessor", 1)
     successor = TurnIdentity("turn-cc-successor", 2)
     persist_turn(thread_id, successor.turn_id)
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="cc",
@@ -432,6 +433,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
     from infra.input_render import PreparedBatch
     from infra.thread_driver import admit_input
     from subagents import cc_accept, cc_runtime, cc_stop
+    from subagents import cc_runtime_state
     from ws.stop_control import do_stop
     import infra.send_dispatch as send_dispatch
     import infra.thread_execution as execution
@@ -504,7 +506,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
         async def close(self) -> None:
             return None
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(),
         parent_thread_id=None,
         name="cc",
@@ -723,6 +725,7 @@ async def test_cc_preadmitted_stop_latch_settles_before_frame_preparation(
     """A pre-write Stop settles delivery without taking terminal ownership."""
     from core.turn_core import TurnIdentity
     from subagents import cc_accept, cc_runtime
+    from subagents import cc_runtime_state
     from subagents.cc_runtime_state import activate_bound_turn
 
     thread_id = "cc-preadmitted-stop-feed-fence"
@@ -751,7 +754,7 @@ async def test_cc_preadmitted_stop_latch_settles_before_frame_preparation(
             on_write_observed()
             on_accepted()
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(),
         parent_thread_id=None,
         name="cc",
@@ -818,6 +821,7 @@ async def test_cc_stop_follows_replacement_returned_after_wait_boundary(
     """Stop follows a same-Turn replacement returned after the wait clears."""
     from core.turn_core import TurnIdentity
     from subagents import cc_accept, cc_runtime
+    from subagents import cc_runtime_state
     from subagents.cc_runtime_state import activate_bound_turn
 
     thread_id = "cc-stop-post-wait-replacement"
@@ -833,10 +837,10 @@ async def test_cc_stop_follows_replacement_returned_after_wait_boundary(
         async def feed(self, *_args, **_kwargs) -> None:
             raise AssertionError("stopped input reached the provider")
 
-    original = cc_runtime._Live(
+    original = cc_runtime_state._Live(
         session=Session(), parent_thread_id=None, name="original",
     )
-    replacement = cc_runtime._Live(
+    replacement = cc_runtime_state._Live(
         session=Session(), parent_thread_id=None, name="replacement",
     )
     cc_runtime._LIVE.reset()
@@ -896,6 +900,7 @@ async def test_cc_stop_fences_reconstructed_feed_queued_on_event_lock(
     """A Stop latched behind CC's event lock cancels before provider feed."""
     from core.turn_core import TurnIdentity
     from subagents import cc_accept, cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = f"cc-stop-queued-reconstructed-feed-{delivery_case}"
     identity = TurnIdentity(f"turn-cc-queued-feed-{delivery_case}", 1)
@@ -930,7 +935,7 @@ async def test_cc_stop_fences_reconstructed_feed_queued_on_event_lock(
 
     session = Session()
     event_lock = ObservedLock()
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=session,
         parent_thread_id=None,
         name="cc",
@@ -1047,11 +1052,12 @@ async def test_cc_idle_exit_respects_bound_transition_owner(
     """Only a held transition fence prevents ordinary idle retirement."""
     from core.turn_core import TurnIdentity
     from subagents import cc_process_exit, cc_runtime
+    from subagents import cc_runtime_state
 
     thread_id = "cc-idle-exit-activation-race"
     identity = TurnIdentity("turn-cc-idle-exit-activation-race", 1)
     finalized = []
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="cc",
@@ -1101,9 +1107,10 @@ async def test_cc_stop_waits_on_held_lock_but_never_halts_identityless_live(
 ) -> None:
     """Like Codex, Stop waits for a held lock; an unbound live is never its owner."""
     from subagents import cc_runtime, cc_stop, live_registry
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-identityless-held-lock"
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(), parent_thread_id=None, name="unbound",
     )
 
@@ -1135,6 +1142,7 @@ async def test_cc_stop_settles_existing_pending_exit(
     """Ordinary process-exit ownership survives a concurrent Stop request."""
     from infra.database import get_db
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
     from subagents.cc_runtime_state import PendingProcessExit
 
     thread_id = "cc-stop-ordinary-pending-exit"
@@ -1152,7 +1160,7 @@ async def test_cc_stop_settles_existing_pending_exit(
         async def close(self) -> None:
             return None
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(),
         parent_thread_id=None,
         name="cc",
@@ -1213,17 +1221,18 @@ async def test_cc_stop_rehalts_same_turn_replacement_before_transition_lock(
     """A replacement published during the first halt is killed before lock wait."""
     from core.turn_core import TurnIdentity
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-rehalt-same-turn-replacement"
     identity = TurnIdentity("turn-cc-rehalt-replacement", 1)
-    old = cc_runtime._Live(
+    old = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="old",
         corsia_turn=identity,
         turn_active=True,
     )
-    replacement = cc_runtime._Live(
+    replacement = cc_runtime_state._Live(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="replacement",
@@ -1391,6 +1400,7 @@ async def test_cc_stop_prefers_registered_same_turn_replacement(
     """A checkpoint replacement remains the exact Stop target for its Turn."""
     from infra.database import get_db
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-same-turn-replacement"
     identity = _pending_switch_turn(
@@ -1410,14 +1420,14 @@ async def test_cc_stop_prefers_registered_same_turn_replacement(
         async def close(self) -> None:
             closed.append(self.label)
 
-    captured = cc_runtime._Live(
+    captured = cc_runtime_state._Live(
         session=Session("captured"),
         parent_thread_id=None,
         name="captured",
         corsia_turn=identity,
         turn_active=True,
     )
-    replacement = cc_runtime._Live(
+    replacement = cc_runtime_state._Live(
         session=Session("replacement"),
         parent_thread_id=None,
         name="replacement",
@@ -1470,6 +1480,7 @@ async def test_cc_stop_drives_pending_switch_after_releasing_transition_lock(
     """A stopped CC source cannot recursively acquire its transition lock."""
     from infra import thread_execution
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-pending-switch"
     source_model = "claude-code/source"
@@ -1487,7 +1498,7 @@ async def test_cc_stop_drives_pending_switch_after_releasing_transition_lock(
         async def close(self) -> None:
             events.append("runtime_retired")
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(),
         parent_thread_id=None,
         name="cc",
@@ -1539,6 +1550,7 @@ async def test_cc_stop_drives_committed_switch_before_raising_publish_error(
     """A post-commit CC publish error cannot strand the committed successor."""
     from infra import thread_execution
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-publish-error"
     destination_model = "claude-code/destination"
@@ -1556,7 +1568,7 @@ async def test_cc_stop_drives_committed_switch_before_raising_publish_error(
         async def close(self) -> None:
             events.append("runtime_retired")
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(), parent_thread_id=None, name="cc", model="source",
         catalog_model_id="claude-code/source", corsia_turn=identity,
         turn_active=True,
@@ -1611,6 +1623,7 @@ async def test_cc_stop_finishes_after_caller_cancelled_post_halt(
     """Caller cancellation cannot strand a Turn after CC has been halted."""
     from infra import thread_execution
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-caller-cancelled"
     identity = _pending_switch_turn(
@@ -1628,7 +1641,7 @@ async def test_cc_stop_finishes_after_caller_cancelled_post_halt(
         async def close(self) -> None:
             events.append("runtime_retired")
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(), parent_thread_id=None, name="cc", model="source",
         catalog_model_id="claude-code/source", corsia_turn=identity,
         turn_active=True,
@@ -1673,6 +1686,7 @@ async def test_cc_stop_drives_committed_switch_before_retirement_error(
     """A failed CC close cannot discard an already-committed successor."""
     from infra import thread_execution
     from subagents import cc_runtime, cc_stop
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-retirement-error"
     identity = _pending_switch_turn(
@@ -1691,7 +1705,7 @@ async def test_cc_stop_drives_committed_switch_before_retirement_error(
             events.append("retirement_failed")
             raise retirement_error
 
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=Session(), parent_thread_id=None, name="cc", model="source",
         catalog_model_id="claude-code/source", corsia_turn=identity,
         turn_active=True,
@@ -1826,6 +1840,7 @@ async def test_codex_stop_signals_its_exact_hard_wait_before_handle_stop(
 ) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
     from subagents.codex_runtime_state import _LIVE, _LiveCodex
 
     calls = []
@@ -1865,12 +1880,12 @@ async def test_codex_stop_signals_its_exact_hard_wait_before_handle_stop(
         "_request_exact_stop",
         lambda *_a: (live, session, None),
     )
-    monkeypatch.setattr(codex_runtime, "_terminate_turn_foreground_process", terminate)
+    monkeypatch.setattr(codex_live_fence, "_terminate_turn_foreground_process", terminate)
     monkeypatch.setattr(codex_runtime, "_exact_stop_live", lambda *_a: live)
-    monkeypatch.setattr(codex_runtime, "_fence_exact_live", fence)
+    monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fence)
     monkeypatch.setattr(codex_runtime, "_release_delivery_event_barrier", release_barrier)
     monkeypatch.setattr(codex_runtime, "_finish_interrupted_if_still_owned", finish)
-    monkeypatch.setattr(codex_runtime, "_release_exact_live", lambda *_a: None)
+    monkeypatch.setattr(codex_live_fence, "_release_exact_live", lambda *_a: None)
     try:
         assert await codex_runtime.stop(
             "thread-codex",
@@ -1918,6 +1933,9 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_retire
+    from subagents import codex_live_fence
+    from subagents import codex_runtime_broadcast
 
     thread_id = "codex-stop-checkpoint-replacement"
     identity = _pending_switch_turn(
@@ -2062,11 +2080,11 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
-    monkeypatch.setattr(codex_runtime, "_default_broadcast", lambda *_args: None)
+    monkeypatch.setattr(codex_runtime_broadcast, "_default_broadcast", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
+        codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(codex_turn_transitions, "drive_turn_settlement", drive)
 
@@ -2134,6 +2152,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     thread_id = "codex-stop-before-replacement-configure"
     identity = TurnIdentity("turn-codex-replacement", 1)
@@ -2208,7 +2227,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     )
     monkeypatch.setattr(codex_runtime, "_request_exact_stop", request_stop)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_live_fence,
         "_terminate_turn_foreground_process",
         lambda *_args: asyncio.sleep(0, result=True),
     )
@@ -2279,6 +2298,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     thread_id = "codex-stop-during-replacement-start"
     identity = TurnIdentity("turn-codex-replacement-start", 1)
@@ -2363,7 +2383,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
         codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
     monkeypatch.setattr(
         codex_runtime, "_finish_interrupted_if_still_owned", finish_stop,
@@ -2472,6 +2492,8 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     """Inherited Stop cancellation cannot become checkpoint rejection error."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_live_fence
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-mid-turn-stop-replacement"
     identity = TurnIdentity("turn-codex-mid-turn", 1)
@@ -2518,13 +2540,13 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         "llm.resolution.resolve_execution_target", lambda _model, **_k: target,
     )
     monkeypatch.setattr(
-        codex_runtime, "_fence_exact_live", lambda *_args: asyncio.sleep(0, result=True),
+        codex_live_fence, "_fence_exact_live", lambda *_args: asyncio.sleep(0, result=True),
     )
     monkeypatch.setattr(
         codex_runtime, "_release_delivery_event_barrier", lambda *_args: asyncio.sleep(0),
     )
     monkeypatch.setattr(codex_runtime, "_spawn_turn", spawn_replacement)
-    monkeypatch.setattr(codex_runtime, "_finish_rejected_input", reject_input)
+    monkeypatch.setattr(codex_turn_settlement, "_finish_rejected_input", reject_input)
     codex_runtime._LIVE.reset()
     codex_runtime._LIVE.put(thread_id, old_live)
     try:
@@ -2652,6 +2674,7 @@ async def test_codex_stop_does_not_follow_different_turn_replacement(
     """A captured Stop never signals a successor installed behind its lock."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     thread_id = "codex-stop-different-turn-replacement"
     captured = codex_runtime._LiveCodex(
@@ -2684,7 +2707,7 @@ async def test_codex_stop_does_not_follow_different_turn_replacement(
     await transition_lock.acquire()
     monkeypatch.setattr(codex_runtime, "_request_exact_stop", request_exact)
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
     stop_task = asyncio.create_task(codex_runtime.stop(
         thread_id,
@@ -2713,6 +2736,7 @@ async def test_codex_stop_accepts_owner_finishing_during_fence(monkeypatch) -> N
     """Natural completion during the Stop fence is already settled."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
     from subagents.codex_turn_transitions import _settle_stop_owner
 
     thread_id = "codex-stop-fence-race"
@@ -2733,7 +2757,7 @@ async def test_codex_stop_accepts_owner_finishing_during_fence(monkeypatch) -> N
     async def release_barrier(*_args) -> None:
         return None
 
-    monkeypatch.setattr(codex_runtime, "_fence_exact_live", finish_during_fence)
+    monkeypatch.setattr(codex_live_fence, "_fence_exact_live", finish_during_fence)
     monkeypatch.setattr(
         codex_runtime, "_release_delivery_event_barrier", release_barrier,
     )
@@ -2757,6 +2781,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
     """A stopped Codex source cannot recursively acquire its transition lock."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     thread_id = "codex-stop-pending-switch"
     source_model = "codex/source"
@@ -2807,7 +2832,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
         events.append("settlement_driven")
 
     monkeypatch.setattr(
-        codex_runtime,
+        codex_live_fence,
         "_terminate_turn_foreground_process",
         terminate_foreground,
     )
@@ -2835,6 +2860,8 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     """A post-commit Codex marker error cannot strand the committed successor."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_live_fence
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-stop-marker-error"
     destination_model = "codex/destination"
@@ -2885,9 +2912,9 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
         events.append("settlement_driven")
 
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
-    monkeypatch.setattr(codex_runtime, "record_terminal_marker", fail_marker)
+    monkeypatch.setattr(codex_turn_settlement, "record_terminal_marker", fail_marker)
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
         with pytest.raises(RuntimeError) as raised:
@@ -2913,6 +2940,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
     """Caller cancellation cannot strand a Turn after Codex has been halted."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     thread_id = "codex-stop-caller-cancelled"
     identity = _pending_switch_turn(
@@ -2957,7 +2985,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
         events.append("settlement_driven")
 
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     task = asyncio.create_task(
@@ -3043,10 +3071,11 @@ async def test_cc_stop_fails_loudly_when_transition_lock_stays_held(monkeypatch)
     the owner without the lock or releases a lock it did not take (2026-09-16)."""
     from core.turn_core import TurnIdentity
     from subagents import cc_runtime, cc_stop, live_registry
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stop-lock-held-by-stalled-transition"
     identity = TurnIdentity("turn-cc-stalled-holder", 1)
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(), parent_thread_id=None, name="stalled",
         corsia_turn=identity, turn_active=True,
     )

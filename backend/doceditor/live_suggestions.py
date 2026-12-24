@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from doceditor.document_scope import UI_THREAD, revision
-from doceditor.live_lane import Operation
+from doceditor.live_lane import Operation, LaneRefused
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_tools import find_live
 
@@ -53,7 +53,6 @@ async def accept_live(artifact, project_id, rows, actor_thread_id, *, user_id=No
                        suggestion_accept=suggestion_accept)
     from doceditor.document_save import DocumentSaveError
     from doceditor.document_save_errors import MISSING_DOCUMENT_MESSAGE
-    from doceditor.live_lane import LaneRefused
     from doceditor.live_store import StoreRefused
     from registry.shared_write_errors import DurableWritePolicyError
     try:

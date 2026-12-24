@@ -20,7 +20,7 @@ from plans.feedback_items import artifact_name
 from registry import models as registry_models
 from registry.document_supervisor import owner_kind
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
-from registry.shared_principals import document_scope
+from registry.shared_principals import document_scope, scope_conductor
 
 PROVENANCE = 'document.person_comment_task'
 # Close reasons, one per cause; each stays true on the closed node.
@@ -52,7 +52,6 @@ def _owner(db, artifact: dict | None):
         return None
     owner = artifact.get('parent_thread_id')
     if owner and owner.startswith('project:'):
-        from registry.shared_principals import scope_conductor
         owner = scope_conductor(owner.removeprefix('project:'), db=db)
     elif owner_kind(owner) == 'person':
         owner = _supervisor(db, artifact)

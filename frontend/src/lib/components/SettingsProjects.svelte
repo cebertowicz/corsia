@@ -18,7 +18,7 @@
 {:else}
 	<h2 class="page-title">Projects</h2>
 	{#if $projectLoadStatus === 'error'}
-		<p class="note failed">Couldn't load projects.</p>
+		<p class="note failed">Couldn’t load projects.</p>
 	{:else if $projectLoadStatus === 'loaded' && $projects.length === 0}
 		<p class="note">No projects yet.</p>
 	{/if}

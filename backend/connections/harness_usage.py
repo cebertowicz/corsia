@@ -11,6 +11,7 @@ from typing import Any, cast
 from connections.limit_history import append_changed
 from connections.vendor_accounts import resolve_account_id
 from connections.account_receipts import ReceiptFence, capture_receipt, write_account
+from connections.account_receipts import limit_subject, subject_is_current
 from connections.usage_verdicts import (
     ACCOUNT_SCOPE,
     ConnectionAvailability,
@@ -24,6 +25,7 @@ from connections.usage_verdicts import (
     verdicts,
 )
 from connections.overage_policy import ALLOW_OVERAGE_KEY, derive_plan_limits, plan_limited_scopes
+from connections.overage_policy import allows_overage as switch_on
 from connections.usage_projection import account_usage as _account_usage
 from connections.usage_projection import project_for_model as _project_for_model
 from connections.usage_windows import (
@@ -158,7 +160,6 @@ def record_usage(
             return
         _, usage = _load(connection, provider, identity)
         from connections.account_evidence import readiness_reason
-        from connections.account_receipts import limit_subject
         from connections.vendor_accounts import get_account
 
         account = get_account(identity, db=connection)
@@ -232,8 +233,6 @@ def write_release(
     names the ``started`` probe that owns it. Returns whether it wrote.
     """
     with write_transaction(db, scope="usage_release") as connection:
-        from connections.account_receipts import subject_is_current
-
         if not subject_is_current(subject, db=connection):
             return False
         identity, usage = _load(connection, subject.provider, subject.account_id)
@@ -319,7 +318,6 @@ def record_rate_limits_read(result: object, *, provider: str, receipt: ReceiptFe
 
 def allows_overage(provider: str, account_id: str, *, db=None) -> bool:
     """One account's 'Spend past usage limit' switch (off by default)."""
-    from connections.overage_policy import allows_overage as switch_on
 
     return switch_on(stored_usage(provider=provider, account_id=account_id, db=db))
 

@@ -4,9 +4,14 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on each dev commit: a PR's result predates later merges, so two PRs that each
+  # pass can together break this baseline. This run names the merge that did (#2972).
+  push:
+    branches: [dev]
 
 concurrency:
-  group: code-health-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's run.
+  group: code-health-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:

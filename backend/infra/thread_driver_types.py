@@ -20,6 +20,13 @@ class TerminalResult(str, Enum):
     APPLIED = "applied"
     ALREADY_SAME_OUTCOME = "already_same_outcome"
     CONFLICTING_TERMINAL = "conflicting_terminal"
+    # Nothing was committed: startup recovery ends this Turn (``infra.shutdown_claims``).
+    LEFT_RUNNING = "left_running"
+
+    @property
+    def releases_owner(self) -> bool:
+        """Whether the runtime that asked for this terminal is done with the Turn."""
+        return self in (TerminalResult.APPLIED, TerminalResult.LEFT_RUNNING)
 
 
 @dataclass(frozen=True, slots=True)

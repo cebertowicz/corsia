@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage } from '../support/corsia';
 import { test } from '../support/test';
 import { openLiveDocument, seedLiveDocument, type LiveDocument } from '../support/liveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -198,7 +198,7 @@ interface Agent { id: string; title: string; page: Page }
  * a mobile project's touch composer sends only from its button, which the chat helpers use at a narrow viewport.
  */
 async function openAgent(request: APIRequestContext, browser: Browser, title: string, width: number, height: number): Promise<Agent> {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
 	await loginByUrl(page);
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();

@@ -22,12 +22,18 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import errno
+import logging
 import os
 import sqlite3
+import struct
 import sys
+import tempfile
 from pathlib import Path
 
 from infra import startup_progress
+from infra.fs_durability import fsync_file
+
+log = logging.getLogger(__name__)
 
 #: Linux ``FICLONE`` ioctl request number (``_IOW(0x94, 9, int)``).
 _FICLONE = 0x40049409
@@ -83,13 +89,136 @@ def _clone_file(source: Path, target: Path) -> None:
     os.close(descriptor)
 
 
-def _flush(path: Path) -> None:
-    """Push the file's written pages down before cloning, whichever process wrote them."""
-    descriptor = os.open(path, os.O_RDONLY)
+def _folder_clones(source: Path) -> bool | None:
+    """Whether ``source``'s folder can clone, found by cloning a one-byte file there and removing it.
+
+    None when the check itself failed, with the cause logged: the folder may well clone.
+    """
     try:
-        os.fsync(descriptor)
+        with tempfile.TemporaryDirectory(prefix=f".{source.name}.clone-check-", dir=source.parent) as folder:
+            original = Path(folder, "original")
+            original.write_bytes(b"x")
+            _clone_file(original, Path(folder, "clone"))
+    except CloneUnsupported:
+        return False
+    except OSError:
+        log.warning("Could not check whether %s can clone", source.parent, exc_info=True)
+        return None
+    return True
+
+
+def can_clone_beside(source: Path) -> bool:
+    """Whether ``source``'s folder is known to clone. A check that failed answers no."""
+    return _folder_clones(source) is True
+
+
+def _darwin_private_size(path: Path) -> int | None:
+    """The private size macOS reports for ``path``, or None when it cannot be read.
+
+    A volume that does not report private sizes is an ordinary None; any other failure is logged.
+    Layout from ``sys/attr.h``: ``ATTR_BIT_MAP_COUNT`` (5), ``ATTR_CMNEXT_PRIVATESIZE`` (0x8) in
+    forkattr, requested with ``FSOPT_ATTR_CMN_EXTENDED`` (0x20).
+    """
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        getattrlist = libc.getattrlist
+
+        class AttrList(ctypes.Structure):
+            _fields_ = [("bitmapcount", ctypes.c_uint16), ("reserved", ctypes.c_uint16)] + [
+                (name, ctypes.c_uint32) for name in ("commonattr", "volattr", "dirattr", "fileattr", "forkattr")]
+
+        wanted = AttrList(5, 0, 0, 0, 0, 0, 0x8)
+        buffer = ctypes.create_string_buffer(64)
+        getattrlist.argtypes = [
+            ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+        ]
+        if getattrlist(os.fsencode(path), ctypes.byref(wanted), buffer, 64, 0x20) != 0:
+            code = ctypes.get_errno()
+            if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+                return None
+            raise OSError(code, os.strerror(code), str(path))
+        length, = struct.unpack_from("=I", buffer)
+        if length < 12:
+            raise ValueError(f"getattrlist returned {length} bytes, expected 12")
+        private, = struct.unpack_from("=q", buffer, 4)
+        return private
+    except (OSError, AttributeError, TypeError, ValueError):
+        log.warning("Could not read how much deleting %s would free", path, exc_info=True)
+        return None
+
+
+def bytes_freed_by_deleting(path: Path) -> int:
+    """How many bytes deleting ``path`` would really free.
+
+    On a file system that clones (APFS, btrfs, XFS) the file may be a clone sharing disk blocks
+    with the live database, so deleting it can free almost nothing. macOS answers that with the
+    file's private size; the figure counts whole disk blocks, so it is capped at the file's size.
+    Where the figure cannot be read, the file is credited its full size only in a folder known not
+    to clone; where the folder clones, or that check failed, it is credited nothing. Two clones
+    sharing blocks only with each other are each credited less than deleting both would free,
+    which errs toward keeping backups.
+    """
+    size = path.stat().st_size
+    if sys.platform == "darwin":
+        private = _darwin_private_size(path)
+        if private is not None:
+            return max(0, min(private, size))
+    return size if _folder_clones(path) is False else 0
+
+
+#: Small enough that a step ends well inside the update's one-minute wait even where freeing a
+#: GiB takes many seconds.
+_DELETE_STEP_BYTES = 1 << 30
+
+
+def delete_backup(path: Path) -> None:
+    """Delete ``path``, reporting startup progress as its blocks are freed.
+
+    Freeing a large backup's blocks can take over a minute, and one ``unlink`` reports nothing while
+    it does. The name goes first, so a stop part way never leaves a shortened file that looks like a
+    backup: the system frees the rest once nothing holds the file open. A file with another name (a
+    hard link) is left whole. A symlink, or a file that cannot be opened, is deleted in one step and
+    logged, so what a link points to is never touched. A refused step is logged, not raised: the
+    backup is already deleted, and closing the file frees the rest.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as error:
+        log.warning("Deleting backup %s in one step: %s", path.name, error)
+        path.unlink()
+        return
+    try:
+        path.unlink()
+        held = os.fstat(fd)
+        if held.st_nlink:
+            return
+        for end in range(held.st_size - _DELETE_STEP_BYTES, 0, -_DELETE_STEP_BYTES):
+            try:
+                os.ftruncate(fd, end)
+            except OSError as error:
+                log.warning("Freeing deleted backup %s in one step: %s", path.name, error)
+                return
+            startup_progress.beat()
     finally:
-        os.close(descriptor)
+        os.close(fd)
+
+
+def next_to_delete(frees: dict[Path, int], shortfall: int) -> Path:
+    """The oldest file that must go to free ``shortfall`` bytes, more than 0 and at most what all free.
+
+    ``frees`` is what deleting each file would free, oldest first. The oldest that together free
+    enough are taken, then any the rest can do without is left out, smallest first: a clone that
+    frees a few kilobytes is not deleted just before a full copy that frees enough by itself.
+    """
+    needed: dict[Path, int] = {}
+    for path, freed in frees.items():
+        needed[path] = freed
+        if sum(needed.values()) >= shortfall:
+            break
+    for path in sorted(needed, key=needed.__getitem__):
+        if sum(needed.values()) - needed[path] >= shortfall:
+            del needed[path]
+    return next(iter(needed))
 
 
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
@@ -101,9 +230,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     """
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
-    _flush(source)
+    # Push the written pages down before cloning, whichever process wrote them.
+    fsync_file(source)
     if has_wal:
-        _flush(wal)
+        fsync_file(wal)
     _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:
@@ -119,7 +249,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_writes(snapshot):
+                with startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")

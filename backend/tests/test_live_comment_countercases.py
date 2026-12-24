@@ -163,7 +163,15 @@ async def test_shutdown_drains_exact_comment_before_document_and_storage_close(o
         assert app_loop.awaited_count() == 0
         events.append('documents')
         await manager.close()
+    async def background_drain():
+        events.append('background')
+    async def agent_pool_shutdown():
+        events.append('agent_pool')
+    import infra.agent_pool
+    import infra.background_tasks
     monkeypatch.setattr(app_loop, 'drain_awaited', drain)
+    monkeypatch.setattr(infra.background_tasks, 'drain', background_drain)
+    monkeypatch.setattr(infra.agent_pool, 'shutdown', agent_pool_shutdown)
     monkeypatch.setattr(app_shutdown_storage, 'close_documents', close_documents)
     monkeypatch.setattr('infra.db_async.shutdown', lambda: events.append('db_async'))
     monkeypatch.setattr(app_lifecycle, 'shutdown_pool', lambda: events.append('pool'))
@@ -186,7 +194,8 @@ async def test_shutdown_drains_exact_comment_before_document_and_storage_close(o
             await shutdown
         with pytest.raises(asyncio.CancelledError):
             await caller
-        assert events == ['clear', 'drain', 'database_done', 'documents', 'db_async', 'pool']
+        assert events == ['clear', 'drain', 'database_done', 'background', 'agent_pool',
+                          'documents', 'db_async', 'pool']
     finally:
         release.set()
         await asyncio.gather(*(task for task in (caller, shutdown) if task), return_exceptions=True)

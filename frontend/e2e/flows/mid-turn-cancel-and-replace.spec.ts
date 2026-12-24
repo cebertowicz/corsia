@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import {
 	assistantMessages,
 	captureConsoleErrors,
-	createSession,
+	createThread,
 	saveEvidenceScreenshot,
 	sendChatMessage,
 	TEST_TOKEN,
@@ -14,7 +14,7 @@ import { releaseMockGate, seedMockResponses } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
 
 type MessagesAddedReceipt = {
-	sessionId: string;
+	threadId: string;
 	messages: Array<Record<string, unknown>>;
 };
 
@@ -32,7 +32,7 @@ function watchMessagesAdded(page: Page): MessagesAddedReceipt[] {
 				return;
 			}
 			receipts.push({
-				sessionId: data.thread_id,
+				threadId: data.thread_id,
 				messages: data.messages.filter(
 					(message): message is Record<string, unknown> => typeof message === 'object' && message !== null,
 				),
@@ -50,9 +50,9 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 
 	test('batches B and C after A while waiting input stays below the live reply', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
-		const sessionTitle = `e2e same-boundary batch ${Date.now()}`;
+		const threadTitle = `e2e same-boundary batch ${Date.now()}`;
 		const completionGate = `wave-h-turn-a-${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadId = await createThread(request, threadTitle);
 		await setFocusMode(request, false);
 		const messagesAddedReceipts = watchMessagesAdded(page);
 
@@ -61,7 +61,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-item').filter({ hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-item').filter({ hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 		await waitForWsConnected(page);
 
@@ -161,7 +161,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		// settled (delivered, sequenced). The durable-order proof is the
 		// settled receipt, so that is the one this must pin.
 		const matchingReceipts = () => messagesAddedReceipts.filter(receipt =>
-			receipt.sessionId === sessionId
+			receipt.threadId === threadId
 			&& receipt.messages.length === 2
 			&& receipt.messages[0]?.content === messageB
 			&& receipt.messages[1]?.content === messageC
@@ -205,7 +205,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-item').filter({ hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-item').filter({ hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 		await waitForWsConnected(page);
 		// The compact context-event chip renders as its own system row; the

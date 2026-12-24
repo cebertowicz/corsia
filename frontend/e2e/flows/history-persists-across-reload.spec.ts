@@ -15,13 +15,13 @@ test.describe('@flow:history @surface:chat history persists across reload', () =
 
 	test.setTimeout(15 * 60_000);
 
-	test('reloading a long session re-renders the seeded message history', async ({ page, request }, testInfo) => {
+	test('reloading a long thread re-renders the seeded message history', async ({ page, request }, testInfo) => {
 		await loginByUrl(page);
 
-		const sessionTitle = `e2e history-persists ${Date.now()}`;
+		const threadTitle = `e2e history-persists ${Date.now()}`;
 		const createResp = await request.post(
 			`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`,
-			{ data: { title: sessionTitle, model: e2eModel() } },
+			{ data: { title: threadTitle, model: e2eModel() } },
 		);
 		expect(createResp.ok()).toBeTruthy();
 
@@ -30,7 +30,7 @@ test.describe('@flow:history @surface:chat history persists across reload', () =
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 
 		await waitForWsConnected(page);
 

@@ -7,7 +7,7 @@ import inspect
 from typing import Any
 
 from core.media_delivery import ToolMediaContent, codex_tool_content_items
-from infra.tool_result_errors import is_error_result
+from infra.tool_result_errors import is_error_result, reported_failure
 from tools.recorded_call import (
     CompletedToolCall, CompletedToolFailure, completed_tool_failure,
 )
@@ -30,7 +30,9 @@ def dynamic_tool_values(params: dict) -> tuple[str | None, dict | None, dict | N
 def dynamic_tool_response(content: Any) -> dict:
     """Project one CORSIA result into Codex's DynamicToolCallResponse shape."""
     text = content if isinstance(content, str) else json.dumps(content)
-    is_error = is_error_result(content)
+    # A bridge projection rebuilds the text; a tool's own verdict stays on its completed result.
+    typed = reported_failure(getattr(getattr(content, "completion", None), "result", None))
+    is_error = typed if typed is not None else is_error_result(content)
     media = getattr(content, "media", None)
     items = (
         codex_tool_content_items(ToolMediaContent(text=text, image=media.image))

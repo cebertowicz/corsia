@@ -1,13 +1,13 @@
 
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, e2eModel, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, e2eModel, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 
 test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 	test('surfaces the scope-filtered conversation switcher + empty-state UI', async ({ page, request }, testInfo) => {
 		const stamp = Date.now();
-		const sessionTitles = [`s1-${stamp}`, `s2-${stamp}`, `s3-${stamp}`];
-		for (const title of sessionTitles) {
+		const threadTitles = [`s1-${stamp}`, `s2-${stamp}`, `s3-${stamp}`];
+		for (const title of threadTitles) {
 			const r = await request.post(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`, {
 				data: { title, model: e2eModel() },
 			});
@@ -22,9 +22,9 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 
 		await expect(page.locator('button.section-header').filter({ hasText: 'Projects' })).toHaveCount(0);
 
-		await expect(page.getByText(sessionTitles[0]).first()).toBeVisible({ timeout: 10_000 });
+		await expect(page.getByText(threadTitles[0]).first()).toBeVisible({ timeout: 10_000 });
 
-		await page.getByText(sessionTitles[0]).first().click();
+		await page.getByText(threadTitles[0]).first().click();
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 10_000 });
 
 		await saveEvidenceScreenshot(page, testInfo, 'sidebar-renders');
@@ -38,9 +38,9 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 		const updateTitle = `Update first ${stamp}`;
 		const failedTitle = `Failed but updated ${stamp}`;
 		const quietTitle = `Quiet ${stamp}`;
-		const updateId = await createSession(request, updateTitle);
-		const failedId = await createSession(request, failedTitle);
-		const quietId = await createSession(request, quietTitle);
+		const updateId = await createThread(request, updateTitle);
+		const failedId = await createThread(request, failedTitle);
+		const quietId = await createThread(request, quietTitle);
 		const longSummary = 'A meaningful update stays readable here and remains available through its accessible name';
 		const failedSummary = 'The release needs follow-up before it can ship';
 
@@ -100,7 +100,7 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 		await saveEvidenceScreenshot(page, testInfo, `while-away-${testInfo.project.name}`);
 	});
 
-	test('empty session list shows "No chats here"', async ({ page, request }, testInfo) => {
+	test('empty thread list shows "No chats here"', async ({ page, request }, testInfo) => {
 		await loginByUrl(page);
 
 		if ((page.viewportSize()?.width ?? 0) <= 768) {

@@ -12,8 +12,6 @@ provider branches could only be told apart by reading all of it.
 
 from __future__ import annotations
 
-from typing import Any
-
 from infra.db_async import run_in_db
 from infra.send_types import SendRejected
 from llm.resolution import ExecutionTarget

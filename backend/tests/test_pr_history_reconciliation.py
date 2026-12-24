@@ -8,7 +8,7 @@ import pytest
 
 from infra.database import get_db
 from registry import models, pinning, pr_history_reconciliation as history
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -17,7 +17,7 @@ def db(isolated_db):
 
 
 def _register(db, number: int, *, pinned: bool = False) -> tuple[str, str]:
-    thread_id = make_session(db, prefix=f"pr-history-{number}")
+    thread_id = make_thread(db, prefix=f"pr-history-{number}")
     artifact = models.register_artifact(
         integration="github", type="pull-request", external_id=f"o/r#{number}",
         parent_thread_id=thread_id, title=f"PR #{number}", db=db,
@@ -34,7 +34,7 @@ def _subscribe(db, number: int) -> None:
     """Give PR ``number`` a second registration from another thread."""
     models.register_artifact(
         integration="github", type="pull-request", external_id=f"o/r#{number}",
-        parent_thread_id=make_session(db, prefix=f"pr-history-sub-{number}"),
+        parent_thread_id=make_thread(db, prefix=f"pr-history-sub-{number}"),
         title=f"PR #{number}", db=db,
     )
     db.commit()

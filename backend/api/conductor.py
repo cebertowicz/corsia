@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate, require_human_user
+from infra.auth import authenticate_async, require_human_user
 from infra.conductor import (
     WORKSPACE_SCOPE,
     get_scope_coordinator,
@@ -92,11 +92,11 @@ async def write_designation(user: dict, scope: str, thread_id: str | None) -> di
 
     def _set() -> str:
         if thread_id is not None and not get_thread_for_user(thread_id, user["id"]):
-            return "no_session"
+            return "no_thread"
         return "ok" if set_scope_coordinator(scope, thread_id) else "no_scope"
 
     result = await run_in_db(_set)
-    if result == "no_session":
+    if result == "no_thread":
         raise HTTPException(404, "Thread not found")
     if result == "no_scope":
         raise HTTPException(400, f"unknown conductor scope: {scope!r}")
@@ -105,7 +105,7 @@ async def write_designation(user: dict, scope: str, thread_id: str | None) -> di
 
 @router.get("/conductor")
 async def get_conductor_route(token: str, scope: str):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     reject_workspace_scope(scope)
@@ -114,7 +114,7 @@ async def get_conductor_route(token: str, scope: str):
 
 @router.put("/conductor")
 async def put_conductor_route(token: str, body: dict, scope: str):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     reject_workspace_scope(scope)

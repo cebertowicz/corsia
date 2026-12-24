@@ -89,7 +89,7 @@ export async function setModelLabel(dbId: string, label: string): Promise<{ ok: 
 		if (res.ok) return { ok: true };
 		const data = await res.json().catch(() => null);
 		console.error('[models] label rejected', data?.detail);
-		return { ok: false, message: plainErrorText(data?.detail, 'Could not save the label. Try again.') };
+		return { ok: false, message: plainErrorText(data?.detail, 'Couldn’t save the label. Try again.') };
 	} catch (error) {
 		console.error('[models] label request failed', error);
 		return { ok: false, message: SERVER_UNREACHABLE };

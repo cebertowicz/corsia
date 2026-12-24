@@ -14,9 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.event_routing_helpers import mk_session
-
-pytestmark = pytest.mark.integration
+from tests.event_routing_helpers import mk_thread
 
 
 # A hang guard, not a pacing budget: a loaded shard must not cross it while a
@@ -227,7 +225,7 @@ def test_tail_roll_failure_retains_only_the_durably_indexed_path(
     assert not (tmp_path / "handle.tail.log.roll").exists()
 
 
-async def test_long_running_tail_stays_within_configured_capacity(owner) -> None:
+async def test_long_running_tail_stays_within_twice_configured_capacity(owner) -> None:
     from host_access.managed_runtime import tail_log_path
 
     owner.long_running_tail_bytes = 128
@@ -238,7 +236,9 @@ async def test_long_running_tail_stays_within_configured_capacity(owner) -> None
     )
     await _wait_until(_ended(owner, started.handle))
 
-    assert tail_log_path(owner.record(started.handle).log_path).stat().st_size <= 128
+    # The tail is rewritten only past twice its cap, so the on-disk bound is
+    # 2x the cap; readers still get exactly the last cap bytes from the end.
+    assert tail_log_path(owner.record(started.handle).log_path).stat().st_size <= 2 * 128
 
 
 async def test_long_running_ignores_default_timeout_but_obeys_lifetime_cap(owner) -> None:
@@ -268,7 +268,7 @@ async def test_stall_and_terminal_events_use_only_approved_outcomes(
     owner,
     producer,
 ) -> None:
-    mk_session("thread-a")
+    mk_thread("thread-a")
     kinds: list[str] = []
 
     async def record_kind(record, kind) -> None:
@@ -311,7 +311,7 @@ async def test_long_running_admission_has_no_count_cap(
     from host_access import processes
     from infra.managed_process_store import upsert_transition
 
-    mk_session("thread-a")
+    mk_thread("thread-a")
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
     managed_process_events.install()
     upsert_transition(_durable_row("before-restart", thread_id="thread-a"))
@@ -578,7 +578,7 @@ def test_startup_reconciliation_settles_orphan_and_never_emits_fifth_outcome(
     from host_access.processes import _process_creation_fingerprint
     from infra.managed_process_store import get_handle, upsert_transition
 
-    mk_session("thread-a")
+    mk_thread("thread-a")
     launcher = subprocess.run(
         [
             sys.executable,
@@ -707,7 +707,7 @@ def test_terminal_event_is_idempotent_and_foreground_prune_unlinks_log(
     from automation.managed_process_events import apply_transition
     from host_access import processes
 
-    mk_session("thread-a")
+    mk_thread("thread-a")
     row = {
         "handle": "event-handle",
         "thread_id": "thread-a",

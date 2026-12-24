@@ -121,7 +121,7 @@ def _stale_entries(
     return gone
 
 
-def _unmeasurable_failures(
+def unmeasurable_failures(
     unreadable: list[str], parse_errors: list[tuple[str, str]]
 ) -> list[str]:
     """Describe every file whose real size or shape could not be established."""
@@ -158,7 +158,7 @@ def main(argv: list[str]) -> int:
         )
     limits, function_limits, append_only = baseline.load(_LIMITS)
 
-    failures = _unmeasurable_failures(unreadable, parse_errors)
+    failures = unmeasurable_failures(unreadable, parse_errors)
     file_failures, drops = _check_group(
         sizes,
         limits,

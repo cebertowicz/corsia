@@ -1,12 +1,12 @@
 import { test, expect } from './support/test';
-import { createSession, openAppByUrl } from './support/corsia';
+import { createThread, openAppByUrl } from './support/corsia';
 import { operatorNode, withPlanContract } from '../src/lib/__tests__/fixtures/operatorPlan';
 import type { Page, APIRequestContext } from '@playwright/test';
 
 async function openPlan(page: Page, request: APIRequestContext, width: number, refusal = false, nested = false, long = false) {
   await page.setViewportSize({ width, height: 900 });
   const title = `drag-reorder-${Date.now()}`;
-  const threadId = await createSession(request, title);
+  const threadId = await createThread(request, title);
   const titles = ['First task', 'Second task', 'Third task', ...(long ? Array.from({ length: 40 }, (_, i) => `Additional task ${i}`) : [])];
   const nodes = titles.map((title, i) => operatorNode({
     id: `task-${i}`, title, user_actions: ['reorder'], updated_at: '2026-08-13T00:00:00Z',
@@ -16,7 +16,7 @@ async function openPlan(page: Page, request: APIRequestContext, width: number, r
   const entry = withPlanContract({
     plan: { id: `plan-${threadId}`, owner_kind: 'thread', owner_id: threadId, state: 'active', revision: 1, updated_at: '2026-08-13T00:00:00Z' },
     owner: { label: 'Conversation', project_id: null, thread_id: threadId },
-    progress: { done: 0, total: nodes.length, open: nodes.length, liveness: 'advancing' },
+    progress: { done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'advancing' },
     current_node_ids: [], next_node_ids: [], nodes,
   });
   let calls: unknown[] = [];

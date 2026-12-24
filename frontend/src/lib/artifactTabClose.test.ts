@@ -55,7 +55,7 @@ describe('requestArtifactTabClose', () => {
 		mocks.sendDocFeedback.mockRejectedValue(new TypeError('Failed to fetch'));
 		await requestArtifactTabClose('t1', doc, vi.fn());
 		expect(mocks.closeArtifactTab).toHaveBeenCalledWith('t1', 'tab-1');
-		expect(mocks.show).toHaveBeenCalledWith("Couldn't send your comments. Reopen the document to send them.", 'error');
+		expect(mocks.show).toHaveBeenCalledWith("Couldn’t send your comments. Reopen the document to send them.", 'error');
 	});
 
 	it('closes silently when the artifact is gone', async () => {

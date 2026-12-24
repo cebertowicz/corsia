@@ -79,7 +79,7 @@ def _attention_state(db, decision_id: str):
 
 async def _await_detached_drives() -> None:
     """Wait for every post-response drive this loop started, never by sleeping."""
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     here = asyncio.get_running_loop()
     while pending := [

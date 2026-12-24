@@ -43,8 +43,8 @@ let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let drawing: string[] = [];
 
-function pointer(type: string, x: number, y: number, pointerType = 'mouse') {
-	return new TestPointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType });
+function pointer(type: string, x: number, y: number, pointerType = 'mouse', pointerId = 1) {
+	return new TestPointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId, pointerType });
 }
 
 function render() {
@@ -166,6 +166,21 @@ describe('BrowserLeaf touch typing', () => {
 		expect(host.querySelector('[data-pane-field]')).toBeNull();
 		const presses = socket.sent.filter(message => message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
 		expect(presses.slice(-2).map(({ eventType, x, y }) => [eventType, x, y])).toEqual([['mousePressed', 90, 40], ['mouseReleased', 90, 40]]);
+	});
+	it('presses a page button after a paste even when the long press that opened the Paste menu never ended', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		const input = host.querySelector<HTMLInputElement>('[data-pane-field]')!;
+		input.dispatchEvent(pointer('pointerdown', 20, 35, 'touch', 2));
+		input.value = 'yz';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		canvas.dispatchEvent(pointer('pointerdown', 90, 65, 'touch', 3));
+		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch', 3));
+		const sent = socket.sent.filter(message => message.type === 'clipboard_paste' || message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
+		expect(sent.slice(-3).map(({ type, eventType, x, y }) => [type, eventType, x, y])).toEqual([['clipboard_paste', undefined, undefined, undefined], ['input_mouse', 'mousePressed', 90, 40], ['input_mouse', 'mouseReleased', 90, 40]]);
 	});
 	it('raises a tapped field once the phone keyboard opens after the tap, as a real phone opens it', async () => {
 		vi.stubGlobal('innerHeight', 852);
@@ -874,5 +889,51 @@ describe('BrowserLeaf letterbox input', () => {
 		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
 		canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 50, clientY: 50, deltaX: 0, deltaY: 3, deltaMode: 1 }));
 		await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'input_mouse', eventType: 'mouseWheel', x: 50, y: 25, deltaX: 0, deltaY: 120, id: expect.any(Number) }));
+	});
+});
+
+describe('BrowserLeaf file dialog: whose press it follows', () => {
+	const DIALOG = { type: 'file_chooser', id: 'c1', multiple: false, domain: 'example.org', accept: '', field: { x: 10, y: 10, width: 40, height: 10 } };
+	const offered = () => host.querySelector('input[type=file]') !== null;
+	let clock = 0;
+
+	beforeEach(() => {
+		// Each press and each agent action reads its own later time, so their order never ties.
+		clock = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => ++clock);
+	});
+
+	it('offers the dialog after the person presses on the page', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		canvas.dispatchEvent(pointer('pointerdown', 50, 50));
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(true);
+	});
+
+	it('offers the dialog after the person presses a key in the pane', () => {
+		const { socket } = render();
+		host.querySelector<HTMLTextAreaElement>('textarea.pane-keys')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(true);
+	});
+
+	it('leaves alone a dialog the agent opened after the person last pressed', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		canvas.dispatchEvent(pointer('pointerdown', 50, 50));
+		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(false);
+	});
+
+	it('leaves alone a dialog with no press of the person\'s before it', () => {
+		const { socket } = render();
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(false);
 	});
 });

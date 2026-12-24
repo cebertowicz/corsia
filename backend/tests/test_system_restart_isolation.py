@@ -55,7 +55,9 @@ async def test_device_restart_targets_main_http_listener(monkeypatch, mode, conf
     request = Request({"type": "http", "server": ("127.0.0.1", 47901), "corsia_listener": "devices"})
     prelaunch = AsyncMock(return_value=("operation", Mock(wait=Mock(return_value=0))))
     with (
-        patch.object(system_admin, "authenticate", return_value={"id": "person"}),
+        patch.object(
+            system_admin, "authenticate_async", new_callable=AsyncMock, return_value={"id": "person"}
+        ),
         patch.object(system_admin, "require_human_user"),
         patch.object(system_admin, "prelaunch_settings_restart", prelaunch),
         patch.object(system_admin, "_monitor_restart_process", new_callable=AsyncMock),
@@ -270,6 +272,8 @@ class TestRestartInstanceIsolation:
             "restart",
             operation_id=operation_id,
             allow_hard_cap=True,
+            # A restart stages nothing, so the drain carries no discard hook.
+            before_abort=None,
         )
         _, kwargs = popen.call_args
         assert kwargs["env"]["CORSIA_RESTART_OPERATION_ID"] == operation_id
@@ -679,19 +683,38 @@ async def test_restart_drain_setup_failure_aborts_before_launch(isolated_db):
 async def test_restart_cancellation_during_drain_aborts_exact_operation(
     isolated_db,
 ):
+    """A cancel mid-drain discards the stage while the op is still held.
+
+    The drain itself runs for real; only the external projection boundary is
+    substituted, so the abort is the code under test, not a mock. The discard
+    must land before the abort releases the operation, and the op carries the
+    drain's own cancellation, not the later compensation's.
+    """
     from starlette.requests import Request
 
     import api.system_admin as system_admin
+    from automation import restart as restart_module
 
     request = Request({"type": "http", "server": ("testserver", 3001)})
+    order: list[str] = []
+
+    def record_discard(*_args, **_kwargs):
+        order.append("discard")
+
+    real_abort = restart_module.abort_restart_control
+
+    async def record_abort(operation_id, **kwargs):
+        order.append("abort")
+        return await real_abort(operation_id, **kwargs)
+
     with (
         patch("api.settings_restart._prepare_current_release"),
         patch(
-            "api.settings_restart._begin_settings_drain",
-            new_callable=AsyncMock,
+            "infra.drain.start_drain_projection",
             side_effect=asyncio.CancelledError,
         ),
-        patch("api.settings_restart._discard_prepared_release") as discard,
+        patch("api.settings_restart._discard_prepared_release", record_discard),
+        patch("automation.restart.abort_restart_control", record_abort),
         patch("subprocess.Popen") as popen,
     ):
         with pytest.raises(asyncio.CancelledError):
@@ -701,14 +724,21 @@ async def test_restart_cancellation_during_drain_aborts_exact_operation(
                 mode="update",
             )
 
-    assert _rows("SELECT status, phase, error FROM self_restart_requests") == [
+    # The discard runs inside the drain while the op is still held, ahead of
+    # the abort that releases it; a second abort is the cancelled-acquire
+    # compensation, which matches no row because the first abort already won.
+    assert order[:2] == ["discard", "abort"]
+    assert order.count("discard") == 1
+    assert _rows(
+        "SELECT status, phase, error, failure_code FROM self_restart_requests"
+    ) == [
         {
             "status": "cancelled",
             "phase": None,
-            "error": "settings restart cancelled before launch",
+            "error": "restart control cancelled during steering",
+            "failure_code": "drain_cancelled",
         }
     ]
-    discard.assert_not_called()
     popen.assert_not_called()
 
 

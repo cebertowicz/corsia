@@ -87,7 +87,7 @@ class _TransitionOwningProjectCreateTool(_ResultTool):
             return "ok"
 
 
-def _seed_session(
+def _seed_thread(
     db_path,
     *,
     thread_id: str,
@@ -106,7 +106,7 @@ def _seed_session(
 
 
 @pytest.mark.asyncio
-async def test_registry_rejects_execution_without_task_local_session():
+async def test_registry_rejects_execution_without_task_local_thread():
     from infra import state
 
     registry = ToolRegistry()
@@ -119,7 +119,7 @@ async def test_registry_rejects_execution_without_task_local_session():
         state._current_thread_id.reset(token)
 
     assert result.startswith(
-        "Error: Tool execution requires an exact current session identity."
+        "Error: Tool execution requires an exact current thread identity."
     )
     assert tool.calls == []
 
@@ -144,7 +144,7 @@ async def test_registry_validates_sanitized_public_arguments_before_db_lookup(
 
 
 @pytest.mark.asyncio
-async def test_registry_rejects_task_local_session_missing_from_database(
+async def test_registry_rejects_task_local_thread_missing_from_database(
     isolated_db,
 ):
     from infra import state
@@ -159,7 +159,7 @@ async def test_registry_rejects_task_local_session_missing_from_database(
         state._current_thread_id.reset(token)
 
     assert result.startswith(
-        "Error: Tool execution session identity is unavailable."
+        "Error: Tool execution thread identity is unavailable."
     )
     assert tool.calls == []
 
@@ -171,7 +171,7 @@ async def test_registry_blocks_tool_effects_while_restart_drain_is_active(
     from automation import self_restart
     from infra import state
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="draining-thread",
         user_id="draining-user",
@@ -217,7 +217,7 @@ async def test_registry_allows_only_exact_turn_restart_resume_during_drain(
 
     thread_id = "restart-resume-thread"
     turn_id = "restart-resume-turn"
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id=thread_id,
         user_id="restart-resume-user",
@@ -304,7 +304,7 @@ async def test_registry_discards_forged_context_and_injects_exact_db_identity(
 ):
     from infra import state
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="real-thread",
         user_id="real-user",
@@ -344,7 +344,7 @@ async def test_registry_copies_nested_provider_arguments_before_execution(
 ):
     from infra import state
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="copy-thread",
         user_id="copy-user",
@@ -379,7 +379,7 @@ async def test_registry_host_access_request_keeps_user_identity_out_of_tool_kwar
     from infra import state
     from tools import host_access
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="lease-thread",
         user_id="lease-user",
@@ -429,7 +429,7 @@ async def test_registry_enters_host_gate_with_exact_identity_and_scopes_result(
     from infra import repo_policy_transition
     from tools import host_access_gate
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="gated-thread",
         user_id="gated-user",
@@ -516,7 +516,7 @@ async def _execute_result_tool(
     from infra import state
     from tools import host_access_gate
 
-    _seed_session(
+    _seed_thread(
         isolated_db,
         thread_id="result-thread",
         user_id="result-user",
@@ -752,7 +752,7 @@ async def test_registry_skips_the_repo_effect_only_for_transition_owners(
             with repo_policy_transition(active_process_count=lambda: 0):
                 return "ok"
 
-    _seed_session(
+    _seed_thread(
         isolated_db, thread_id="owner-thread", user_id="owner-user", project_id=None,
     )
 
@@ -778,7 +778,7 @@ async def test_registry_keeps_repo_effect_exclusion_for_every_other_tool(
     from infra.repo_policy_transition import repo_policy_transition
     from tools import host_access_gate
 
-    _seed_session(
+    _seed_thread(
         isolated_db, thread_id="effect-thread", user_id="effect-user", project_id=None,
     )
 

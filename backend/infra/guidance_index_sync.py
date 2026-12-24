@@ -16,6 +16,7 @@ from typing import Callable
 
 from loguru import logger
 
+from infra.fs_durability import write_atomic
 from infra.guidance_states import GitFault
 from infra.project_repo_lock_recovery import GitIndexLockRecoveryError, recover_stale_git_index_lock
 
@@ -81,15 +82,7 @@ def _write_records(path: Path, records) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix="unsynced-index-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(records, stream, ensure_ascii=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    write_atomic(path, json.dumps(records, ensure_ascii=True).encode("utf-8"), mode=0o600)
 
 
 def record_failure(git: Git, repo: Path, rel: str, before: str | None, sha: str) -> None:

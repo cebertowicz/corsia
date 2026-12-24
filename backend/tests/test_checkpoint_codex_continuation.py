@@ -186,6 +186,8 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     import infra.thread_execution as execution
     from registry.service import register_codex_thread
     from subagents import codex_runtime as runtime
+    from subagents import codex_runtime_retire
+    from subagents import codex_live_fence
     from subagents import codex_turn_transitions as transitions
 
     batch = _admitted_input()
@@ -230,9 +232,9 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     monkeypatch.setattr(execution, "_prepare_batch", prepare)
     monkeypatch.setattr(send_dispatch, "dispatch", accept)
     monkeypatch.setattr(runtime, "_spawn_turn", reject_replacement)
-    monkeypatch.setattr(runtime, "_fence_exact_live", fenced)
+    monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fenced)
     monkeypatch.setattr(
-        runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda _sid, **kwargs: retired.append(kwargs.get("keep_thread_id")),
     )
@@ -281,6 +283,7 @@ async def test_accepted_checkpoint_continuation_retires_cache_then_warm_source(
     """The old rollout remains available until its replacement is accepted."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime as runtime
+    from subagents import codex_runtime_retire
     from subagents import codex_turn_transitions as transitions
     from subagents.codex_runtime_state import _LiveCodex
 
@@ -333,7 +336,7 @@ async def test_accepted_checkpoint_continuation_retires_cache_then_warm_source(
     # is about rollout retirement, not whether this machine is signed in.
     monkeypatch.setattr(runtime, "_spawn_binary", lambda binary, _db: binary)
     monkeypatch.setattr(
-        runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda _sid, **kwargs: kept.append(kwargs.get("keep_thread_id")),
     )

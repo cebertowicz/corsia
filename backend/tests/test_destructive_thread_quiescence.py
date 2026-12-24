@@ -103,11 +103,13 @@ async def _call_boundary(thread_id: str):
 
 
 def _patch_route_shell(monkeypatch) -> None:
-    from api import thread_mutations as sessions
+    from api import thread_mutations as mutations
 
-    authenticate = lambda token: {"id": "steve"} if token == "tok" else None
-    monkeypatch.setattr(sessions, "authenticate", authenticate)
-    monkeypatch.setattr(sessions, "emit_product_event", lambda *_a, **_kw: None)
+    async def authenticate(token):
+        return {"id": "steve"} if token == "tok" else None
+
+    monkeypatch.setattr(mutations, "authenticate_async", authenticate)
+    monkeypatch.setattr(mutations, "emit_product_event", lambda *_a, **_kw: None)
 
 
 def _append_late_and_terminal(
@@ -295,7 +297,7 @@ async def test_destructive_boundary_fails_closed_when_quiescence_fails(
 async def test_the_delete_fence_refuses_a_successor_turn(
     isolated_db, monkeypatch,
 ):
-    from api import thread_mutations as sessions
+    from api import thread_mutations as mutations
     from core.turn_core import persist_turn_terminal
     from infra.send_types import SendRejected
 
@@ -320,7 +322,7 @@ async def test_the_delete_fence_refuses_a_successor_turn(
         }
 
     monkeypatch.setattr(
-        sessions.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
+        mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
     )
 
     await _call_boundary(thread_id)
@@ -374,7 +376,7 @@ async def test_destructive_boundary_rejects_unretired_idle_provider(
 async def test_the_delete_fence_refuses_a_successor_input(
     isolated_db, monkeypatch,
 ):
-    from api import thread_mutations as sessions
+    from api import thread_mutations as mutations
     from infra.database import get_db
     from infra.input_admission import accept_thread_input
     from infra.send_types import SendRejected
@@ -410,7 +412,7 @@ async def test_the_delete_fence_refuses_a_successor_input(
         }
 
     monkeypatch.setattr(
-        sessions.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
+        mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
     )
 
     await _call_boundary(thread_id)

@@ -42,13 +42,13 @@
 	function connectFailure(failureClass: string): { line: string; recovery: string } {
 		const app = name.trim() || 'This app';
 		switch (failureClass) {
-			case 'cannot_start': return { line: "Couldn't connect: app didn't start", recovery: "The app didn't start on this computer. Go back and compare What it runs with the app's setup instructions, then try again. If it still won't start, it may need something that isn't installed on your computer; its setup instructions say what." };
-			case 'runtime_download_failed': return { line: "Couldn't connect: download failed", recovery: "CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download." };
+			case 'cannot_start': return { line: "Couldn’t connect: app didn't start", recovery: "The app didn't start on this computer. Go back and compare What it runs with the app's setup instructions, then try again. If it still won't start, it may need something that isn't installed on your computer; its setup instructions say what." };
+			case 'runtime_download_failed': return { line: "Couldn’t connect: download failed", recovery: "CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download." };
 			case 'timed_out': return kind === 'local'
-				? { line: "Couldn't connect: no response", recovery: "The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what." }
-				: { line: "Couldn't connect: no response", recovery: `${app} didn't respond within 10 seconds. Try again; if it keeps happening, ${app} may be down.` };
-			case 'protocol_error': return { line: "Couldn't connect: not compatible", recovery: `${app} answered, but not in a way CORSIA understands. It may not be made for AI agents, or it may need an update. Check with its maker for an update.` };
-			case 'name_collision': return { line: "Couldn't connect: clashes with another app", recovery: `CORSIA can't tell this app apart from another connected app. Go back and choose a different name, then try again.` };
+				? { line: "Couldn’t connect: no response", recovery: "The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what." }
+				: { line: "Couldn’t connect: no response", recovery: `${app} didn't respond within 10 seconds. Try again; if it keeps happening, ${app} may be down.` };
+			case 'protocol_error': return { line: "Couldn’t connect: not compatible", recovery: `${app} answered, but not in a way CORSIA understands. It may not be made for AI agents, or it may need an update. Check with its maker for an update.` };
+			case 'name_collision': return { line: "Couldn’t connect: clashes with another app", recovery: `CORSIA can't tell this app apart from another connected app. Go back and choose a different name, then try again.` };
 			default: return { line: 'Couldn’t connect. Press Retry.', recovery: '' };
 		}
 	}
@@ -239,7 +239,7 @@
 	.field input:focus { outline: none; border-color: var(--accent); }
 	.checklist { display: grid; gap: var(--space-2); padding-left: var(--space-6); color: var(--text-secondary); }
 	.checklist label { display: flex; align-items: flex-start; gap: var(--space-2); }
-	.error { margin: 0; color: var(--red); font-size: var(--text-footnote); }
+	.error { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
 	.recovery { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.actions { display: flex; gap: var(--space-2); margin-left: auto; }
 </style>

@@ -1,22 +1,22 @@
 """One server-side admission path for declared routable events."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import uuid4
 
 from loguru import logger
 
 from events import intake_routing, rule_declarations, rule_reads, rules
-from events.connectors import EventTypeDecl
+from events.connectors import EventTypeDecl, get_manifest
 from events.envelope import EventEnvelope
 from events.platform import deliver_envelope_sync
 from events.resolve import resolve_targets
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
+from infra.db_async import run_off_db
 from infra.measure_admission import admit as admit_measure
 from infra.measure_admission import count_unversioned
 
@@ -99,7 +99,6 @@ def resolve_event_type(conn, event_type: str) -> tuple[EventTypeDecl, Any | None
     declared = rule_declarations.declared_event(conn, namespace, suffix)
     if declared is not None:
         return declared
-    from events.connectors import get_manifest
 
     try:
         return get_manifest(namespace).decl(suffix), None
@@ -133,8 +132,6 @@ def _script_owner(conn, producer: str) -> str | None:
 
 def _connector_event(conn, event_type: str, facts: dict[str, Any], producer: str,
                      origin: str) -> _ResolvedEvent:
-    from events.connectors import get_manifest
-
     split = _split_type(event_type)
     if split is None:
         return _resolution_refusal("undeclared_type", "event type is not declared")
@@ -330,7 +327,7 @@ def _admit_sync(event_type: str, facts: dict[str, Any], origin: str, producer: s
             refused = _store(conn, event_type, facts, owner, event_id, stamps)
             if refused is not None:
                 return refused
-        # Only the emit tool knows its sender; a CLI emit names a session, which a hook or script may also claim.
+        # Only the emit tool knows its sender; a CLI emit names a thread, which a hook or script may also claim.
         target_filter = None
         if origin == "agent":
             target_filter = lambda target, _db: (
@@ -365,12 +362,12 @@ async def admit_event(*, event_type: str, facts: dict, origin: Literal["connecto
     retain it only logs and never changes the result.
     """
     problem = _facts_problem(facts, origin)
-    result = problem if problem is not None else await asyncio.to_thread(
+    result = problem if problem is not None else await run_off_db(
         _admit_sync, event_type, facts, origin, producer, event_id, stamps, trace, rule_decision_id,
     )
     if result.refusal is not None and origin in ("emitter", "agent"):
         try:
-            await asyncio.to_thread(
+            await run_off_db(
                 record_refusal, event_id=event_id, event_type=event_type, origin=origin,
                 producer=producer, refusal=result.refusal,
             )

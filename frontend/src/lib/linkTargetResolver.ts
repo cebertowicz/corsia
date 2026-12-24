@@ -119,7 +119,7 @@ async function routeLinkTarget(href: string, deps: LinkResolverDeps): Promise<Li
 			await deps.openExternal(external);
 			return { result: 'external', target: 'external' };
 		} catch {
-			deps.showError("Couldn't open the external link");
+			deps.showError("Couldn’t open the external link");
 			return failed('external', 'open_failed');
 		}
 	}

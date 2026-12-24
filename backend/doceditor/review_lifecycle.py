@@ -42,7 +42,10 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
     ).rowcount
     if not changed:
         return ReviewTransition()
-    if state != "forked":
+    from doceditor.page_reviews import PAGE_TASK
+
+    # A review routed to its reviewer's page task was never handed back, so it is no outcome.
+    if state != "forked" and not (state == "handed_back" and reason == PAGE_TASK):
         after_commit(db, lambda: emit_product_event(
             "documents", f"review_{state}", properties={"request_id": request_id, "reason": reason},
         ))
@@ -114,19 +117,25 @@ def _submit_request(db, row, batch_id: str | None) -> ReviewTransition:
     if not result.changed:
         return result
     woken: list[str] = []
-    if row["node_id"] is not None:
-        with public.collect_wake_recipients(db, woken), \
-                write_transaction(db, scope="settle_review_task") as connection:
-            evidence = (
-                f"Document review comments delivered to the owner in batch {batch_id}."
-                if batch_id else "Document review submitted to the owner."
-            )
-            # The page's one task may hold others' comments too; this review then
-            # ends alone, and the requester hears below either way.
-            public.settle_review_node(
-                connection, row["node_id"], evidence=evidence, provenance="document.review_request",
-                others_open=holds_other_open_input(connection, row["node_id"], request_id=row["id"]),
-            )
+    with public.collect_wake_recipients(db, woken):
+        if row["node_id"] is not None:
+            with write_transaction(db, scope="settle_review_task") as connection:
+                evidence = (
+                    f"Document review comments delivered to the owner in batch {batch_id}."
+                    if batch_id else "Document review submitted to the owner."
+                )
+                # The page's one task may hold others' comments too; this review then
+                # ends alone, and the requester hears below either way.
+                public.settle_review_node(
+                    connection, row["node_id"], evidence=evidence, provenance="document.review_request",
+                    others_open=holds_other_open_input(connection, row["node_id"], request_id=row["id"]),
+                )
+        if row["state"] == "forked" and row["fork_id"]:
+            from doceditor import page_claims
+
+            # A review fork's clean end lets go of its page through the side runs' release, with
+            # its last read.
+            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0, request=row)
     artifact = models.get_artifact(row["artifact_id"], db=db)
     if artifact is not None:
         notify_change(db, row, artifact)
@@ -210,17 +219,23 @@ def submit_without_batch(
     return _submit_request(db, row, batch_id) if row is not None else ReviewTransition()
 
 
+# The reviewer's own finish: ``submit: true`` on a comment, or its turn ending. A comment
+# reaches the owner at once, so an ordinary delivery never finishes a review.
+FINISHING_CLOSES = frozenset({"submit", "turn_end"})
+
+
 def settle_for_batch(db, batch) -> tuple[str, ...]:
-    """Answer a pending request only from ordinary feedback delivered to its owner."""
+    """Answer a pending request from feedback delivered to its owner when the reviewer finished it."""
     from registry import models
 
     if batch["author_kind"] != "agent":
         return ()
     delivered = db.execute(
-        "SELECT state,delivery_outcome FROM doc_feedback_batches WHERE id=?", (batch["id"],),
+        "SELECT state,delivery_outcome,closed_reason FROM doc_feedback_batches WHERE id=?", (batch["id"],),
     ).fetchone()
     if (delivered is None or delivered["state"] != "delivered"
-            or delivered["delivery_outcome"] not in {"node", "ui"}):
+            or delivered["delivery_outcome"] not in {"node", "ui"}
+            or delivered["closed_reason"] not in FINISHING_CLOSES):
         return ()
     artifact = models.get_artifact(batch["artifact_id"], db=db)
     if artifact is None or batch["recipient_id"] != artifact["parent_thread_id"]:
@@ -229,6 +244,40 @@ def settle_for_batch(db, batch) -> tuple[str, ...]:
     if row is None or row["state"] not in FALLBACK_STATES or not _continued(db, row, batch["id"]):
         return ()
     return _submit_request(db, row, batch["id"]).woken
+
+
+def finish_at_turn_end(db, reviewer_id: str) -> tuple[str, ...]:
+    """Submit the reviewer's continuation reviews whose feedback already reached the owner, as its turn ends.
+
+    This is where a continuation's submit on an ordinary delivery moved. Comments go at once,
+    so by turn end a review's batches are usually delivered and none is left for
+    ``close_for_turn_end`` to close. Each review whose latest delivered batch from the reviewer holds
+    feedback written after its hand-back is submitted with that batch, whatever else is still
+    undelivered; with nothing delivered it stays open. A retry that delivers once the reviewer's
+    turn has ended runs this same step (``feedback_batches.retry_batch``).
+    """
+    from registry import models
+
+    woken: list[str] = []
+    rows = db.execute(
+        "SELECT * FROM doc_review_requests WHERE reviewer_thread_id=? AND state IN ('handed_back','failed') "
+        "ORDER BY created_at,id", (reviewer_id,),
+    ).fetchall()
+    for row in rows:
+        if not is_open(db, row):
+            continue
+        artifact = models.get_artifact(row["artifact_id"], db=db)
+        if artifact is None:
+            continue
+        batches = db.execute(
+            "SELECT id FROM doc_feedback_batches WHERE author_kind='agent' AND author_id=? AND artifact_id=? "
+            "AND recipient_id=? AND state='delivered' AND delivery_outcome IN ('node','ui') "
+            "ORDER BY updated_at DESC,id DESC", (reviewer_id, row["artifact_id"], artifact["parent_thread_id"]),
+        ).fetchall()
+        batch_id = next((batch["id"] for batch in batches if _continued(db, row, batch["id"])), None)
+        if batch_id is not None:
+            woken.extend(_submit_request(db, row, batch_id).woken)
+    return tuple(woken)
 
 
 def _continued(db, row, batch_id: str) -> bool:

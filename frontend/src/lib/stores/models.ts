@@ -244,7 +244,7 @@ export async function saveThreadModel(
 		// A serialized detail object was reaching a toast verbatim. The user gets
 		// a sentence; the machine detail stays where machine detail belongs.
 		if (body?.detail !== undefined) console.error('[models] switch rejected', body.detail);
-		throw new Error(plainErrorText(body?.detail, 'Could not switch model. Try again.'));
+		throw new Error(plainErrorText(body?.detail, 'Couldn’t switch model. Try again.'));
 	}
 	if (res.status === 202) {
 		return applyPendingThreadModelSwitch(threadId, body);

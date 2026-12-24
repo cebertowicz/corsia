@@ -17,8 +17,8 @@ from events import connectors
 from infra.database import get_db
 from registry import models
 from registry.observer import ToolResultArtifactRegistrationError, observe_tool_result
-from tests.event_routing_helpers import mk_session
-from tests.registry_helpers import make_session
+from tests.event_routing_helpers import mk_thread
+from tests.registry_helpers import make_thread
 from tests.test_shell_pr_registration import _URL, _direct_shell_context, _stub_process
 from tools.event_rules import EventRulesTool
 from tools.shell import BashTool
@@ -56,7 +56,7 @@ def _agent(thread_id: str, project: str = P, *, temporary_of: str | None = None)
     if not _rows("SELECT id FROM projects WHERE id=?", project):
         _write("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?,?,?,?)",
                project, project, now, now)
-    mk_session(thread_id, spawned_by=temporary_of, project_id=project)
+    mk_thread(thread_id, spawned_by=temporary_of, project_id=project)
     _write("UPDATE threads SET agent_enabled=? WHERE id=?", 0 if temporary_of else 1, thread_id)
     return thread_id
 
@@ -197,7 +197,7 @@ def test_storage_rejects_mixed_rule_fields(isolated_db, kind, extra):
 
 def test_the_shipped_rule_registers_gh_pr_create_for_every_caller(isolated_db):
     _agent("a")
-    mk_session("loner")  # in no project: the shipped rule still covers it
+    mk_thread("loner")  # in no project: the shipped rule still covers it
     for thread, url, external_id in ("a", _URL, PR), ("loner", OTHER_URL, "owner/repo#43"):
         artifact, told = _run(thread, "gh pr create --title x", url + "\n")
         assert artifact["parent_thread_id"] == thread == _owner(external_id)
@@ -307,7 +307,7 @@ async def test_a_second_rule_on_the_same_call_records_its_outcome(isolated_db):
 def test_a_follower_gets_the_pane_refresh_through_the_shell_tool(isolated_db, monkeypatch):
     _agent("owner")
     # In no project, as the shell tool's own tests are, and the owner's user, so it can follow.
-    rival = make_session(get_db(), prefix="rival", user_id="user-1")
+    rival = make_thread(get_db(), prefix="rival", user_id="user-1")
     _run("owner", "gh pr create")
     notified: list[dict] = []
     monkeypatch.setattr("registry.tool_result_observation.notify_changed", notified.append)
@@ -321,7 +321,7 @@ def test_a_follower_gets_the_pane_refresh_through_the_shell_tool(isolated_db, mo
 def test_shell_notifies_each_registration_even_if_a_later_one_fails(isolated_db, monkeypatch, fail_second):
     from registry import observer
 
-    thread = make_session(get_db(), prefix="multi")
+    thread = make_thread(get_db(), prefix="multi")
     _write("INSERT INTO event_rules (id,created_at,updated_at,enabled,kind,scope,connector,origin,created_by,"
            "authority_ref,tool,argv_prefix,item_type) VALUES ('second','zz','zz',1,'observe','global',"
            "'github','rule_set:test','system','self','bash','[\"gh\",\"pr\",\"create\"]','other')")
@@ -369,7 +369,7 @@ async def test_another_projects_agent_rows_never_cover_this_project(isolated_db)
 
 @pytest.mark.asyncio
 async def test_the_caller_is_told_in_the_shell_result_what_the_rules_did(isolated_db, monkeypatch):
-    thread = make_session(get_db(), prefix="told")  # in no project, as the shell tool's own tests are
+    thread = make_thread(get_db(), prefix="told")  # in no project, as the shell tool's own tests are
     _stub_process(monkeypatch, stdout=_URL + "\n")
     result = await BashTool().execute("gh pr create --title t", **_direct_shell_context(thread))
     assert result.startswith(_URL) and "Registered pull request owner/repo#42 to you." in result
@@ -474,7 +474,7 @@ async def test_types_shows_exactly_the_enabled_shipped_rows(isolated_db):
 def test_a_registration_the_registry_refuses_is_recorded_and_raised(isolated_db):
     _agent("a")
     _write("UPDATE threads SET user_id='someone-else' WHERE id='a'")
-    mk_session("owner")
+    mk_thread("owner")
     _write("UPDATE threads SET user_id='steve' WHERE id='owner'")
     assert _run("owner", "gh pr create")[0] is not None
     with pytest.raises(ToolResultArtifactRegistrationError):

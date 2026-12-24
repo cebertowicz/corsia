@@ -14,8 +14,9 @@ long after the source. Every source joins by its canonical ``outcome_events.subj
 recorded target thread is carried in ``agent_thread_id``. Decision answers intentionally count in
 the workflow verdict because they are correction sources that feed the learning loop. A node outside
 every workflow is **Not in a workflow**, which is not the same as Unattributed; ``workflow_run_of``
-makes that split. Facts labelled ``unreadable`` are never counted (``core.corrections_recording``),
-and neither are retracted ones.
+makes that split, walking the steps ``run_parents`` gives up to the runs ``run_roots`` names (a
+worker's step of a run steps up to the step it was delegated from). Facts labelled ``unreadable``
+are never counted (``core.corrections_recording``), and neither are retracted ones.
 
 Sent-back and self-caught facts come from plan events, not the classifier: each sits on the node its
 ``review_rejected`` or ``correction_created`` event names, and carries no classifier version.
@@ -26,7 +27,7 @@ import json
 import sqlite3
 from bisect import bisect_left
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from core.correction_learning import TRIAGE_EVENT
 from core.corrections_recording import (
@@ -49,6 +50,7 @@ from core.corrections_recording import (
     decision_answer_subject_key_sql,
     version_key_sql,
 )
+from plans.public import newest_attachment_sql, person_sent_back_sql
 
 NOT_IN_WORKFLOW = "not_in_workflow"
 UNATTRIBUTED = "unattributed"
@@ -178,6 +180,7 @@ class AttributedFact:
     counter: str | None
     is_correction: bool
     node_id: str | None
+    sent_back_by_person: bool = False  # a sent-back fact that is the person's, not an agent's own review
 
 
 def _latest_classifications(rows: Iterable[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -230,7 +233,8 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
     """
     only_selected = "" if selected is None else f" AND n.id IN ({_SELECTED_NODES})"
     rows = db.execute(f"""
-        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node
+        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node,
+          CASE WHEN e.event='review_rejected' THEN {person_sent_back_sql('e')} ELSE 0 END AS by_person
         FROM outcome_events f
         LEFT JOIN plan_node_events e ON e.id = CASE
           WHEN f.subject_key LIKE '{SENT_BACK_SUBJECT_PREFIX}%'
@@ -253,7 +257,7 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
         kind = str(attributes.get('source_kind') or '')
         facts.append(AttributedFact(kind, str(attributes.get('source_id') or ''), row['source_at'],
                                     None, attributes.get('label') == LABEL_CORRECTION,
-                                    row['source_node']))
+                                    row['source_node'], bool(row['by_person'])))
     return facts
 
 
@@ -322,3 +326,71 @@ def workflow_run_of(node_id: str | None, parents: Mapping[str, str | None], runs
         seen.add(current)
         current = parents.get(current)
     return NOT_IN_WORKFLOW
+
+
+def served_step_sql(node_alias: str) -> str:
+    """Trusted node alias: the step a top-level node's plan was delegated from, else NULL.
+
+    The plan tree, the plan's cost and its Pause and Resume all place a worker's plan under that step by
+    the one newest-attachment rule (``plans.public.newest_attachment_sql``); run membership reads the same
+    rule here, so a run's steps are the nodes the plan tree shows under it. Readers select it as
+    ``served_step``.
+    """
+    return (f"CASE WHEN {node_alias}.parent_id IS NULL THEN (SELECT {newest_attachment_sql('served_plan')}"
+            f" FROM plans served_plan WHERE served_plan.id={node_alias}.plan_id"
+            " AND served_plan.owner_kind='thread') END")
+
+
+def served_cte(plan_ids_sql: str) -> str:
+    """``served_step_sql``'s answer for every plan ``plan_ids_sql`` selects, as the CTE ``served(plan_id, step)``.
+
+    The rule depends on the plan alone. A read of whole plans works it out here once per plan and takes it
+    from ``SERVED_STEP``; ``served_step_sql`` would walk the delegating step's events again for every
+    top-level node of the plan. The ``+`` keeps SQLite off the owner index, which would visit every
+    thread's plan to find the few selected, so the plans are looked up by id.
+    """
+    return (f"served(plan_id,step) AS MATERIALIZED (SELECT p.id,{newest_attachment_sql('p')} FROM plans p"
+            f" WHERE +p.owner_kind='thread' AND p.id IN ({plan_ids_sql}))")
+
+
+#: ``served_step`` of node ``n`` in a read that carries ``served_cte``.
+SERVED_STEP = "CASE WHEN n.parent_id IS NULL THEN (SELECT step FROM served WHERE plan_id=n.plan_id) END"
+
+
+def _step_up(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """The node a run walk visits next: the parent, or, for the top node of a worker's plan that carries the
+    workflow of the step it was delegated from (``served_step``), that step, whose run it continues."""
+    served = by_id.get(node["served_step"]) if node["parent_id"] is None else None
+    if served is not None and node["workflow_ref"] and served["workflow_ref"] == node["workflow_ref"]:
+        return str(served["id"])
+    return node["parent_id"]
+
+
+def run_parents(nodes: Sequence[Mapping[str, Any]]) -> dict[str, str | None]:
+    """Each node's next step up for run membership (``workflow_run_of``) and for ``run_roots``."""
+    by_id = {node["id"]: node for node in nodes}
+    return {node["id"]: _step_up(node, by_id) for node in nodes}
+
+
+def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
+
+    Ancestors are the steps up ``run_parents`` gives, so a worker's step of a run continues that run
+    though it sits in the worker's plan. A send-back's revision and an accepted step's follow-up keep
+    their source's workflow and continue that run.
+    """
+    by_id, parents = {node["id"]: node for node in nodes}, run_parents(nodes)
+    roots = []
+    for node in nodes:
+        if not node["workflow_ref"]:
+            continue
+        source = by_id.get(node["follow_up_of"])
+        if source is not None and source["workflow_ref"] == node["workflow_ref"]:
+            continue
+        parent, seen = by_id.get(parents[node["id"]]), set()
+        while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
+            seen.add(parent["id"])
+            parent = by_id.get(parents[parent["id"]])
+        if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
+            roots.append(node)
+    return roots

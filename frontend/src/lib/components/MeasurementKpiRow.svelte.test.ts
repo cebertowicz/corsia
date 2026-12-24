@@ -216,7 +216,7 @@ describe('MeasurementKpiRow', () => {
 		seedPanels(body); flushSync(); await tick();
 		expect(host.querySelector('[data-kpi="cost"] [aria-label^="Loading"]')).not.toBeNull();
 		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-		host.querySelector<HTMLButtonElement>('[data-kpi="tokens"] .error button')!.click();
+		host.querySelector<HTMLButtonElement>('[data-kpi="tokens"] [role="alert"] button')!.click();
 		expect(retry).toHaveBeenCalledOnce();
 		expect(tile('work')).toContain('92 h');
 	});
@@ -225,13 +225,50 @@ describe('MeasurementKpiRow', () => {
 		const fetched = vi.fn().mockResolvedValue({ ok: false });
 		vi.stubGlobal('fetch', fetched);
 		await render(state({ current: period(), previous: before }));
-		seedPanels(body, { 'first-try': { error: 'Could not load this measurement.', windows: undefined, period: undefined } });
+		seedPanels(body, { 'first-try': { error: 'Couldn’t load this measurement.', windows: undefined, period: undefined } });
 		flushSync(); await tick();
 		expect(tile('work')).toContain('92 h');
 		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-		host.querySelector<HTMLButtonElement>('[data-kpi="first-try"] .error button')!.click();
+		host.querySelector<HTMLButtonElement>('[data-kpi="first-try"] [role="alert"] button')!.click();
 		expect(String(fetched.mock.calls[0][0])).toContain('ids=first_try_acceptance');
 		vi.unstubAllGlobals();
+	});
+});
+
+describe('MeasurementKpiRow while a new selection loads', () => {
+	const loadingPanel = (): PanelState => ({ loading: true, rows: [], error: null, selection: 'y' });
+	afterEach(() => { vi.restoreAllMocks(); });
+
+	it('keeps the row at its settled height and shows no figure from the previous selection (#3955)', async () => {
+		// jsdom lays nothing out, so the row's settled height is stubbed.
+		vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(168);
+		await render(state({ current: period(), previous: before }));
+		const row = host.querySelector<HTMLElement>('.kpis')!;
+		expect(row.style.minHeight, 'no hold while every tile shows its figure').toBe('');
+		expect(tile('minutes')).toContain('1.8 min');
+		// A new grain or scope: the stores drop the old figures and reload every source at once.
+		measurementPanels.set({ size: loadingPanel(), 'first-try': loadingPanel(), attention: loadingPanel() });
+		measurementCost.set({ loading: true, error: null, data: null, scopeKey: 'project:other', grain: 'days' });
+		flushSync(); await tick();
+		expect(row.style.minHeight, 'the row holds the height it had').toBe('168px');
+		expect(tile('minutes'), 'no figure from the previous selection').not.toContain('1.8 min');
+		expect(tile('cost')).not.toContain('$1.49');
+		expect(host.querySelectorAll('[aria-label^="Loading"]')).toHaveLength(4);
+		// The new figures arrive: the hold ends and the row takes its own height.
+		seedPanels(body);
+		measurementCost.set({ loading: false, error: null, data: costData(costPeriod(1.55, 399)), scopeKey: 'project:other', grain: 'days' });
+		flushSync(); await tick();
+		expect(row.style.minHeight).toBe('');
+		expect(tile('minutes')).toContain('1.8 min');
+	});
+
+	it('holds nothing on the first load, when the row never had a settled height', async () => {
+		vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(168);
+		host = document.createElement('div'); document.body.append(host);
+		measurementPanels.set({ size: loadingPanel(), 'first-try': loadingPanel(), attention: loadingPanel() });
+		component = mount(MeasurementKpiRow, { target: host, props: { state: state(null, { loading: true }), onRetry: vi.fn() } });
+		flushSync(); await tick();
+		expect(host.querySelector<HTMLElement>('.kpis')!.style.minHeight).toBe('');
 	});
 });
 

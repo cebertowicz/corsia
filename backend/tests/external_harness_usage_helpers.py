@@ -119,7 +119,7 @@ def usage_binding() -> tuple[str, ...]:
         db.close()
 
 
-def stub_cc_terminal(monkeypatch, thread_id: str = "cc-session") -> None:
+def stub_cc_terminal(monkeypatch, thread_id: str = "cc-thread") -> None:
     settlement = TerminalSettlement(TerminalResult.APPLIED, thread_id)
     monkeypatch.setattr(
         "subagents.cc_event_result.claim_terminal",
@@ -131,7 +131,7 @@ def stub_cc_terminal(monkeypatch, thread_id: str = "cc-session") -> None:
     )
 
 
-def stub_codex_terminal(monkeypatch, thread_id: str = "codex-session") -> None:
+def stub_codex_terminal(monkeypatch, thread_id: str = "codex-thread") -> None:
     settlement = TerminalSettlement(TerminalResult.APPLIED, thread_id)
     monkeypatch.setattr(
         "subagents.codex_runtime_events.commit_turn_terminal",

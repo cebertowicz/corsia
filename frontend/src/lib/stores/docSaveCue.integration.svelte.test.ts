@@ -135,7 +135,7 @@ it('real queue: error ends without Saved; editing and retry start a fresh clock'
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	setDraftText(target, 'changed'); await advance(1100);
 	broken.reject(new Error('failed')); await advance(0); expect(state.status).toBe('idle');
-	expect(state.error).toContain("Couldn't save");
+	expect(state.error).toContain("Couldn’t save");
 	setDraftText(target, 'retry'); await advance(700);
 	expect(state.status).toBe('idle');
 	await advance(400); expect(state.status).toBe('saving');

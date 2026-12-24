@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
@@ -11,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from loguru import logger
 
-from core import turn_iteration_context as iteration_context
+from core import native_last_send, turn_iteration_context as iteration_context
 from core import turn_measured_usage, turn_provider_call, turns_steps
 from core.turn_provider_error import (
     TurnProviderError, check_provider_error, end_if_overflow_unchanged, terminal_payload as _terminal_payload,
@@ -150,6 +149,8 @@ async def _call_provider(
         await iteration_context.await_transition(state.active_boundary_input.before_provider_write)
         state.boundary_write_started = True
     state.checkpoint_source_messages = deepcopy(state.messages)
+    native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                    turn=cancel_event)
     call_binding = await run_in_db(binding_at_call_start, thread_id)
     response, tools_already_streamed = await turn_provider_call.call_llm(
         agent, state.messages, state.tool_definitions, turn_model, provider_params,
@@ -172,6 +173,8 @@ async def _call_provider(
             state.last_measured_rendered_input_tokens = int(
                 state.fit_ledger.rendered_input_tokens
             )
+            native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                            turn=cancel_event)
         usage = turn_measured_usage.context_usage_from_latest_call(
             state.context_usage, state.last_measured_call_usage,
             include_context_details=False)
@@ -200,6 +203,7 @@ async def _run_tool_phase(
     # Keep the resumable Assistant Step, excluding tool results and provider-only
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
+    native_last_send.hold_results(state, thread_id, turn=cancel_event)
     if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
@@ -235,9 +239,10 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
             state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)}))
 
 
-async def _finish_text_response(state, agent, response, provider_on_step) -> None:
+async def _finish_text_response(state, agent, response, provider_on_step, thread_id: str) -> None:
     state.final_content = agent._strip_think(response.content)
     if state.final_content is not None:
+        native_last_send.add_answer(thread_id, state.checkpoint_source_messages, state.final_content)
         await provider_on_step("text", {"content": state.final_content})
         return
     state.terminal_effect_emitted = True
@@ -300,7 +305,7 @@ async def _run_loop(
                     cancel_event, provider_on_step, turn_identity, on_safe_boundary):
                     break
             else:
-                await _finish_text_response(state, agent, response, provider_on_step)
+                await _finish_text_response(state, agent, response, provider_on_step, thread_id)
                 break
         await _emit_terminal(state, agent, thread_id, cancel_event, turn_identity, on_step, provider_on_step)
         return state.iteration, state.tools_used

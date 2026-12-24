@@ -16,7 +16,7 @@ from host_access.credential_text import has_literal_key_value, redact_url_text
 from host_access.heredoc_redaction import redact_split_command, redacted_body
 from host_access.heredoc_redaction import verbatim_heredocs
 from host_access.shell_view import ShellCommandRedaction, descriptor_heredocs
-from host_access.shell_view import shell_words
+from host_access.shell_view import MAX_COMMAND_WORDS, shell_words
 from host_access.shell_credential_positions import (
     COMMAND_BOUNDARIES,
     LITERAL_OUTPUT_COMMANDS,
@@ -612,7 +612,7 @@ def validate_shell_command_descriptor(value: object) -> None:
     if (
         not isinstance(tokens, list)
         or not tokens
-        or len(tokens) > 1024
+        or len(tokens) > MAX_COMMAND_WORDS
         or any(
             not isinstance(token, str)
             or "\x00" in token

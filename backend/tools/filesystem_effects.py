@@ -127,6 +127,8 @@ def _open_directory(path: Path, *, create: bool = False) -> int:
         return current_fd
     except OSError as exc:
         os.close(current_fd)
+        if not create and isinstance(exc, FileNotFoundError):
+            raise FileNotFoundError(exc.errno, exc.strerror, str(path)) from exc
         raise FilesystemBindingError(
             f"Authorized path changed before the filesystem effect: {path}"
         ) from exc
@@ -534,6 +536,8 @@ def bound_path_kind(path: Path) -> str:
                 dir_fd=parent.fd,
                 follow_symlinks=False,
             )
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(exc.errno, exc.strerror, str(path)) from exc
         except OSError as exc:
             raise FilesystemBindingError(
                 f"Authorized path changed before the filesystem effect: {path}"

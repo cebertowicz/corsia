@@ -21,7 +21,7 @@ from events.connectors.github_pr_quiet_reasons import parse_time
 log = logging.getLogger(__name__)
 
 STATE_PREFIX = "pr_quiet:"
-#: The two fields a row carries only while GitHub answers not found for its PR.
+#: The fields a row carries only while GitHub answers not found for its PR.
 _UNFOUND_FIELDS = ("unfound", "unfound_until")
 
 
@@ -111,12 +111,23 @@ def record_review_hold(
         return state
 
 
-def unfound_waiting(external_id: str, now: datetime) -> bool:
-    """Whether GitHub last answered not found for this PR and it is not yet time to ask again."""
+def unfound_until(external_id: str) -> datetime | None:
+    """When to ask GitHub again about a PR it last answered not found for.
+
+    ``None`` when it is due now: no not-found answer is stored.
+    """
     from infra.settings import get_setting
 
-    until = parse_time((get_setting(f"{STATE_PREFIX}{external_id}") or {}).get("unfound_until"))
-    return until is not None and now < until
+    state = get_setting(f"{STATE_PREFIX}{external_id}") or {}
+    return parse_time(state.get("unfound_until"))
+
+
+def unfound_answers(external_id: str) -> int:
+    """How many not-found answers in a row GitHub gave for this PR; 0 once it was read again."""
+    from infra.settings import get_setting
+
+    answers = (get_setting(f"{STATE_PREFIX}{external_id}") or {}).get("unfound")
+    return answers if isinstance(answers, int) and answers > 0 else 0
 
 
 def record_unfound(external_id: str, now: datetime, sweep_interval_s: float) -> datetime:

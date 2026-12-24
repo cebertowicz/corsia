@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.continuity_accounting import ContinuityAccounting, measure_delivered_block
+from core.guidance_manifest import ManifestHeader, record_turn_manifest
 from core.installed_context import persist_installed_delivery
 from subagents.codex_context_reconstruction import CodexContextReconstruction
 from subagents.codex_destination import prepared_codex_destination
@@ -56,18 +57,32 @@ def validate_transport_model(model: str | None) -> str | None:
 
 
 def resolve_spawn_payload(
-    *, codex_thread_id: str | None, db, **kwargs: Any,
+    *, thread_id: str, codex_thread_id: str | None, catalog_model_id: str | None,
+    manifest_turn_id: str | None, harness: str, transport_model: str | None,
+    expected_reported_model: str | None, db, **kwargs: Any,
 ) -> CodexSpawnPayload:
-    """Resolve one spawn payload and retain the sources a cold start delivers.
+    """Resolve one spawn payload and record the sources a cold start delivers.
 
     Codex reads context sources only when it starts a thread; a resumed thread
-    keeps the ones it started with, so only a cold spawn is retained.
+    keeps the ones it started with, so only a cold spawn is retained. A cold
+    spawn also binds its Turn to what it delivers: a Turn dispatched as a
+    resume starts cold when a checkpoint replaces its provider thread.
     """
-    payload = _spawn_payload(codex_thread_id=codex_thread_id, db=db, **kwargs)
+    payload = _spawn_payload(
+        thread_id=thread_id, codex_thread_id=codex_thread_id,
+        catalog_model_id=catalog_model_id, db=db, **kwargs)
     if codex_thread_id is None:
         persist_installed_delivery(
             getattr(payload.reconstruction, "installed", None), mode="launch",
             db=db,
+        )
+        record_turn_manifest(
+            thread_id, manifest_turn_id, payload.reconstruction,
+            ManifestHeader.for_selector(
+                harness=harness, selector=catalog_model_id,
+                expected_reported_model=expected_reported_model,
+                transport_model=transport_model,
+            ),
         )
     return payload
 

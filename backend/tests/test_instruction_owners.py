@@ -16,7 +16,7 @@ from registry.instruction_owners import (
     InstructionFile, agent_owners, assign_missing_owners, check_owner_change, classify, default_owner,
     is_allowed_owner, recorded_owner,
 )
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.project_ref_helpers import project_ref, select_workspace, write_project_context
 from tests.skill_sidecar_helpers import workflow_skill
 
@@ -39,7 +39,7 @@ def _project(root: Path, slug: str, *, conductor: str | None) -> str:
         db.commit()
         write_project_context(root, slug)
         if conductor:
-            mk_session(conductor, project_id=slug)
+            mk_thread(conductor, project_id=slug)
             assert set_scope_coordinator(slug, conductor, db=db)
             db.commit()
         return slug
@@ -48,7 +48,7 @@ def _project(root: Path, slug: str, *, conductor: str | None) -> str:
 
 
 def _lead(name="lead-agent") -> str:
-    lead = mk_session(name)
+    lead = mk_thread(name)
     db = get_db()
     try:
         assert set_scope_coordinator(WORKSPACE_SCOPE, lead, db=db)
@@ -69,7 +69,7 @@ def _with_db(fn):
 # --- the predicate, one test per branch -------------------------------------------------------
 
 def test_workspace_file_allows_the_person_and_the_corsia_agent_only(workspace):
-    lead, other = _lead(), mk_session("other-agent")
+    lead, other = _lead(), mk_thread("other-agent")
     file = _with_db(lambda db: classify(workspace / "context" / "X.md", workspace=workspace, db=db))
     assert file == InstructionFile(workspace / "context" / "X.md", "workspace", WORKSPACE_SCOPE)
     for owner, ok in (("ui", True), (lead, True), (other, False), (None, False)):
@@ -86,7 +86,7 @@ def test_project_file_allows_its_own_sentinel_with_and_without_a_conductor(works
     assert _with_db(lambda db: agent_owners(bare, db=db)) == ("project:bare",)
     assert _with_db(lambda db: is_allowed_owner("ui", led, db=db))
     assert not _with_db(lambda db: is_allowed_owner("project:led", bare, db=db))
-    assert not _with_db(lambda db: is_allowed_owner(mk_session("stranger"), led, db=db))
+    assert not _with_db(lambda db: is_allowed_owner(mk_thread("stranger"), led, db=db))
 
 
 def test_role_file_is_an_instruction_file_and_an_unknown_role_is_not(workspace):
@@ -101,7 +101,7 @@ def test_role_file_is_an_instruction_file_and_an_unknown_role_is_not(workspace):
 
 def test_agent_file_allows_that_agent_or_the_person(workspace):
     _lead()
-    agent, other = mk_session("agent-a"), mk_session("agent-b")
+    agent, other = mk_thread("agent-a"), mk_thread("agent-b")
     path = workspace / ".threads" / agent / "context" / "RESPONSIBILITY.md"
     file = _with_db(lambda db: classify(path, workspace=workspace, db=db))
     assert (file.scope, file.scope_id) == ("agent", agent)
@@ -111,13 +111,13 @@ def test_agent_file_allows_that_agent_or_the_person(workspace):
     standards = _with_db(lambda db: classify(own_standards / "ship.md", workspace=workspace, db=db))
     assert (standards.scope, standards.workflow_ref) == ("agent", "ship")
     assert _with_db(lambda db: agent_owners(standards, db=db)) == (agent,)  # no ship workflow yet
-    workflow_skill(workspace, "ship", owner=mk_session("wf-owner"))
+    workflow_skill(workspace, "ship", owner=mk_thread("wf-owner"))
     assert _with_db(lambda db: agent_owners(standards, db=db)) == (agent, "wf-owner")
     assert _with_db(lambda db: default_owner(standards, db=db)) == agent
 
 
 def test_standards_file_follows_its_workflow_owner_when_there_is_one(workspace):
-    lead, owner = _lead(), mk_session("workflow-owner")
+    lead, owner = _lead(), mk_thread("workflow-owner")
     workflow_skill(workspace, "ship", owner=owner)
     workflow_skill(workspace, "tidy")
     owned, unowned, unknown = (
@@ -132,7 +132,7 @@ def test_standards_file_follows_its_workflow_owner_when_there_is_one(workspace):
 
 def test_a_project_with_no_conductor_reads_no_workflow_owner(workspace):
     _project(workspace, "bare", conductor=None)
-    workflow_skill(workspace, "ship", owner=mk_session("workflow-owner"))
+    workflow_skill(workspace, "ship", owner=mk_thread("workflow-owner"))
     file = _with_db(lambda db: classify(
         workspace / "projects/bare/shared/standards/ship.md", workspace=workspace, db=db))
     assert _with_db(lambda db: agent_owners(file, db=db)) == ("project:bare",)
@@ -143,7 +143,7 @@ def test_a_project_with_no_conductor_reads_no_workflow_owner(workspace):
 def test_default_owner_is_the_lead_the_project_or_the_agent(workspace):
     lead = _lead()
     _project(workspace, "bare", conductor=None)
-    agent = mk_session("agent-a")
+    agent = mk_thread("agent-a")
 
     def defaults(db):
         return [default_owner(classify(path, workspace=workspace, db=db), db=db) for path in (
@@ -156,8 +156,8 @@ def test_the_default_owner_is_an_allowed_owner_for_every_kind_of_file(workspace)
     _lead()
     _project(workspace, "led", conductor="led-conductor")
     _project(workspace, "bare", conductor=None)
-    agent = mk_session("agent-a")
-    workflow_skill(workspace, "ship", owner=mk_session("workflow-owner"))
+    agent = mk_thread("agent-a")
+    workflow_skill(workspace, "ship", owner=mk_thread("workflow-owner"))
     own = f".threads/{agent}"
     shapes = [
         "context/X.md", "context/roles/conductor/10-x.md", "shared/standards/ship.md", "shared/standards/tidy.md",
@@ -175,7 +175,7 @@ def test_the_default_owner_is_an_allowed_owner_for_every_kind_of_file(workspace)
 
 
 def test_an_ownerless_standards_file_goes_to_its_workflows_owner_and_then_passes(workspace):
-    lead, owner = _lead(), mk_session("workflow-owner")
+    lead, owner = _lead(), mk_thread("workflow-owner")
     workflow_skill(workspace, "ship", owner=owner)
     path = workspace / "shared" / "standards" / "ship.md"
     path.parent.mkdir(parents=True)
@@ -195,7 +195,7 @@ def test_existing_install_gets_owners_for_its_unregistered_files_and_they_load(w
 
     lead = _lead()
     _project(workspace, "led", conductor="led-conductor")
-    agent = mk_session("agent-a")
+    agent = mk_thread("agent-a")
     legacy = workspace / "context" / "LEGACY.md"
     legacy.write_text("# legacy\n")
     own = workspace / ".threads" / agent / "context" / "RESPONSIBILITY.md"
@@ -233,6 +233,19 @@ def test_a_failed_default_is_logged_and_the_rest_carry_on(workspace, monkeypatch
     assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (1, 1)
 
 
+def test_no_default_goes_to_a_file_in_a_missing_agents_folder_but_a_named_owner_does(workspace):
+    from registry.instruction_owners import ensure_owner
+
+    path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# nobody\n")
+
+    assert _with_db(lambda db: ensure_owner(path, workspace=workspace, db=db)) is None
+    assert _with_db(lambda db: registry_service.find_file_identity(str(path), db=db)) is None
+    assert _with_db(lambda db: ensure_owner(path, workspace=workspace, db=db, owner="ui")) == "ui"
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "ui"
+
+
 def _file_lists(owners) -> dict[str, list[str]]:
     """What each owner's file list shows, through the list's own predicate."""
     from registry.view import _artifacts_for_thread
@@ -253,7 +266,7 @@ def test_recording_owners_changes_no_file_list_and_each_owner_still_reads(worksp
     lead = _lead()
     _project(workspace, "led", conductor="led-conductor")
     _project(workspace, "solo", conductor=None)
-    agent, reader = mk_session("agent-a"), mk_session("agent-b")
+    agent, reader = mk_thread("agent-a"), mk_thread("agent-b")
     legacy = workspace / "context" / "LEGACY.md"
     legacy.write_text("# legacy\n")
     own = workspace / ".threads" / agent / "context" / "RESPONSIBILITY.md"
@@ -337,7 +350,7 @@ async def test_installed_responsibility_is_owned_by_its_agent(workspace):
     from tools.conductor_instruction_create import ConductorInstructionFileCreateTool
 
     lead = _lead()
-    target = mk_session("agent-target")
+    target = mk_thread("agent-target")
     receipt = json.loads(await ConductorInstructionFileCreateTool().execute(
         target_thread_id=target, kind="responsibility", expected_revision="absent",
         content="# Responsibility\n", _thread_id=lead))

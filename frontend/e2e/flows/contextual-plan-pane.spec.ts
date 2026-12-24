@@ -1,7 +1,7 @@
 import { test } from "../support/test";
 import { expect } from "@playwright/test";
 import {
-  createSession,
+  createThread,
   openAppByUrl,
   saveEvidenceScreenshot,
 } from "../support/corsia";
@@ -48,6 +48,9 @@ function envelope(
       done,
       total: options.total ?? nodes.length,
       open: nodes.length - done,
+      // The real server sends the count above the line; this fixture has no Later fold, so it
+      // equals the open rows, and the header reads "N left" from it.
+      open_above: (options.total ?? nodes.length) - done,
       liveness: "advancing",
     },
     display: planDisplay("working", "active"),
@@ -84,13 +87,14 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
       await page.setViewportSize({ width: 390, height: 844 });
     }
     const threadTitle = `task-details-${Date.now()}`;
-    const threadId = await createSession(request, threadTitle);
+    const threadId = await createThread(request, threadTitle);
     const taskTitle = "Inspect task details";
     const turns = { completed: 3, error: 0, cancelled: 0, running: 0, waiting_retry: 0 };
     const amount = {
       tokens: { known: 1_800_000, unknown_rows: 56 },
       model_cost_usd: { known: null, unknown_rows: 56 },
       usage_recording_failures: 0,
+      priceable_recording_failures: 0,
       execution: { settled_seconds: 392, open_starts: [], unknown_turns: 0, turns },
       waiting: { settled_seconds: 10_320, open_starts: [] },
     };
@@ -185,8 +189,8 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
     const stamp = Date.now();
     const parentTitle = `parent-plan-${stamp}`;
     const childTitle = `child-plan-${stamp}`;
-    const parentId = await createSession(request, parentTitle);
-    const childId = await createSession(request, childTitle);
+    const parentId = await createThread(request, parentTitle);
+    const childId = await createThread(request, childTitle);
     const delegatedTitle = "Delegate projection audit";
 
     const parentNodes = [

@@ -6,15 +6,17 @@ for retrieving thread messages and managing project associations.
 
 from typing import Any
 
-from core.message_display import durable_row_text
+from core.message_display import durable_row_text, with_model_switch_actor
 from core.reply_context import with_comment_lines
 from core.registered_repos import format_registered_repo_policy
 from infra.db_async import run_in_db
 from infra.passive_changes import append_agent_roster_transition
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.query_helpers import (
     format_projects_list,
     list_projects_query,
+    thread_history_rows,
 )
 
 
@@ -28,7 +30,10 @@ _MESSAGE_PREVIEW_CHARS = 500
 
 def _history_line(row: Any, tool_output: str) -> str:
     """Render one history row, led by the number a checkpoint would cite."""
-    content = with_comment_lines(durable_row_text(row["content"], row["metadata"]), row["metadata"])
+    content = with_comment_lines(
+        with_model_switch_actor(durable_row_text(row["content"], row["metadata"]), row["metadata"]),
+        row["metadata"],
+    )
     is_tool = row["role"] == "tool"
     if tool_output == "full":
         body = content
@@ -140,7 +145,6 @@ class GetThreadHistoryTool(Tool):
         def _query():
             db = get_db()
             from infra.thread_confinement import Reader
-            from tools.query_helpers import thread_history_rows
 
             try:
                 return thread_history_rows(
@@ -158,9 +162,9 @@ class GetThreadHistoryTool(Tool):
         from infra.thread_confinement import RestrictedRead
 
         if isinstance(rows, RestrictedRead):
-            return rows.reason
+            return ToolResultText(rows.reason, failed=True)
         if isinstance(rows, str):
-            return rows
+            return ToolResultText(rows, failed=True)
         if not rows:
             return f"No messages found in thread '{thread_id}'"
         if not oldest_first:
@@ -360,16 +364,16 @@ class SetConversationProjectTool(Tool):
         status, conv, project_name, changed = await run_in_db(_query)
 
         if status == "not_found":
-            return f"Conversation '{conversation_id}' not found"
+            return ToolResultText(f"Conversation '{conversation_id}' not found", failed=True)
         if status == "project_not_found":
-            return f"Project '{project_id}' not found"
+            return ToolResultText(f"Project '{project_id}' not found", failed=True)
         if changed:
             from thread.runtime_boundary import post_context_boundary_effects
 
             await post_context_boundary_effects(
                 conversation_id,
                 user_id=None,
-                reason="session_context_changed",
+                reason="thread_context_changed",
             )
 
         if project_id:

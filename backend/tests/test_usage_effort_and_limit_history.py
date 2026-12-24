@@ -23,6 +23,7 @@ from infra.database import get_db, initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.llm_usage import record_llm_usage
 from infra.migration_97_to_98_effort_and_limit_history import migrate_97_to_98
+from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.schema import SCHEMA_VERSION
 from plans import usage_calls
 from subagents import cc_event_usage, codex_usage_calls
@@ -204,7 +205,7 @@ def test_the_history_index_serves_an_account_window_between_two_times(isolated_d
 
 
 def test_the_step_is_registered_at_97() -> None:
-    assert SCHEMA_VERSION == 222
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[97] is migrate_97_to_98
 
 
@@ -239,8 +240,13 @@ def test_the_migration_matches_a_fresh_install() -> None:
         initialize_schema(fresh)
         initialize_schema(old)
         old.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
+        # The split columns move to the tail when step 98 re-adds the dropped one,
+        # so drop them here and let step 230 re-add them in declared order.
+        old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
+        old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         old.execute("DROP TABLE limit_observations")
         migrate_97_to_98(old)
+        migrate_230_to_231(old)
         assert shape(old) == shape(fresh)
 
 

@@ -76,7 +76,7 @@ describe('AccountPickerRows on the model-less conductor', () => {
 		activeModelId.set(null);
 		fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ bound: false, reason: 'limited' }), { status: 200 }));
 		await choose();
-		await vi.waitFor(() => expect(host.textContent).toContain("Couldn't switch accounts. Try again."));
+		await vi.waitFor(() => expect(host.textContent).toContain("Couldn’t switch accounts. Try again."));
 		expect(reloadModels).not.toHaveBeenCalled();
 	});
 

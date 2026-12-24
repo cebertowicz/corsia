@@ -19,8 +19,8 @@ _NOT_AUTOMATED = "".join(
     " AND NOT (r.operation=? AND r.mutation_id GLOB ?)" for _ in _AUTOMATED)
 
 
-# Start with the user's indexed threads, then visit their plans, nodes, and
-# node events through their owning indexes. Archived threads remain in scope.
+# Threads, then plans, then nodes: the order the node-window and stale-task
+# statements use. Archived threads remain in scope.
 _PLAN_SCOPE = (
     " FROM threads t INDEXED BY idx_threads_user "
     "CROSS JOIN plans p ON p.owner_kind='thread' AND p.owner_id=t.id "
@@ -41,7 +41,14 @@ _EVENT_WINDOW = (
 #: Percentiles reported per field, nearest-rank.
 _PERCENTILES = (50, 90, 99)
 
-_EVENTS = _PLAN_SCOPE + "CROSS JOIN plan_node_events e INDEXED BY idx_plan_node_events_node ON e.node_id=n.id "
+# The events statements run window-first: the window bounds the events read, and
+# the user filter is applied per event. Archived threads remain in scope.
+_EVENTS = (
+    " FROM plan_node_events e INDEXED BY idx_plan_node_events_created "
+    "CROSS JOIN plan_nodes n ON n.id=e.node_id "
+    "CROSS JOIN plans p ON p.id=n.plan_id AND p.owner_kind='thread' "
+    "CROSS JOIN threads t ON t.id=p.owner_id "
+)
 _NODE_WINDOW = (
     "n.created_at>=? AND n.created_at<? "
     "AND julianday(n.created_at)>=julianday(?) AND julianday(n.created_at)<julianday(?)"
@@ -126,15 +133,14 @@ def _activity_daily(db: sqlite3.Connection, user_id: str, bounds: tuple[str, ...
     days = [dict(row) for row in db.execute(
         f"SELECT substr(a.started_at,1,10) AS day, {_ARCHIVED} AS archived, "
         "count(DISTINCT t.id) AS n FROM threads t INDEXED BY idx_threads_user "
-        "CROSS JOIN active_turns a INDEXED BY idx_active_turns_session ON a.thread_id=t.id "
+        "CROSS JOIN active_turns a INDEXED BY idx_active_turns_thread ON a.thread_id=t.id "
         "WHERE t.user_id=? AND a.started_at>=? AND a.started_at<? "
         "AND julianday(a.started_at)>=julianday(?) AND julianday(a.started_at)<julianday(?) "
         "GROUP BY day,archived ORDER BY day,archived", (user_id, *bounds)
     )]
     created = [dict(row) for row in db.execute(
         f"SELECT substr(e.created_at,1,10) AS day, {_ARCHIVED} AS archived, count(*) AS n "
-        + _PLAN_SCOPE + "CROSS JOIN plan_node_events e INDEXED BY idx_plan_node_events_node "
-        "ON e.node_id=n.id WHERE t.user_id=? AND e.event='node_created' AND " + _EVENT_WINDOW +
+        + _EVENTS + "WHERE t.user_id=? AND e.event='node_created' AND " + _EVENT_WINDOW +
         " GROUP BY day,archived ORDER BY day,archived", (user_id, *bounds)
     )]
     return days, created
@@ -145,8 +151,7 @@ def _decisions_raised(db: sqlite3.Connection, user_id: str, bounds: tuple[str, .
         f"SELECT CASE WHEN t.spawned_by IS NULL THEN 'root' ELSE 'delegated' END AS origin, "
         "CASE WHEN e.actor_id IS NULL THEN 'server' ELSE 'agent' END AS raised_by, "
         f"{_ARCHIVED} AS archived, count(DISTINCT n.id) AS decisions, count(*) AS raises "
-        + _PLAN_SCOPE + "CROSS JOIN plan_node_events e INDEXED BY idx_plan_node_events_node "
-        "ON e.node_id=n.id WHERE t.user_id=? AND e.event='decision_raised' AND " + _EVENT_WINDOW +
+        + _EVENTS + "WHERE t.user_id=? AND e.event='decision_raised' AND " + _EVENT_WINDOW +
         " GROUP BY origin,raised_by,archived ORDER BY origin,raised_by,archived",
         (user_id, *bounds),
     )]
@@ -180,8 +185,7 @@ def plan_activity(db: sqlite3.Connection, user_id: str, since: str, until: str) 
         "WHEN n.archived_at IS NOT NULL THEN 'archived' "
         "WHEN julianday(e.created_at)<julianday(?) THEN 'open_over_7_days' "
         "ELSE 'open_7_days_or_less' END AS outcome, "
-        f"{_ARCHIVED} AS archived, count(*) AS n " + _PLAN_SCOPE +
-        "CROSS JOIN plan_node_events e INDEXED BY idx_plan_node_events_node ON e.node_id=n.id "
+        f"{_ARCHIVED} AS archived, count(*) AS n " + _EVENTS +
         "WHERE t.user_id=? AND e.event='node_created' AND e.provenance='plan.conductor_add' AND " +
         _EVENT_WINDOW + " GROUP BY conductor_kind_as_of_read,kind_basis,outcome,archived "
         "ORDER BY conductor_kind_as_of_read,kind_basis,outcome,archived",

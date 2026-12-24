@@ -1,10 +1,13 @@
 """Executable provenance must be established before managed browser code executes."""
 import hashlib
+import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from loguru import logger
 
 from host_access import browser_executables as trusted, browser_identity as identity, browser_launch
 
@@ -55,6 +58,121 @@ def test_google_verification_requires_vendor_identity_before_any_browser_probe(t
         trusted.verify_google(str(executable))
     assert run.call_args.args[0] == ['/usr/bin/codesign', '--verify', '--deep',
                                     '-R=' + trusted.GOOGLE_REQUIREMENT, str(tmp_path / 'Chrome.app')]
+
+
+@pytest.fixture
+def chrome_app(tmp_path, monkeypatch):
+    executable = tmp_path / 'Chrome.app/Contents/MacOS/Chrome'
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b'fixture')
+    monkeypatch.setattr(trusted.platform, 'system', lambda: 'Darwin')
+    return executable
+
+
+@pytest.fixture
+def check_lines():
+    """The signature-check lines a sink at the server's INFO level receives."""
+    lines = []
+    sink = logger.add(lines.append, level='INFO', format='{message}', filter=trusted.__name__)
+    yield lines
+    logger.remove(sink)
+
+
+def _reader():
+    return next((thread for thread in threading.enumerate() if thread.name == 'chrome-read-ahead'), None)
+
+
+@pytest.mark.parametrize('returncode', [0, 1])
+def test_google_verification_reads_each_app_file_once_while_codesign_decides(
+        chrome_app, check_lines, monkeypatch, returncode):
+    contents = chrome_app.parent.parent
+    framework = contents / 'Frameworks/Versions/159/Framework'
+    framework.parent.mkdir(parents=True)
+    framework.write_bytes(b'fixture')
+    (framework.parent.parent / 'Current').symlink_to('159')
+    (contents / 'linked').symlink_to(framework)
+    (contents / 'unreadable').write_bytes(b'fixture')
+    os.mkfifo(contents / 'pipe')  # opening it the ordinary way would wait for a writer that never comes
+    opened, contents_read = {}, []
+    real_open, real_read = os.open, os.read
+
+    def recording_open(path, flags, *args, **kwargs):
+        if not Path(path).is_relative_to(contents):
+            return real_open(path, flags, *args, **kwargs)
+        if Path(path).name == 'unreadable':
+            raise PermissionError('fixture')
+        handle = real_open(path, flags, *args, **kwargs)
+        opened[handle] = Path(path).name
+        return handle
+
+    def recording_read(handle, size):
+        content = real_read(handle, size)
+        if content == b'fixture':
+            contents_read.append(opened[handle])
+        return content
+
+    def codesign(argv, **kwargs):
+        assert kwargs['timeout'] == 30
+        if reader := _reader():
+            reader.join(10)
+        assert _reader() is None, 'the read must finish without waiting on the pipe'
+        return SimpleNamespace(returncode=returncode)
+
+    monkeypatch.setattr(trusted.os, 'open', recording_open)
+    monkeypatch.setattr(trusted.os, 'read', recording_read)
+    monkeypatch.setattr(trusted.subprocess, 'run', codesign)
+    if returncode:
+        with pytest.raises(identity.BrowserIdentityError, match='could not be verified'):
+            trusted.verify_google(str(chrome_app))
+    else:
+        trusted.verify_google(str(chrome_app))
+    assert sorted(contents_read) == ['Chrome', 'Framework']
+    [line] = check_lines
+    assert line.startswith(f"Chrome signature check {'failed' if returncode else 'passed'} after ")
+
+
+@pytest.mark.parametrize('timed_out', [False, True])
+def test_google_verification_never_waits_for_an_endless_file(chrome_app, check_lines, monkeypatch, timed_out):
+    import subprocess
+    reading, readers = threading.Event(), []
+
+    def endless_read(handle, size):
+        reading.set()
+        return b'x'
+
+    def codesign(argv, **kwargs):
+        assert reading.wait(10)
+        readers.append(_reader())
+        if timed_out:
+            raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(trusted.os, 'read', endless_read)
+    monkeypatch.setattr(trusted.subprocess, 'run', codesign)
+    if timed_out:
+        with pytest.raises(identity.BrowserIdentityError, match='could not be checked'):
+            trusted.verify_google(str(chrome_app))
+    else:
+        trusted.verify_google(str(chrome_app))
+    readers[0].join(10)
+    assert not readers[0].is_alive(), 'the read must stop once codesign has finished'
+    [line] = check_lines
+    assert line.startswith(f"Chrome signature check {'did not finish' if timed_out else 'passed'} after ")
+
+
+def test_read_ahead_stops_in_a_tree_of_empty_folders(tmp_path, monkeypatch):
+    stop, listed = threading.Event(), []
+
+    def endless_walk(app):
+        for number in range(1000):
+            listed.append(number)
+            if number == 2:
+                stop.set()
+            yield str(app), [], []
+
+    monkeypatch.setattr(trusted.os, 'walk', endless_walk)
+    trusted._read_ahead(tmp_path, stop)
+    assert listed == [0, 1, 2]
 
 
 def test_signed_app_from_writable_location_is_copied_before_launch(tmp_path, monkeypatch):

@@ -77,22 +77,22 @@ describe('the account controls', () => {
 		await expect(startAccountSignIn(microsoft)).resolves.toEqual({ url: 'https://login.microsoft.example/auth', account_id: 'microsoft-1' });
 		expect(sent(fetchMock)).toMatchObject({ path: '/api/microsoft/connect', body: { account_id: 'microsoft-1' } });
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null }));
-		await expect(startAccountSignIn(microsoft)).rejects.toThrow("Couldn't start Microsoft sign-in. Try again.");
+		await expect(startAccountSignIn(microsoft)).rejects.toThrow("Couldn’t start Microsoft sign-in. Try again.");
 	});
 
 	it('uses the Messages enablement fallback when the request has no error detail', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null }));
-		await expect(startAccountSignIn({ ...account, provider: 'messages', provider_display_name: 'Messages' })).rejects.toThrow("Couldn't enable Messages. Try again.");
+		await expect(startAccountSignIn({ ...account, provider: 'messages', provider_display_name: 'Messages' })).rejects.toThrow("Couldn’t enable Messages. Try again.");
 	});
 
 	it('uses the supplied non-enum display label when an account sign-in cannot start', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null }));
-		await expect(startAccountSignIn({ ...account, provider_display_name: 'Northwind mail' })).rejects.toThrow("Couldn't start Northwind mail sign-in. Try again.");
+		await expect(startAccountSignIn({ ...account, provider_display_name: 'Northwind mail' })).rejects.toThrow("Couldn’t start Northwind mail sign-in. Try again.");
 	});
 
 	it('uses the neighbouring generic fallback when an app sign-in cannot start', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, text: async () => '', clone() { return this; }, json: async () => null }));
-		await expect(startAppSignIn('app-1')).rejects.toThrow("Couldn't start the sign-in. Try again.");
+		await expect(startAppSignIn('app-1')).rejects.toThrow("Couldn’t start the sign-in. Try again.");
 	});
 
 	it('signs one account out and returns its updated row and the revocation cause', async () => {
@@ -131,8 +131,8 @@ describe('the account controls', () => {
 		refuse("Only the signed-in person can widen this account's access; open Connected apps.");
 		await expect(saveAccountReach(account, { mode: 'all', project_ids: [], outside_projects: false })).rejects.toThrow("Only the signed-in person can widen this account's access; open Connected apps.");
 		refuse('connected_account_gone');
-		await expect(signOutOfAccount(account)).rejects.toThrow("Couldn't change this Google account. Try again.");
-		await expect(removeAccount({ ...account, provider: 'microsoft', provider_display_name: 'Microsoft' })).rejects.toThrow("Couldn't change this Microsoft account. Try again.");
+		await expect(signOutOfAccount(account)).rejects.toThrow("Couldn’t change this Google account. Try again.");
+		await expect(removeAccount({ ...account, provider: 'microsoft', provider_display_name: 'Microsoft' })).rejects.toThrow("Couldn’t change this Microsoft account. Try again.");
 	});
 });
 

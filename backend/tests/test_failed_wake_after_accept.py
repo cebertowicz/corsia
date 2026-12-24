@@ -20,7 +20,7 @@ from infra.input_admission import accept_thread_input
 from infra.input_sequencing import sequence_attempt
 from infra.queued_input_settlement import fail_queued
 from infra.thread_input_types import FailedInputBatch
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 ADMISSION_ERROR = "external checkpoint boundary changed before admission"
 
@@ -66,7 +66,7 @@ def _parked() -> list[dict]:
 
 
 def test_a_wake_that_fails_after_accept_is_reported_in_the_same_commit(isolated_db):
-    child, owner = mk_session("wake-target"), mk_session("wake-owner")
+    child, owner = mk_thread("wake-target"), mk_thread("wake-owner")
     _parent(child, owner)
     _accept_wake(child, "m-failed")
 
@@ -79,7 +79,7 @@ def test_a_wake_that_fails_after_accept_is_reported_in_the_same_commit(isolated_
 
 
 def test_a_queued_wake_failed_in_place_is_reported(isolated_db):
-    child, owner = mk_session("queued-target"), mk_session("queued-owner")
+    child, owner = mk_thread("queued-target"), mk_thread("queued-owner")
     _parent(child, owner)
     _accept_wake(child, "m-queued")
 
@@ -90,7 +90,7 @@ def test_a_queued_wake_failed_in_place_is_reported(isolated_db):
 
 
 def test_no_live_owner_or_a_self_parented_thread_parks_the_failure(isolated_db):
-    orphan, self_parented = mk_session("orphan-target"), mk_session("self-parented")
+    orphan, self_parented = mk_thread("orphan-target"), mk_thread("self-parented")
     _parent(self_parented, self_parented)
     _accept_wake(orphan, "m-orphan")
     _accept_wake(self_parented, "m-self")
@@ -104,7 +104,7 @@ def test_no_live_owner_or_a_self_parented_thread_parks_the_failure(isolated_db):
 
 
 def test_an_enqueue_the_owner_refuses_parks_and_the_settlement_still_commits(isolated_db, monkeypatch):
-    child, owner = mk_session("refused-target"), mk_session("refused-owner")
+    child, owner = mk_thread("refused-target"), mk_thread("refused-owner")
     _parent(child, owner)
     _accept_wake(child, "m-refused")
 
@@ -120,7 +120,7 @@ def test_an_enqueue_the_owner_refuses_parks_and_the_settlement_still_commits(iso
 
 
 def test_a_retried_wake_that_fails_again_reaches_the_owner_again(isolated_db):
-    child, owner = mk_session("retry-target"), mk_session("retry-owner")
+    child, owner = mk_thread("retry-target"), mk_thread("retry-owner")
     _parent(child, owner)
     _accept_wake(child, "m-retry")
     _fail_via_attempt("m-retry")
@@ -137,7 +137,7 @@ def test_a_retried_wake_that_fails_again_reaches_the_owner_again(isolated_db):
 
 
 def test_a_failed_report_goes_to_its_own_owner_and_the_chain_ends_in_a_park(isolated_db):
-    child, owner, grandparent = (mk_session(n) for n in ("c", "o", "g"))
+    child, owner, grandparent = (mk_thread(n) for n in ("c", "o", "g"))
     _parent(child, owner)
     _parent(owner, grandparent)
     _accept_wake(child, "m-first")
@@ -153,7 +153,7 @@ def test_a_failed_report_goes_to_its_own_owner_and_the_chain_ends_in_a_park(isol
 
 
 def test_a_cycle_of_owners_parks_instead_of_looping(isolated_db):
-    a, b = mk_session("cycle-a"), mk_session("cycle-b")
+    a, b = mk_thread("cycle-a"), mk_thread("cycle-b")
     _parent(a, b)
     _parent(b, a)
     _accept_wake(a, "m-cycle")
@@ -166,7 +166,7 @@ def test_a_cycle_of_owners_parks_instead_of_looping(isolated_db):
 
 
 def test_a_delivered_wake_and_a_non_wake_failure_report_nothing(isolated_db):
-    child, owner = mk_session("quiet-target"), mk_session("quiet-owner")
+    child, owner = mk_thread("quiet-target"), mk_thread("quiet-owner")
     _parent(child, owner)
     _accept_wake(child, "m-ok")
     _fail_via_attempt("m-ok", "delivered")
@@ -183,7 +183,7 @@ def test_a_delivered_wake_and_a_non_wake_failure_report_nothing(isolated_db):
 async def test_the_owner_is_driven_and_a_drive_failure_never_raises(isolated_db, monkeypatch):
     import infra.thread_execution as execution
 
-    child, owner = mk_session("drive-target"), mk_session("drive-owner")
+    child, owner = mk_thread("drive-target"), mk_thread("drive-owner")
     _parent(child, owner)
     _accept_wake(child, "m-drive")
     failed = _fail_via_attempt("m-drive")
@@ -222,7 +222,7 @@ async def test_the_admission_driver_drives_the_owner_after_its_existing_drives(i
     monkeypatch.setattr(driver, "broadcast_message_rows", broadcast)
     monkeypatch.setattr("thread.model_pending.drive_pending_model_switch", switch)
     monkeypatch.setattr(execution, "drive_thread", drive)
-    child, owner = mk_session("driver-target"), mk_session("driver-owner")
+    child, owner = mk_thread("driver-target"), mk_thread("driver-owner")
     _parent(child, owner)
     _accept_wake(child, "m-driven")
     failed = _fail_via_attempt("m-driven")

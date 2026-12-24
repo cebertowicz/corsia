@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 from loguru import logger
 
-from shared_send_fixtures import _insert_native_model, _insert_session
+from shared_send_fixtures import _insert_native_model, _insert_thread
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -72,7 +72,7 @@ def switch(isolated_db, monkeypatch):
     )
     monkeypatch.setattr(harness_refresh, "_notify_models_changed", lambda: None)
     _insert_native_model("native/source")
-    _insert_session(THREAD, model="native/source", spawned_by=None)
+    _insert_thread(THREAD, model="native/source", spawned_by=None)
     request_switch(THREAD, DESTINATION, operation_id="switch-op", requested_at="t1")
     accept_thread_input(THREAD, role="user", content="Continue", intent="apply_now", message_id="queued")
     return listing

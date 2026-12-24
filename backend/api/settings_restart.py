@@ -7,16 +7,20 @@ import json
 import logging
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from api.restart_compensation import (
+    await_preparation as _await_preparation,
     compensate_cancelled_acquire as _compensate_cancelled_acquire,
     compensate_preparation_failure as _compensate_preparation_failure,
     discard_prepared_release as _discard_prepared_release,
+    discard_stage_after_failed_attempt as _discard_stage_after_failed_attempt,
+    drain_or_compensate as _drain_or_compensate,
     failure_detail as _failure_detail,
+    issue_token_or_compensate as _issue_token_or_compensate,
 )
 from api.restart_shell import spawn_restart_lifecycle
 from api.update_preflight import check_update_backup_room as _check_update_backup_room
@@ -140,7 +144,10 @@ async def _acquire_settings_restart(
     return operation_id
 
 
-async def _begin_settings_drain(operation_id: str, mode: str) -> None:
+async def _begin_settings_drain(
+    operation_id: str, mode: str,
+    *, before_abort: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Establish the exact durable drain before handing lifecycle to the shell."""
     from automation.restart import begin_restart_drain
 
@@ -150,29 +157,12 @@ async def _begin_settings_drain(operation_id: str, mode: str) -> None:
             reason,
             operation_id=operation_id,
             allow_hard_cap=True,
+            before_abort=before_abort,
         )
     except Exception as exc:
         raise HTTPException(
             409, f"Restart control could not be established: {exc}"
         ) from exc
-
-
-
-async def _await_preparation(task: asyncio.Task[None]) -> None:
-    """Await one owned preparation worker before propagating caller cancellation."""
-    pending_cancel: asyncio.CancelledError | None = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as error:
-            pending_cancel = pending_cancel or error
-        except BaseException:
-            break
-    if pending_cancel is not None:
-        if not task.cancelled():
-            task.exception()
-        raise pending_cancel
-    task.result()
 
 
 async def _prepare_owned_release(
@@ -251,6 +241,7 @@ async def _launch_settings_restart(
     restart_log_path: Callable[[str], Path],
     *,
     caller_token: str | None = None,
+    discard_stage: Callable[[], None] | None = None,
 ) -> object:
     """Launch the detached lifecycle process or compensate its failed handoff."""
     log_path: Path | None = None
@@ -298,16 +289,30 @@ async def _launch_settings_restart(
         )
         if release_failed:
             detail += f" {_RELEASE_FAILURE_NOTE}"
-        raise HTTPException(500, detail) from exc
+        raise _with_failure_code(
+            HTTPException(500, detail), "launch_failed"
+        ) from exc
     except asyncio.CancelledError as error:
+        # Discard while the op is still held; the compensation below releases it.
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_cancelled_acquire([operation_id], error)
         raise
     except BaseException as error:
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_preparation_failure(
             operation_id, error, failure_code=getattr(error, "update_failure_code", None)
         )
         raise
     return process
+
+
+async def _issue_lifecycle_caller_token(user: dict, operation_id: str) -> str:
+    from infra.db_async import run_in_db
+    from infra.token_admin import issue_lifecycle_service_token
+
+    return await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
 
 
 async def prelaunch_settings_restart(
@@ -345,6 +350,10 @@ async def prelaunch_settings_restart(
 
         # Set before prepare: an app bundle stages its update under this id.
         restart_env["CORSIA_RESTART_OPERATION_ID"] = operation_id
+
+        def discard_stage() -> None:
+            _discard_prepared_release(corsia_script, restart_env)
+
         if prepared:
             await _check_room_or_compensate(operation_id, acquired_ids)
             await _prepare_owned_release(
@@ -355,23 +364,18 @@ async def prelaunch_settings_restart(
             )
             script_args = ["restart-prepared"]
             if caller_token is None:
-                try:
-                    from infra.token_admin import issue_lifecycle_service_token
-                    from infra.db_async import run_in_db
+                caller_token = await _issue_token_or_compensate(
+                    lambda: _issue_lifecycle_caller_token(user, operation_id),
+                    operation_id, acquired_ids, discard_stage,
+                )
 
-                    caller_token = await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
-                except asyncio.CancelledError as error:
-                    await _compensate_cancelled_acquire(acquired_ids, error)
-                    raise
-                except BaseException as error:
-                    await _compensate_preparation_failure(operation_id, error)
-                    raise
-
-        try:
-            await _begin_settings_drain(operation_id, mode)
-        except asyncio.CancelledError as error:
-            await _compensate_cancelled_acquire(acquired_ids, error)
-            raise
+        await _drain_or_compensate(
+            lambda before_abort: _begin_settings_drain(
+                operation_id, mode, before_abort=before_abort
+            ),
+            acquired_ids,
+            (lambda: _discard_stage_after_failed_attempt(discard_stage)) if prepared else None,
+        )
 
         process = await _launch_settings_restart(
             operation_id,
@@ -381,6 +385,7 @@ async def prelaunch_settings_restart(
             script_args,
             restart_log_path,
             caller_token=caller_token,
+            discard_stage=discard_stage if prepared else None,
         )
         return operation_id, process
     finally:

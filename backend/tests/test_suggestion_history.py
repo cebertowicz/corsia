@@ -9,8 +9,6 @@ from test_doc_suggestions import _own, _own_in_folder, _row, _suggest, _user_dec
 from test_doc_accept_all_open import BODY, HEADING, TAIL, _accept_all, _raise_ask
 from test_review_bar_http import _clear, _review
 
-pytestmark = pytest.mark.integration
-
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()

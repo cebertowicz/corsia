@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test } from './support/test';
-import { createSession, openAppPastLanding, sidebarThread, waitForWsConnected, TEST_TOKEN } from './support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, waitForWsConnected, TEST_TOKEN } from './support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from './support/mock';
 import { setFocusMode } from './support/focusMode';
 import { closeCommentThread, commentEditor, commentEditorClosed, commentOnMessage, postedComments } from './support/chatComments';
@@ -16,7 +16,7 @@ for (const mode of ['normal', 'focus', 'focus-collapsed'] as const) test(`chat a
   test.skip(process.env.CORSIA_E2E_MOCK !== '1' || test.info().project.name === 'chromium-mobile');
   test.setTimeout(120_000);
   await setFocusMode(request, focus);
-  const thread = await createSession(request, 'Threaded answers proof');
+  const thread = await createThread(request, 'Threaded answers proof');
   const target = await injectMessage(request, thread, { role: 'assistant', content: 'The selected phrase explains the result.', metadata: mode === 'focus-collapsed' ? {} : { for_user: true } }, TEST_TOKEN);
   for (let i = 0; i < (mode === 'normal' ? 55 : 40); i++) await injectMessage(request, thread, { role: 'assistant', content: `Later update ${i}`, metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);

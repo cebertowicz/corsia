@@ -135,13 +135,13 @@ def test_user_edits_a_shared_document(ownership_scope):
 
 
 def test_conductors_subagent_counts_as_the_conductor(ownership_scope):
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
     from tests.test_shared_document_ownership import _enforce
 
     scope = ownership_scope
     path, artifact_id = _shared_doc(scope)
     _enforce(scope)  # adoption on, as in production
-    helper = make_session(scope["db"], project_id="project-alpha", title="Conductor helper", prefix="chelper")
+    helper = make_thread(scope["db"], project_id="project-alpha", title="Conductor helper", prefix="chelper")
     scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope["conductor"], helper))
     scope["db"].commit()
     scope["helper"] = helper
@@ -485,11 +485,11 @@ def _owner_events(db, artifact_id: str) -> list[tuple[str, dict]]:
 @pytest.mark.parametrize("actor", ["conductor", "conductor_helper"])
 def test_conductor_shell_edit_is_reported_like_its_file_tool_edit(ownership_scope, actor):
     """The conductor may edit, so its shell edit is an allowed edit the owner hears of, not a bypass."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
     from tools.shared_write_detection import detect_shell_shared_writes
 
     scope = ownership_scope
-    helper = make_session(scope["db"], project_id="project-alpha", title="Conductor helper", prefix="chelper")
+    helper = make_thread(scope["db"], project_id="project-alpha", title="Conductor helper", prefix="chelper")
     scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope["conductor"], helper))
     scope["db"].commit()
     scope["conductor_helper"] = helper
@@ -553,7 +553,7 @@ def test_unowned_file_is_not_claimed_by_an_edit_while_the_adoption_setting_is_of
 def scopes(ownership_scope):
     """The alpha scope plus a second project and a workspace conductor, each with its own conductor."""
     from infra.conductor import set_scope_coordinator
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     db = scope["db"]
@@ -562,9 +562,9 @@ def scopes(ownership_scope):
         "INSERT INTO projects (id,name,path,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
         ("project-beta", "Beta", "workspace://workspace-stable-id/projects/beta", "active", "t", "t"),
     )
-    beta_conductor = make_session(db, project_id="project-beta", title="Beta Conductor", prefix="betacond")
-    workspace_conductor = make_session(db, project_id=None, title="Workspace Conductor", prefix="wsconductor")
-    conductor_worker = make_session(db, project_id="project-alpha", title="Conductor Worker", prefix="cworker")
+    beta_conductor = make_thread(db, project_id="project-beta", title="Beta Conductor", prefix="betacond")
+    workspace_conductor = make_thread(db, project_id=None, title="Workspace Conductor", prefix="wsconductor")
+    conductor_worker = make_thread(db, project_id="project-alpha", title="Conductor Worker", prefix="cworker")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id IN (?,?)", (beta_conductor, workspace_conductor))
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope["conductor"], conductor_worker))
     db.execute("UPDATE projects SET conductor_thread_id=? WHERE id='project-beta'", (beta_conductor,))
@@ -703,12 +703,12 @@ async def test_a_user_owned_registration_does_not_open_another_users_artifact(ow
     """Tenant access reads the artifact's owning thread; a `ui` registration owner never widens it."""
     from doceditor import comment_actions
     from doceditor.comment_actions import CommentActionError
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     path, artifact_id = _shared_doc(scope)
     comment_id = await _suggestion(scope, path)
-    foreign = make_session(scope["db"], project_id="project-alpha", user_id="leksi", prefix="leksi")
+    foreign = make_thread(scope["db"], project_id="project-alpha", user_id="leksi", prefix="leksi")
     scope["db"].execute(
         "UPDATE artifact_registrations SET parent_thread_id='ui' "
         "WHERE artifact_id=? AND relationship_state LIKE 'owner-%'",

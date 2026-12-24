@@ -284,6 +284,12 @@ fn a_linked_old_folder_skips_the_move() {
     assert_eq!(read(&paths.legacy.join("corsia.db")), "db");
 }
 
+/// A concurrent test's spawn briefly holds a copy of a move's update lock after it is let go, so tests that take
+/// one lock twice, or scan the processes holding a folder, run alone (see `app_paths::tests::alone`).
+fn alone(name: &str) -> bool {
+    app_paths::tests::alone(&format!("state_move::tests::{name}"))
+}
+
 /// A sandbox that refuses the process list can't show a holder; the refusal itself is tested below.
 fn can_list_processes() -> bool {
     let listed = holders(Path::new("/")).is_ok();
@@ -318,6 +324,9 @@ fn hold(dir: &Path, script: &str) -> Child {
 // T6: an unknown process with the folder open, or as its working folder, refuses the move.
 #[test]
 fn a_process_holding_the_old_folder_refuses_the_move_and_is_named() {
+    if !alone("a_process_holding_the_old_folder_refuses_the_move_and_is_named") {
+        return;
+    }
     if !can_list_processes() {
         return;
     }
@@ -342,6 +351,9 @@ fn a_process_holding_the_old_folder_refuses_the_move_and_is_named() {
 
 #[test]
 fn a_recorded_managed_process_is_stopped_before_the_holder_check() {
+    if !alone("a_recorded_managed_process_is_stopped_before_the_holder_check") {
+        return;
+    }
     if !can_list_processes() {
         return;
     }
@@ -367,6 +379,9 @@ fn a_recorded_managed_process_is_stopped_before_the_holder_check() {
 // T14: an update holding the lock, or an operation in flight, waits for a later launch.
 #[test]
 fn a_held_update_lock_or_an_active_operation_skips_the_move() {
+    if !alone("a_held_update_lock_or_an_active_operation_skips_the_move") {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let paths = install(home.path());
 
@@ -397,6 +412,9 @@ fn update_over(paths: &Paths, active: bool) -> bool {
 // same session once the update is over, exactly once.
 #[test]
 fn a_move_an_update_held_runs_once_in_the_same_session_when_the_update_is_over() {
+    if !alone("a_move_an_update_held_runs_once_in_the_same_session_when_the_update_is_over") {
+        return;
+    }
     for active in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let paths = install(home.path());
@@ -429,6 +447,9 @@ fn a_move_an_update_held_runs_once_in_the_same_session_when_the_update_is_over()
 // free; the earlier app's own next launch decides. A skip for any other reason never waits for an update.
 #[test]
 fn a_move_an_update_held_never_runs_after_the_update_puts_the_earlier_app_back() {
+    if !alone("a_move_an_update_held_never_runs_after_the_update_puts_the_earlier_app_back") {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let paths = install(home.path());
     let after = AfterUpdate::default();
@@ -454,6 +475,9 @@ fn a_move_an_update_held_never_runs_after_the_update_puts_the_earlier_app_back()
 // An unknown port or bundle is never guessed: the move skips before it stops anything.
 #[test]
 fn an_unknown_port_or_bundle_skips_the_move_before_stopping_anything() {
+    if !alone("an_unknown_port_or_bundle_skips_the_move_before_stopping_anything") {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let paths = install(home.path());
     for (mut service, said) in [
@@ -471,6 +495,9 @@ fn an_unknown_port_or_bundle_skips_the_move_before_stopping_anything() {
 // tries again; past the recorded-process stop it also says background jobs stopped.
 #[test]
 fn a_skip_after_the_stop_says_why_and_one_before_it_says_nothing() {
+    if !alone("a_skip_after_the_stop_says_why_and_one_before_it_says_nothing") {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let paths = install(home.path());
     let held = |holders: &[(&str, Option<&str>)]| -> Vec<Holder> {
@@ -582,6 +609,9 @@ fn kill_child_runs_the_move() {
 // T3: a kill at any step leaves an install the next launch finishes, never one split in two.
 #[test]
 fn a_kill_at_any_step_is_finished_by_the_next_launch() {
+    if !alone("a_kill_at_any_step_is_finished_by_the_next_launch") {
+        return;
+    }
     use std::os::unix::process::ExitStatusExt;
 
     for point in ["stopping", "stopped", "renamed", "moved", "committed", "repointed", "tidied"] {

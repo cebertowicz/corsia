@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, openAppByUrl, openSettings, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppByUrl, openSettings, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
 
@@ -76,7 +76,7 @@ async function saveFocusPagingProof(page: import('@playwright/test').Page, testI
 
 test('@surface:model-attribution a user-directed update renders its recorded exact model', async ({ page, request }, testInfo) => {
 	const title = `model-attribution-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	await injectMessage(request, threadId, {
 		role: 'assistant', content: 'Your requested update is ready.',
 		metadata: { for_user: true, model: 'codex/gpt-5-codex' },
@@ -92,7 +92,7 @@ test('@surface:model-attribution a user-directed update renders its recorded exa
 test('@surface:focus-paging Focus pages history through the first visible entry', async ({ page, request }, testInfo) => {
 	test.setTimeout(90_000);
 	const title = `focus-paging-proof-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	await injectMessage(request, threadId, {
 		role: 'user', content: 'Please show the two updates.', metadata: {},
 	}, TEST_TOKEN);
@@ -149,7 +149,7 @@ test('@surface:focus-paging Focus pages history through the first visible entry'
 test('@surface:focus-proof Focus mode folds background work and reveals it on demand at desktop and 393px', async ({ page, request }, testInfo) => {
 	test.setTimeout(90_000);
 	const title = `focus-proof-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const replyTurn = `focus-proof-reply-turn-${threadId}`;
 	const awayTurn = `focus-proof-away-turn-${threadId}`;
 	const humanId = await injectMessage(request, threadId, {

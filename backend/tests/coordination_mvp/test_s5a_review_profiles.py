@@ -14,7 +14,7 @@ from parent_review import profiles
 from parent_review.profiles import ProfileExecutionError, run_review_profile
 from registry import models
 from tests.coordination_mvp.fixtures import DELIVERY_DISPOSITIONS
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 # Parent-disposition outcomes (PRG5) — the recommendation vocabulary.
 _PARENT_OUTCOMES = {"approve_to_user", "reject_with_reason", "answer_internally",
@@ -27,7 +27,7 @@ def _disable_analytics(monkeypatch):
 
 
 def _register_user_raise(external_id: str, snapshot: dict) -> str:
-    owner = mk_session("owner")
+    owner = mk_thread("owner")
     models.register_artifact(integration="local", type="user-raise",
                              external_id=external_id, parent_thread_id=owner)
     # Snapshot lives in the registry metadata (the stable content source).
@@ -88,7 +88,7 @@ class TestBindingFromRegistry:
         assert result.profile_id == "user-raise-default"
 
     def test_profile_type_mismatch_fails_loud(self, isolated_db):
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         models.register_artifact(integration="github", type="pull-request",
                                  external_id="o/r#1", parent_thread_id=owner)
         models.update_metadata("github", "pull-request", "o/r#1", {"x": 1})
@@ -107,7 +107,7 @@ class TestFailLoud:
             run_review_profile("art-good", profile_id="does-not-exist")
 
     def test_no_default_profile_for_type_fails_loud(self, isolated_db):
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         models.register_artifact(integration="local", type="mystery-type",
                                  external_id="m-1", parent_thread_id=owner)
         models.update_metadata("local", "mystery-type", "m-1", {"x": 1})
@@ -115,7 +115,7 @@ class TestFailLoud:
             run_review_profile("m-1")
 
     def test_empty_snapshot_fails_loud(self, isolated_db):
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         models.register_artifact(integration="local", type="user-raise",
                                  external_id="art-empty", parent_thread_id=owner)
         with pytest.raises(ProfileExecutionError):

@@ -32,7 +32,7 @@ Source: `backend/infra/analytics_db.py`.
 | `category` | VARCHAR | No | Yes | — | — |
 | `action` | VARCHAR | No | Yes | — | — |
 | `properties` | JSON | No | No | — | — |
-| `session_id` | VARCHAR | No | No | — | — |
+| `thread_id` | VARCHAR | No | No | — | — |
 | `project_id` | VARCHAR | No | No | — | — |
 
 Indexes: `idx_pe_cat_act_ts` (category, action, ts), `idx_pe_proj_ts` (project_id, ts).

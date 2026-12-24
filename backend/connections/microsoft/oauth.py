@@ -23,12 +23,13 @@ import httpx
 
 from connections.app_reach import AppReach
 from connections.account_state import PROVIDER_UNAVAILABLE, emit_lifecycle_event
+from connections.account_state import mark_sign_in_failed
 from connections.connected_accounts import MICROSOFT_PROVIDER, Actor
 from connections.microsoft import account_store, client
 from connections.microsoft.config import SCOPES
 from connections.microsoft.errors import (
-    ACCOUNT_NOT_FOUND, ACCOUNT_REMOVED, ALREADY_CONNECTED, ALREADY_NEEDS_SIGN_IN, CONSENT_CANCELLED,
-    DIFFERENT_ACCOUNT, INPUT_REFUSAL, INTERNAL, SIGN_IN_BUSY, MicrosoftError, exchange_error_cause,
+    CONSENT_CANCELLED,
+    INPUT_REFUSAL, INTERNAL, SIGN_IN_BUSY, MicrosoftError, exchange_error_cause,
     message, redirect_codes_cause,
 )
 from connections.sign_in_notice import (
@@ -203,8 +204,6 @@ async def _record_failure(pending: _Pending, error: MicrosoftError) -> None:
         _record_add_failure(_adder(pending), error.cause)
         return
     if error.state_cause is not None:
-        from connections.account_state import mark_sign_in_failed
-
         await run_in_db(mark_sign_in_failed, pending.account_id, error.state_cause)
 
 

@@ -165,12 +165,18 @@ def crossing(connection, node, later: bool | None, *, actor_id: str | None) -> t
 
 def after_edit(
     connection, node_id: str, later: bool | None, moved: bool, *,
-    reason: str | None, actor_id: str | None, provenance: str,
+    reason: str | None, actor_id: str | None, provenance: str, into: list[str] | None = None,
 ) -> None:
-    """Keep the edited node's item on one side: the side the edit named, or after a move the item's own."""
+    """Keep the edited node's item on one side: the side the edit named, or after a move the item's own.
+
+    ``into``, when given, receives the tasks a named ``later`` flipped besides the node itself,
+    for the answer to name.
+    """
     if later is not None:
-        set_item(connection, node_id, later=later, reason=reason, actor_id=actor_id,
-                 provenance=provenance, skip=frozenset({node_id}))
+        flipped = set_item(connection, node_id, later=later, reason=reason, actor_id=actor_id,
+                           provenance=provenance, skip=frozenset({node_id}))
+        if into is not None:
+            into.extend(flipped)
     elif moved:
         join_item(connection, node_id, actor_id=actor_id, provenance=provenance)
 
@@ -308,8 +314,10 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     freed whichever release ran.
     """
     from plans import admission, close_next
+    from plans import later_moved
     from plans import mutations
     from plans.boundary_fields import expected
+    from prompts import plan_top as top_text
 
     import plans.admission_attempts as attempts
 
@@ -317,7 +325,18 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     # The edit moves the whole item, so the slot it frees is whichever task of the item holds one.
     held = [task_id for task_id in item_task_ids(db, [node_id]) if attempts.open_attempt(db, task_id) is not None]
     slot = close_next.slot_before(db, service._node_row(db, held[0] if held else node_id))
-    mutations.edit_node(node_id, **changed, **expected(params), **common)
+    flipped: list[str] = []
+    mutations.edit_node(node_id, **changed, **expected(params), **common, moved_with=flipped)
+    moved_with = later_moved.Moved()
+    moved_with.add(db, node_id, flipped)
+    moved_names = moved_with.names(db, [node_id])
+
+    def answer(result: dict) -> dict:
+        """Name the rest of the item the edit moved, when it moved any."""
+        if moved_names:
+            result["moved_with_it"] = top_text.top_moved_with_it(moved_names, later=changed["later"])
+        return result
+
     if changed["later"]:
         for task_id in held:
             admission.release(task_id, "later", db=db)
@@ -325,7 +344,6 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
         # A pull back stays where it was put; the lowest other unstarted item makes room,
         # and the answer names what moved, as an add's landing does.
         from plans import plan_cap
-        from prompts import plan_top as top_text
 
         moved = plan_cap.pulled_back(db, [node_id], actor_id=common["actor_id"])
         result = admission.result(node_id, db=db)
@@ -333,9 +351,9 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
             result["landing"] = top_text.top_made_room(
                 [str(service._node_row(db, root)["title"]) for root in moved], cap=plan_cap.CAP,
             )
-        return result
+        return answer(result)
     if not held or any(attempts.open_attempt(db, task_id) for task_id in held):
-        return admission.result(node_id, db=db)
+        return answer(admission.result(node_id, db=db))
     admission.reconcile_plan(
         slot.plan_id, actor_id=common["actor_id"], provenance=common["provenance"],
         causing_executor=acting, db=db,
@@ -343,7 +361,7 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     result = admission.result(node_id, db=db)
     # The parked task stays open, so it is no closed task to leave out: it counts as Later.
     result.update(close_next.next_fields(db, None, slot, None, acting=acting))
-    return result
+    return answer(result)
 
 
 def flip(

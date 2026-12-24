@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from infra.chat_comment_ids import CID_PATTERN, could_start_cid, parse_cid
+from infra.db_async import run_read
 
 _TAGGED = re.compile(rf"(?:\A|\r?\n[ \t]*\r?\n)([ \t]*(?:\[{CID_PATTERN}\][ \t]*)+)")
 _TAG = re.compile(rf"\[({CID_PATTERN})\]")
@@ -22,6 +23,28 @@ def _held_from(text: str) -> int:
     return len(text.rstrip(_BLANK))
 
 
+class AnswerStepText:
+    """One streamed step's text, let through until an answer section opens."""
+
+    def __init__(self) -> None:
+        self.pending = ""
+        self.started = False
+        self.held = False
+        self.shown: bool | None = None  # Read once, at the step's first text.
+
+    def feed(self, chunk: str) -> str:
+        if self.held:
+            return ""
+        text = self.pending + chunk
+        # A sentinel keeps the start-of-text anchor from matching once text has been sent.
+        tag = _TAGGED.search("x" + text, 1) if self.started else _TAGGED.search(text)
+        self.held = tag is not None
+        end = tag.start() - self.started if tag else _held_from(text)
+        self.pending = "" if self.held else text[end:]
+        self.started = self.started or end > 0
+        return text[:end]
+
+
 class VisibleAnswerStream:
     """Stream a step's text until an answer section opens; the saved step settles the rest.
 
@@ -33,26 +56,14 @@ class VisibleAnswerStream:
         self.reset()
 
     def reset(self) -> None:
-        self.pending = ""
-        self.started = False
-        self.held = False
-        self.shown: bool | None = None  # Read once, at the step's first text.
+        self.step = AnswerStepText()
 
-    def feed(self, chunk: str) -> str:
-        if self.shown is None:
-            self.shown = reaches_the_person(None, None)
-        if not self.shown:
-            return chunk
-        if self.held:
-            return ""
-        text = self.pending + chunk
-        # A sentinel keeps the start-of-text anchor from matching once text has been sent.
-        tag = _TAGGED.search("x" + text, 1) if self.started else _TAGGED.search(text)
-        self.held = tag is not None
-        end = tag.start() - self.started if tag else _held_from(text)
-        self.pending = "" if self.held else text[end:]
-        self.started = self.started or end > 0
-        return text[:end]
+    async def feed(self, chunk: str) -> str:
+        # A new turn can reset the stream during the read; this chunk stays with the step it came from.
+        step = self.step
+        if step.shown is None:
+            step.shown = await run_read(reaches_the_person, None, None)
+        return step.feed(chunk) if step.shown else chunk
 
 
 def parse_answers(text: str, message_id: str) -> dict[str, list[dict[str, str]]]:
@@ -230,7 +241,14 @@ def place_answers(
 
 
 def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:
-    """Place the answers in a message just made ``for_user``, in the transaction that flipped it."""
+    """Place the answers in a message just made ``for_user``, in the transaction that flipped it.
+
+    It is also the one step where a row becomes a message to the person after it was
+    written, so the files those words link are kept here too (``message_link_keep``):
+    decided in the same transaction as the flip, marked once it commits.
+    """
+    from infra.message_link_keep import keep_linked_files
+
     row = db.execute(
         "SELECT role,content,seq,created_at,metadata FROM messages WHERE id=? AND thread_id=?",
         (message_id, thread_id),
@@ -242,6 +260,7 @@ def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: st
     except ValueError:
         metadata = {}
     place_answers(db, message_id, thread_id, row[0], row[1] or "", row[2], row[3], metadata)
+    keep_linked_files(db, thread_id, message_id)
 
 
 def save_visible_content(db: sqlite3.Connection, message_id: str, thread_id: str, content: str) -> None:

@@ -12,7 +12,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db
 from registry import service
 from registry.promotion_source import promotion_source
-from registry.registration_writer import origin_from_tool_context
+from registry.registration_origin import origin_from_tool_context
 from registry.durable_writes import promote_file
 from tools.base import Tool
 from tools.delegation import _require_context

@@ -14,6 +14,7 @@ from collections import deque
 
 from infra.database import get_db
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText, carry_failure, is_error_result
 from tools.catalog_entries import POST_UPDATE_WORTH_SENDING
 
 log = logging.getLogger(__name__)
@@ -109,8 +110,8 @@ async def with_reply_reminder(
     for the next plain one. Never raises: a failed read leaves the result as is.
     """
     if (
-        type(result) is not str
-        or result.startswith("Error")
+        type(result) not in (str, ToolResultText)
+        or is_error_result(result)
         or tool_name == "post_update"
         or not turn_id
         or turn_id in _reminded
@@ -125,7 +126,7 @@ async def with_reply_reminder(
         return result
     _reminded.append(turn_id)
     log.info("post_update.reminder_emitted thread=%s turn=%s", thread_id, turn_id)
-    return f"{result}\n\n{REMINDER}"
+    return carry_failure(result, f"{result}\n\n{REMINDER}")
 
 
 async def remind_current_turn(result: object, name: str, params: dict) -> object:

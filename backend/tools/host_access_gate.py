@@ -28,7 +28,6 @@ from host_access.refusal_messages import (
     LITERAL_CREDENTIAL_REFUSAL,
     descriptor_refusal,
     normalization_refusal,
-    protected_scope_denial,
     reviewer_refusal,
 )
 from host_access.credential_sanitizer import sanitize_credential_data
@@ -45,7 +44,7 @@ from host_access.supervisor import (
     resolve_active_host_access_lease as _resolve_owned_lease,
 )
 from infra.db_async import run_in_db
-from tools.host_access_errors import HostAccessBlocked, HostAccessGateError, HostAccessRequired
+from tools.host_access_errors import HostAccessBlocked, HostAccessGateError
 from tools.host_action_admission import no_lease_authorization, host_lease_disabled
 from tools.host_action_types import ActionPermit as _ActionPermit, PreparedAction as _PreparedAction, HostActionAuthorization, ConsumedHostAction
 from tools.host_action_values import boolean as _boolean, integer as _integer, number as _number, text as _text, search_payload
@@ -259,7 +258,7 @@ def _path_action(
             _text(params.get("old_string"), "old_string")
         )
         payload["new_string"] = _sha256_text(
-            _text(params.get("new_string"), "new_string")
+            _text(params.get("new_string"), "new_string", allow_empty=True)
         )
         payload["replace_all"] = _boolean(params.get("replace_all"))
     elif canonical == "multi_edit":
@@ -269,7 +268,7 @@ def _path_action(
         payload["edits"] = [
             {
                 "old_string": _sha256_text(_text(edit.get("old_string"), "old_string")),
-                "new_string": _sha256_text(_text(edit.get("new_string"), "new_string")),
+                "new_string": _sha256_text(_text(edit.get("new_string"), "new_string", allow_empty=True)),
                 "replace_all": _boolean(edit.get("replace_all")),
             }
             for edit in edits
@@ -465,7 +464,7 @@ async def _resolve_active_lease(thread_id: str) -> dict[str, Any] | None:
         # The model-visible message stays generic: lease internals must not
         # leak. The full cause goes to the server log for diagnosis.
         logger.exception(
-            "host-access lease resolution crashed for session={}", thread_id
+            "host-access lease resolution crashed for thread={}", thread_id
         )
         raise HostAccessBlocked("Host-access lineage could not be verified.") from exc
 
@@ -503,7 +502,7 @@ async def _workspace_write_requires_review(
         raise HostAccessBlocked(str(refusal)) from refusal
     except Exception as exc:
         logger.exception(
-            "workspace write-policy check crashed for path={} session={}",
+            "workspace write-policy check crashed for path={} thread={}",
             action.resolved_path,
             thread_id,
         )

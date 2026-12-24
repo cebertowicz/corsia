@@ -451,4 +451,6 @@ def test_turn_start_read_count_is_flat_for_eligible_work(db):
     # batched open-tree facts (ten more constant reads) instead of the whole plan (#149 S2w).
     # +9 (measured 122 -> 131): the app's pick reads the open top-level order and
     # readiness once, so it never passes ready work ranked above (#3160).
-    assert hundred == one <= 131
+    # +1 (measured 131 -> 132): the projection's one read of held page claims, so a page task
+    # a run is working shows as working.
+    assert hundred == one <= 132

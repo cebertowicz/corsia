@@ -29,57 +29,6 @@ def configure_sqlite_fetch_switch_interval() -> None:
     sys.setswitchinterval(SQLITE_FETCH_SWITCH_INTERVAL_SECONDS)
 
 
-def log_darwin_resource_policy(logger) -> None:
-    """Observe the process and startup thread without changing their policies."""
-    if sys.platform != "darwin":
-        return
-    try:
-        import ctypes
-
-        libc = ctypes.CDLL(None, use_errno=True)
-        get_io = libc.getiopolicy_np
-        get_io.argtypes = [ctypes.c_int, ctypes.c_int]
-        get_io.restype = ctypes.c_int
-        policies = []
-        for scope in (0, 1):  # disk; process and startup thread
-            value = get_io(0, scope)
-            if value < 0:
-                raise OSError(ctypes.get_errno(), f"getiopolicy_np scope {scope} failed")
-            policies.append(value)
-        process, thread = policies
-        role, count, default = ctypes.c_int(), ctypes.c_uint(1), ctypes.c_int(0)
-        get_task = libc.task_policy_get
-        get_task.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
-                             ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)]
-        get_task.restype = ctypes.c_int
-        task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
-        result = get_task(task, 1, ctypes.byref(role), ctypes.byref(count), ctypes.byref(default))
-        if result != 0 or count.value != 1:
-            raise RuntimeError(f"task_policy_get failed: {result}, count={count.value}")
-        qos_fields = []
-        for flavor, label in ((8, "base"), (9, "override")):
-            values, qos_count, qos_default = (ctypes.c_int * 2)(), ctypes.c_uint(2), ctypes.c_int(0)
-            result = get_task(task, flavor, values, ctypes.byref(qos_count), ctypes.byref(qos_default))
-            if result != 0 or qos_count.value != 2:
-                raise RuntimeError(f"task_policy_get flavor {flavor} failed: {result}, count={qos_count.value}")
-            for index, (kind, prefix) in enumerate((("latency", 0xFF0000), ("throughput", 0xFE0000))):
-                raw = values[index] & 0xFFFFFFFF
-                names = {0: "UNSPECIFIED", **{prefix | (tier + 1): f"TIER_{tier}" for tier in range(6)}}
-                qos_fields.append(f"task_{label}_{kind}=0x{raw:x}({names.get(raw, 'UNKNOWN')})")
-            qos_fields.append(f"task_{label}_default={qos_default.value}")
-        io_names = {0: "DEFAULT", 1: "IMPORTANT", 2: "PASSIVE", 3: "THROTTLE", 4: "UTILITY", 5: "STANDARD"}
-        roles = {-1: "RENICED", 0: "UNSPECIFIED", 1: "FOREGROUND_APPLICATION", 2: "BACKGROUND_APPLICATION",
-                 3: "CONTROL_APPLICATION", 4: "GRAPHICS_SERVER", 5: "THROTTLE_APPLICATION",
-                 6: "NONUI_APPLICATION", 7: "DEFAULT_APPLICATION", 8: "DARWINBG_APPLICATION",
-                 9: "USER_INIT_APPLICATION"}
-        logger.info("startup resource policy: io_policy_process={}({}) io_policy_thread={}({}) "
-                    "task_role={}({}) task_role_default={} {}", process, io_names.get(process, "UNKNOWN"),
-                    thread, io_names.get(thread, "UNKNOWN"), role.value, roles.get(role.value, "UNKNOWN"),
-                    default.value, " ".join(qos_fields))
-    except Exception as exc:
-        logger.warning("startup resource policy unavailable: {}: {}", type(exc).__name__, exc)
-
-
 #: Every background loop this module starts, as (shutdown label, ``state``
 #: attribute). The lifespan cancels and joins exactly these at shutdown.
 RUNTIME_LOOP_TASKS: tuple[tuple[str, str], ...] = (
@@ -248,22 +197,6 @@ def _schedule_comment_search_fill() -> None:
     app_loop.submit(run_fill())
 
 
-def _schedule_pane_census() -> None:
-    """TEMPORARY with ``registry/pane_census.py``: log the file-list row counts on the bulk read lane.
-
-    Scheduled after restart recovery and the workspace passes, so the counts see what those passes
-    left, and nothing on the startup path waits on the scan.
-    """
-    import infra.app_loop as app_loop
-    from infra.db_async import run_bulk
-    from registry.pane_census import log_census
-
-    async def census() -> None:
-        await run_bulk(log_census)
-
-    app_loop.submit(census())
-
-
 def _schedule_current_corrections_classifier() -> None:
     """Reconcile off the startup path: verifying the installed asset hashes its files, and nothing waits on the result."""
     import infra.app_loop as app_loop
@@ -285,6 +218,28 @@ def _configure_helper_pool() -> None:
     configure_agent_pool_route()
 
 
+async def _reconcile_startup_forks() -> None:
+    """Checkpoints, review forks and side runs: none survives a restart, each settled in this order."""
+    from core.artifact_review_capture import reconcile_startup_reviews
+    from core.checkpoint_runtime import reconcile_startup_checkpoints
+    from core.comment_side_run_runtime import reconcile_startup_side_runs
+
+    await reconcile_startup_checkpoints()
+    await reconcile_startup_reviews()
+    await reconcile_startup_side_runs()
+
+
+def start_head_checks_rearm() -> None:
+    """Startup's last step, so each head's one delayed read falls after webhooks are accepted.
+
+    Started earlier, that read can see a suite still running whose delivery then arrives before
+    the server listens: nothing would read the head again until the next start.
+    """
+    from events.connectors.github_head_checks import rearm_pending_heads
+
+    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
+
+
 async def _start_runtime_services() -> None:
     # First, so a stall anywhere in the startup work below is recorded too.
     state._loop_stall_stacks_task = asyncio.create_task(loop_stall_stacks_loop())
@@ -304,12 +259,7 @@ async def _start_runtime_services() -> None:
     from automation.continuation.recovery import startup_recover
 
     await startup_recover()
-    from core.checkpoint_runtime import reconcile_startup_checkpoints
-
-    await reconcile_startup_checkpoints()
-    from core.artifact_review_capture import reconcile_startup_reviews
-
-    await reconcile_startup_reviews()
+    await _reconcile_startup_forks()
     from connections.mailhost.check import settle_after_restart
 
     await settle_after_restart()
@@ -323,11 +273,12 @@ async def _start_runtime_services() -> None:
     from jobs.corrections_realtime import startup_scan
 
     set_corrections_waker(startup_scan)
-    recover_interrupted_install()
+    # Disk work, off the loop; the await keeps it finished before the step
+    # below verifies the folder this restore may replace.
+    await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
     _schedule_comment_search_fill()
-    _schedule_pane_census()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop
 
@@ -338,9 +289,6 @@ async def _start_runtime_services() -> None:
     state._cc_idle_retirement_task = asyncio.create_task(idle_retirement_loop())
     state._github_notifications_task = asyncio.create_task(notifications_poll_loop())
     state._github_notifications_agents_task = asyncio.create_task(notifications_poll_loop(agents=True))
-    from events.connectors.github_head_checks import rearm_pending_heads
-
-    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
     # TODO(99e36462316848ccb9dbe2e8299ed066): wire repo-activity polling after lifecycle approval.
     state._mail_poller_task = asyncio.create_task(mail_poll_loop())
     state._library_refresh_task = asyncio.create_task(library_refresh_loop())

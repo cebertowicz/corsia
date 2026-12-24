@@ -16,7 +16,7 @@ from events.envelope import EventEnvelope, normalize
 from events.resolve import resolve_targets
 from registry import artifact_record as AR
 from tests.coordination_mvp import fixtures as F
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 GMAIL_THREAD = {"integration": "gmail", "type": "email-thread", "external_id": "thr-1"}
 
@@ -28,7 +28,7 @@ def _disable_analytics(monkeypatch):
 
 class TestRegisteredResolve:
     def test_owned_artifact_resolves_path_a(self, isolated_db):
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         AR.register_or_resolve(GMAIL_THREAD, owner_intent=owner)
         env = normalize("gmail", F.scenario("gmail_repeat").raw_payload)
         target = resolve_targets(env)[0]
@@ -39,8 +39,8 @@ class TestRegisteredResolve:
 
 class TestRuleBindRegister:
     def test_first_touch_binds_and_owns_path_b(self, isolated_db):
-        dest = mk_session("proj-a")
-        repair = mk_session("conductor")
+        dest = mk_thread("proj-a")
+        repair = mk_thread("conductor")
         binder.create_rule(connector="gmail", fact="from",
                            value="user_1@example.com", destination_thread_id=dest)
         env = normalize("gmail", F.scenario("gmail_first_touch").raw_payload)
@@ -54,7 +54,7 @@ class TestRuleBindRegister:
 
 class TestDeclarationBind:
     def test_first_touch_declaration_uses_distinct_resolution(self, isolated_db):
-        declared = mk_session("declared")
+        declared = mk_thread("declared")
         env = EventEnvelope(
             event_id="e", type="x.y", connector="gmail",
             facts={"declared_owner_thread": declared}, relationships=(),
@@ -70,8 +70,8 @@ class TestDeclarationBind:
 
 class TestRepair:
     def test_equal_precedence_conflict_resolves_repair(self, isolated_db):
-        a, b = mk_session("a"), mk_session("b")
-        repair = mk_session("conductor")
+        a, b = mk_thread("a"), mk_thread("b")
+        repair = mk_thread("conductor")
         binder.create_rule(connector="gmail", fact="from", value="boss@example.com",
                            destination_thread_id=a, precedence=50)
         binder.create_rule(connector="gmail", fact="label", value="labelB",

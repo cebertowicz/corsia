@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, sendChatMessage, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, sendChatMessage, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { deleteRenderedLine, openLiveDocument } from '../support/liveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
 import { expectCommentsShown, openComments } from '../support/commentDrawer';
@@ -41,9 +41,9 @@ test('@surface:doc-canvas-polish @flow:doc-canvas-polish pinned header, real arr
 	const stamp = Date.now(), viewerTitle = `canvas-viewer-${stamp}`, agentTitle = `Canvas Reviewer ${stamp}`, secondAgentTitle = `Canvas Reader ${stamp}`;
 	// The viewer is not in their own presence row, so a second reader keeps three avatars in the stack.
 	const thirdAgentTitle = `Canvas Skimmer ${stamp}`;
-	const viewerId = await createSession(request, viewerTitle);
-	const agentId = await createSession(request, agentTitle);
-	const readerIds = [await createSession(request, thirdAgentTitle), await createSession(request, secondAgentTitle)];
+	const viewerId = await createThread(request, viewerTitle);
+	const agentId = await createThread(request, agentTitle);
+	const readerIds = [await createThread(request, thirdAgentTitle), await createThread(request, secondAgentTitle)];
 	const token = encodeURIComponent(TEST_TOKEN);
 	const tree = await request.get(`/api/files/tree?token=${token}`);
 	expect(tree.ok()).toBeTruthy();

@@ -15,7 +15,7 @@ from infra.database import get_db
 from registry import observer, service
 from subagents.cc_event_tool_settlement import observe_tool_result as observe_cc_result
 from subagents.codex_runtime_events import _observe_tool_result as observe_codex_result
-from tests.registry_helpers import artifact_rows_for_thread, make_session
+from tests.registry_helpers import artifact_rows_for_thread, make_thread
 
 
 pytestmark = pytest.mark.usefixtures("isolated_db")
@@ -187,8 +187,8 @@ async def test_each_tool_kind_reaches_only_the_owners_socket(
     socket_buckets, harness: str, case: str, tool_name: str,
 ):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha", user_id="steve")
-    other_thread = make_session(db, title="Other", user_id="leksi")
+    thread_id = make_thread(db, title="Agent Alpha", user_id="steve")
+    other_thread = make_thread(db, title="Other", user_id="leksi")
     db.close()
     db, path, artifact = _document(thread_id)
     args, kind, span, comment_id, result = _activity_case(db, artifact, case)
@@ -238,7 +238,7 @@ async def test_each_tool_kind_reaches_only_the_owners_socket(
 )
 def test_edit_span_rules(name: str, args: dict, expected_span: dict | None):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     db.close()
     db, path, artifact = _document(thread_id)
     args = {"path": str(path), **args}
@@ -272,7 +272,7 @@ async def test_failed_cancelled_and_synthetic_results_emit_nothing(
     socket_buckets, content: str, extra_metadata: dict,
 ):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     db.close()
     db, path, _artifact = _document(thread_id)
     db.close()
@@ -298,7 +298,7 @@ async def test_activity_failure_still_registers_confirmed_write(
     socket_buckets, monkeypatch, harness: str,
 ):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     path = config.WORKSPACE / "docs" / f"fault-{uuid.uuid4().hex[:8]}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("written\n", encoding="utf-8")
@@ -333,7 +333,7 @@ async def test_activity_failure_still_registers_confirmed_write(
 
 def test_activity_failure_returns_artifact_without_activity(monkeypatch):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     path = config.WORKSPACE / "docs" / f"fault-{uuid.uuid4().hex[:8]}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("written\n", encoding="utf-8")
@@ -363,7 +363,7 @@ def test_activity_failure_returns_artifact_without_activity(monkeypatch):
 
 def test_unregistered_path_emits_nothing_and_registers_nothing():
     db = get_db()
-    thread_id = make_session(db)
+    thread_id = make_thread(db)
     path = config.WORKSPACE / "docs" / "unregistered.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("text", encoding="utf-8")
@@ -386,7 +386,7 @@ def test_unregistered_path_emits_nothing_and_registers_nothing():
 
 def test_non_document_tool_does_no_identity_lookup(monkeypatch):
     db = get_db()
-    thread_id = make_session(db)
+    thread_id = make_thread(db)
     called = False
 
     def unexpected_lookup(*_args, **_kwargs):
@@ -413,7 +413,7 @@ def test_file_over_the_editor_limit_is_never_read(monkeypatch):
     from doceditor import presence
 
     db = get_db()
-    thread_id = make_session(db)
+    thread_id = make_thread(db)
     db, path, artifact = _document(thread_id, text="0123456789" * 3)
     args = {"path": artifact["path"]}
     assert presence.observe_document_activity(

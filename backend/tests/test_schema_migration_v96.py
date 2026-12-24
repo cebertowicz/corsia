@@ -140,7 +140,7 @@ def _selected(db: sqlite3.Connection) -> list[tuple]:
 
 
 def test_the_step_is_registered_at_95_and_96_is_current() -> None:
-    assert SCHEMA_VERSION == 222
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[95] is migrate_95_to_96
 
 
@@ -192,7 +192,7 @@ def test_the_key_reaches_sqlite_as_text_not_as_a_bound_parameter() -> None:
             f"SEARCH m USING INDEX {_INDEX} (thread_id=?)"
         ]
         assert [step for step in bound_plan if step.startswith("SEARCH m")] == [
-            "SEARCH m USING INDEX idx_messages_session_seq (thread_id=?)"
+            "SEARCH m USING INDEX idx_messages_thread_seq (thread_id=?)"
         ]
         assert any("TEMP B-TREE" in step for step in bound_plan), bound_plan
         assert not any("TEMP B-TREE" in step for step in guarded_plan), guarded_plan

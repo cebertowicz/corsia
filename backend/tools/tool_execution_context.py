@@ -4,7 +4,8 @@ from copy import deepcopy
 from typing import Any, Callable
 
 from tools.base import Tool
-from tools.tool_surface import connected_app_reach_refusal, mcp_app_id, mcp_tool_reaches_thread
+from tools.connected_app_visibility import mcp_app_id, mcp_tool_reaches_thread
+from tools.tool_surface import connected_app_reach_refusal
 
 
 async def mcp_reach_refusal(tool: Tool, thread_context: dict[str, Any]) -> str | None:

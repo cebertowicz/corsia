@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from './corsia';
 import { syntheticPng } from './syntheticImages';
 import { settled, uniqueTitle } from './reviewFixtures';
 
@@ -61,8 +61,8 @@ const params = { token: TEST_TOKEN };
 
 export async function seedLoaded(request: APIRequestContext, label = 'loaded'): Promise<LoadedDocument> {
 	const ownerTitle = uniqueTitle(`Comments ${label}`);
-	const ownerId = await createSession(request, ownerTitle);
-	const agents = [await createSession(request, uniqueTitle('Review Agent North')), await createSession(request, uniqueTitle('Review Agent South'))] as [string, string];
+	const ownerId = await createThread(request, ownerTitle);
+	const agents = [await createThread(request, uniqueTitle('Review Agent North')), await createThread(request, uniqueTitle('Review Agent South'))] as [string, string];
 	const roots = (await (await request.get('/api/files/tree', { params })).json()).roots as Array<{ kind: string; path: string }>;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));

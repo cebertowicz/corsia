@@ -12,7 +12,7 @@ test('@flow:doc-image-comment-phone-tap @surface:documents a tap in comment mode
 	test.setTimeout(90_000);
 	const seeded = await seedImage(page, request, 'region-tap-393');
 	await page.setViewportSize({ width: 393, height: 852 });
-	await openThread(page, seeded.sessionTitle, 393);
+	await openThread(page, seeded.threadTitle, 393);
 
 	await commentButton(page).tap();
 	const spot = await at(page, 0.3, 0.4);

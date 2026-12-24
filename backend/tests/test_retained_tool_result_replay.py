@@ -16,7 +16,7 @@ from core.tool_result_projection import (
     tool_result_reference,
 )
 from history.messages import _portable_message
-from test_thread_lifecycle import CFG, NOW, _add_session, _db, _iso, _seed_covering_checkpoint
+from test_thread_lifecycle import CFG, NOW, _add_thread, _db, _iso, _seed_covering_checkpoint
 from test_tool_result_projection import _projection
 
 
@@ -24,7 +24,7 @@ from test_tool_result_projection import _projection
 def retained_result():
     """Run the real retention writer against a full, stamped tool result."""
     db = _db()
-    _add_session(db, "thread-1", last_activity=NOW - timedelta(days=1))
+    _add_thread(db, "thread-1", last_activity=NOW - timedelta(days=1))
     content = "Original café result\n" * 500
     original = {
         "tool_result_sha256": hashlib.sha256(content.encode()).hexdigest(),

@@ -9,9 +9,9 @@ import sqlite3
 import pytest
 
 from infra.llm_usage import (
-    reconcile_pending_turn_usage,
     record_llm_usage,
 )
+from infra.turn_usage_receipts import reconcile_pending_turn_usage
 from infra.schema import SCHEMA_SQL
 from llm.api_equivalent import api_equivalent
 from plans import (
@@ -659,7 +659,7 @@ def test_a_failed_plan_bound_projection_is_recoverable_without_false_zero(
     assert projected["tokens"] == {"known": None, "unknown_rows": 1}
     assert projected["model_cost_usd"] == {"known": None, "unknown_rows": 1}
 
-    from infra.llm_usage import reconcile_pending_turn_usage
+    from infra.turn_usage_receipts import reconcile_pending_turn_usage
 
     assert reconcile_pending_turn_usage(db) == 1
     recovered = commitment_cost.project(node.commitment_id, db=db)

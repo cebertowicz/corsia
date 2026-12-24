@@ -244,11 +244,11 @@ def test_execution_target_carries_the_capped_window(monkeypatch):
 
 def test_finish_turn_ends_the_cap_its_turn_learned():
     from infra.thread_driver import finish_turn
-    from tests.test_clean_turn_terminal import _db as schema_db, _running_turn, _session
+    from tests.test_clean_turn_terminal import _db as schema_db, _running_turn, _insert_thread
 
     db = schema_db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         _refuse(33_270, turn_id="turn-1", text=PINNED)

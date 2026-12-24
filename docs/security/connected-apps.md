@@ -2,7 +2,7 @@
 
 What CORSIA can do in the accounts and tools you connect: connected apps, Google, Microsoft and other mail hosts, Messages, GitHub, sending, and the shared browser.
 
-**In short:** a connected account lets agents read and change what its sign-in allows, inside the projects you give it. Sending email, invites and texts through CORSIA's mail, calendar and Messages tools needs your reply in chat first; the `google_workspace` tool can share a file or email a calendar event's guests without asking. Most other actions in a connected account don't. A local connected app (a program CORSIA starts on your computer) runs as your own program with wide access to your home folder.
+**In short:** a connected account lets agents read and change what its sign-in allows, inside the projects you give it. CORSIA's mail, calendar and Messages tools send only the chat's saved draft, unchanged, but they don't wait for you: an agent can send its own draft without asking. The `google_workspace` tool can share a file or email a calendar event's guests without asking. Most other actions in a connected account don't wait for you either. A local connected app (a program CORSIA starts on your computer) runs as your own program with wide access to your home folder.
 
 ## Local and remote connected apps
 
@@ -38,7 +38,7 @@ Signing in to Google asks for these permissions (`backend/connections/google/oau
 | Calendar (required) | `calendar`: read and change all your calendars | Same |
 | Drive and Docs (optional; you can decline them and still connect) | `drive`, `documents`: read and change all your files and documents | Same, plus `spreadsheets` |
 
-The sign-in grants more than CORSIA's tools use. Labelling, trashing and calendar changes don't need your reply first.
+The sign-in grants more than CORSIA's tools use. Labelling, trashing and calendar changes don't go through the send gate.
 
 ### Docs, Sheets, Drive and Calendar
 
@@ -72,17 +72,18 @@ To stop it, switch CORSIA off under Full Disk Access and Automation.
 
 ## GitHub
 
-You can give agents their own GitHub account, separate from yours. Its GitHub CLI login sits in its own folder, which agent shells can read. CORSIA checks that it isn't the GitHub CLI login of yours on this computer; when this computer has no such login to compare, CORSIA can't make that check, so the agent tells you which login your agents now act as and signs it out if you say it's yours. Once the account is ready, agent shells' `git push` and `gh` run as that account, and your own GitHub CLI login is hidden from them (`backend/connections/github_agent.py`, [Agent sandbox](agent-sandbox.md)). Without one, agent shells use your SSH agent and your GitHub CLI login ([Limits](limits.md)).
+You can give agents their own GitHub account, separate from yours. Its GitHub CLI login sits in its own folder, which agent shells can read. CORSIA checks that it isn't the GitHub CLI login of yours on this computer; when this computer has no such login to compare, CORSIA can't make that check, so the agent tells you which login your agents now act as and signs it out if you say it's yours. Once the account is ready, agent shells' `git push` and `gh` run as that account, and your own GitHub CLI login is hidden from them (`backend/connections/github_agent.py`, [Agent sandbox](agent-sandbox.md)). Without one, agent shells use your SSH agent and, on macOS, your GitHub CLI login if it is kept in a file; a script approved to use GitHub, by you or, with Auto-approve on, by the reviewer model alone, uses that login wherever it is kept ([Limits](limits.md)).
 
 ## Sending email and invites
 
-CORSIA's email, invite and text-message tools send only the chat's open draft, unchanged, and only after you have written in the chat since its last change. CORSIA can't tell whether you read the draft. The send is refused by CORSIA code, not a model, unless all of these hold (`backend/tools/action_gate.py`):
+CORSIA's email, invite and text-message tools send only the chat's open draft, exactly as it was saved. The send is refused by CORSIA code, not a model, unless both of these hold (`backend/tools/action_gate.py`):
 
-1. The call runs inside a live turn that you started or wrote into.
-2. The draft is this chat's own open draft, and its text is exactly what the draft tool recorded.
-3. Your newest message in this turn came after the draft's last change.
+1. The draft is this chat's own open draft, not already sent or discarded.
+2. Its text is exactly what the draft tool saved, and the call names that saved version.
 
-**What it doesn't check:** whether your reply said "send". Any reply after the draft counts, including "wait" or a question. The agent is told to send only on your yes, but that is an instruction, not a check.
+An email is also refused when the draft isn't tied to one of your email accounts, when its From line doesn't match that account, and, for a reply, when a newer message arrived in that conversation or from that sender. When the agent sends, "newer" means at or after the moment the draft was saved, and a refusal tells the agent to save a new draft (`backend/tools/google_email.py`, `backend/tools/mail_guard_runtime.py`). When you press Send now, it means at or after the later of that moment and the moment the draft view last showed you the conversation. The draft view shows only that conversation, so a message from the same sender in another conversation that arrived between those two moments is neither shown to you nor refused. A newer message is answered to you only, asking you to review it again, while an account or From refusal also tells the agent the send failed and why (`backend/tools/email_send_approved.py`, `backend/api/email_drafts.py`).
+
+**What it doesn't check:** whether you asked for the send. An agent can send its own saved draft without you writing in the chat, including in a turn started by arriving mail or a schedule. The agent is told to send only when you want it sent, but that is an instruction, not a check. Limiting sends from turns started by outside content is tracked in [issue 3335](https://github.com/cebertowicz/corsia/issues/3335).
 
 **What it doesn't cover:**
 

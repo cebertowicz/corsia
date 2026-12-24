@@ -82,7 +82,7 @@ export interface ModelsState {
 }
 
 function modelsScopeKey(scope: MeasurementScope): string { return `${scope.project}:${scope.agent ?? 'none'}`; }
-const MODELS_LOAD_ERROR = 'Could not load models.';
+const MODELS_LOAD_ERROR = 'Couldn’t load models.';
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const integer = (value: unknown): number => {
 	if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error('models response carried invalid count');

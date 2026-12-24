@@ -16,7 +16,7 @@ def _db() -> sqlite3.Connection:
     return db
 
 
-def _session(
+def _insert_thread(
     db: sqlite3.Connection,
     thread_id: str,
     *,
@@ -70,7 +70,7 @@ def test_first_terminal_wins_and_starts_one_fifo_successor() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         accept_thread_input(
@@ -130,7 +130,7 @@ def _finish_turn_progress_calls(history_rows: int) -> int:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         accept_thread_input(
@@ -233,7 +233,7 @@ def test_terminal_settles_an_unsettled_plan_dispatch_without_a_hold() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         plan = service.ensure_plan("thread", "thread-1", db=db)
         node = service.add_node(
             plan.id,
@@ -308,7 +308,7 @@ def test_stop_cancels_an_unwritten_claim_without_erasing_it() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         accept_thread_input(
             "thread-1", role="user", content="stop me", intent="apply_now",
             message_id="input-1", db=db,
@@ -340,8 +340,8 @@ def test_child_completion_is_one_ordinary_parent_fifo_input() -> None:
 
     db = _db()
     try:
-        _session(db, "parent")
-        _session(db, "child", parent_id="parent")
+        _insert_thread(db, "parent")
+        _insert_thread(db, "child", parent_id="parent")
         db.commit()
         _running_turn(db, "child", "child-turn")
         db.execute(
@@ -393,8 +393,8 @@ def test_local_child_final_result_reaches_cloud_parent_without_hold(monkeypatch)
     monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kwargs: True)
     db = _db()
     try:
-        _session(db, "parent")
-        _session(db, "child", parent_id="parent")
+        _insert_thread(db, "parent")
+        _insert_thread(db, "child", parent_id="parent")
         db.execute("UPDATE threads SET local_only=1 WHERE id='child'")
         db.commit()
         _running_turn(db, "child", "child-turn")
@@ -423,8 +423,8 @@ def test_attached_main_completion_does_not_notify_linked_parent() -> None:
 
     db = _db()
     try:
-        _session(db, "parent")
-        _session(db, "attached", parent_id="parent", is_subagent=False)
+        _insert_thread(db, "parent")
+        _insert_thread(db, "attached", parent_id="parent", is_subagent=False)
         db.commit()
         _running_turn(db, "attached", "attached-turn")
 
@@ -453,8 +453,8 @@ def test_blank_child_turn_is_silent() -> None:
 
     db = _db()
     try:
-        _session(db, "parent")
-        _session(db, "child", parent_id="parent")
+        _insert_thread(db, "parent")
+        _insert_thread(db, "child", parent_id="parent")
         db.commit()
         _running_turn(db, "child", "child-turn")
 

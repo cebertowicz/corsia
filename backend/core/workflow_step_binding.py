@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.lesson_files import TrialFile, section_key
+from core import skill_validation
 from core.skill_registry_types import SkillRow
 from core.skill_validation import SkillValidation, instruction_section, is_skill_file, parse_frontmatter
 
@@ -70,7 +71,6 @@ def declared_binding(
     version has one intervention everywhere. ``skills`` is the caller's scan
     snapshot by path; a target outside it is read once.
     """
-    from core import skill_validation
     from infra.config import WORKSPACE
 
     target = skill_target(trial, Path(WORKSPACE))

@@ -31,6 +31,7 @@ class DailyVerdictReport:
     workflow_runs: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
     woken: int = 0
+    plans_too_long: int = 0
 
 
 def run_counts(snapshot: Snapshot) -> dict[str, int]:
@@ -45,12 +46,14 @@ def run_counts(snapshot: Snapshot) -> dict[str, int]:
                 by_version[(history.ref, run.version)].append(run)
     runs = [run for version in by_version.values() for run in version]
     outcomes = [run for run in runs if run.outcome]
-    return {"settled": len(runs), "priced": sum(run.cost is not None for run in runs),
-            "outcomes": len(outcomes), "outcomes_priced": sum(run.cost is not None for run in outcomes),
+    return {"settled": len(runs), "priced": sum(run.comparable_cost is not None for run in runs),
+            "outcomes": len(outcomes), "outcomes_priced": sum(run.comparable_cost is not None for run in outcomes),
             "versions": len(by_version),
-            "versions_priced": sum(all(run.cost is not None for run in version) for version in by_version.values()),
+            "versions_priced": sum(all(run.comparable_cost is not None for run in version)
+                                   for version in by_version.values()),
             "versions_outcomes_priced": sum(
-                any(run.outcome for run in version) and all(run.cost is not None for run in version if run.outcome)
+                any(run.outcome for run in version)
+                and all(run.comparable_cost is not None for run in version if run.outcome)
                 for version in by_version.values())}
 
 
@@ -61,7 +64,7 @@ def run_daily(*, now: datetime | None = None, batch_limit: int = OPEN_BATCH_LIMI
     db = get_db()
     try:
         snapshot = read_open_snapshot(db, now=current, limit=batch_limit)
-        priced = price_snapshot(db, snapshot)
+        priced = price_snapshot(db, snapshot, nested_runs=True)
         lessons = evaluate_trials(db, current, limit=batch_limit)
     finally:
         db.close()
@@ -69,12 +72,13 @@ def run_daily(*, now: datetime | None = None, batch_limit: int = OPEN_BATCH_LIMI
     by_word = Counter(item.verdict.word for item in evaluations)
     reached = sum(count for word, count in by_word.items() if word in evaluator.STORED)
     with write_transaction(None, scope="workflow_verdict_daily") as db:
-        recorded = evaluator.write_verdicts(db, evaluations)
+        written = evaluator.write_verdicts(db, evaluations)
         woken = evaluator.wake_owners(db)
-    report = DailyVerdictReport(len(snapshot.subjects or ()) + len(lessons), len(evaluations), reached, recorded,
-                                dict(by_word), dict(Counter(item.verdict.reason for item in evaluations)),
-                                run_counts(priced), round(time.monotonic() - started, 1), woken)
-    logger.info("workflow_verdict_daily: open={} evaluated={} reached={} recorded={} woken={} by_word={} by_reason={} "
-                "workflow_runs={} seconds={}", report.open_subjects, report.evaluated, report.reached, report.recorded,
-                report.woken, report.by_word, report.by_reason, report.workflow_runs, report.seconds)
+    report = DailyVerdictReport(len(snapshot.subjects or ()) + len(lessons), len(evaluations), reached,
+                                written.recorded, dict(by_word), dict(Counter(item.verdict.reason for item in evaluations)),
+                                run_counts(priced), round(time.monotonic() - started, 1), woken, written.plans_too_long)
+    logger.info("workflow_verdict_daily: open={} evaluated={} reached={} recorded={} woken={} plans_too_long={} "
+                "by_word={} by_reason={} workflow_runs={} seconds={}", report.open_subjects, report.evaluated,
+                report.reached, report.recorded, report.woken, report.plans_too_long, report.by_word,
+                report.by_reason, report.workflow_runs, report.seconds)
     return report

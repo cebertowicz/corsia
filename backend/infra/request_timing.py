@@ -46,7 +46,8 @@ METHOD_LABELS = _HTTP_METHODS | {"OTHER"}
 class DbTiming:
     """Mutable request-local database timing totals in milliseconds.
 
-    ``queue_ms`` and ``execution_ms`` total every executor lane. The read and
+    ``queue_ms`` and ``execution_ms`` total every DB-pool lane, and work on the default
+    executor (:func:`infra.db_async.run_off_db`) reaches none of them. The read and
     bulk lanes are also kept apart, so a slow request shows which lane it waited on.
     ``rows_fetched`` and ``cpu_ns`` say what that window was doing instead: rows
     handed back, and the CPU those lanes' threads spent.

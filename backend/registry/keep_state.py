@@ -10,6 +10,7 @@ from infra.path_resolve import resolve_with_memo
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
+from registry.waiting_drafts import waiting_draft_marks
 
 
 def _date(value: str) -> datetime:
@@ -17,10 +18,20 @@ def _date(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -> dict[Path, list[tuple[datetime, str]]]:
-    """Read marks and durable registrations once per bounded batch of entries."""
+def _mark_date(value: str | None) -> datetime | None:
+    return _date(value) if value is not None else None
+
+
+def _dated(marks: list[tuple[datetime | None, str]], now: datetime) -> list[tuple[datetime, str]]:
+    """An undated mark holds for as long as its cause lasts, so it counts as made ``now``."""
+    return [(at or now, source) for at, source in marks]
+
+
+def collect_marks(db, locations: list[tuple[Path, Path]], *,
+                  areas: WorkAreas) -> dict[Path, list[tuple[datetime | None, str]]]:
+    """Read marks, durable registrations and waiting drafts once per bounded batch of entries."""
     unique = list(dict.fromkeys(locations))
-    result: dict[Path, list[tuple[datetime, str]]] = {entry: [] for _, entry in unique}
+    result: dict[Path, list[tuple[datetime | None, str]]] = {entry: [] for _, entry in unique}
     if not unique:
         return result
     ancestors = sorted(frozenset().union(*(entry_ancestors(root, entry) for root, entry in unique)))
@@ -44,6 +55,7 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
     memo: dict[Path, Path] = {}
+    records += waiting_draft_marks(db, areas.workspace, memo)
     # Look each mark up in two maps instead of testing it against every entry: the
     # entries a mark is at or under, and the entries it is a folder-level mark above.
     by_entry: dict[Path, list[tuple[Path, Path]]] = {}
@@ -73,7 +85,7 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas) -
             # registrations; a nested directory named working is ordinary content.
             if source == 'registration' and working_roots[root] and (mark == root or root in mark.parents):
                 continue
-            result[entry].append((_date(at), source))
+            result[entry].append((_mark_date(at), source))
     return result
 
 
@@ -105,7 +117,7 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
         candidates.append((datetime.fromtimestamp(marker, timezone.utc), "migrated_marker"))
     if marks is None:
         marks = collect_marks(db, [location], areas=areas)
-    candidates.extend(marks.get(entry, ()))
+    candidates.extend(_dated(marks.get(entry, []), now))
     latest = max(candidates, default=None, key=lambda item: item[0])
     result = {"kept": latest is not None, "kept_at": latest[0] if latest else None,
               "source": latest[1] if latest else None, "last_change": datetime.fromtimestamp(newest, timezone.utc),
@@ -113,6 +125,14 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     if cache is not None:
         cache[entry] = result
     return result
+
+
+def rollout_date(db) -> str:
+    """The stored day cleanup started on this install; raises when it is missing."""
+    row = db.execute("SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1").fetchone()
+    if row is None:
+        raise RuntimeError("cleanup rollout date is missing")
+    return row[0]
 
 
 def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
@@ -124,10 +144,7 @@ def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) ->
     else:
         leave = state["last_change"] + timedelta(days=7)
     if rollout is None:
-        row = db.execute("SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1").fetchone()
-        if row is None:
-            raise RuntimeError("cleanup rollout date is missing")
-        rollout = row[0]
+        rollout = rollout_date(db)
     # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
     # under the same approved design and project owner's decision above.
     leave = max(leave, _date(rollout) + timedelta(days=14))

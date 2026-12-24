@@ -563,6 +563,7 @@ service_installed() { return 0; }
 service_is_loaded() { return 0; }
 require_owned_service_definition() { return 0; }
 is_backend_running() { return 0; }
+backend_listener_state() { printf healthy; }
 """,
     )
 

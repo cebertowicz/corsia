@@ -9,7 +9,6 @@ from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
 from infra.completed_tool_results import (
-    persist_completed_tool_results,
     persist_completed_tool_results_in_transaction as _persist_completed_tool_results,
 )
 from infra.idle_checkpoints import IdleCheckpointDue, idle_marker_due
@@ -19,11 +18,10 @@ from infra.input_writes import settle_unwritten_turn_inputs
 from infra.retained_usage import UsageSettlement, usage_settlement
 from infra.thread_driver_types import (
     InputAdmission,
-    StartupRecovery,
     TerminalResult,
     TerminalSettlement,
 )
-from infra.thread_input_types import ClaimedBatch, HeldAdmission, TurnAdmission
+from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.terminal_usage_limits import Recorded, TerminalLimits, Unrecorded, settle_terminal_limits
 from infra.thread_inputs import fail_claimable_prefix, is_fenced, start_idle_turn
 from infra.turn_usage_receipts import project_thread_usage_before_turn_deletion
@@ -60,7 +58,7 @@ def admit_input(
     from connections.fact_memo import fact_reads
     # Shared account, catalog, policy and home facts stay unchanged; close before commit.
     with write_transaction(db, scope="admit_input") as connection, fact_reads():
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
         from infra.passive_changes import materialize_pending_digest
         passive = materialize_pending_digest(connection, thread_id) if materialize_passive_digest else None
         accepted = accept_thread_input(
@@ -78,7 +76,7 @@ def admit_input(
             created_at=admitted_at,
             db=connection,
         )
-        held_for_restart = restart_holds_new_work(db=connection)
+        held_for_restart = holds_new_turns(db=connection)
         batch = (
             None
             if accepted.duplicate or held_for_restart
@@ -300,7 +298,7 @@ def _claim_after_terminal(
     """
 
     from automation.restart_resumption import idle_threads_with_held_input
-    from automation.self_restart import restart_holds_new_work
+    from infra.shutdown_claims import holds_new_turns
     from infra.model_switches import activate_ready_switch, resolvable_switch
 
     switch_transition = activate_ready_switch(
@@ -312,7 +310,7 @@ def _claim_after_terminal(
     held_input = False
     if fail_closed is not None:
         successor = fail_claimable_prefix(connection, thread_id, error=fail_closed)
-    elif restart_holds_new_work(db=connection):
+    elif holds_new_turns(db=connection):
         # A restart hold admits no new work: inputs stay queued until the hold
         # releases, then startup or the abort wake claims them in FIFO order.
         successor = None

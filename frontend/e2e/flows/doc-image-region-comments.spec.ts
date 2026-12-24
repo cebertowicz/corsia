@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { syntheticPng } from '../support/syntheticImages';
 import { drag, settled, shoot } from '../support/imageRegionComments';
 import { openComments } from '../support/commentDrawer';
@@ -40,13 +40,13 @@ async function holdOneDocumentComment(page: Page) {
 	}
 }
 
-interface Seeded { sessionTitle: string; sessionId: string; artifactId: string; imagePath: string }
+interface Seeded { threadTitle: string; threadId: string; artifactId: string; imagePath: string }
 
 /** A document with one image near its top, open in its thread's canvas. */
 async function seedDocument(page: Page, request: APIRequestContext, label: string, splitWidth: number | null, doc = DOC): Promise<Seeded> {
 	const stamp = Date.now();
-	const sessionTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, sessionTitle);
+	const threadTitle = `${label}-${stamp}`;
+	const threadId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -56,7 +56,7 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 	fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
 	for (const name of ['screen.png', 'settings.png']) fs.writeFileSync(path.join(dir, 'shots', name), syntheticPng(NATURAL.width, NATURAL.height));
 	fs.writeFileSync(docPath, doc);
-	const registered = await request.post(`/api/files/register${query}`, { data: { path: docPath, thread_id: sessionId } });
+	const registered = await request.post(`/api/files/register${query}`, { data: { path: docPath, thread_id: threadId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
 	await page.addInitScript(
@@ -69,9 +69,9 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 				splitWidth: width,
 			}));
 		},
-		{ threadId: sessionId, id: artifactId, tabPath: docPath, width: splitWidth },
+		{ threadId, id: artifactId, tabPath: docPath, width: splitWidth },
 	);
-	return { sessionTitle, sessionId, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
+	return { threadTitle, threadId, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
 }
 
 const overlay = (page: Page) => page.locator('.image-overlay');
@@ -145,7 +145,7 @@ const surface = (page: Page) => overlay(page).locator('[data-image-regions]');
 async function openDocument(page: Page, seeded: Seeded, width: number) {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-	await page.getByText(seeded.sessionTitle).first().click();
+	await page.getByText(seeded.threadTitle).first().click();
 	await expect(docImage(page)).toBeVisible();
 	await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(NATURAL.width);
 	await turnOffDocumentComments(page);
@@ -281,7 +281,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on images
 		await expect(imageThread(page)).toHaveAttribute('aria-label', /^1 comments?\b/);
 
 		const replaced = await request.put(`/api/files/content${query}`, {
-			data: { path: imagePath, text: svgImage(REPLACED_NATURAL), thread_id: seeded.sessionId },
+			data: { path: imagePath, text: svgImage(REPLACED_NATURAL), thread_id: seeded.threadId },
 		});
 		expect(replaced.ok(), `image replace failed: ${replaced.status()}`).toBeTruthy();
 		await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(REPLACED_NATURAL.width);

@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auth_fixtures import OWNER_TOKEN
+from tests.background_tasks_helpers import release_detached_tasks
 
 # The auth query-param key, assembled to avoid the harness's secret-redaction of
 # a literal ``<key>=<value>`` pattern in test source.
@@ -128,7 +129,6 @@ def _asgi_response(sent: list[dict]) -> tuple[int, dict]:
     return status, json.loads(body)
 
 
-@pytest.mark.integration
 class TestSelfRestartEndpoint:
 
     def test_drain_get_projects_requested_operation_and_keeps_global_read_scoped(
@@ -466,10 +466,10 @@ class TestSelfRestartEndpoint:
         The Turn this steers is the requester's own, so steering inline would run
         while that Turn is still awaiting this very response.
         """
-        from tests.event_routing_helpers import mk_session
+        from tests.event_routing_helpers import mk_thread
 
         monkeypatch.setenv(_FLAG, "1")
-        requester = mk_session("self-agent-1")
+        requester = mk_thread("self-agent-1")
         client = _client(3001)
         with patch(_SPAWN) as spawn:
             resp = _post(client, body={"requester_thread_id": requester, "reason": "test"})
@@ -498,10 +498,10 @@ class TestSelfRestartEndpoint:
     def test_response_task_owns_one_finite_steering_pass(
         self, isolated_db, monkeypatch
     ):
-        from tests.event_routing_helpers import mk_session
+        from tests.event_routing_helpers import mk_thread
 
         monkeypatch.setenv(_FLAG, "1")
-        requester = mk_session("self-requester-order")
+        requester = mk_thread("self-requester-order")
         steer = AsyncMock(return_value={})
         client = _client(3001)
         with (
@@ -660,9 +660,9 @@ def _registered_restart_operation(name: str) -> tuple[str, str]:
     from automation import restart_wakes, self_restart as sr
     from core.turn_core import BOOT_EPOCH
     from infra.thread_driver import admit_input
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session(f"abort-{name}")
+    thread_id = mk_thread(f"abort-{name}")
     admission = admit_input(
         thread_id,
         role="user",
@@ -831,8 +831,9 @@ async def test_allowed_abort_releases_and_wakes_exact_registration_once(
     assert not drain.SIGNAL_FILE.exists()
     # The resume is detached so releasing the hold answers inside the caller's
     # deadline; it still has to happen exactly once, for exactly this thread.
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     drive.assert_awaited_once_with(thread_id)
 
 
@@ -918,7 +919,7 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     isolated_db, monkeypatch, tmp_path
 ):
     """A proven rollback waits for the harness before it schedules its notice."""
-    from automation import restart, restart_startup, update_failure_notice
+    from automation import restart_startup, update_failure_notice
     from automation import self_restart as sr
     from loguru import logger
     from plans import public as plans
@@ -926,7 +927,7 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     events: list[str] = []
     monkeypatch.setattr(
         update_failure_notice, "tell_conductor_detached",
-        lambda operation_id, tasks: events.append(f"notice:{operation_id}"),
+        lambda operation_id: events.append(f"notice:{operation_id}"),
     )
     monkeypatch.setattr(restart_startup, "drive_startup_continuity", AsyncMock())
     monkeypatch.setattr("infra.build_info.app_version", lambda: "0.4.1")
@@ -966,7 +967,7 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     )
 
     assert events == ["harness", f"notice:{rid}"]
-    assert restart._RESUME_TASKS == set()
+    assert not release_detached_tasks()
 
 
 async def test_packaged_update_startup_waits_for_shell_even_when_target_is_running(
@@ -1259,9 +1260,9 @@ async def test_startup_materializes_restart_wake_then_releases_ingress(
     from infra.database import get_db
     from infra.thread_driver import admit_input
     from infra import thread_execution
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    live = mk_session("resume-live")
+    live = mk_thread("resume-live")
     admission = admit_input(
         live,
         role="user",
@@ -1334,8 +1335,9 @@ async def test_abort_conserves_the_wake_when_the_detached_resume_fails(
     monkeypatch.setattr(thread_execution, "drive_thread", failing_drive)
 
     assert await restart.abort_restart_control(operation_id, error="owned failure")
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS), return_exceptions=True)
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks, return_exceptions=True)
 
     effects = _restart_abort_rows(operation_id)
     assert effects["operation"] == [{

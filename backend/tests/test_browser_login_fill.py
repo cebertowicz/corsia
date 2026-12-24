@@ -536,6 +536,7 @@ ONE = {"passwords": 1, "form": True, "user": True, "action": "https://example.co
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("frames", "expected"), [
     ([("https://example.com", ONE)], page.SignInForm(100, True)),
+    ([("https://example.com", {**ONE, "fresh": True})], page.SignInForm(100, True, new_password=True)),
     ([("https://example.com", {"passwords": 0}), ("https://example.com", ONE)], page.SignInForm(101, False)),
     ([("https://example.com", {"passwords": 0})], "no_field"),
     ([("https://example.com", ONE), ("https://example.com", ONE)], "no_field"),

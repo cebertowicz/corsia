@@ -16,7 +16,7 @@ import infra.state as state
 from automation import watches
 from infra.database import get_db
 from plans import hierarchy, notifications, nudge_scheduling, plan_write, service
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 PAST = {"type": "deadline", "value": "2000-01-01T00:00:00+00:00"}
 
@@ -50,7 +50,7 @@ def sent(monkeypatch) -> Sent:
 
 
 def _plan(db):
-    owner = make_session(db)
+    owner = make_thread(db)
     plan = service.ensure_plan("thread", owner, db=db)
     db.commit()
     return owner, plan
@@ -122,8 +122,8 @@ def test_a_host_access_nudge_names_the_leases_root_and_its_visible_thread(isolat
     from host_access import supervisor
 
     db = get_db()
-    visible = make_session(db)
-    child = make_session(db)
+    visible = make_thread(db)
+    child = make_thread(db)
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (visible, child))
     db.commit()
     seen: list[tuple[str, dict]] = []
@@ -140,7 +140,7 @@ def test_a_host_access_nudge_names_the_leases_root_and_its_visible_thread(isolat
 def _parent_and_child(db):
     """A parent plan and the plan of the worker one of its steps attached."""
     parent_owner, parent = _plan(db)
-    child_owner = make_session(db)
+    child_owner = make_thread(db)
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent_owner, child_owner))
     child = service.ensure_plan("thread", child_owner, db=db)
     db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (parent.id, child.id))
@@ -162,7 +162,7 @@ def test_a_child_plan_write_also_nudges_the_plan_that_attaches_it(isolated_db, s
 def test_the_attaching_walk_climbs_every_level_and_stops_at_a_cycle(isolated_db):
     db = get_db()
     parent, _child_owner, child = _parent_and_child(db)
-    grand_owner = make_session(db)
+    grand_owner = make_thread(db)
     grand = service.ensure_plan("thread", grand_owner, db=db)
     db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (child.id, grand.id))
     db.commit()

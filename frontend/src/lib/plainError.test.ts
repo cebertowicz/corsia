@@ -9,9 +9,9 @@ import {
 
 describe('plainErrorText', () => {
 	it('replaces a machine code with the caller’s sentence', () => {
-		expect(plainErrorText('provider_write_outcome_unknown', 'Could not send it'))
-			.toBe('Could not send it');
-		expect(plainErrorText('not_authorized_for_session', 'No access'))
+		expect(plainErrorText('provider_write_outcome_unknown', 'Couldn’t send it'))
+			.toBe('Couldn’t send it');
+		expect(plainErrorText('not_authorized_for_thread', 'No access'))
 			.toBe('No access');
 	});
 
@@ -53,8 +53,8 @@ describe('plainResponseError', () => {
 			refusal({ detail: 'Queued messages cannot be truncated' }), 'fallback',
 		)).resolves.toBe('Queued messages cannot be truncated');
 		await expect(plainResponseError(
-			refusal({ detail: 'provider_write_outcome_unknown' }), 'Could not send it',
-		)).resolves.toBe('Could not send it');
+			refusal({ detail: 'provider_write_outcome_unknown' }), 'Couldn’t send it',
+		)).resolves.toBe('Couldn’t send it');
 	});
 
 	it('never stringifies a detail object onto the screen', async () => {
@@ -62,8 +62,8 @@ describe('plainResponseError', () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		await expect(plainResponseError(
 			refusal({ detail: { code: 'checkpoint_required', target_model: 'x' } }),
-			'Could not do that. Try again.',
-		)).resolves.toBe('Could not do that. Try again.');
+			'Couldn’t do that. Try again.',
+		)).resolves.toBe('Couldn’t do that. Try again.');
 	});
 
 	it('falls back when the body is not JSON at all', async () => {
@@ -71,7 +71,7 @@ describe('plainResponseError', () => {
 			ok: false, status: 500, url: '/api/x',
 			json: async () => { throw new SyntaxError('not json'); },
 		} as unknown as Response;
-		await expect(plainResponseError(broken, 'Could not do that. Try again.'))
-			.resolves.toBe('Could not do that. Try again.');
+		await expect(plainResponseError(broken, 'Couldn’t do that. Try again.'))
+			.resolves.toBe('Couldn’t do that. Try again.');
 	});
 });

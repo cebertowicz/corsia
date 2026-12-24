@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from api.attention_action_models import ClearBody, DisposeBody
 
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, attach_user_decision_capability
-from infra.auth import authenticate, is_person_session, may_access_artifact, owns_thread, require_user
+from infra.auth import authenticate_async, is_person_session, may_access_artifact, owns_thread, require_user
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
@@ -32,8 +32,8 @@ router.include_router(notifications_router)
 router.include_router(draft_ack_router)
 
 
-def _require_user(token: str) -> dict:
-    user = authenticate(token)
+async def _require_user(token: str) -> dict:
+    user = await authenticate_async(token)
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     return user
@@ -264,8 +264,12 @@ def _queue_response(user_id: str, project_id: str | None, view: str | None, *, d
             for row in rows:
                 if row['kind'] == 'approval':
                     row['detail'] = attach_user_decision_capability(row['detail'], user_id=user_id)
+        # Activity's tasks split into Today and Later at read; the badge counts Today only.
+        # Orphans are counted only on a full unscoped read, where every kind is listed.
+        every_key = None if project_id else [r['key'] for r in rows] + [n['key'] for n in notifications]
+        places = public.annotate_places(db, user_id, rows, ranker, every_key=every_key) if view == 'activity' else {}
         response = {'current': rows[0] if rows else None, 'count': len(rows),
-                    'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker}
+                    'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker, **places}
         if view == 'activity':
             page = notifications[:QUEUE_ITEMS_CAP]
             # Document rows take the page's cut before their title read: a poll pays at
@@ -341,7 +345,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
     An answered ask wakes its asker inside the write; that thread is driven
     once the write has committed, so its Turn starts now.
     """
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     woken: list[str] = []
     try:
@@ -349,6 +353,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
             artifact_id, outcome=body.outcome, condition=body.condition,
             reason=body.reason, verdict=body.verdict, note=body.note,
             hold_ids=body.hold_ids, require_hold_ids=True, drives=woken,
+            by_person=is_person_session(user),
         ))
     except review_bar.AnswerRefused as exc:
         status = 409 if exc.code == "ask_stale" else 422
@@ -365,7 +370,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
 async def post_dispose(artifact_id: str, body: DisposeBody):
     """A parent disposition (S5b). A blocking review failure halts approve_to_user
     unless an authorized override (authority + reason) is supplied."""
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     # The actor a disposition acts AS (override / reroute) must be a thread the
     # caller can access — so a conductor thread cannot merely be named by id.

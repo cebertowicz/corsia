@@ -20,7 +20,7 @@ import json
 from typing import Any, Iterable, Mapping
 
 from api.measurement_prepared import PREPARED_OUTCOME_NODES
-from core.correction_attribution import NOT_IN_WORKFLOW, UNATTRIBUTED, workflow_run_of
+from core.correction_attribution import NOT_IN_WORKFLOW, UNATTRIBUTED, run_parents, workflow_run_of
 from core.measurement_scope import MeasurementScope
 
 
@@ -48,7 +48,7 @@ def workflow_share_family(db, user_id: str, scope: MeasurementScope,
         " WHERE period IN (SELECT value FROM json_each(:periods))",
         {"periods": json.dumps(sorted(set(periods)))}).fetchall()
     nodes, roots = scoped_runs(db, user_id, scope, above=(str(task["id"]) for task in tasks))
-    parents = {str(row["id"]): row["parent_id"] for row in nodes}
+    parents = run_parents(nodes)
     root_ids = frozenset(str(row["id"]) for row in roots)
     tallies: dict[str, list[int]] = {}
     for task in tasks:

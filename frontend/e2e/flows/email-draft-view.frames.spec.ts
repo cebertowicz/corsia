@@ -10,7 +10,7 @@ import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page, type TestInfo } from '@playwright/test';
-import { createSession, lastAssistantMessage, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, lastAssistantMessage, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { seedMockResponses } from '../support/mock';
 import { enterDocumentEdit } from '../support/documentReading';
@@ -412,7 +412,7 @@ async function answerDraftAction(page: Page, action: 'send' | 'discard', answer:
 /** Seeds the scenario's chat and draft, opens it beside a real chat turn, and returns the page with the draft showing. */
 async function seedAndOpen(request: APIRequestContext, browser: Browser, testInfo: TestInfo, scenario: Scenario, workspace: string, stamp: number, vp: typeof VIEWPORTS[number], theme: typeof THEMES[number]) {
 	const variant = `${scenario.name}-${vp.name}-${theme}-${stamp}`;
-	const threadId = await createSession(request, CHAT_TITLE);
+	const threadId = await createThread(request, CHAT_TITLE);
 	// The draft tools name a draft email-<12 hex>.md in the draft folder (`connections/mail/email_document.py` EMAIL_DRAFT_FOLDER);
 	// the draft record, not the folder, makes it an email draft, which `markEmailDraft` stands in for below.
 	const name = `email-${createHash('md5').update(variant).digest('hex').slice(0, 12)}.md`;

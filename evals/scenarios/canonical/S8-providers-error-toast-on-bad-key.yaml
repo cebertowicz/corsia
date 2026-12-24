@@ -28,10 +28,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_providers_baderr
-      session_id: sess_s8_baderr
+      thread_id: sess_s8_baderr
   - fixture: mock_llm_replies
     args:
       replies:
@@ -45,11 +45,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s8_baderr
+      thread_id: sess_s8_baderr
       content: "Send a test prompt to verify the provider key."
   - action: wait_for_event
     args:
-      session_id: sess_s8_baderr
+      thread_id: sess_s8_baderr
       event: error
       timeout_ms: 5000
 

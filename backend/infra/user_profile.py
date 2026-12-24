@@ -27,6 +27,8 @@ import uuid
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from infra.fs_durability import fsync_directory, fsync_file
+
 logger = logging.getLogger(__name__)
 
 PROFILE_RELATIVE_PATH = Path("context") / "50-USER-PROFILE.md"
@@ -153,11 +155,16 @@ class StagedProfile:
         self.created_sha256 = self.sha256 if previous is None else None
 
     def publish(self) -> None:
-        """Move the staged file into place with one rename; on failure nothing has changed."""
+        """Move the staged file into place with one rename, then flush its folder.
+
+        A failure before the rename changes nothing. A failed folder flush after it is
+        raised with the file already in place; ``undo()`` then restores the previous state.
+        """
         if self._previous is None and self._path.exists():
             raise FileExistsError("the user profile appeared while setup was running")
         os.replace(self._temp, self._path)
         self._published = True
+        fsync_directory(self._path.parent)
 
     def undo(self) -> None:
         """Leave the profile as it was before staging; never raises, and logs what it could not undo."""
@@ -181,6 +188,7 @@ def _stage_text(path: Path, text: str, previous: str | None, mode: int | None) -
             handle.write(text)
         if mode is not None:
             os.chmod(temp, mode)
+        fsync_file(temp)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise

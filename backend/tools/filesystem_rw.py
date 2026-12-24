@@ -13,7 +13,7 @@ from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
 from tools.base import Tool
 from tools.filesystem_binary import open_bound_binary
-from tools.file_write_receipt import write_success_path, write_success_result
+from tools.file_write_receipt import write_success_result
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
     announce_published_write,
@@ -262,7 +262,7 @@ class ReadFileTool(Tool):
 
         if outcome.data is None or not is_skill_file(resolved):
             return
-        from core.guidance_manifest import record_guidance_load
+        from core.guidance_loads import record_guidance_load
         from infra import state as runtime_state
 
         identity = runtime_state._current_turn_identity.get(None)

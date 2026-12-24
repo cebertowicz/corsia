@@ -371,7 +371,7 @@ def active_entry_snapshot(
 def delete_thread_continuity(conn: sqlite3.Connection, thread_id: str) -> None:
     """Drop a thread's continuity when its transcript is destroyed.
 
-    Purge keeps the session row, so the cascade never fires there.
+    Purge keeps the thread row, so the cascade never fires there.
     """
     conn.execute("DELETE FROM lesson_placement_checks WHERE thread_id=?", (thread_id,))
     conn.execute("DELETE FROM continuity_entries WHERE thread_id=?", (thread_id,))

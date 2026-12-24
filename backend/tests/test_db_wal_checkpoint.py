@@ -174,7 +174,7 @@ def test_startup_checkpoint_retains_file_activity_progress(tmp_path, monkeypatch
     class StartupCheckpoint(PooledConnection):
         def execute(self, sql, parameters=(), /):
             if sql == "PRAGMA wal_checkpoint(PASSIVE)":
-                observed.append(any(t.name == "startup-database-writes" for t in threading.enumerate()))
+                observed.append(any(t.name == "startup-database-io" for t in threading.enumerate()))
             return super().execute(sql, parameters)
 
     monkeypatch.setattr(database, "PooledConnection", StartupCheckpoint)

@@ -137,12 +137,6 @@ def check_suite_pr_metadata_from_payload(payload: dict[str, Any]) -> dict[str, A
     raise PrResolutionError("multiple check_suite PRs lacked suite head metadata")
 
 
-def pr_number_from_check_suite_payload(payload: dict[str, Any]) -> int | None:
-    """Resolve a check_suite PR number using only payload-local PR entries."""
-    selected = check_suite_pr_metadata_from_payload(payload)
-    return int(selected["number"]) if selected is not None else None
-
-
 def check_suite_pr_metadata_from_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Return selected check_suite PR metadata, using the head-SHA fallback.
 

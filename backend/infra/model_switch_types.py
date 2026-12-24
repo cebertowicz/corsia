@@ -10,6 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+#: The reason stored when a switch comes through the person's own route, which
+#: records them as the actor. Stored receipts carry it, and history reads name
+#: the person from it.
+PERSON_SWITCH_REASON = "harness_model_switch"
+
 
 @dataclass(frozen=True, slots=True)
 class SwitchRequest:

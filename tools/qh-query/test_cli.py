@@ -8,7 +8,6 @@ plus the TSV-vs-JSON output toggle.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,7 +86,7 @@ def test_funnel_mode(tmp_db, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "turn.started\t1" in out
-    # turn.completed sessions = 1 (only s1 reached both in order)
+    # turn.completed threads = 1 (only s1 reached both in order)
     assert "turn.completed\t1" in out
 
 

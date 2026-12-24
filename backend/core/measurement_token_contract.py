@@ -5,9 +5,18 @@ from __future__ import annotations
 
 CLAUDE_CODE_SOURCE = "external_harness:claude-code"
 CODEX_SOURCE = "external_harness:codex"
+CHECKPOINT_SOURCE = "checkpoint"
+ARTIFACT_REVIEW_SOURCE = "artifact_review"
+COMMENT_SIDE_RUN_SOURCE = "comment_side_run"
+HOST_ACCESS_APPLICATION_REVIEW_SOURCE = "host_access_application_review"
+HOST_ACCESS_ACTION_REVIEW_SOURCE = "host_access_action_review"
 TOKEN_BUCKETS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens")
 # Writers of isolated structured calls: the two host-access reviews and the chat-title call.
-_ISOLATED_CALL_SOURCES = "'host_access_action_review','host_access_application_review','thread_title'"
+_ISOLATED_CALL_SOURCES = (
+    f"'{HOST_ACCESS_ACTION_REVIEW_SOURCE}','{HOST_ACCESS_APPLICATION_REVIEW_SOURCE}','thread_title'"
+)
+# Fork kinds whose calls infra.fork_usage.record_fork_call writes: document reviews and comment side runs.
+_FORK_CALL_SOURCES = f"'{ARTIFACT_REVIEW_SOURCE}','{COMMENT_SIDE_RUN_SOURCE}'"
 
 
 def _column(alias: str, name: str) -> str:
@@ -37,10 +46,14 @@ def contract_proven_sql(alias: str = "") -> str:
     created_at = _column(alias, "created_at")
     cache_creation = _column(alias, "cache_creation_tokens")
     cache_read = _column(alias, "cache_read_tokens")
+    # The fork sources join 'checkpoint': the fork-call writer
+    # (infra.fork_usage.record_fork_call) gives every call a 24-hex receipt id,
+    # so a Codex fork row is proven by its id shape and a Claude Code fork row
+    # needs no id check.
     return (
-        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','checkpoint',{_ISOLATED_CALL_SOURCES}) "
+        f"(CASE WHEN COALESCE({source},'') IN ('{CLAUDE_CODE_SOURCE}','{CHECKPOINT_SOURCE}',{_FORK_CALL_SOURCES},{_ISOLATED_CALL_SOURCES}) "
         f"AND COALESCE({model},'') LIKE 'claude-code/%' THEN 1 "
-        f"WHEN COALESCE({source},'') IN ('{CODEX_SOURCE}','checkpoint') AND COALESCE({model},'') LIKE 'codex/%' "
+        f"WHEN COALESCE({source},'') IN ('{CODEX_SOURCE}','{CHECKPOINT_SOURCE}',{_FORK_CALL_SOURCES}) AND COALESCE({model},'') LIKE 'codex/%' "
         f"AND length({usage_id})=24 AND {usage_id} NOT GLOB '*[^0-9a-f]*' THEN 1 "
         f"WHEN COALESCE({source},'') IN ({_ISOLATED_CALL_SOURCES}) AND COALESCE({model},'') LIKE 'codex/%' THEN 1 "
         f"WHEN COALESCE({source},'')='conversation' AND COALESCE({model},'') LIKE 'external@%' "

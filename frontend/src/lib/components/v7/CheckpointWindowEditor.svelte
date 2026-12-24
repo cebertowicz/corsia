@@ -67,7 +67,7 @@
 		const ok = await updateModelProfile(dbId, { context_window: parsed });
 		saving = false;
 		if (!ok) {
-			errMsg = 'Could not save the context window.';
+			errMsg = 'Couldn’t save the context window.';
 			return;
 		}
 		await refresh();
@@ -83,7 +83,7 @@
 	{#if !loaded}
 		<p class="hint">Loading…</p>
 	{:else if loadFailed}
-		<Message variant="err">Could not load the saved checkpoint window. Close and reopen to retry.</Message>
+		<Message variant="err">Couldn’t load the saved checkpoint window. Close and reopen to retry.</Message>
 	{:else}
 		{#if current !== null && sourceLabel}
 			<p class="hint">

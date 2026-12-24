@@ -96,6 +96,49 @@ async def test_a_run_still_open_keeps_its_dependent_waiting(isolated_db, tmp_pat
     assert [cause["reason_key"] for cause in causes] == ["dependency"]
 
 
+async def _finish_task(run, task):
+    started = await run.update("start", _args(run, task))
+    if isinstance(started, str):
+        return started
+    return await run.update("mark_done", _args(run, task, evidence="published", verification_result="passed"))
+
+
+async def test_a_completed_run_lets_its_dependent_be_accepted(isolated_db, tmp_path, monkeypatch):
+    """Acceptance reads the edge as admission does (#4208), and the edge stays."""
+    run, phase, draft, review, task = await _waiting_on_a_run(tmp_path, monkeypatch)
+    for step in (draft, review):
+        await run.update("mark_done", _args(run, step, evidence="done", verification_result="passed"))
+
+    done = await _finish_task(run, task)
+
+    assert not isinstance(done, str), done
+    assert run.rows("SELECT state FROM plan_nodes WHERE id=?", task) == [{"state": "accepted"}]
+    assert run.rows(
+        "SELECT depends_on_node_id FROM plan_node_dependencies WHERE node_id=?", task,
+    ) == [{"depends_on_node_id": phase}]
+
+
+async def test_acceptance_refuses_while_the_run_is_open_or_failed(isolated_db, tmp_path, monkeypatch):
+    from plans import review_verification
+
+    run, _phase, draft, _review, task = await _waiting_on_a_run(tmp_path, monkeypatch)
+    node = run.rows("SELECT * FROM plan_nodes WHERE id=?", task)[0]
+    db = get_db()
+    try:
+        with pytest.raises(Exception, match="all required work to be settled"):
+            review_verification._require_dependencies_settled(db, node)
+    finally:
+        db.close()
+
+    await run.update("fail", _args(run, draft))
+    db = get_db()
+    try:
+        with pytest.raises(Exception, match="all required work to be settled"):
+            review_verification._require_dependencies_settled(db, node)
+    finally:
+        db.close()
+
+
 OPTIONAL_STEPS = (
     "    - {id: draft, required: true, check: Draft exists, difficulty: {default: routine}}\n"
     "    - {id: polish, required: false, after: [draft], check: Polished, difficulty: {default: routine}}\n"
@@ -105,12 +148,12 @@ OPTIONAL_STEPS = (
 async def _waited_on_from_another_plan(tmp_path, monkeypatch, steps):
     """A run in one thread's plan, and a task in another thread's plan that waits on it."""
     from plans import dependencies, service
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, steps)})
     started = await run.start("ship")
     phase = started["node"]["id"]
-    other = mk_session("run-end-dependent-owner")
+    other = mk_thread("run-end-dependent-owner")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", other, db=db)

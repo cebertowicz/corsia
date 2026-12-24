@@ -110,6 +110,7 @@ async def _open(socket, user: dict, data: dict) -> None:
     artifact_id = artifact["id"]
     entry.email_draft_id = (loaded.get("email_draft") or {}).get("id")
     _subscriptions.setdefault(socket, {})[artifact_id] = Subscription(entry, actor, loaded["writable"], user["id"])
+    log.info("Live document socket opened for %s", artifact_id)
     entry.live.acknowledge = lambda ids: _broadcast(artifact_id, {
         "type": "doc_ack", "store_id": entry.live.store.store_id, "message_ids": list(ids)})
     # Reserve each socket's doc_update before the merge returns, so no later
@@ -388,6 +389,7 @@ async def disconnect(socket) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for artifact_id in tuple(_subscriptions.get(socket, {})):
+            log.info("Live document socket closed for %s", artifact_id)
             try:
                 await _leave(socket, artifact_id)
             except Exception:

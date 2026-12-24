@@ -10,6 +10,7 @@ import pytest
 
 from infra.database import initialize_schema
 from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS, migrate_to_current
+from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from tests.plan_writer_authorizer import _original_connect
 
 
@@ -109,6 +110,52 @@ _PINNED_BODIES = {
         if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(held_replies)")}:
             conn.execute("ALTER TABLE held_replies ADD COLUMN version TEXT")
     ''',
+    224: '''
+    def step(conn):
+        for table, columns, statement in _DECLARED_INDEXES:
+            present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if columns <= present:
+                conn.execute(statement)
+    ''',
+    225: '''
+    def step(conn):
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if {"plans", "plan_nodes"} <= tables:
+            conn.execute("DROP TRIGGER IF EXISTS bump_plan_revision_node_update")
+            conn.execute(NODE_UPDATE_TRIGGER_226_SQL)
+    ''',
+    226: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "llm_usage" not in tables:
+            return
+        db.execute(CREATE_INDEX)
+    ''',
+    227: '''
+    def step(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(artifact_registrations)")}
+        if "origin_plan_node_id" not in columns:
+            return
+        db.execute(CREATE_INDEX)
+    ''',
+    229: '''
+    def step(conn):
+        rename_llm_usage_thread_index(conn)
+        rename_artifact_receipts_thread_index(conn)
+        rename_active_turns_thread_index(conn)
+        rename_messages_thread_indexes(conn)
+    ''',
+    230: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "llm_usage" not in tables:
+            return
+        columns = {row[1] for row in db.execute("PRAGMA table_info(llm_usage)")}
+        if "cache_creation_5m_tokens" not in columns:
+            db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_5m_tokens INTEGER")
+        if "cache_creation_1h_tokens" not in columns:
+            db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_1h_tokens INTEGER")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -124,7 +171,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -273,6 +320,23 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "WHEN NOT (NEW.saved_items IS OLD.saved_items) "
         "BEGIN SELECT RAISE(ABORT, 'host-access lease application is immutable'); END"
     )
+    # Step 225's frozen copy, byte for byte: SQLite stores the statement's text, and the
+    # copy must not follow a later change to the live definition.
+    from infra.migration_225_to_226_plan_revision_trigger import NODE_UPDATE_TRIGGER_226_SQL
+    assert NODE_UPDATE_TRIGGER_226_SQL == (
+        "\n"
+        "    CREATE TRIGGER IF NOT EXISTS bump_plan_revision_node_update\n"
+        "    AFTER UPDATE OF id, plan_id, parent_id, order_key, kind, title, description, "
+        "intent, intent_node_id, workflow_ref, workflow_version, workflow_step, difficulty, "
+        "size, acceptance_criteria, checkpoint_exception, state, assignee, spawn_kind, "
+        "owner_thread_id, executor_thread_id, spawned_thread_id, follow_up_of, "
+        "requirements_revision, commitment_id, watchdog_budget_seconds, revision, created_at, "
+        "updated_at, archived_at, later ON plan_nodes\n"
+        "    BEGIN\n"
+        "        UPDATE plans SET revision=revision+1, updated_at=NEW.updated_at\n"
+        "        WHERE id=NEW.plan_id;\n"
+        "    END;\n"
+    )
     from infra.migration_210_to_211_queue_read_indexes import (
         ATTENTION_STATE_INDEX_SQL, USER_OPEN_TASK_INDEX_SQL,
     )
@@ -292,6 +356,38 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "draft_id TEXT NOT NULL REFERENCES action_drafts(id) ON DELETE CASCADE, "
         "PRIMARY KEY (user_id, draft_id) );"
     )
+    # Step 224 runs whichever statements its table gate lets through: pin all of them, with
+    # their tables and column sets, so adding or changing one fails here.
+    from infra.migration_224_to_225_declared_indexes import _DECLARED_INDEXES
+    assert tuple((table, columns, ' '.join(statement.split())) for table, columns, statement in _DECLARED_INDEXES) == (
+        ("messages", {"thread_id", "created_at"},
+         "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at)"),
+        ("messages", {"thread_id", "role", "metadata"},
+         "CREATE INDEX IF NOT EXISTS idx_messages_turn_calls ON messages( thread_id, role, "
+         "json_extract(metadata, '$.turn_id') ) WHERE role='assistant' AND json_valid(metadata)"),
+        ("threads", {"user_id", "updated_at"},
+         "CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at DESC)"),
+        ("active_turns", {"thread_id"},
+         "CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id)"),
+    )
+    from infra.migration_226_to_227_usage_node_covering import CREATE_INDEX
+    assert ' '.join(CREATE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_llm_usage_node_usage ON llm_usage(plan_node_id,model,"
+        "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
+        "WHERE plan_node_id IS NOT NULL"
+    )
+    from infra.migration_227_to_228_registration_origin_index import CREATE_INDEX as ORIGIN_NODE_INDEX
+    assert ' '.join(ORIGIN_NODE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_artifact_registrations_origin_node "
+        "ON artifact_registrations(origin_plan_node_id) WHERE origin_plan_node_id IS NOT NULL"
+    )
+    # Step 229's frozen copy, with the declaration's own line break: the step must not follow a
+    # later change to the live definition.
+    from infra.migration_229_to_230_thread_names import CREATE_INDEX as USAGE_THREAD_CREATE_INDEX
+    assert USAGE_THREAD_CREATE_INDEX == (
+        "CREATE INDEX IF NOT EXISTS idx_llm_usage_thread\n"
+        "        ON llm_usage(thread_id, created_at)"
+    )
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
@@ -304,6 +400,26 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE saved_login_fill_audit (login_id TEXT NOT NULL);
             CREATE TABLE host_access_leases (id TEXT PRIMARY KEY);
             CREATE TABLE held_replies (id TEXT PRIMARY KEY);
+            CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
+            CREATE TABLE messages (id TEXT, thread_id TEXT, seq INTEGER, created_at TEXT, role TEXT,
+                metadata TEXT);
+            CREATE TABLE active_turns (thread_id TEXT);
+            CREATE TABLE artifact_reconcile_receipts (thread_id TEXT, created_at TEXT);
+            CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,
+                prompt_tokens INTEGER, completion_tokens INTEGER, cache_creation_tokens INTEGER,
+                plan_id TEXT, thread_id TEXT, created_at TEXT);
+            CREATE TABLE artifact_registrations (origin_plan_node_id TEXT);
+            -- An older trigger for step 225 to replace, so its drop really runs.
+            CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
+            BEGIN UPDATE plans SET id=id WHERE 0; END;
+            -- The indexes step 229 renames, so each drop really runs.
+            CREATE INDEX idx_llm_usage_session ON llm_usage(thread_id, created_at);
+            CREATE INDEX idx_active_turns_session ON active_turns(thread_id);
+            CREATE INDEX idx_messages_session ON messages(thread_id, created_at);
+            CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+            CREATE UNIQUE INDEX idx_messages_id_session ON messages(id, thread_id);
+            CREATE INDEX idx_artifact_reconcile_receipts_session
+                ON artifact_reconcile_receipts(thread_id, created_at DESC);
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -313,6 +429,14 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             finally:
                 db.set_authorizer(None)
             assert events
+            if version == 225:
+                assert (sqlite3.SQLITE_DROP_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes') in {
+                    event[:3] for event in events
+                }, events
+            if version == 229:
+                assert (sqlite3.SQLITE_DROP_INDEX, 'idx_llm_usage_session', 'llm_usage') in {
+                    event[:3] for event in events
+                }, events
             assert all(_allowed(*event) or (
                 version == 209 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'plans')
             ) or (
@@ -325,4 +449,34 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 }
             ) or (
                 version == 218 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'held_replies')
+            ) or (
+                # Replacing a trigger writes no table row: the drop, its schema-row delete,
+                # and the create only.
+                version == 225 and (event[:3] in {
+                    (sqlite3.SQLITE_DROP_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
+                    (sqlite3.SQLITE_CREATE_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
+                } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))
+            ) or (
+                # Renaming an index writes no table row either: the same three, on the two
+                # names of one index over the same columns.
+                version == 229 and (event[:3] in {
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_llm_usage_session', 'llm_usage'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_llm_usage_thread', 'llm_usage'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_artifact_reconcile_receipts_session',
+                     'artifact_reconcile_receipts'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_artifact_reconcile_receipts_thread',
+                     'artifact_reconcile_receipts'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_active_turns_session', 'active_turns'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_active_turns_thread', 'active_turns'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_messages_session', 'messages'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_messages_thread', 'messages'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_messages_session_seq', 'messages'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_messages_thread_seq', 'messages'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_messages_id_session', 'messages'),
+                    (sqlite3.SQLITE_CREATE_INDEX, 'idx_messages_id_thread', 'messages'),
+                } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))
+            ) or (
+                # Adding a nullable column rewrites no row: the ALTER on the
+                # usage ledger is the whole of step 230.
+                version == 230 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'llm_usage')
             ) for event in events), events

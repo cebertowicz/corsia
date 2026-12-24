@@ -1,7 +1,7 @@
 """Shared scaffolding for the registry test files (pane / observer / api).
 
-One place owns the raw session INSERT and the production-path CC child
-harness so a sessions-schema change or a cc_runtime seam change is a
+One place owns the raw thread INSERT and the production-path CC child
+harness so a threads-schema change or a cc_runtime seam change is a
 one-file fix.
 """
 
@@ -114,9 +114,9 @@ def artifact_rows_for_thread(db, thread_id: str) -> list[dict]:
     ]
 
 
-def make_session(db, *, project_id: str | None = None,
-                 title: str = "owning thread", prefix: str = "reg",
-                 user_id: str = "steve") -> str:
+def make_thread(db, *, project_id: str | None = None,
+                title: str = "owning thread", prefix: str = "reg",
+                user_id: str = "steve") -> str:
     """Insert a bare owning thread (scaffolding, not the subject under test).
 
     ``user_id`` defaults to the single operator; pass another id (e.g.

@@ -33,12 +33,11 @@ def _requesting_task(db, row) -> str | None:
 
 
 def _cold_request(request_id: str):
-    """Freeze the latest installed checkpoint plus the reviewer's sealed tail."""
-    from core.checkpoint_render import render_prior_checkpoint
+    """The review's request: its instruction and, for a cold start, the latest installed checkpoint plus the
+    reviewer's sealed tail. Returns the row, the request and why it has no cold source ('' when it has one)."""
     from core.fork_render import fork_binary
     from core.fork_admission import build_cold_fork_admission
-    from core.fork_types import ColdForkSource
-    from core.artifact_review_source import bounded_review_history
+    from core.artifact_review_source import cold_source
     from infra.checkpoint_queries import current_installed
     from infra.database import get_db
     from llm.resolution import ModelUnavailableError, resolve_thread_target
@@ -59,29 +58,26 @@ def _cold_request(request_id: str):
             raise ReviewForkFailure("target_unavailable") from error
         if not target.available:
             raise ReviewForkFailure("target_unavailable")
-        previous = current_installed(thread["id"], db=db)
-        projection = bounded_review_history(thread["id"], previous, db=db)
-        boundary = projection.sealed_boundary
-        if boundary is None:
-            raise ReviewForkFailure("no_sealed_boundary")
         from subagents.harness_tool_bridge import build_tool_registry
 
-        protected = ({"role": "user", "content": render_prior_checkpoint(previous)},) if previous else ()
+        text = instruction(row, artifact, _requesting_task(db, row))
+        source, no_cold = cold_source(thread["id"], current_installed(thread["id"], db=db), target=target,
+                                      instruction=text, db=db)
         request = build_cold_fork_admission(
             fork_id=row["fork_id"], thread_id=thread["id"], target=target, kind=ARTIFACT_REVIEW_KIND,
-            instruction=instruction(row, artifact, _requesting_task(db, row)),
-            source=ColdForkSource(projection, protected),
+            instruction=text, source=source,
             working_dir=resolve_working_dir(thread["project_id"], db),
             reasoning_effort=thread["reasoning_effort"], binary=fork_binary(target, db),
             carried_tokens=0,
         )
-        return row, replace(request, tool_registry=build_tool_registry(request.working_dir))
+        return row, replace(request, tool_registry=build_tool_registry(request.working_dir)), no_cold
     finally:
         db.close()
 
 
 async def start(request_id: str) -> None:
-    """Freeze after any active checkpoint, then register exactly one review pass."""
+    """Build the review's cold request, then register exactly one review pass; it starts from the
+    reviewer's last send when an exact copy can be made (``core.fork_last_send``)."""
     # Reserve before yielding: concurrent repeats never render history again.
     if request_id in _starting:
         return
@@ -92,7 +88,7 @@ async def start(request_id: str) -> None:
         from doceditor.review_fork_scope import ReviewNotForkable, require_forkable
 
         try:
-            _row, request = await asyncio.to_thread(_cold_request, request_id)
+            _row, request, no_cold = await asyncio.to_thread(_cold_request, request_id)
             await asyncio.to_thread(require_forkable, request_id)
         except ReviewNotForkable as refusal:
             # An unreadable document is handed back to the reviewer's own thread.
@@ -107,7 +103,7 @@ async def start(request_id: str) -> None:
             return
         fork_id = request.fork_id
         cancel_event = asyncio.Event()
-        task = asyncio.create_task(_run(request_id, request, cancel_event))
+        task = asyncio.create_task(_run(request_id, request, cancel_event, no_cold))
         handles[fork_id] = ForkHandle(
             task, cancel_event, request.thread_id, kind=ARTIFACT_REVIEW_KIND, request=request,
         )
@@ -141,49 +137,14 @@ def cancel(fork_id: str) -> None:
     cancel_fork(fork_id)
 
 
-async def _source(request):
-    from core.fork_render import capture_warm_fork_source
-    from infra.database import get_db
-
-    def cold_only():
-        db = get_db()
-        try:
-            if db.execute(
-                "SELECT 1 FROM active_turns WHERE thread_id=? AND status='running' LIMIT 1",
-                (request.thread_id,),
-            ).fetchone() is not None:
-                return True
-            # The warm source is the reviewer's live session on the thread's bound account;
-            # a review that rolled over to another account starts cold instead.
-            if request.vendor_account_id is None:
-                return False
-            from connections.account_policy import thread_binding
-
-            binding = thread_binding(request.thread_id, request.target.harness, db=db)
-            return binding is not None and str(binding["account_id"]) != request.vendor_account_id
-        finally:
-            db.close()
-
-    if await asyncio.to_thread(cold_only):
-        return request
-    source = await capture_warm_fork_source(
-        request.thread_id, request.cold_source.projection.sealed_boundary, target=request.target,
-        binary=request.binary, reasoning_effort=request.reasoning_effort,
-    )
-    if source is None:
-        return request
-    if request.target.harness == "claude-code" and not source.invocation.mcp_config:
-        return request
-    warm = replace(request, warm_source=source)
-    if request.target.harness == "native":
-        from core.fork_native import warm_input_fits
-
-        if not await warm_input_fits(warm, kind=ARTIFACT_REVIEW_KIND):
-            return request
-    return warm
+def has_running_turn(db, thread_id: str) -> bool:
+    """Whether the thread has a running turn: read by a review fork's cold start and a review's finish on retry."""
+    return db.execute(
+        "SELECT 1 FROM active_turns WHERE thread_id=? AND status='running' LIMIT 1", (thread_id,),
+    ).fetchone() is not None
 
 
-async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> None:
+async def _run(request_id: str, request: Any, cancel_event: asyncio.Event, no_cold: str = "") -> None:
     expired = asyncio.Event()
 
     def expire() -> None:
@@ -192,7 +153,7 @@ async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> No
 
     timer = asyncio.get_running_loop().call_later(REVIEW_WALL_SECONDS, expire)
     try:
-        await _review(request_id, request, cancel_event)
+        await _review(request_id, request, cancel_event, no_cold)
     except asyncio.CancelledError:
         task = asyncio.current_task()
         if not expired.is_set() or (task is not None and task.cancelling()):
@@ -205,36 +166,38 @@ async def _run(request_id: str, request: Any, cancel_event: asyncio.Event) -> No
         )
 
 
-async def _review(request_id: str, request: Any, cancel_event: asyncio.Event) -> None:
-    building = False
+async def _review(request_id: str, request: Any, cancel_event: asyncio.Event, no_cold: str) -> None:
     try:
         # start() registers the handle before this first yield/state read, so a
         # withdrawal either appears here or signals the registered handle.
         if await asyncio.to_thread(fork_ended, request_id) or cancel_event.is_set():
             return
-        from core.checkpoint_runtime import await_checkpoint
-        from infra.checkpoint_queries import active_for_thread
+        from core import fork_last_send
 
-        active = await asyncio.to_thread(active_for_thread, request.thread_id)
-        if active is not None:
-            from core.fork_native_tools import await_or_cancel
+        # The account comes first: the launch refuses a copy of another account's send.
+        cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
 
-            await await_or_cancel(await_checkpoint(active.id), cancel_event)
-            building = True
-            _row, request = await asyncio.to_thread(_cold_request, request_id)
-            building = False
-        # The account comes first: whether the warm source is usable depends on it.
-        request = await _source(await ARTIFACT_REVIEW_KIND.usage_binder(request))
-        from core.fork_runtime import invoke_fork
+        def started(mode: str, case: str = ""):
+            if mode == "warm":
+                from doceditor import side_run_notes
+                from infra.db_async import run_in_db
 
-        result = await invoke_fork(request, cancel_event, kind=ARTIFACT_REVIEW_KIND)
+                return run_in_db(side_run_notes.start_review_note, request_id)
+
+        # A copy that doesn't fit fails the review back to its reviewer, as it always has.
+        try:
+            result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND, started=started)
+        except fork_last_send.NoColdStart as refused:
+            # Fails back under the reason it had no cold start, as before; why no copy is logged only.
+            logger.warning("artifact review request_id=%s no exact copy (%s) and no cold start (%s)",
+                           request_id, refused.case, no_cold)
+            raise ReviewForkFailure(no_cold) from refused
         if not cancel_event.is_set():
             await ARTIFACT_REVIEW_KIND.end_handler(request_id, result)
     except asyncio.CancelledError:
         raise
     except Exception as error:
         if not cancel_event.is_set():
-            reason = _build_reason(error) if building else None
-            await ARTIFACT_REVIEW_KIND.limit_or_failure_handler(request_id, error, reason=reason)
+            await ARTIFACT_REVIEW_KIND.limit_or_failure_handler(request_id, error)
         else:
             logger.warning("artifact review raised after cancel request_id=%s", request_id, exc_info=error)

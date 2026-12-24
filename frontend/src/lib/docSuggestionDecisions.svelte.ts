@@ -53,8 +53,9 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		}
 		async function submitSuggestionDecision(id: string, decision: 'accept' | 'reject', allFromAuthor = false) {
 			// The document this decision is for. The props may name another one by the time it settles.
-			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId();
-			inputs.onSuggestionBusy?.(true, decision === 'accept' ? id : undefined);
+			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId(), busyId = decision === 'accept' ? id : undefined;
+			// Released with the same id: another decision may still be running when this one ends.
+			inputs.onSuggestionBusy?.(true, busyId);
 			try {
 				if (decision === 'accept') {
 					if (!doc || !await flushDraft(doc)) throw new SuggestionBlocked('Couldn’t save the document before accepting. Try again.');
@@ -91,7 +92,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				else if (kind === 'decided' && artifact) void loadComments(artifact).catch(() => undefined);
 				throw error;
 			} finally {
-				inputs.onSuggestionBusy?.(false);
+				inputs.onSuggestionBusy?.(false, busyId);
 			}
 		}
 		async function decideOne(id: string, decision: 'accept' | 'reject') {

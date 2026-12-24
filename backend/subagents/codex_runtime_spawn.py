@@ -16,7 +16,6 @@ from subagents.codex_runtime_errors import CodexPreparedContextStale
 from subagents.codex_runtime_state import (
     _APP_SESSIONS,
     _CODEX_THREADS,
-    _LIVE,
     _LiveCodex,
 )
 from subagents.codex_compaction_retire import retire_compacting_handle
@@ -383,7 +382,7 @@ def remember_spawned_turn(
         live.codex_thread_id = session.codex_thread_id
         _CODEX_THREADS[spec.thread_id] = session.codex_thread_id
     log.info(
-        "codex_runtime: spawned app-server turn session=%s thread_id=%s",
+        "codex_runtime: spawned app-server turn corsia_thread=%s codex_thread=%s",
         spec.thread_id,
         live.codex_thread_id or "(fresh)",
     )

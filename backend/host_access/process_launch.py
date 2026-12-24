@@ -54,7 +54,7 @@ def check_spawn_request(
 ) -> None:
     """Refuse a launch with no exact owner, no positive timeout, or an undescribed long run."""
     if not thread_id or not turn_id:
-        raise error_type("owned process requires exact session and turn")
+        raise error_type("owned process requires exact thread and turn")
     if timeout_seconds <= 0:
         raise error_type("owned process timeout is invalid")
     if long_running and (not background or not (description or "").strip()):

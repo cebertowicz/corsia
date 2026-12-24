@@ -35,7 +35,6 @@ log = logging.getLogger(__name__)
 
 PROVIDER = "external"
 PREFIX = "external@"
-DIALECTS = ("openai", "anthropic")
 _ANTHROPIC_VERSION = "2023-06-01"
 
 

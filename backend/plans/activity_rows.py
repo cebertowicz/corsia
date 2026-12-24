@@ -54,7 +54,6 @@ def rows(db, user_id, annotated):
         ask_rows = [dict(r) for r in db.execute(user_ask.open_asks_sql(
             "l.artifact_id, h.id AS hold_id, h.created_at AS raised_at, h.reason, p.id AS plan_id, p.owner_id AS asker_id, p.owner_kind",
             by="all") + " AND l.artifact_id IN (SELECT value FROM json_each(?))"
-            + " AND " + user_ask.ask_not_deferred_sql('h.id')
             + " AND NOT " + operator_display_state.ask_deferred_sql('n.id', plan_state_sql='p.state')
             + " ORDER BY h.created_at DESC,h.id DESC", (json.dumps([v["id"] for v in ids.values()]),))]
     eligible = activity_projection.counted_plan_ids({r["plan_id"] for r in ask_rows}, actor=actor, db=db)

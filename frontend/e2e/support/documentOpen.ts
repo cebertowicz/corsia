@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { chatComposer, createSession, loginByUrl, sendChatMessage, TEST_TOKEN, waitForWsConnected } from './corsia';
+import { chatComposer, createThread, loginByUrl, sendChatMessage, TEST_TOKEN, waitForWsConnected } from './corsia';
 import { readMockCallCount, releaseMockGate, seedMockResponses } from './mock';
 
 export interface TestDocument {
@@ -112,7 +112,7 @@ export async function serverText(request: APIRequestContext, doc: TestDocument):
 /** Create a thread with two documents, open it, and wait for the presence claim. */
 export async function openThreadView(page: Page, request: APIRequestContext, log: SocketLog, label: string) {
 	const title = `agent-open-${label}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const a = await createDocument(request, threadId, `${title}-a.md`);
 	const b = await createDocument(request, threadId, `${title}-b.md`);
 	await loginByUrl(page);
