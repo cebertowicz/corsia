@@ -339,11 +339,10 @@ def complete(profile: str, domain: str, generation: int) -> bool:
     with _records_lock:
         if _generation.get(key, 0) != generation:
             return False
-        rearmed = bool(_grants.get(key, 0))
-        _drop_frame_keys(profile, domain)
-        if rearmed:
+        if _grants.get(key, 0):  # Its frames' keys stay: one may have saved again under the same key since the deletes.
             _states[key] = SiteState.ARMED
             return True
+        _drop_frame_keys(profile, domain)
         sites = [site for site in _read(profile) if url_domain(site) != domain]
         _write(profile, sites)
         _watched.discard(key)

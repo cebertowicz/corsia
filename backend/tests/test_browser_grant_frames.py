@@ -88,12 +88,16 @@ def test_a_finished_clear_drops_the_keys_with_the_record(profile):
     assert not frames._path(profile).exists()
 
 
-def test_a_finished_clear_drops_only_the_keys_while_another_approval_is_active(profile):
+def test_the_keys_stay_while_another_approval_is_active_and_go_with_the_last_one(profile):
     records.arm(profile, SITE)
     records.arm(profile, SITE)
     records.observe_frames(profile, [KEY])
+    generation = records.end(profile, SITE)
+    records.observe_frames(profile, [KEY])  # the frame is shown again while the clear runs
+    assert records.complete(profile, "example.com", generation)
+    assert records.frames(profile, "example.com") == ((KEY,), True)
     assert records.complete(profile, "example.com", records.end(profile, SITE))
-    assert records.frames(profile, "example.com") == ((), True)
+    assert records.frames(profile, "example.com") == ((), False)
 
 
 def test_a_key_recorded_after_the_end_makes_that_clear_run_again(profile):
@@ -112,6 +116,25 @@ def test_a_damaged_file_only_means_not_fully_watched(profile, content):
     records.observe_frames(profile, [KEY])
     assert records.frames(profile, "example.com") == ((KEY,), False)
     assert records.complete(profile, "example.com", records.end(profile, SITE))
+
+
+BAD = "https://login.example.com.evil.org"  # reads like the site, and isn't
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_an_address_of_another_site_among_good_ones_is_refused_with_every_key_it_has(profile, order):
+    """Each address is checked once however many keys share it, so one bad address must refuse all of its keys."""
+    pages = [f"^0https://outer{number}.org" for number in range(20)]
+    good = [f"{origin}/{page}" for origin in (SITE, "https://www.example.com") for page in pages]
+    mixed = [key for page in pages for key in (f"{SITE}/{page}", f"{BAD}/{page}", f"https://www.example.com/{page}")][::order]
+    records.arm(profile, SITE)
+    records.observe_frames(profile, mixed)
+    assert records.frames(profile, "example.com") == (tuple(sorted(good)), True)
+    # Found in the file, where only a damaged or changed one has it, it makes the whole file unreadable.
+    frames._path(profile).write_text(json.dumps({"example.com": mixed}))
+    with pytest.raises(ValueError):
+        frames.load(profile)
+    assert records.frames(profile, "example.com") == ((), False)
 
 
 def test_a_failed_write_stops_no_approval_and_logs_only_the_recorded_domain(profile, monkeypatch, caplog):
@@ -141,7 +164,7 @@ async def test_a_clear_at_launch_gets_the_keys_and_says_whether_all_were_watched
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.WARNING):
         await cleanup.recover_launch(runtime)
     clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=(KEY,))
     assert events == [{"outcome": "cleared", "cause": "launch", "frames": "partly_watched" if restarted else "watched"}]

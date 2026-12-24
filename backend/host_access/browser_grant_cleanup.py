@@ -46,7 +46,7 @@ async def _clear_site(endpoint: str, site: str, origins: tuple[str, ...], keys: 
 
 def _log_frames(domain: str, watched: bool) -> None:
     if not watched:
-        log.info("site clear for %s ran with a partial record of its frames", domain)
+        log.warning("site clear for %s ran with a partial record of its frames", domain)  # below WARNING isn't kept
 
 
 async def recover_launch(runtime: Any) -> None:

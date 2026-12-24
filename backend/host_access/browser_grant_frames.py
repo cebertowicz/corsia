@@ -1,9 +1,8 @@
 """The file of storage keys seen on a recorded site's frames, beside its site record.
 
-A frame's saved data sits under its own storage key, like "https://frame.example/^0https://page.example", which no
-address or cookie names once the frame has closed. ``<profile>.grant-frames.json`` keeps the keys seen for each
-recorded domain. It is a file of its own because an older build refuses a site record with a field it doesn't know,
-and then can't start the browser.
+A frame's saved data sits under its own storage key, like "https://frame.example/^0https://page.example", and the
+site's clear deletes by it. ``<profile>.grant-frames.json`` keeps the keys seen for each recorded domain. It is a file
+of its own because an older build refuses a site record with a field it doesn't know, and then can't start the browser.
 
 ``browser_grant_records`` owns the site states and calls everything here under its records lock. A key also names the
 page around the frame, so no key goes in a log, an event or an error; the recorded domain may.

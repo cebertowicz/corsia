@@ -100,6 +100,7 @@ class SyntheticBrowser:
         self.code = DAEMON
         self.calls = []
         self.chrome_calls = []
+        self.site_profiles = []  # for each Chrome launched, the profile its sites are recorded on
         self.result = sessions.CommandResult(0, 'ok', '')
         self.real_socket = False
         self.socket_connect = asyncio.open_unix_connection
@@ -181,6 +182,7 @@ def synthetic_browser(monkeypatch):
         target = Path(profile) if profile else root / f'ephemeral-{len(fake.chrome_calls)}'
         argv = browser_chrome.chrome_argv(executable, 39400, target, headless=headless, ua=ua)
         fake.chrome_calls.append(argv)
+        fake.site_profiles.append(site_profile)
         return SimpleNamespace(cdp_port=39400, endpoint='ws://127.0.0.1:39400/devtools/browser/fixture',
                                stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None)
 

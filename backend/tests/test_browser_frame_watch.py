@@ -4,10 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from host_access import browser_grant_records as records, browser_ua_hints
+from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records, browser_ua_hints
+from host_access.browser_chrome import ChromeProcess
 from host_access.browser_frame_watch import FrameWatch
 from host_access.browser_ua_hints import HintKeeper
 
@@ -192,6 +196,48 @@ async def test_an_answer_that_never_came_counts_as_missed_when_the_browser_close
     assert records.frames(world.profile, "example.com") == ((), False)
 
 
+async def test_a_clear_waits_for_the_write_under_way_and_for_the_keys_that_came_during_it(world, monkeypatch):
+    async def frame_key(name):
+        await world.shows("frame", name, f"{SITE}/{name}", parent="P")
+        await world.answer(key=f"{SITE}/^0https://{name}.org")
+
+    started, go, save = threading.Event(), threading.Event(), records.frame_file.save
+
+    def slow(*args):
+        started.set()
+        assert go.wait(10)
+        save(*args)
+    monkeypatch.setattr(records.frame_file, "save", slow)
+    monkeypatch.setattr(cleanup, "emit_product_event", lambda *_args, **_kwargs: None)
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    runtime = SimpleNamespace(
+        record=SimpleNamespace(profile=world.profile, site_profile=world.profile, copy_of=None, thread_id="thread", binding=None),
+        action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
+        chrome=SimpleNamespace(endpoint="ws://test", closed=False, frames=world.watch))
+    owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})
+    await world.page()
+    await world.shows("page", "P", "https://outer.org/")
+    await world.frame()
+    await world.answer()
+    records.end(world.profile, SITE)
+
+    await frame_key("first")
+    assert await asyncio.to_thread(started.wait, 10)  # its write is under way
+    clearing = asyncio.create_task(cleanup.clear_running(owner, world.profile, "example.com", "revoked"))
+    await asyncio.sleep(0.05)
+    await frame_key("second")
+    await frame_key("third")
+    await asyncio.sleep(0.05)
+    assert not clearing.done() and not clear.await_count
+    go.set()
+    await asyncio.wait_for(clearing, 10)
+
+    keys = tuple(sorted(f"{SITE}/^0https://{name}.org" for name in ("first", "second", "third")))
+    clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=keys)
+    assert records.pending(world.profile) == {}
+
+
 async def test_an_unreadable_site_record_stops_no_launch(tmp_path, caplog):
     watch = FrameWatch(str(tmp_path / "profile"))
     records._path(watch._profile).write_text("{")
@@ -285,6 +331,36 @@ async def test_a_shown_window_is_watched_without_changing_its_user_agent(keep):
     assert await watch.written("example.com")
     assert socket.to("tab") == ["Target.setAutoAttach", "Page.enable", "Page.getFrameTree", "Storage.getStorageKeyForFrame"]
     assert "Target.createBrowserContext" not in [message["method"] for message in socket.sent]
+
+
+@pytest.mark.parametrize("ua, site_profile", [(None, True), ("UA", True), ("UA", False), (None, False)])
+async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_until_it_closes(monkeypatch, ua, site_profile):
+    started = []
+
+    class Watch:
+        def __init__(self, profile):
+            self.profile = profile
+
+        async def start(self):
+            started.append("watch")
+
+        async def stop(self):
+            started.append("watch stopped")
+
+    async def start(endpoint, user_agent, frames):
+        started.append((endpoint, user_agent, frames and frames.profile))
+        return SimpleNamespace(stop=AsyncMock(side_effect=lambda: started.append("keeper stopped")))
+    monkeypatch.setattr("host_access.browser_frame_watch.FrameWatch", Watch)
+    monkeypatch.setattr(HintKeeper, "start", start)
+    chrome = ChromeProcess(SimpleNamespace(returncode=0, wait=AsyncMock()), 1, 2, None, None, endpoint="ws://browser")
+    monkeypatch.setattr(chrome, "_signal_group", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(chrome, "_group_present", lambda: False)
+    await chrome._watch(ua, "saved" if site_profile else None)
+    await chrome.close()
+    watched, kept = ["watch"] if site_profile else [], bool(ua or site_profile)
+    assert started == [*watched, *([("ws://browser", ua, "saved" if site_profile else None), "keeper stopped"] if kept else []),
+                       *(["watch stopped"] if site_profile else [])]
+    assert chrome.closed and chrome.frames is None and chrome.hints is None
 
 
 async def test_a_key_answer_that_never_comes_holds_up_no_other_frame(keep):
