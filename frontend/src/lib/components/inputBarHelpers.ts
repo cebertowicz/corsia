@@ -151,6 +151,19 @@ export function updateInputBarHeight(inputAreaEl: HTMLElement | undefined) {
 }
 
 /**
+ * Publish the height the next layout gives the composer. What comes and goes inside one frame (sent text, a queued row)
+ * leaves a watching observer nothing to report; a new observer always reports once.
+ */
+export function publishSettledHeight(inputAreaEl: HTMLElement | undefined) {
+	if (!inputAreaEl || typeof ResizeObserver === 'undefined') return updateInputBarHeight(inputAreaEl);
+	const once = new ResizeObserver(() => {
+		once.disconnect();
+		updateInputBarHeight(inputAreaEl);
+	});
+	once.observe(inputAreaEl);
+}
+
+/**
  * Grow the composer and publish its height; never touch the transcript.
  *
  * The reserved band under the transcript is `--input-bar-height`, and the
