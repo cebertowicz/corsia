@@ -31,9 +31,13 @@ A local classifier checks eligible person-authored messages, document comments, 
 
 Plan review send-backs and self-caught corrections also produce `measurement.correction` facts. The source kinds are `message`, `doc_comment`, `chat_comment`, `plan_decision_answer`, `sent_back` and `self_caught`; the plan-sourced facts do not need a classifier judgment (`backend/core/corrections_recording.py`, `backend/core/sent_back_corrections.py`, `backend/core/self_caught_corrections.py`).
 
-An agent records one triage per correction: `not_correction`, `instruction`, `note`, `miss` or `serious`. A miss or serious correction requires a cause: `wrong_rule`, `no_foundation`, `rule_gap`, `process_gap`, `not_delivered`, `not_followed` or `cant_be_done`. A detected outside or hard-to-undo effect proposes serious; lowering it requires a reason (`backend/core/correction_learning.py`, `backend/core/lesson_case.py`).
+One correction can make several points. An agent records one triage for each: `not_correction`, `instruction`, `note`, `miss` or `serious`. A note, miss or serious point says in one sentence what went wrong, and can name the tasks it is about. A miss or serious correction requires a cause: `wrong_rule`, `no_foundation`, `rule_gap`, `process_gap`, `not_delivered`, `not_followed` or `cant_be_done`. A detected outside or hard-to-undo effect proposes serious; lowering it requires a reason (`backend/core/correction_learning.py`, `backend/core/correction_point_fields.py`, `backend/core/lesson_case.py`).
 
-The agent can record one terminal outcome: `fixed`, `instruction`, `watch`, `lesson`, `workflow` or `dropped`. Dropping requires a reason (`backend/core/correction_learning.py`).
+The agent can record one terminal outcome for each point: `fixed`, `instruction`, `watch`, `lesson`, `workflow` or `dropped`. Dropping requires a reason, and an outcome can name the file an instruction was written into (`backend/core/correction_learning.py`, `backend/core/correction_point_fields.py`).
+
+Measurement serves the corrections agents were asked to triage, as counts and as lists of waiting, sorted and set-aside points. A correction made in a Local only chat, or on a document in a Local only project, is listed with its place and time and nothing an agent wrote (`backend/core/correction_points.py`, `backend/core/correction_points_private.py`).
+
+What an agent recorded is erased with the chat the correction was made in, and 30 days after the file of the document it was made on is gone; the reads leave it out from the moment the file is gone. The bare record stays, so counts that ask only whether a correction was triaged don't change (`backend/core/correction_erase.py`).
 
 ### Placement and trials
 
@@ -67,7 +71,8 @@ Measurement serves correction series and a lesson report with offers, body reads
 | Part | Path |
 |---|---|
 | Correction recording and notes | `backend/jobs/corrections_recording.py`, `backend/core/corrections_recording.py`, `backend/core/correction_notes.py` |
-| Triage and outcomes | `backend/core/correction_learning.py`, `backend/tools/continuity_learning_schema.py` |
+| Triage and outcomes | `backend/core/correction_learning.py`, `backend/core/correction_point_facts.py`, `backend/core/correction_point_fields.py`, `backend/tools/continuity_learning_schema.py` |
+| Corrected points: counts, lists and erasing | `backend/core/correction_points.py`, `backend/core/correction_erase.py`, `backend/api/measurement_corrected_mistakes.py` |
 | Placement and lesson lifecycle | `backend/tools/continuity_place.py`, `backend/core/lesson_outcomes.py`, `backend/core/lesson_index.py` |
 | Trial delivery and comparison | `backend/core/lesson_delivery.py`, `backend/core/lesson_trial_verdicts.py` |
 | Verdict rules and daily job | `backend/core/workflow_verdict_rules.py`, `backend/core/workflow_verdicts.py`, `backend/jobs/workflow_verdicts.py` |
