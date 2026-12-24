@@ -111,7 +111,7 @@ async def test_native_warm_send_and_checkpoint_freeze_same_external_tools(
     provider.probe_cache = AsyncMock(return_value={"ok": False})
     provider.warm_cache = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: provider)
-    response = await thread_runtime.warm_session_cache(boundary.thread_id, token="t")
+    response = await thread_runtime.warm_thread_cache(boundary.thread_id, token="t")
     assert response["ok"] is True
     pending = state._active_warm_tasks.get(boundary.thread_id)
     if pending is not None:

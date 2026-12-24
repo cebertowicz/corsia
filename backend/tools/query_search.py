@@ -3,6 +3,7 @@
 from typing import Any
 
 from infra.db_async import run_bulk, run_in_db, run_read
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.query_helpers import (
     SENDER_CLASSES,
@@ -205,7 +206,7 @@ class SearchHistoryTool(Tool):
             rows, refusal, notice = await run_read(_read_matches, result, reader, thread_id, sender)
             cp_rows = None
         if refusal is not None:
-            return refusal
+            return ToolResultText(refusal, failed=True)
         formatted = format_history_results(rows, query, thread_id, sender)
         if notice:
             formatted = f"{formatted}\n\n{HISTORY_NOTICE}"

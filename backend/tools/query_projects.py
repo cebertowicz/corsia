@@ -11,6 +11,7 @@ from core.reply_context import with_comment_lines
 from core.registered_repos import format_registered_repo_policy
 from infra.db_async import run_in_db
 from infra.passive_changes import append_agent_roster_transition
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.query_helpers import (
     format_projects_list,
@@ -161,9 +162,9 @@ class GetThreadHistoryTool(Tool):
         from infra.thread_confinement import RestrictedRead
 
         if isinstance(rows, RestrictedRead):
-            return rows.reason
+            return ToolResultText(rows.reason, failed=True)
         if isinstance(rows, str):
-            return rows
+            return ToolResultText(rows, failed=True)
         if not rows:
             return f"No messages found in thread '{thread_id}'"
         if not oldest_first:
@@ -363,9 +364,9 @@ class SetConversationProjectTool(Tool):
         status, conv, project_name, changed = await run_in_db(_query)
 
         if status == "not_found":
-            return f"Conversation '{conversation_id}' not found"
+            return ToolResultText(f"Conversation '{conversation_id}' not found", failed=True)
         if status == "project_not_found":
-            return f"Project '{project_id}' not found"
+            return ToolResultText(f"Project '{project_id}' not found", failed=True)
         if changed:
             from thread.runtime_boundary import post_context_boundary_effects
 

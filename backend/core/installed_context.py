@@ -202,9 +202,12 @@ def _checkpoint_receipt(thread_id: str, db):
 def _superseded_sources_drop_sql() -> str:
     """Drop source bytes from every other record of a thread that carries them.
 
-    The guard is statement text so SQLite reads only the rows in the
+    The guard is statement text so SQLite can read only the rows in the
     installed-boundary index; a bound key would scan the whole thread while
-    the write lock is held. The index also holds rows whose text merely
+    the write lock is held. The index is forced by name because every index
+    that starts with ``thread_id`` ties with it here, and SQLite settles a tie
+    by the order the indexes were built, which an upgrade can change. The index
+    also holds rows whose text merely
     mentions the key (tool output quoting it), and SQLite rewrites every row
     an UPDATE matches even when ``json_remove`` changes nothing, so the
     ``json_type`` check limits the write to rows that really carry the key.
@@ -213,10 +216,11 @@ def _superseded_sources_drop_sql() -> str:
     Parameters: ``?1`` key path, ``?2`` thread id, ``?3`` kept record id.
     """
     # learning_schema imports this module, so its guard is imported here.
-    from infra.learning_schema import installed_boundary_guard
+    from infra.learning_schema import INSTALLED_BOUNDARY_INDEX, installed_boundary_guard
 
     return (
-        "UPDATE messages SET metadata=json_remove(metadata, ?1) "
+        f"UPDATE messages INDEXED BY {INSTALLED_BOUNDARY_INDEX} "
+        "SET metadata=json_remove(metadata, ?1) "
         f"WHERE thread_id=?2 AND id<>?3 AND {installed_boundary_guard('metadata')} "
         "AND CASE WHEN json_valid(metadata) THEN json_type(metadata, ?1) END IS NOT NULL"
     )

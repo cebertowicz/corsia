@@ -1,7 +1,7 @@
 """``corsia artifact <verb>`` — CLI over the audited artifact-registry lifecycle verbs.
 
 Thin adapter: each subcommand invokes the SAME Tool the agent harnesses use
-(``tools.artifacts.*``) with an explicit actor session, so there is ONE
+(``tools.artifacts.*``) with an explicit actor thread, so there is ONE
 authoritative lifecycle path (PRD-ARTIFACTS-LIFECYCLE AR2/AR3a) — no parallel
 logic and no raw-SQL surgery to release / rehome / de-own an artifact.
 
