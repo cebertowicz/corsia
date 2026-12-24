@@ -17,7 +17,7 @@ def test_watch_expiry_projects_its_source_plan(db, fenced):
     plan, node = _task(db)
     db.execute("INSERT INTO threads(id,user_id,model,created_at,updated_at) VALUES ('parent','user','m','t','t')")
     db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-               (json.dumps({"session_id": "parent"}),))
+               (json.dumps({"thread_id": "parent"}),))
     if fenced:
         db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('project',1)")
     watch = watches.arm_watch(
