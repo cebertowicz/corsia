@@ -138,7 +138,7 @@ async function load(options: LoadOptions): Promise<void> {
 		// file is already written, so closing the tab owes no flush for it.
 		if (live.writable && live.durability.unwritten) {
 			if (live.text.toString() !== response.text) void flushDraft(effective);
-			else live.durability.written(live.durability.snapshot().localGeneration);
+			else live.durability.matchesFile();
 		}
 		return;
 	}

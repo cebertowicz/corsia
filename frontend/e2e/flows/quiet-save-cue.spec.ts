@@ -116,6 +116,36 @@ test('quiet save narrow Reload precedence 393 component layout', async ({ page, 
 	await evidence(page, info, 'narrow-reload-component-393');
 });
 
+test('quiet save untouched document left before its opening sync is acked 1440', async ({ page, request, context }, info) => {
+	await page.setViewportSize({ width: 1440, height: 960 });
+	const link = await routeDocumentSaves(context);
+	const other = await seedLiveDocument(request, 'quiet-beside', '# The other document\n\nSomewhere to go.\n');
+	const fixture = await seedLiveDocument(request, 'quiet-untouched', '# Only looked at\n\nNobody types here at first.\n');
+	link.hold({ opening: true });
+	await openLiveDocument(page, fixture, fixture.body, [other]); await assertStamp(page);
+	await expect.poll(() => link.heldAcks).toBeGreaterThan(0);
+	await observeSaveCue(page);
+	const samplesFor = async (ms: number) => {
+		const from = (await cueSamples(page)).at(-1)!.at;
+		await expect.poll(async () => (await cueSamples(page)).at(-1)!.at - from, { timeout: 20_000 }).toBeGreaterThan(ms);
+	};
+	await page.getByRole('tab', { name: other.fileName }).click();
+	await expect(page.locator('.cm-content')).toContainText('Somewhere to go.');
+	await samplesFor(1_000); // past the notice window, so a save sent on leaving would say so on return
+	await page.getByRole('tab', { name: fixture.fileName }).click();
+	await expect(page.locator('.cm-content')).toContainText('Nobody types here at first.');
+	await samplesFor(1_000);
+	await expectQuietSave(page);
+	expect(link.starts, 'no save was sent for a document nobody edited').toBe(0);
+	await evidence(page, info, 'untouched-1440');
+	// The first keystroke still saves, and says so while its reply is held.
+	await typeAtDocumentEnd(page, ' Now typed.');
+	await expectTextOnlyCue(page, 'Saving…');
+	link.release();
+	await expect.poll(() => serverText(request, fixture)).toContain('Now typed.');
+	await expect(page.locator('.bar-save')).toHaveCount(0, { timeout: 20_000 });
+});
+
 test('quiet save ordinary fast pause 1440', async ({ page, request, context }, info) => {
 	await page.setViewportSize({ width: 1440, height: 960 });
 	const link = await routeDocumentSaves(context);
