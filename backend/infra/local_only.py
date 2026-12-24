@@ -210,6 +210,20 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
     return True
 
 
+def reads_on_cloud(reader: dict | None, *, db: sqlite3.Connection) -> bool:
+    """Whether words this thread reads now can reach a cloud model.
+
+    A read's answer goes into the turn already running, on the current model, and then moves with
+    the chat to the model a switch is moving to, so either one being a cloud model decides. No
+    thread, or one with no model yet, counts as cloud.
+    """
+    if reader is None:
+        return True
+    current = reader.get("model")
+    models = {str(model or "").strip() for model in (current, reader.get("pending_model") or current)}
+    return any(not model or _is_cloud(model, db=db) for model in models)
+
+
 def send_held_text(name: str, what: str, alternative: str) -> str:
     """What a surface says when Local only stopped one of its sends to ``name``.
 

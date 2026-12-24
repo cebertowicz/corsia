@@ -271,8 +271,8 @@ def filter_stopped_replies(db, items: list[dict], agent_id: str, *, person_owner
 
 
 def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None) -> set[str]:
-    """Agent authors whose own comment to this recipient would be refused under Local only."""
-    from infra.local_only import send_needs_hold
+    """Local only agent authors whose words this recipient may not read on the models it runs on."""
+    from infra.local_only import reads_on_cloud
 
     authors = {str(row["author_thread_id"]) for row in rows
                if row["author_kind"] == "agent" and row["author_thread_id"]}
@@ -284,13 +284,11 @@ def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None
         (json.dumps(list(authors)),),
     ).fetchall()
     withheld = {row['author'] for row in rows if row['id'] is None}
-    candidates = [dict(row) for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])]
-    if candidates:
-        recipient = db.execute('SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?',
-                               (recipient_id,)).fetchone()
-        recipient = {**dict(recipient), **(reader or {})} if recipient else None
-        withheld.update(sender['id'] for sender in candidates if recipient is None
-                        or send_needs_hold(sender, recipient, db=db, emit_hold_event=False))
+    local_only = {row['author'] for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])}
+    if local_only:
+        recipient = db.execute('SELECT model,pending_model FROM threads WHERE id=?', (recipient_id,)).fetchone()
+        if reads_on_cloud({**dict(recipient), **(reader or {})} if recipient else None, db=db):
+            withheld |= local_only
     return withheld
 
 
