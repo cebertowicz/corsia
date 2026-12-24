@@ -210,11 +210,11 @@ async def _recover_result_owner(ctx: CCEventContext, tool_id: str):
         ]
         if len(matching) == 1:
             return candidate, name or matching[0].get("name")
-    settled = read_bound_tool_result(
-        thread_id=ctx.child_id,
-        provider_tool_call_id=tool_id,
-        db=ctx.db,
-    )
+    # Off the event loop: it reads every tool result the thread has.
+    settled = await run_in_db_unless_owned(ctx.db, partial(
+        read_bound_tool_result, thread_id=ctx.child_id,
+        provider_tool_call_id=tool_id, db=ctx.db,
+    ))
     if settled is not None:
         return settled.assistant_step_id, name or settled.name
     return None, name

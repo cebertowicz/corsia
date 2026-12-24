@@ -1927,8 +1927,10 @@ async def test_account_catalog_usage_leaves_other_accounts_alone(
         assert result.status == 'ready'
         usage = harness_usage.stored_usage(provider='claude-code', account_id=default['id'])
         capacity = harness_usage.project_for_model(usage, model='claude-code/opus')
-        assert capacity['state'] == ('allowed' if reading == 'allowed' else 'limited')
-        assert harness_usage.project_for_model(usage, model='claude-code/sonnet')['state'] == 'limited'
+        expected = 'allowed' if reading == 'allowed' else 'limited'
+        assert capacity['state'] == expected
+        # The reply shows Sonnet's own window at 10%, so its old limit goes with the account's.
+        assert harness_usage.project_for_model(usage, model='claude-code/sonnet')['state'] == expected
         assert all(subject.account_id == default['id'] for subject in releases)
     scheduled.assert_not_called()
     assert _added_state(accounts) == before
