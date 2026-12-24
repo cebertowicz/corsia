@@ -187,7 +187,7 @@ exclude_globs = [
     "frontend/src/lib/homeLifecycle.ts",
     "frontend/src/lib/components/VersionOverlay.svelte",
     # cebertowicz/maestro#3415
-    "frontend/src/lib/components/StatusBanners.svelte",
+    "frontend/src/lib/components/StatusNotices.svelte",
     # cebertowicz/maestro#3416
     "frontend/src/lib/components/v7/ProviderModelsBody.svelte",
 ]

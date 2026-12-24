@@ -321,7 +321,8 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 			expect(await leafWidth(page)).toBeCloseTo(widthBefore, 0);
 
 			// A file that is not a decodable image: a plain failure, with a way to try again, and the leaf still works.
-			await page.getByText(path.basename(broken)).first().click();
+			// The tab draws the name possibly shortened, so the click goes to the tab pill, whose title text still carries the full name.
+			await page.locator('.tab-wrap').filter({ hasText: path.basename(broken) }).first().click();
 			await expect(page.getByText("Couldn’t load this image.")).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
 			await saveEvidenceScreenshot(page, testInfo, 'artifact-1440-broken', { fullPage: false });

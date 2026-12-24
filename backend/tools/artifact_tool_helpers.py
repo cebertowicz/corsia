@@ -26,6 +26,21 @@ def tool_path(path: str, workspace: Path) -> str:
     return str(join_and_resolve(path, workspace))
 
 
+def other_project_refusal(thread_id: str, *paths: str | None, db) -> str | None:
+    """Why this agent may not name one of these files, or None.
+
+    The file tools' own project check, for the artifact and document tools that take a file by
+    path or by its registry row. A row with no local file (a URL, or no path) names nothing to check.
+    """
+    from tools.project_fence import fence_for_thread
+
+    local = [Path(path) for path in paths if path and "://" not in path]
+    if not local:
+        return None
+    fence = fence_for_thread(thread_id, db=db)
+    return next(filter(None, (fence.refusal(path, leasable=False) for path in local)), None)
+
+
 def to_json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
 

@@ -171,6 +171,69 @@ describe('ImageLightbox', () => {
 		expect(button('Zoom out').disabled).toBe(true);
 	});
 
+	it.each([
+		['offsetHeight', true],
+		['offsetWidth', false],
+	] as const)('keeps its place under an arriving notice only while it can pan up and down (%s)', async (side, holds) => {
+		const drawn = () => host.querySelector<HTMLElement>('.pad .frame')?.style;
+		define(side, () => side === 'offsetWidth'
+			? Math.max(sizes.width, Number.parseFloat(drawn()?.width ?? '') || 0)
+			: Math.max(sizes.height, Number.parseFloat(drawn()?.height ?? '') || 0));
+		try {
+			await loaded();
+			const pan = host.querySelector('.viewport')!;
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+			button('100%').click();
+			await settle();
+			expect(pan.classList.contains('pannable')).toBe(true);
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(holds);
+			button('Fit').click();
+			await settle();
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+		} finally {
+			delete (HTMLElement.prototype as unknown as Record<string, unknown>)[side];
+		}
+	});
+
+	it('resizes the image with no transition, so Reduce Motion cannot leave the pan measured at the last zoom', () => {
+		// app.css gives every element a 0.01ms transition under Reduce Motion; jsdom lays nothing out, so this reads the rules.
+		for (const part of ['pad', 'frame']) expect(imageLightboxSource, part).toMatch(new RegExp(`\\n\\t\\.${part} \\{[^}]*transition-property: none;`));
+	});
+
+	it('does not count a comment tag still on its way from the last zoom as image to pan', async () => {
+		// Zooming back to Fit: the image already fits its pane, while the tag still hangs where the larger image put it.
+		define('scrollHeight', () => 900);
+		define('offsetHeight', () => sizes.height);
+		try {
+			await loaded();
+			const pan = host.querySelector('.viewport')!;
+			expect(pan.classList.contains('pannable')).toBe(false);
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+		} finally {
+			for (const name of ['scrollHeight', 'offsetHeight']) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+		}
+	});
+
+	it('does not hold a notice’s space when only that space makes the image taller than its pane', async () => {
+		define('offsetHeight', () => Math.max(sizes.height, Number.parseFloat(host.querySelector<HTMLElement>('.pad .frame')?.style.height ?? '') || 0));
+		// At 100% the image is 500 tall: 40 more than this pane has with a 70px notice, 30 less than it has without one.
+		const before = sizes.height;
+		sizes.height = 460;
+		try {
+			await loaded();
+			const pan = host.querySelector<HTMLElement>('.viewport')!;
+			// The shell sets it and the viewer inherits it; jsdom doesn't inherit custom properties.
+			pan.style.setProperty('--status-reading-height', '70px');
+			button('100%').click();
+			await settle();
+			expect(pan.classList.contains('pannable')).toBe(true);
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+		} finally {
+			sizes.height = before;
+			delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+		}
+	});
+
 	it('stops at 8x', async () => {
 		const img = await loaded();
 		for (let i = 0; i < 20; i++) { button('Zoom in').click(); await settle(); }
