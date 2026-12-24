@@ -31,7 +31,7 @@ from host_access.managed_lifecycle import (
     LONG_RUNNING_TAIL_BYTES,
     ManagedLifecycleMixin,
 )
-from host_access.foreground_log import write_foreground_log
+from host_access.foreground_log import prepare_log_path, write_foreground_log
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
@@ -41,6 +41,7 @@ from host_access.process_launch import (
     prepare_spawn,
 )
 from host_access.redaction import REDACTED
+from infra.db_async import run_off_db
 
 
 PROCESS_OWNER_MARKER_ENV = "CORSIA_PROCESS_OWNER_MARKER"
@@ -437,17 +438,13 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             raise ProcessOwnerError("browser session owner is unavailable")
         return self._browser_owner
 
-    def _log_path_for(self, handle: str) -> Path:
-        self.process_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.process_dir, 0o700)
-        return self.process_dir / f"{handle}.log"
-
-    def _prune_terminal_records(self) -> None:
-        """Drop settled finished records once the table reaches ``prune_settled_at``.
+    def _prune_terminal_records(self) -> list[Path]:
+        """Drop settled finished records once the table reaches ``prune_settled_at``; return the logs to delete.
 
         Live records, and finished ones whose transition or cleanup is pending, are kept;
         no spawn is refused. 128 basis: the owner's original value, unmeasured.
         """
+        finished: list[Path] = []
         while len(self._runtimes) >= self.prune_settled_at:
             terminal = next(
                 (
@@ -459,11 +456,12 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 None,
             )
             if terminal is None:
-                return
+                break
             handle, runtime = terminal
             self._runtimes.pop(handle, None)
             if runtime.record.mode == "foreground":
-                runtime.record.log_path.unlink(missing_ok=True)
+                finished.append(runtime.record.log_path)
+        return finished
 
     def _cleanup_runtime_paths(self, runtime: _RuntimeProcess) -> None:
         """Remove private files whose lifetime is owned by this process."""
@@ -533,17 +531,16 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         spawn_options, owned_cleanup_paths = spec.options, spec.cleanup_paths
         gate_read_fd: int | None = None
         gate_write_fd: int | None = None
-
+        handle = secrets.token_urlsafe(24)
+        # Before the owner lock, which Stop needs too: a slow disk must not hold it.
+        log_path = await run_off_db(prepare_log_path, self.process_dir, handle, self._prune_terminal_records())
         async with self._owner_lock:
             self._require_process_admission(
                 thread_id=thread_id,
                 turn_id=turn_id,
                 lease_id=lease_id,
             )
-            self._prune_terminal_records()
-            handle = secrets.token_urlsafe(24)
             owner_marker = secrets.token_urlsafe(32)
-            log_path = self._log_path_for(handle)
             if background:
                 try:
                     (
@@ -640,9 +637,6 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter,
         )
 
-    def _write_foreground_log(self, record: ProcessRecord, stdout: bytes, stderr: bytes) -> None:
-        write_foreground_log(record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
-
     async def _wait_foreground(
         self,
         runtime: _RuntimeProcess,
@@ -680,10 +674,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         stderr = self._redact_owner_marker(stderr, runtime.owner_marker)
         if output_filter is not None:
             stdout, stderr = output_filter(stdout), output_filter(stderr)
-        self._write_foreground_log(runtime.record, stdout, stderr)
-        undeclared = False
-        if not timed_out:
-            undeclared = await self._finish_normal_foreground(runtime)
+        undeclared = await self._shield_cleanup(self._settle_foreground(runtime, stdout, stderr, timed_out=timed_out))
         return ForegroundProcessResult(
             record=runtime.record, stdout=stdout, stderr=stderr,
             returncode=int(runtime.process.returncode or 0),
@@ -691,6 +682,11 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             undeclared_background_stopped=undeclared,
             stop_reason=runtime.pending_reason,
         )
+
+    async def _settle_foreground(self, runtime: _RuntimeProcess, stdout: bytes, stderr: bytes, *, timed_out: bool) -> bool:
+        """Write the log, then finish the record; shielded, so a cancel never leaves one without the other."""
+        await run_off_db(write_foreground_log, runtime.record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
+        return False if timed_out else await self._finish_normal_foreground(runtime)
 
     async def _finish_normal_foreground(
         self,

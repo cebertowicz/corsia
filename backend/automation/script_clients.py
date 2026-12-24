@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 
 from automation.script_github_channel import github_channel
@@ -23,6 +23,7 @@ from connections import github_agent
 from connections.github_agent import AgentAccountView
 from connections.github_person import person_forwarder_credential
 from host_access.socket_peer import in_script_run
+from infra.db_async import run_off_db, use_db_context
 from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
 
 
@@ -33,20 +34,27 @@ class ScriptSandboxError(RuntimeError):
 _CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
 
 
-def install_client(stack: ExitStack | AsyncExitStack, thread_id: str, prefix: str) -> Path:
+@contextmanager
+def _client_folder(thread_id: str, prefix: str):
+    """Blocking. See :func:`install_client`."""
+    with ExitStack() as stack:
+        try:
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
+            client = directory / "corsia"
+            client.write_bytes(_CLIENT.read_bytes())
+            client.chmod(0o700)
+        except OSError as exc:
+            raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
+        yield directory
+
+
+async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> Path:
     """A fresh folder holding only the ``corsia`` client (mode 0700), removed when ``stack`` closes.
 
     :class:`ScriptSandboxError` when it can't be made.
     """
-    try:
-        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
-            prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
-        client = directory / "corsia"
-        client.write_bytes(_CLIENT.read_bytes())
-        client.chmod(0o700)
-    except OSError as exc:
-        raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
-    return directory
+    return await stack.enter_async_context(use_db_context(_client_folder(thread_id, prefix), run=run_off_db))
 
 
 @asynccontextmanager
@@ -60,7 +68,7 @@ async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None
     stack = AsyncExitStack()
     try:
         socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
-        directory = install_client(stack, thread_id, "github-client-")
+        directory = await install_client(stack, thread_id, "github-client-")
     except OSError as exc:
         await stack.aclose()
         raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
@@ -85,7 +93,7 @@ async def _authenticated_client(
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         tool_socket = socket_dir / "t"
         await stack.enter_async_context(tool_channel(tool_socket, thread_id))
-        client_dir = install_client(stack, thread_id, "script-client-")
+        client_dir = await install_client(stack, thread_id, "script-client-")
         config_dir = None
         github_socket = None
         if view.ready or (view.absent and await asyncio.to_thread(_host_login_available)):
