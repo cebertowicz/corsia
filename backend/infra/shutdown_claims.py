@@ -4,9 +4,11 @@ A shutdown cancels the tasks that drive Turns, and an interrupted Turn ends ``ca
 Two kinds are left running instead, as a crash at the same moment leaves them, for
 ``recover_threads`` to end at the next startup: a Turn holding input that never reached a
 provider, which is claimed again (#4406), and a Turn whose open tool call the stop signal
-itself ended, whose agent is woken to continue (#4622). Input that arrives once the stop
-has begun waits in the queue for that startup. A person's Stop commits its own terminal
-(``ws.stop_control``) and still ends both.
+itself ended, whose agent is woken to continue (#4622). A Turn still preparing when the stop
+begins may finish preparing uncancelled: ``thread_execution`` checks before its write fence and
+leaves it running too, unsent (#4676). Input that arrives once the stop has begun waits in the
+queue for that startup. A person's Stop commits its own terminal (``ws.stop_control``) and
+still ends them all.
 """
 
 from __future__ import annotations
