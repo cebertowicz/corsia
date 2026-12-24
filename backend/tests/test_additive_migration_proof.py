@@ -156,6 +156,12 @@ _PINNED_BODIES = {
         if "cache_creation_1h_tokens" not in columns:
             db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_1h_tokens INTEGER")
     ''',
+    231: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "dead_letter_events" in tables:
+            db.execute(CREATE_INDEX)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -387,6 +393,12 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     assert USAGE_THREAD_CREATE_INDEX == (
         "CREATE INDEX IF NOT EXISTS idx_llm_usage_thread\n"
         "        ON llm_usage(thread_id, created_at)"
+    )
+
+    from infra.migration_231_to_232_parked_event_index import CREATE_INDEX as PARKED_EVENT_INDEX
+    assert ' '.join(PARKED_EVENT_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_dead_letter_event "
+        "ON dead_letter_events(internal_event, external_id)"
     )
 
 
