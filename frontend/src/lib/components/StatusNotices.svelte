@@ -8,7 +8,7 @@
 	import { toasts } from '$lib/stores/toast';
 	import { toastTopSurface } from '$lib/stores/toastTop';
 	import { statusNoticeLayout } from '$lib/stores/statusNotices';
-	import MiddleName from './MiddleName.svelte';
+	import MiddleName, { keptEnd } from './MiddleName.svelte';
 	import { statusNoticeLines } from './statusNoticeLines';
 
 	export let actionsCovered = false;
@@ -167,7 +167,7 @@
 				<span class="notice-text"><span class="notice-state" role="status" aria-live="polite">Restarting</span> {line.text}</span>
 			{:else if line.title != null}
 				<!-- The title keeps its distinguishing end inside the quotes. -->
-				<span class="notice-text notice-waits" role="status" aria-live="polite"><span class="notice-lead">{line.text}</span> <span class="notice-quote">“<MiddleName name={line.title} tail={line.title.length > 20 ? line.title.slice(-4) : undefined} />”</span></span>
+				<span class="notice-text notice-waits" role="status" aria-live="polite"><span class="notice-lead">{line.text}</span> <span class="notice-quote">“<MiddleName name={line.title} tail={keptEnd(line.title)} />”</span></span>
 			{:else}
 				<span class="notice-text" role="status" aria-live="polite">{line.text}</span>
 			{/if}
