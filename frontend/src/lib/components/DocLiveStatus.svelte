@@ -155,7 +155,7 @@
 	{#if view.recovery.length}<div class="live-block" role="status">This document was reset on the server. Your unsaved text is on this device.</div>{/if}
 	{#if view.failureLines.length}
 		<div class="live-block" role="status">
-			{#each view.failureLines.slice(0, 2) as line}<span class:gone={view.goneLines.includes(line)}>{line}</span>{/each}
+			{#each view.failureLines.slice(0, 2) as line}<span class:gone={view.goneLines.includes(line)}>{line}</span>{' '}{/each}
 			{#if view.failureLines.length > 2}<span>+{view.failureLines.length - 2} more</span>{/if}
 			{#if view.retryable}<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>{/if}
 			<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>
