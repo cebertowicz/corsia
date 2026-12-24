@@ -102,19 +102,21 @@ export async function createComment(request: APIRequestContext, document: LiveDo
 	expect(created.ok(), await created.text()).toBeTruthy();
 }
 
-export async function openLiveDocument(page: Page, document: LiveDocument, expectedText = document.body): Promise<LiveFrameLog> {
+/** Opens `document` in its chat, with a tab for each document in `beside` waiting behind it. */
+export async function openLiveDocument(page: Page, document: LiveDocument, expectedText = document.body, beside: LiveDocument[] = []): Promise<LiveFrameLog> {
 	const frames = watchLiveFrames(page);
-	await page.addInitScript(({ document }) => {
+	await page.addInitScript(({ document, beside }) => {
+		const tab = (instanceId: string, doc: typeof document) => ({ instanceId, artifactId: doc.artifactId, path: doc.docPath, title: doc.fileName, loadedRevision: null, latestRevision: null, status: 'loading' });
 		localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
 			threads: {
 				[document.threadId]: {
-					tabs: [{ instanceId: 'live-tab', artifactId: document.artifactId, path: document.docPath, title: document.fileName, loadedRevision: null, latestRevision: null, status: 'loading' }],
+					tabs: [tab('live-tab', document), ...beside.map((doc, index) => tab(`beside-tab-${index}`, doc))],
 					activeTabId: 'live-tab', visible: true, activeSurface: 'artifact',
 				},
 			},
 			splitWidth: null,
 		}));
-	}, { document });
+	}, { document, beside });
 	await loginByUrl(page, { waitForComposer: false });
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(document.title, { exact: true }).first().click();

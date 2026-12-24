@@ -138,7 +138,8 @@ describe('a live reopen that replayed a device copy', () => {
 	const openWith = async (liveText: string, unwritten: boolean, history?: boolean, onReady = vi.fn()) => {
 		// Like the session's own flush, a landed flush marks every local transaction written.
 		const written = vi.fn(() => { durability.unwritten = false; });
-		const durability = { clean: true, unwritten, written, get saved() { return this.clean && !this.unwritten; },
+		const matchesFile = vi.fn(() => { durability.unwritten = false; });
+		const durability = { clean: true, unwritten, written, matchesFile, get saved() { return this.clean && !this.unwritten; },
 			snapshot: () => ({ localGeneration: 3, ackGeneration: 1 }) };
 		const flush = vi.fn(async () => { durability.written(); return {}; });
 		const live = { text: { toString: () => liveText }, artifactId: 'artifact', writable: true, flush, durability, connection: 'connected' };
@@ -148,7 +149,7 @@ describe('a live reopen that replayed a device copy', () => {
 		seedDraft(target, liveText);
 		await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable: vi.fn() });
 		await new Promise(resolve => setTimeout(resolve, 0));
-		return Object.assign(flush, { written });
+		return Object.assign(flush, { written, matchesFile });
 	};
 	afterEach(() => { liveDocumentBindings.set({}); });
 
@@ -160,7 +161,7 @@ describe('a live reopen that replayed a device copy', () => {
 	it('writes nothing when the replay added nothing to the file text, and owes no flush on close', async () => {
 		const flush = await openWith(fileText, true);
 		expect(flush).not.toHaveBeenCalled();
-		expect(flush.written).toHaveBeenCalledExactlyOnceWith(3);
+		expect(flush.matchesFile).toHaveBeenCalledOnce();
 	});
 
 	it('offers History on a live open only when the server says the file is recorded', async () => {
@@ -176,6 +177,7 @@ describe('a live reopen that replayed a device copy', () => {
 		const flush = await openWith('# Doc\nfirst\nremote edit', false);
 		expect(flush).not.toHaveBeenCalled();
 		expect(flush.written).not.toHaveBeenCalled();
+		expect(flush.matchesFile).not.toHaveBeenCalled();
 	});
 });
 
