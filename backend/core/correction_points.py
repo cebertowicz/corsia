@@ -38,13 +38,15 @@ from registry.retirement_state import file_gone_sql
 
 LISTS = ("waiting", "sorted", "set_aside")
 
-# What opens each kind of source, beside the chat it belongs to.
-_SOURCE_FIELDS = {
+# The ids that open each kind of source, beside the chat it belongs to. Every row carries them.
+_SOURCE_IDS = {
     "message": ("message_id", "seq"),
     "chat_comment": ("message_id", "seq", "comment_id"),
-    "doc_comment": ("artifact_id", "external_id", "path", "title", "comment_id"),
-    "decision_answer": ("artifact_id", "external_id", "title"),
+    "doc_comment": ("artifact_id", "comment_id"),
+    "decision_answer": ("artifact_id", "external_id"),
 }
+# What names a source, which a Local only row leaves out. A document's external id is its path.
+_SOURCE_NAMES = {"doc_comment": ("external_id", "path", "title"), "decision_answer": ("title",)}
 
 
 def _source_id(prefix: str) -> str:
@@ -180,11 +182,14 @@ def _item(
         "subject_key": row["subject_key"], "point": row["point"], "points": row["points"],
         "made_at": utc_storage_iso_to_api(row["made_at"]),
         "agent_id": row["agent_id"], "agent_name": agents[row["agent_id"]], "private": hidden,
-        "source": {"thread_id": row["agent_id"]},
+        "source": {
+            "kind": row["kind"], "thread_id": row["agent_id"],
+            **{name: row[name] for name in _SOURCE_IDS[row["kind"]]},
+        },
     }
     if hidden:
         return item
-    item["source"] |= {"kind": row["kind"], **{name: row[name] for name in _SOURCE_FIELDS[row["kind"]]}}
+    item["source"] |= {name: row[name] for name in _SOURCE_NAMES.get(row["kind"], ())}
     said = json.loads(row["attributes"]) if row["attributes"] else {}
     ending = endings.get(_ending_key(row), {})
     ended = ending.get("outcome")

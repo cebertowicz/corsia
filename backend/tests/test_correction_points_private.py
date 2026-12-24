@@ -38,6 +38,10 @@ def _task(db, owner: str) -> str:
     return service.add_node(plan.id, kind="task", title=SECRETS["task"], acceptance_criteria="Done", db=db).id
 
 
+def _seq(db, message: str) -> int:
+    return db.execute("SELECT seq FROM messages WHERE id=?", (message,)).fetchone()["seq"]
+
+
 def _sorted_twice(db, subject: str, task: str) -> None:
     seed.sort(db, subject, 1, went_wrong=SECRETS["sentence"], about=[{"task_id": task}])
     seed.sort(db, subject, 2, tier="not_correction")
@@ -45,34 +49,49 @@ def _sorted_twice(db, subject: str, task: str) -> None:
                instruction_file=f"projects/sealed/{SECRETS['file']}")
 
 
-def _assert_sealed(reply: dict, subject: str, thread: str) -> None:
+def _assert_sealed(reply: dict, subject: str, thread: str, **source) -> None:
     text = json.dumps(reply)
     assert [name for name, secret in SECRETS.items() if secret in text] == []
     (item,) = reply["items"]
     assert item.keys() == PRIVATE_KEYS
-    assert item["private"] is True and item["source"] == {"thread_id": thread}
+    assert item["private"] is True and item["source"] == {"thread_id": thread, **source}
     assert (item["subject_key"], item["agent_id"]) == (subject, thread)
 
 
 @pytest.mark.parametrize("thread", ["switched", "inside", "moved-out"])
 def test_a_local_only_chat_shows_that_and_where_but_nothing_said(db, thread):
     subject = seed.message(db, "m1", thread)
-    _assert_sealed(listed(db, "waiting"), subject, thread)
+    place = {"kind": "message", "message_id": "m1", "seq": _seq(db, "m1")}
+    _assert_sealed(listed(db, "waiting"), subject, thread, **place)
     _sorted_twice(db, subject, _task(db, thread))
 
     for name in ("sorted", "set_aside"):
         reply = listed(db, name)
-        _assert_sealed(reply, subject, thread)
+        _assert_sealed(reply, subject, thread, **place)
         assert reply["items"][0]["points"] == 2
 
 
 def test_a_document_in_a_local_only_project_is_sealed_under_an_ordinary_agent(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     subject = seed.doc_comment(db, "d1", "agent", letter)
-    _assert_sealed(listed(db, "waiting"), subject, "agent")
+    # Its external id is its path, so only the artifact's id and the comment's are given.
+    place = {"kind": "doc_comment", "artifact_id": letter, "comment_id": "d1"}
+    _assert_sealed(listed(db, "waiting"), subject, "agent", **place)
     _sorted_twice(db, subject, _task(db, "agent"))
 
-    _assert_sealed(listed(db, "sorted"), subject, "agent")
+    _assert_sealed(listed(db, "sorted"), subject, "agent", **place)
+
+
+def test_a_comment_and_a_decision_answer_in_a_local_only_chat_give_ids_and_no_title(db):
+    subject = seed.chat_comment(db, "c1", "switched")
+    _assert_sealed(listed(db, "waiting"), subject, "switched", kind="chat_comment", message_id="sent-c1",
+                   seq=_seq(db, "sent-c1"), comment_id="c1")
+    seed.sort(db, subject)
+
+    subject = seed.decision_answer(db, "choice", "switched")
+    db.execute("UPDATE artifact_identities SET title=? WHERE id='identity-choice'", (SECRETS["title"],))
+    _assert_sealed(listed(db, "waiting"), subject, "switched", kind="decision_answer",
+                   artifact_id="identity-choice", external_id="choice")
 
 
 def test_a_local_only_task_and_file_lose_their_names_in_an_ordinary_row(db):
