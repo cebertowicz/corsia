@@ -189,6 +189,18 @@ def _schedule_pinned_harness_install() -> None:
     app_loop.submit(install_used_harnesses())
 
 
+def _schedule_replaced_gws_removal() -> None:
+    """Delete the gws an update replaced, off the startup path. Disposable test runs share the host's copy."""
+    import os
+
+    import infra.app_loop as app_loop
+    from tools.gws_run import drop_replaced_versions
+
+    if os.environ.get("CORSIA_TEST_MODE") == "1":
+        return
+    app_loop.submit(asyncio.to_thread(drop_replaced_versions))
+
+
 def _schedule_comment_search_fill() -> None:
     """Index chat comments stored before their search index existed, off the startup path, in short batches."""
     import infra.app_loop as app_loop
@@ -278,6 +290,7 @@ async def _start_runtime_services() -> None:
     await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
+    _schedule_replaced_gws_removal()
     _schedule_comment_search_fill()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop

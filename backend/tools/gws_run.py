@@ -84,6 +84,17 @@ def gws_program() -> Path:
     raise GwsUnavailable(NOT_FOUND + RUN_INSTALLER if from_installer else NOT_FOUND)
 
 
+def drop_replaced_versions() -> None:
+    """Once this version's own gws is installed, delete the older ones.
+
+    An update can't do it: until the restart, the running version still uses the old one.
+    """
+    from tools.managed_runtime import installed_runtime_path, remove_other_versions
+
+    if installed_runtime_path("gws") is not None:
+        remove_other_versions("gws")
+
+
 def _launch(words: list[str], account_id: str, token: str | None, workdir: Path | None):
     """The sandboxed launch of gws for ``words``: its parameters and the profile file to delete after.
 

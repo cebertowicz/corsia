@@ -1078,18 +1078,25 @@ redeploy_sync_python_dependencies() {
     fi
 }
 
+# Settings gives the whole update 600 seconds, so this optional download gets a small, hard share of it.
+REDEPLOY_GWS_SECONDS=60
+
 # Fetch the gws the pulled release pins, as the installer does. The tool never downloads it, and the rest of
-# CORSIA works without it, so a failed download warns and the update goes on.
+# CORSIA works without it, so a failed or slow download warns and the update goes on.
 redeploy_fetch_gws() {
     echo "  Checking Google Workspace support ..."
     PYTHONPATH="$1/backend" "$PYTHON" -c '
-import sys
+import signal, sys
 from tools.managed_runtime import ManagedRuntimeError, ensure_runtime, machine_key
+def out_of_time(*_):
+    raise TimeoutError("took too long")
+signal.signal(signal.SIGALRM, out_of_time)
+signal.alarm(int(sys.argv[1]))
 try:
     ensure_runtime("gws", arch=machine_key())
-except ManagedRuntimeError as error:
+except (ManagedRuntimeError, TimeoutError) as error:
     sys.exit(f"  gws: {error}")
-' || warn "Couldn’t install Google Workspace support. The next update tries again."
+' "$REDEPLOY_GWS_SECONDS" || warn "Couldn’t install Google Workspace support. The next update tries again."
 }
 
 UPDATE_PREPARE_FETCH_FAILED=41
