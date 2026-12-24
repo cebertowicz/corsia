@@ -312,6 +312,17 @@ async def test_with_the_pane_closed_a_wrapped_link_in_a_cross_site_frame_is_clic
 
 
 @pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_on_the_page_is_clicked_after_the_clicks_own_walk_of_a_cross_site_frame(monkeypatch):
+    """The look finds the link in the page before it walks any frame, so the click has no walk to reuse."""
+    page, frame = _wrapped_on_page(), _frame(hit=COVER)
+    page.owners, page.frame_tree["childFrames"] = {"oopif": OWNER}, []
+    assert await _click_with_the_pane_closed(monkeypatch, page, **{FRAME_URL: frame}) == {"clicked": "@e2"}
+    # The frame attached as a target of its own and was searched for a look-alike.
+    assert [target["sessionId"] for target in page.attached] == ["oopif"] and frame.hold_reads == 1
+    assert page.written == ["field"] and frame.written == []
+
+
+@pytest.mark.asyncio
 async def test_only_a_click_looks_for_a_line(monkeypatch):
     page = _wrapped_on_page()
     _connect(monkeypatch, **{PAGE_URL: page})

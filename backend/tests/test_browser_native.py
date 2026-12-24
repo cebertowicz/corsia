@@ -371,6 +371,7 @@ async def test_a_click_opens_a_link_that_wraps_around_a_blank_middle_in_chrome(n
 
 
 async def test_a_click_opens_a_wrapped_link_inside_a_frame_from_another_site_in_chrome(native_owner):
+    from host_access.browser_dom_frames import walk_frames
     thread = 'native-wrapped-far-frame'
 
     async def title_becomes(expected):
@@ -382,6 +383,9 @@ async def test_a_click_opens_a_wrapped_link_inside_a_frame_from_another_site_in_
     with popup_fixture() as base:
         assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-far'))).startswith('Error:')
         await title_becomes('blank middle true')
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            # A frame in the page's own process would prove nothing here, so it must attach as a target of its own.
+            assert [frame.cross_process for frame in (await walk_frames(cdp)).frames] == [True]
         snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
         ref = re.search(r'"See all" \[ref=(e\d+)\]', snapshot)
         assert ref, snapshot
