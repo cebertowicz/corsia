@@ -1372,6 +1372,49 @@ def test_a_slow_deletion_that_makes_room_is_a_warning_with_its_time(tmp_path, mo
     ]
 
 
+def _record_deletion_beats(monkeypatch) -> list[None]:
+    """Free backups four bytes at a time and record each startup progress report."""
+    import infra.sqlite_clone as sqlite_clone
+
+    beats: list[None] = []
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 4)
+    monkeypatch.setattr(sqlite_clone.startup_progress, "beat", lambda: beats.append(None))
+    return beats
+
+
+def test_deleting_old_backups_after_the_migration_reports_progress(tmp_path, monkeypatch):
+    import infra.database_migrations as migrations
+
+    names = [f"test.db.pre-migration-v1{n}-2026010{n}T000000Z.bak" for n in (1, 2, 3)]
+    _seed_backups(tmp_path, *names)
+    monkeypatch.setattr(migrations, "_PRE_MIGRATION_BACKUPS_KEEP", 2)
+    beats = _record_deletion_beats(monkeypatch)
+
+    migrations._prune_backups(tmp_path / "test.db", None)
+
+    assert _names(tmp_path) == names[1:]
+    assert len(beats) == 2  # 10 bytes: freed to 6, then to 2, then closed
+
+
+def test_deleting_a_backup_to_make_room_reports_progress(tmp_path, monkeypatch):
+    import infra.database_migrations as migrations
+
+    name = "test.db.pre-migration-v10-20260101T000000Z.bak"
+    _seed_backups(tmp_path, name)
+    old = tmp_path / name
+    monkeypatch.setattr(
+        migrations, "_backup_room_state",
+        lambda _source: (10, 0, [old]) if old.exists() else (10, 10, []),
+    )
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda _path: 10)
+    beats = _record_deletion_beats(monkeypatch)
+
+    migrations._ensure_backup_room(tmp_path / "test.db", 1)
+
+    assert not old.exists()
+    assert len(beats) == 2
+
+
 def test_only_this_databases_backups_match(tmp_path):
     import infra.database_migrations as migrations
 
