@@ -8,8 +8,9 @@ the two refuses the write.
 
 The instance is set only for per-document keys (``review:`` the earliest open hold, ``doc:`` the
 oldest unread reply): a row written for an earlier ask on the same document counts as no row.
-The marker is what the source already carries for a change (task revision, newest hold, the
-decision's or draft's recorded revision, the held reply's version, the fill id, the newest reply).
+The marker is what the source already carries for a change (task revision, newest hold, when the
+decision was raised, the draft's recorded revision, the held reply's version, the fill id, the newest
+reply). A decision's own revision also moves when it is only reordered; rewriting one raises it again.
 The thread is the one the ask's Activity row names as its source, whose project is the ask's scope.
 """
 
@@ -114,8 +115,8 @@ def _decisions(db, _user_id: str, decision_ids: list[str]) -> dict[str, SourceAs
             continue
         body = metadata.get("plan_decision")
         body = body if isinstance(body, dict) else {}
-        marker = str(metadata.get("revision") or metadata.get("raised_at") or "")
-        found[str(row["external_id"])] = SourceAsk(True, None, marker, body.get("thread_id"), body.get("node_id"))
+        found[str(row["external_id"])] = SourceAsk(
+            True, None, body.get("raised_at"), body.get("thread_id"), body.get("node_id"))
     return found
 
 

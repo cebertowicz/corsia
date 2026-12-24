@@ -12,11 +12,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from infra.conductor import set_scope_coordinator
-from plans import ask_place, ask_place_read, service
+from plans import ask_place, ask_place_read, decisions, service
 from plans.ask_place_lead import project_of
 from plans.boundary import mutate
-from tests.test_agent_later_asks import PERSON, _id, _park, _task_ask, ask  # noqa: F401
-from tests.test_later_pile_places import _add_user_task, _client, _DbProxy, _row, db, person  # noqa: F401
+from tests.test_agent_later_asks import PERSON, _decision_ask, _id, _park, _task_ask, ask  # noqa: F401
+from tests.test_later_pile_places import AGENT, _add_user_task, _client, _DbProxy, _row, db, person  # noqa: F401
 
 WHY = "Waits: newsletter and internal events"
 LEAD = {"user_id": "user", "project_id": "project"}
@@ -171,6 +171,29 @@ def test_a_changed_ask_is_read_again_before_and_returns_to_today_after(db, rank)
     rank("place", key=_shown(rank, key), place="later", reason=WHY)
     assert [place for place, _ in _views(rank, key)] == ["later", "later"]
     change("Sign all three forms")
+    assert _views(rank, key) == [("today", None)] * 2
+
+
+def test_a_rewritten_decision_returns_to_today_and_a_reordered_one_stays(db, rank):  # noqa: F811
+    key = _decision_ask(db)["key"]
+    decision_id = key.partition(":")[2]
+
+    def step(operation, **params) -> None:
+        revision = decisions.read(decision_id, db=db)["revision"]
+        operation(decision_id, expected_revision=revision, mutation_id=_id(), actor=AGENT,
+                  provenance="test.lead", db=db, **params)
+        db.commit()
+
+    old = _shown(rank, key)
+    rank("place", key=old, place="later", reason=WHY)
+    step(decisions.reorder, order_key=3)
+    assert _shown(rank, key) == old
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+
+    step(decisions.update, title="Which store, now that one is free?")
+    step(decisions.parent_review)
+    step(decisions.raise_to_user)
+    assert _shown(rank, key) != old
     assert _views(rank, key) == [("today", None)] * 2
 
 
