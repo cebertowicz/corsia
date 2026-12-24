@@ -49,6 +49,14 @@ def _continues(db, thread):
     ).fetchall()
 
 
+def _own_inputs(db, thread):
+    """Every input CORSIA left to run the thread again, whichever rule queued it."""
+    return [row["id"] for row in db.execute(
+        "SELECT id FROM messages WHERE thread_id=? AND json_extract(metadata,'$.event_type') "
+        "IN ('corsia_fault','system.turn.unanswered_input')", (thread,),
+    )]
+
+
 def _notices(db, thread):
     return [row["id"] for row in db.execute(
         "SELECT id FROM messages WHERE thread_id=? AND json_extract(metadata,'$.type')='cc_error'",
@@ -223,9 +231,11 @@ async def test_refused_pump_write_reruns_once_and_a_repeat_ends_visibly(isolated
     settle_batch_write("rerun-write", outcome="accepted", db=db)
     db.commit()
 
-    await _exit(db, "thread", rerun["id"], REFUSED)
+    await _exit(db, "thread", rerun["id"], f"a warning the CLI printed\n{REFUSED}")
     assert [row["id"] for row in _continues(db, "thread")] == [PREFIX + "t1"]  # no chain
-    assert len(_notices(db, "thread")) == 1  # the re-run's failure is shown
+    [notice] = _notices(db, "thread")  # the re-run's failure is shown, by its cause and not the CLI's warning
+    content = db.execute("SELECT content FROM messages WHERE id=?", (notice,)).fetchone()["content"]
+    assert content.startswith("\u26a0\ufe0f Claude Code stopped: CORSIA CC bridge error: OperationalError")
     assert not _successors(db, "thread", rerun["id"])
 
 
@@ -295,7 +305,8 @@ async def test_a_refused_result_save_reruns_once_with_the_result_kept(isolated_d
         if case != "refused":
             assert not _continues(db, "thread-1") and len(_notices(db, "thread-1")) == 1
             return
-        assert [row["id"] for row in _continues(db, "thread-1")] == [PREFIX + identity.turn_id]
+        # A person's message started this Turn: the re-run answers it, so no second wake asks for that.
+        assert _own_inputs(db, "thread-1") == [PREFIX + identity.turn_id]
         assert _notices(db, "thread-1") == []
         # What the re-run starts from: the finished call's real result, then the continue line.
         assert result.content == "canonical completed result"
@@ -333,12 +344,12 @@ async def test_stop_is_never_rerun(isolated_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("crash", ["", "CORSIA CC bridge error: RuntimeError: boom\n"])
+@pytest.mark.parametrize("crash", ["", "\nCORSIA CC bridge error: RuntimeError: boom"])
 async def test_a_reader_crash_keeps_the_sign_in_cause_the_cli_reported(isolated_db, driven, crash):
-    """The crash text now comes before the CLI's own line (#3658); the notice and its cause stay the same."""
+    """The crash text now follows the CLI's own line (#3658); the notice and its cause stay the same."""
     db = get_db()
     _turn(db, model="claude-code/sonnet")
-    await _exit(db, "thread", "t1", crash + "Not logged in \u00b7 Please run /login")
+    await _exit(db, "thread", "t1", "Not logged in \u00b7 Please run /login" + crash)
     assert not _continues(db, "thread")
     [notice] = db.execute(
         "SELECT content,json_extract(metadata,'$.cause') AS cause,json_extract(metadata,'$.cause_kind') AS kind "

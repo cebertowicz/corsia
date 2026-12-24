@@ -831,9 +831,9 @@ class TestReaderRobustness:
         await sess.start()
         await asyncio.wait_for(exited.wait(), timeout=15)
 
-        first, rest = exits[0].split("\n", 1)
-        assert first.startswith("CORSIA CC bridge error: OperationalError: database is locked")
-        assert rest == "a warning the CLI printed\n"
+        warning, last = exits[0].split("\n")
+        assert warning == "a warning the CLI printed"
+        assert last.startswith("CORSIA CC bridge error: OperationalError: database is locked")
         assert is_corsia_fault(exits[0])
 
 
