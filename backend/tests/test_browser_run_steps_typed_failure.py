@@ -10,8 +10,10 @@ A run that finished, and a step handed to the person to complete and resume at
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
+from loguru import logger
 
 from host_access import browser_control
 from host_access.browser_sessions import BrowserSessionError
@@ -166,8 +168,7 @@ async def test_errors_are_failed(tool, monkeypatch):  # noqa: F811
     _failed(owner)
 
 
-@pytest.mark.asyncio
-async def test_through_the_registry_a_stop_has_no_generic_hint(tool, monkeypatch):  # noqa: F811
+def _registry(tool, monkeypatch):  # noqa: F811
     from tools.registry import ToolRegistry
 
     registry = ToolRegistry()
@@ -182,6 +183,41 @@ async def test_through_the_registry_a_stop_has_no_generic_hint(tool, monkeypatch
     monkeypatch.setattr(ToolRegistry, "_load_thread_context", _context)
     monkeypatch.setattr("tools.registry.remind_current_turn", _reminder)
     monkeypatch.setattr(browser_run_steps, "_execution_context", lambda _kwargs: ("thread", None))
+    return registry
+
+
+@pytest.mark.asyncio
+async def test_a_saved_login_stop_is_copied_to_no_log_or_product_event(tool, monkeypatch, caplog):  # noqa: F811
+    from tools import dispatch_ownership
+
+    site, username = "https://accounts.saved-site.test", "saved-login-user"
+    message = browser_control.PASSWORD_SAVED_LOGIN.format(site=site, username=username)
+    responses, events, lines = [f"Error: {message}"], [], []
+
+    async def fake_run(_args, **_kwargs):
+        return responses.pop(0)
+
+    mock_call(monkeypatch, fake_run)
+    monkeypatch.setattr("infra.product_events.emit_product_event", lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setattr("plans.public.settle_tool_dispatch", lambda *_args: True)
+    caplog.set_level(logging.DEBUG)
+    sink = logger.add(lambda line: lines.append(str(line)), level="DEBUG")
+    try:
+        result = await _registry(tool, monkeypatch).execute("browser_run_steps", {"steps": "google-setup/console-project"})
+        await dispatch_ownership.settle_completed_call("browser_run_steps", "thread", "dispatch", result, None)
+    finally:
+        logger.remove(sink)
+    assert json.loads(result)["message"] == message
+    _failed(result)
+    assert [args for args, _kwargs in events] == [("plan_dispatch", "settled")]
+    copied = "\n".join([caplog.text, *lines, repr(events)])
+    assert "accounts.saved-site.test" not in copied
+    assert username not in copied
+
+
+@pytest.mark.asyncio
+async def test_through_the_registry_a_stop_has_no_generic_hint(tool, monkeypatch):  # noqa: F811
+    registry = _registry(tool, monkeypatch)
     stopped = await registry.execute("browser_run_steps", {"steps": "nope/none"})
     _failed(stopped)
     assert _HINT not in stopped
