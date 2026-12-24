@@ -22,7 +22,8 @@
 	const DISMISS_WAIT_MS = 1000;
 	let dismissWaits = false;
 	let dismissTimer: ReturnType<typeof setTimeout> | undefined;
-	$: holdDismiss(lines.some(({ kind }) => kind !== 'security'));
+	$: placeTaken = lines.some(({ kind }) => kind !== 'security');
+	$: holdDismiss(placeTaken); // `lines` is new on every poll; the wait restarts only when this changes.
 	function holdDismiss(placeTaken: boolean): void {
 		clearTimeout(dismissTimer);
 		if (placeTaken) dismissWaits = true;

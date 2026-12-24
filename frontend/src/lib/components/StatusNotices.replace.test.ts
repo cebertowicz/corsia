@@ -7,6 +7,8 @@ import { connectionInterrupted, drainStatus, securityAlert } from '$lib/stores/c
 import type { DrainStatus } from '$lib/stores/connection';
 import { token } from '$lib/stores/auth';
 import { statusNoticeLayout } from '$lib/stores/statusNotices';
+import { updateStatus } from '$lib/update/store';
+import type { UpdateStatus } from '$lib/update/types';
 
 // One notice takes another's place. A press meant for the first must never act on the second, or on anything else.
 const alert = { date: '2026-10-14', vulns: 2, errors: 1, report: '/state/security/audit-2026-10-14.md' };
@@ -53,6 +55,7 @@ afterEach(() => {
 	connectionInterrupted.set(false);
 	drainStatus.set(null);
 	securityAlert.set(null);
+	updateStatus.set(null);
 	token.set(null);
 	vi.clearAllMocks();
 	vi.useRealTimers();
@@ -119,6 +122,20 @@ describe('a notice that takes another’s place', () => {
 		await change(clear.connection);
 		await wait(900);
 		expect(action()?.disabled).toBe(true);
+		await wait(100);
+		expect(action()?.disabled).toBe(false);
+	});
+
+	it('counts one second while an update’s restart is still being polled', async () => {
+		start('restart', 'security');
+		// The update takes over the restart, so its notice goes, but the restart is still on and read every second.
+		await change(() => updateStatus.set({ operation: { operation_id: 'u', kind: 'update', status: 'in_flight', phase: 'draining' } } as UpdateStatus));
+		expect(action()?.disabled).toBe(true);
+		for (const ms of [300, 300, 300]) {
+			await wait(ms);
+			await change(() => drainStatus.set({ ...restart }));
+			expect(action()?.disabled).toBe(true);
+		}
 		await wait(100);
 		expect(action()?.disabled).toBe(false);
 	});
