@@ -58,13 +58,12 @@ from plans.boundary import (
 )
 from plans.current import addressed_to, read_checkpoint_status, read_current_status
 from plans.withheld_answers import (
-    envelope as withheld_envelope, of_plan as withheld_plan_part, owners_of_asks as asks_plan_owners,
-    thread_states as withheld_thread_states,
+    envelope as withheld_envelope, of_plan as withheld_plan_part, thread_states as withheld_thread_states,
 )
 from plans.withheld_projection import (
     DocumentWords, Withheld, admission_result as withhold_admission, for_activity as withhold_for_activity,
-    for_plan as withhold_for_plan, for_thread as withhold_for_thread, project as project_withheld,
-    wake_next as withhold_next,
+    for_plan as withhold_for_plan, for_thread as withhold_for_thread, owners_of_asks as asks_plan_owners,
+    project as project_withheld, wake_next as withhold_next,
 )
 from plans.decision_authz import resolve as resolve_decision
 from plans.decisions import (

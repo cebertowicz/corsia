@@ -11,7 +11,7 @@ document by id beside its words, and that part alone is withheld.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 import json
 from typing import Any
 
@@ -160,7 +160,7 @@ def thread_states(answer: dict, *, recipient: str | None, documents: DocumentWor
     withheld = Withheld(recipient, db=db)
     words = PlanWords(answer, withheld=withheld, documents=documents, db=db)
     chats = withheld.chats(answer["states"])
-    beneath = _waiting_beneath(withheld, db=db)
+    beneath = _waiting_beneath(answer["states"], withheld, db=db)
     states = {}
     for thread_id, row in answer["states"].items():
         if hidden := chats.get(thread_id):
@@ -175,20 +175,14 @@ def thread_states(answer: dict, *, recipient: str | None, documents: DocumentWor
     return {**answer, "states": states}
 
 
-def _waiting_beneath(withheld: Withheld, *, db) -> dict[str, str]:
+def _waiting_beneath(shown: Collection[str], withheld: Withheld, *, db) -> dict[str, str]:
     """The chats showing a held message or an access request that a withheld worker beneath them raised."""
     raisers = [str(row[0]) for row in db.execute(
-        "SELECT sender_thread_id FROM held_replies WHERE state='held'"
+        "SELECT sender_thread_id FROM held_replies WHERE state='held' AND user_id IN"
+        " (SELECT user_id FROM threads WHERE id IN (SELECT value FROM json_each(?)))"
         " UNION SELECT root_thread_id FROM host_access_leases WHERE state='awaiting_user'",
+        (json.dumps(list(shown)),),
     ).fetchall()]
     hidden = withheld.chats(raisers)
     roots = root_visible_thread_ids(sorted(hidden), db=db) if hidden else {}
     return {str(roots.get(raiser) or raiser): words for raiser, words in hidden.items()}
-
-
-def owners_of_asks(hold_ids: list[str], *, db) -> dict[str, tuple[str, str]]:
-    """The plan owner behind each hold an attention row lists."""
-    return {str(row["id"]): (row["owner_kind"], row["owner_id"]) for row in db.execute(
-        "SELECT h.id, p.owner_kind, p.owner_id FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id"
-        " JOIN plans p ON p.id=n.plan_id WHERE h.id IN (SELECT value FROM json_each(?))", (json.dumps(hold_ids),),
-    ).fetchall()} if hold_ids else {}

@@ -43,7 +43,7 @@ _ENUM_VALUES = {
 # and the reader needs them verbatim to continue.
 _PAGING_KEYS = READ_KEYS | {"cursor", "next_cursor"}
 # Ids under names that don't say so.
-_ID_KEYS = frozenset({"id", "ranked_by", "unmet_dependencies", "attention_path"})
+_ID_KEYS = frozenset({"id", "ranked_by", "written_by", "unmet_dependencies", "attention_path"})
 
 
 def _timestamp(key: str, value: str) -> bool:
@@ -165,32 +165,61 @@ def no_documents(_references: set[str]) -> dict[str, str]:
     return {}
 
 
+#: The parts of a row that quote whoever ranked or placed it: the part, its writer's id, its text.
+_REASONS = (("rank", "ranked_by", "reason"), ("place_reason", "written_by", "note"))
+
+
 def for_activity(
     rows: list[dict], *, recipient: str | None, db, documents: DocumentWords = no_documents,
 ) -> list[dict]:
     """Activity rows as recipient may read them, in the same order.
 
-    A row is withheld with the chat that asked, or with the document it is about. It keeps its key,
-    kind, age and position, so its reader can still order it.
+    A row is withheld with the chat or project that asked, or with the document it is about. It keeps
+    its key, kind, age and position, so its reader can still order it. A readable row can carry another
+    chat's words: why it is ranked or placed where it is, or who replied. Only those are withheld then.
     """
     withheld = Withheld(recipient, db=db)
     held = _held_chats(rows, db=db)
+    projects = _asking_projects(rows, withheld, db=db)
     chats = withheld.chats([*(row["source"]["thread_id"] for row in rows),
-                            *(thread for pair in held.values() for thread in pair)])
+                            *(thread for pair in held.values() for thread in pair),
+                            *((row.get(part) or {}).get(by) for row in rows for part, by, _ in _REASONS)])
     places = documents({ref for row in rows for ref in _row_documents(row)})
     agents = _document_agents(rows, withheld, db=db)
     out = []
     for row in rows:
         writers = (row["source"]["thread_id"], *held.get(row["key"], ()))
-        words = (next((chats[thread] for thread in writers if thread in chats), None)
+        words = (projects.get(row["key"]) or next((chats[thread] for thread in writers if thread in chats), None)
                  or next((places[ref] for ref in _row_documents(row) if ref in places), None))
         if words is not None:
             row = _withheld_row(row, words)
-        elif hidden := agents.get(row["key"]):
-            named = [hidden.get(label, label) for label in row["detail"]["agents"]]
-            row = {**row, "detail": {**row["detail"], "agents": named}}
+        else:
+            if hidden := agents.get(row["key"]):
+                named = [hidden.get(label, label) for label in row["detail"]["agents"]]
+                row = {**row, "detail": {**row["detail"], "agents": named}}
+            for part, by, text in _REASONS:
+                if words := chats.get((row.get(part) or {}).get(by)):
+                    row = {**row, part: {**row[part], text: words}}
         out.append(row)
     return out
+
+
+def _asking_projects(rows: list[dict], withheld: Withheld, *, db) -> dict[str, str]:
+    """The reviews a withheld project's own plan asked for: such a plan has no chat for the row to name."""
+    asks = {row["key"]: row["detail"]["hold_ids"] for row in rows
+            if row["kind"] == "review" and row["source"]["thread_id"] is None}
+    owners = owners_of_asks([hold for holds in asks.values() for hold in holds], db=db)
+    found = {key: next(filter(None, (withheld.owner(*owners[hold]) for hold in holds if hold in owners)), None)
+             for key, holds in asks.items()}
+    return {key: words for key, words in found.items() if words}
+
+
+def owners_of_asks(hold_ids: list[str], *, db) -> dict[str, tuple[str, str]]:
+    """The plan owner behind each hold an attention row lists."""
+    return {str(row["id"]): (row["owner_kind"], row["owner_id"]) for row in db.execute(
+        "SELECT h.id, p.owner_kind, p.owner_id FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id"
+        " JOIN plans p ON p.id=n.plan_id WHERE h.id IN (SELECT value FROM json_each(?))", (json.dumps(hold_ids),),
+    ).fetchall()} if hold_ids else {}
 
 
 def _held_chats(rows: list[dict], *, db) -> dict[str, tuple[str, str]]:

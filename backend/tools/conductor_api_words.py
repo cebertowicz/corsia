@@ -15,11 +15,12 @@ from plans.public import (
     Withheld, asks_plan_owners, project_withheld, withhold_for_activity, withheld_envelope, withheld_plan_part,
     withheld_thread_states,
 )
+from registry import artifact_record
 from tools.withheld_documents import document_words
 
-#: The fields of a raised row that name no one and quote nothing.
-_RAISED_FACTS = ("integration", "type", "subtype", "attention_state", "urgency", "confidence",
-                 "disposition_outcome", "owner_thread", "levels", "hold_ids")
+#: The fields of a raised row that name no one and quote nothing. The rest come from metadata an agent
+#: writes freely, so they go with the title.
+_RAISED_FACTS = ("integration", "type", "attention_state", "owner_thread", "levels", "hold_ids")
 
 
 class _Reader:
@@ -50,8 +51,15 @@ class _Reader:
         return out
 
     def raised(self, answer: dict) -> dict:
-        """Generic raised rows: withheld with their document, its owner, or any plan that asks about it."""
-        rows = answer["items"]
+        """Generic raised rows, which no Activity row draws."""
+        words = self._artifact_words(answer["items"])
+        return {**answer, "items": [
+            {**project_withheld(row, words=hidden), **{key: row[key] for key in _RAISED_FACTS}} if hidden else row
+            for row, hidden in zip(answer["items"], words, strict=True)
+        ]}
+
+    def _artifact_words(self, rows: list[dict]) -> list[str | None]:
+        """Per artifact, the words in its place when its file, its owner or any plan asking about it is withheld."""
         withheld = Withheld(self.actor, db=self.db)
         askers = asks_plan_owners([hold for row in rows for hold in row["hold_ids"]], db=self.db)
         places = self.documents({str(row["external_id"]) for row in rows})
@@ -62,18 +70,17 @@ class _Reader:
             kind, _, project_id = str(row["owner_thread"]).partition(":")
             owner = ("project_scope", project_id) if kind == "project" else ("thread", str(row["owner_thread"]))
             owners = [owner, *(askers[hold] for hold in row["hold_ids"] if hold in askers)]
-            words = next(filter(None, (withheld.owner(*one) for one in owners)), places.get(str(row["external_id"])))
-            out.append({**project_withheld(row, words=words), **{key: row[key] for key in _RAISED_FACTS}}
-                       if words else row)
-        return {**answer, "items": out}
+            out.append(next(filter(None, (withheld.owner(*one) for one in owners)),
+                            places.get(str(row["external_id"]))))
+        return out
 
     def review(self, answer: dict) -> dict:
         """A review bar's askers, their reasons and the steps its document belongs to.
 
         Whether the agent may have the bar at all is the document rules' to say, not this one's.
         """
-        if "hold_ids" not in answer:  # a review profile's result says only what its artifact's checks found
-            return answer
+        if "hold_ids" not in answer:
+            return self._profile(answer)
         steps = {key: withheld_plan_part(answer[key], plan_id=answer[key]["plan_id"], recipient=self.actor,
                                          documents=self.documents, db=self.db)
                  for key in ("person_step", "comment_task") if key in answer}
@@ -93,6 +100,19 @@ class _Reader:
         out["other_asks"] = [project_withheld(ask, words=hidden) if hidden else ask
                              for ask, hidden in zip(answer["other_asks"], words[1:], strict=True)]
         return out
+
+    def _profile(self, answer: dict) -> dict:
+        """A review profile's result: its findings are the profile's own fixed text, its snapshot the owner's."""
+        artifact = artifact_record.identity_row_for(answer["artifact_id"], db=self.db)
+        if artifact is None:
+            raise LookupError("the reviewed artifact is gone")  # nothing to judge it by, so nothing is returned
+        owner = artifact_record.register_or_resolve(artifact, db=self.db).owner_thread
+        [words] = self._artifact_words([{**artifact, "owner_thread": owner, "hold_ids": []}])
+        if words is None:
+            return answer
+        context = answer["fresh_context"]
+        return {**answer, "fresh_context": {
+            **context, "artifact_snapshot": project_withheld(context["artifact_snapshot"], words=words)}}
 
     def envelope(self, answer: dict) -> dict:
         return withheld_envelope(answer, recipient=self.actor, documents=self.documents, db=self.db)
