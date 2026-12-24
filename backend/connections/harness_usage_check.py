@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from connections import harness_usage
-from connections.account_evidence import check_verdict, mark_check
+from connections.account_evidence import check_verdict, discovery_view, mark_check
 from connections.usage_windows import parse_time
 from connections.vendor_accounts import VENDORS
 from infra.db_async import run_in_db
@@ -58,12 +58,12 @@ def _no_reset_limit(usage) -> bool:
     )
 
 
-def _limits_a_tier(usage, provider: str) -> bool:
-    """Whether a model tier is limited now, which the account's own projection does not show."""
-    from connections.usage_verdicts import verdicts
-
-    return isinstance(usage, dict) and any(
-        not harness_usage.project_for_model(usage, model=scope, provider=provider)["usable"] for scope in verdicts(usage)
+def _limits_a_model(usage, account: dict) -> bool:
+    """Whether a model the account lists is limited now, which the account's own projection does not show."""
+    models = discovery_view(account)['discovery'].get('models') or {}
+    return any(
+        not harness_usage.project_for_model(usage, model=model, provider=account['provider'])["usable"]
+        for model in models
     )
 
 
@@ -100,7 +100,7 @@ def limited_accounts(*, no_reset_only: bool = False, db=None) -> list[tuple[str,
                 and reset <= datetime.now(timezone.utc)
                 for window in projection.get("windows", ())
             )
-            if not projection.get("usable", True) or reset_passed or _limits_a_tier(usage, account['provider']):
+            if not projection.get("usable", True) or reset_passed or _limits_a_model(usage, account):
                 limited.append((account['provider'], account['id']))
         return limited
     finally:

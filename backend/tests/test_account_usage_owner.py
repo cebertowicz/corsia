@@ -687,6 +687,58 @@ def test_reopening_a_tier_releases_the_work_it_held(isolated_db, no_stops, monke
     assert released == ["fable"]
 
 
+_OPUS_SPENT = {
+    "event": lambda receipt: apply_rate_limit_event(
+        {"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": 4102444800}, receipt=receipt),
+    "reading": lambda receipt: claude_usage.apply_usage_response(
+        _reset_reply(seven_day_opus={"utilization": 100, "resets_at": _FAR_RESET}), receipt=receipt),
+}
+
+
+@pytest.mark.parametrize("spent", list(_OPUS_SPENT))
+@pytest.mark.parametrize("limits", [
+    {"seven_day_opus": {"utilization": 0, "resets_at": None}},
+    {"seven_day_opus": {"utilization": 0, "resets_at": "2100-01-08T00:00:00+00:00"}},
+    {"model_scoped": [{"display_name": "Opus", "utilization": 0, "resets_at": None}]},
+])
+def test_the_first_reply_after_a_reset_reopens_a_tier_whose_stored_window_was_spent(
+        isolated_db, no_stops, monkeypatch, spent, limits):
+    """Spending past the limit is off by default: the old 100% window must not limit the tier again."""
+    receipt = _tier_limited()
+    _OPUS_SPENT[spent](receipt)
+    assert not _usable("claude-code/opus")
+    stopped = []
+    monkeypatch.setattr("infra.connection_limit_release.apply_plan_limit_effect",
+                        lambda *args, **kwargs: stopped.append(args))
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert _usable("claude-code/opus") and not _usable("claude-code/fable")
+    assert stopped == []
+
+
+def test_a_stored_tier_window_follows_later_model_scoped_readings(isolated_db, no_stops):
+    """Otherwise the percentage read at the reset would stay on screen while the tier fills up."""
+    receipt = _tier_limited()
+    _OPUS_SPENT["event"](receipt)
+    for percent in (0, 55):
+        claude_usage.apply_usage_response(
+            _reset_reply(model_scoped=[{"display_name": "Opus", "utilization": percent}]), receipt=receipt)
+
+        usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+        opus = [w for w in usage["windows"].values() if w["kind"] == "seven_day_opus"]
+        assert [w["used_percent"] for w in opus] == [percent]
+
+
+def test_a_model_scoped_reading_adds_no_window_the_account_did_not_have(isolated_db, no_stops):
+    receipt = _tier_limited()
+    claude_usage.apply_usage_response(
+        _reset_reply(model_scoped=[{"display_name": "Fable", "utilization": 0}]), receipt=receipt)
+
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    assert {window["kind"] for window in usage["windows"].values()} == {"five_hour", "seven_day"}
+
+
 def test_untyped_rejection_is_an_observation_not_a_verdict(isolated_db):
     from connections import harness_usage
     from connections.models import ConnectionStatus, ConnectionType, upsert_connection

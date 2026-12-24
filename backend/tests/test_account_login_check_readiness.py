@@ -573,11 +573,14 @@ async def test_the_picker_and_the_release_sweep_both_recheck_it(claude):
     assert ("claude-code", subject) not in limited_accounts(db=db)
     assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
 
-    # One model's limit on a usable account: opening the picker asks again, as for the account's own.
-    harness_usage.record_limited(provider="claude-code", reason="usage_limited", source="turn_error",
-                                 resets_at="2100-01-01T00:00:00+00:00", scope_model="fable", receipt=receipt, db=db)
-    db.commit()
-    assert ("claude-code", subject) in limited_accounts(db=db)
+    # A limit on a scope that names none of the account's models holds nothing, so it asks nothing.
+    listed = next(iter(discovery_record(get_account(subject, db=db))["discovery"]["models"]))
+    for scope, asked in (("overage_included", False), (listed.removeprefix("claude-code/"), True)):
+        harness_usage.record_limited(provider="claude-code", reason="usage_limited", source="turn_error",
+                                     resets_at="2100-01-01T00:00:00+00:00", scope_model=scope, receipt=receipt, db=db)
+        db.commit()
+        # One listed model's limit on a usable account: opening the picker asks again.
+        assert (("claude-code", subject) in limited_accounts(db=db)) is asked
     assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
 
 
