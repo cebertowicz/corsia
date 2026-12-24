@@ -1,0 +1,133 @@
+"""A child that is slow to start never stops the server (infra/child_launch.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import select
+import signal
+from asyncio.subprocess import PIPE
+
+import pytest
+import uvloop
+from infra import child_launch
+
+# Only a hang reaches this: a held child gives up by itself, so a stopped server cannot hang the run.
+GIVE_UP = 20
+
+
+def _on_server_loop(main) -> None:
+    """Run ``main`` on the loop the server uses, with the launcher installed the way startup does."""
+
+    async def body() -> None:
+        child_launch.install(asyncio.get_running_loop())
+        await main()
+
+    with asyncio.Runner(loop_factory=uvloop.new_event_loop) as runner:
+        runner.run(body())
+
+
+class _HeldLaunch:
+    """A launch that stops between fork and exec until ``release``, like a program on a disk not answering."""
+
+    def __init__(self) -> None:
+        self.began_read, self.began_write = os.pipe()
+        self.go_read, self.go_write = os.pipe()
+
+    def hold(self) -> None:
+        """Runs in the child, before the program starts."""
+        os.write(self.began_write, b"x")
+        if not select.select([self.go_read], [], [], GIVE_UP)[0]:
+            raise TimeoutError("the server could not run while this child was starting")
+
+    async def begun(self) -> None:
+        await asyncio.to_thread(os.read, self.began_read, 1)
+
+    def release(self) -> None:
+        os.write(self.go_write, b"x")
+
+    def close(self) -> None:
+        for end in (self.began_read, self.began_write, self.go_read, self.go_write):
+            os.close(end)
+
+
+@pytest.fixture
+def held():
+    launch = _HeldLaunch()
+    yield launch
+    launch.close()
+
+
+def test_the_loop_and_other_threads_run_while_a_child_is_starting(held):
+    async def main() -> None:
+        launch = asyncio.create_task(asyncio.create_subprocess_exec("true", preexec_fn=held.hold))
+        await held.begun()  # answered by another thread, then by the loop, with the child still starting
+        assert not launch.done()
+        held.release()
+        assert await (await launch).wait() == 0
+
+    _on_server_loop(main)
+
+
+def test_a_caller_cancelled_during_the_launch_leaves_no_child(held):
+    seen = []
+
+    async def main() -> None:
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec("sleep", "600", preexec_fn=held.hold))
+            await held.begun()
+            launch.cancel()
+            await asyncio.sleep(0)
+            assert not launch.done()  # the launch still uses the caller's files
+            held.release()
+            with pytest.raises(asyncio.CancelledError):
+                await launch
+        assert await seen[0].exited == -signal.SIGKILL
+
+    _on_server_loop(main)
+
+
+def test_a_child_talks_and_reports_its_exit_as_before():
+    async def main() -> None:
+        sent = b"x" * 1_000_000
+        echo = await asyncio.create_subprocess_exec("cat", stdin=PIPE, stdout=PIPE, stderr=PIPE)
+        assert await echo.communicate(sent) == (sent, b"")
+        assert echo.returncode == 0
+
+        with pytest.raises(FileNotFoundError):
+            await asyncio.create_subprocess_exec("/no/such/program")
+
+    _on_server_loop(main)
+
+
+def test_a_stopped_child_is_not_taken_for_a_finished_one():
+    async def main() -> None:
+        child = await asyncio.create_subprocess_exec("cat", stdin=PIPE, stdout=PIPE)
+        child.send_signal(signal.SIGSTOP)
+        await asyncio.sleep(0.2)  # long enough for the waiting thread to be told of the stop
+        assert child.returncode is None
+        child.send_signal(signal.SIGCONT)
+        assert await child.communicate(b"still here") == (b"still here", None)
+        assert child.returncode == 0
+
+    _on_server_loop(main)
+
+
+def test_an_exit_is_reported_while_a_grandchild_still_holds_the_pipe():
+    async def main() -> None:
+        child = await asyncio.create_subprocess_exec("sh", "-c", "sleep 600 & echo $!; exit 7", stdout=PIPE)
+        grandchild = int(await child.stdout.readline())
+        try:
+            assert await child.wait() == 7
+            assert not child.stdout.at_eof()
+        finally:
+            os.kill(grandchild, signal.SIGKILL)
+
+    _on_server_loop(main)
