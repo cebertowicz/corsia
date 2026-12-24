@@ -137,6 +137,25 @@ describe('a pin to the live edge', () => {
 		expect(state).toEqual({ nearBottom: true, ignoring: false });
 	});
 
+	it('still follows when the message box collapses and rows land a frame later, before the browser reports its own move', () => {
+		const list = transcript(5000);
+		const { scroll, state } = control(list.el);
+
+		scroll.writeBottom();
+		list.collapse(122);
+		runFrames();
+		list.grow(157);
+		// The browser's scroll event for the collapse, as the transcript handles it.
+		if (!state.ignoring) scroll.syncNearBottom();
+		expect(state.nearBottom).toBe(true);
+
+		runFrames();
+		runFrames();
+		expect(list.distance()).toBe(0);
+		expect(state).toEqual({ nearBottom: true, ignoring: false });
+		expect(frames.size).toBe(0);
+	});
+
 	it('gives way to a later write that places the reader somewhere else', () => {
 		const list = transcript(5000);
 		const { scroll, state } = control(list.el);

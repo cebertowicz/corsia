@@ -34,7 +34,7 @@ export class MessageListScrollControl {
 		this.#releaseNextFrame();
 	}
 
-	/** Reads the reader's place again a frame after a write, unless `settle` moved the view and needs one more. */
+	/** Reads the reader's place again a frame after a write, unless `settle` needs one more. */
 	#releaseNextFrame(settle?: () => boolean): void {
 		if (this.#pendingReleaseFrame !== null) cancelAnimationFrame(this.#pendingReleaseFrame);
 		this.#pendingReleaseFrame = requestAnimationFrame(() => {
@@ -70,7 +70,9 @@ export class MessageListScrollControl {
 			if (!owed && now === held) return false;
 			owed = false;
 			held = now;
-			return this.#moveToBottom();
+			// Hold one more frame even if nothing moved: when the room shrank, the browser moved the view and has yet to report it.
+			this.#moveToBottom();
+			return true;
 		});
 	}
 
@@ -79,12 +81,9 @@ export class MessageListScrollControl {
 		return `${el?.scrollHeight}/${el?.clientHeight}`;
 	}
 
-	#moveToBottom(): boolean {
+	#moveToBottom(): void {
 		const el = this.element();
-		if (!el) return false;
-		const before = el.scrollTop;
-		el.scrollTop = el.scrollHeight;
-		return el.scrollTop !== before;
+		if (el) el.scrollTop = el.scrollHeight;
 	}
 
 	captureBottomOffset(): void {
