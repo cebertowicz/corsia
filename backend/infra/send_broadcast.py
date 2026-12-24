@@ -11,10 +11,9 @@ from loguru import logger
 
 from core.installed_context import INSTALLED_SOURCES
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
-from infra.chat_comment_answers import message_answer_fields
+from infra.chat_comment_answers import LINK_VISIBILITY, message_answer_fields
 from infra.chat_comment_index import comment_only
 from infra.database import get_db
-from infra.message_link_keep import LINK_VISIBILITY
 from infra.message_update_schema import not_replaced_sql
 from infra.message_update_state import projection_fields
 from infra.db_async import run_in_db

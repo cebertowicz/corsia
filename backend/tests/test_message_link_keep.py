@@ -7,6 +7,7 @@ the design puts none.
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import time
@@ -147,20 +148,29 @@ def test_every_file_type_shown_as_a_card_is_kept(db, workspace):
 
 
 def test_no_disk_work_runs_while_the_write_is_open(db, workspace, monkeypatch):
-    """Every stat the keep makes runs after the message's transaction has committed."""
+    """The message transaction neither imports the card module nor looks at its files."""
     plan = workspace / "plan.md"
     plan.write_text("The plan.", encoding="utf-8")
     open_during_lookup: list[bool] = []
+    card_imports_during_write = []
     real = path_cards.lookup_file
+    import_module = builtins.__import__
+
+    def record_import(name, *args, **kwargs):
+        if name == "registry.path_cards" and db.in_transaction:
+            card_imports_during_write.append(name)
+        return import_module(name, *args, **kwargs)
 
     def record(raw_path, *args, **kwargs):
         open_during_lookup.append(db.in_transaction)
         return real(raw_path, *args, **kwargs)
 
     monkeypatch.setattr(path_cards, "lookup_file", record)
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", record_import)
+        _post(db, "The plan is in plan.md.", for_user=True)
 
-    _post(db, "The plan is in plan.md.", for_user=True)
-
+    assert card_imports_during_write == []
     assert open_during_lookup == [False]
     assert _keeps(db) == [(str(plan.resolve()), "shown", "message")]
 
@@ -230,7 +240,7 @@ async def test_the_focus_fallback_flip_keeps_what_it_shows(db, workspace):
 
 
 def _visibility(db, message_id):
-    from infra.message_link_keep import LINK_VISIBILITY
+    from infra.chat_comment_answers import LINK_VISIBILITY
 
     row = db.execute("SELECT metadata FROM messages WHERE id=?", (message_id,)).fetchone()
     return json.loads(row[0] or "{}").get(LINK_VISIBILITY)

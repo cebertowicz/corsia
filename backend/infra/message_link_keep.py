@@ -14,12 +14,12 @@ import logging
 import sqlite3
 
 from core.file_cleanup_state import failure_category
-from infra.chat_comment_answers import VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, reaches_the_person
+from infra.chat_comment_answers import LINK_VISIBILITY, VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, reaches_the_person
 from infra.write_effects import after_commit
+from registry.path_cards import targets
 
 log = logging.getLogger(__name__)
 
-LINK_VISIBILITY = "_corsia_file_link_shown"
 LINK_VISIBILITY_PATH = f"$.{LINK_VISIBILITY}"
 
 
@@ -41,8 +41,6 @@ def keep_linked_files(db: sqlite3.Connection, thread_id: str, message_id: str) -
     Nothing here is allowed to fail the message that carries it: a failure logs
     and costs the keep, never the message.
     """
-    from registry.path_cards import targets
-
     try:
         row = db.execute(
             f"SELECT m.role, m.metadata, m.created_at, {VISIBLE_CONTENT} AS text "
