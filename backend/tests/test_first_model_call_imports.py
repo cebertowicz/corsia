@@ -1,8 +1,11 @@
 """The first model call after the backend starts imports nothing on the event loop."""
 
+import asyncio
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 from llm import first_call_modules
@@ -46,10 +49,19 @@ WHOLE = {
         {"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}]},
     "openai": RESPONSE, "anthropic": MESSAGE,
 }
-route = sys.argv[1]
+case = sys.argv[1]
+# The built-in local server is called through LiteLLM too, after a step of its own.
+route = "litellm" if case == "omlx" else case
 
 
 class Provider(BaseHTTPRequestHandler):
+    def do_GET(self):
+        # The built-in server is asked first whether the model is loaded.
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"models": [{"id": "m", "loaded": True}]}).encode())
+
     def do_POST(self):
         streamed = json.loads(self.rfile.read(int(self.headers["content-length"]))).get("stream")
         self.send_response(200)
@@ -97,14 +109,15 @@ async def calls():
         pass
 
     target = {
-        "litellm": {"model": "openai/m", "api_base": f"{base}/v1"}, "openai": {"model": "openai/m"},
+        "litellm": {"model": "openai/m", "api_base": f"{base}/v1"},
+        "omlx": {"model": "openai/m", "api_base": f"{base}/v1"}, "openai": {"model": "openai/m"},
         "anthropic": {"model": "anthropic/m", "api_base": base},
-    }[route]
+    }[case]
     chunks = {"on_content_chunk": ignore, "on_reasoning_chunk": ignore, "on_tool_call_chunk": ignore}
     tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}}]
     for callbacks in (chunks, {}):
         response = await chat_completion(
-            [{"role": "user", "content": "x"}], tools, api_key="local-test", max_tokens=9,
+            [{"role": "user", "content": "x"}], tools, api_key=case, max_tokens=9,
             retry_transient_errors=False, **target, **callbacks,
         )
         assert response.content == "hi", response
@@ -118,8 +131,8 @@ assert not gone, f"listed for this route, but no longer importable: {gone}"
 '''
 
 
-@pytest.mark.parametrize("route", first_call_modules.MODULES)
-def test_the_first_model_call_imports_nothing_on_the_loop(tmp_path, route):
+@pytest.mark.parametrize("case", [*first_call_modules.MODULES, "omlx"])
+def test_the_first_model_call_imports_nothing_on_the_loop(tmp_path, case):
     env = os.environ | {
         "CORSIA_WORKSPACE": str(tmp_path / "workspace"), "CORSIA_STATE_DIR": str(tmp_path / "state"),
         "CORSIA_TEST_MODE": "1", "CORSIA_ANALYTICS_DISABLE": "1",
@@ -127,7 +140,7 @@ def test_the_first_model_call_imports_nothing_on_the_loop(tmp_path, route):
     (tmp_path / "state").mkdir()
     # Ends a hung import or call; the limit test_startup_response_classes.py gives the same startup.
     result = subprocess.run(
-        [sys.executable, "-c", _CODE, route], env=env, capture_output=True, text=True, timeout=60,
+        [sys.executable, "-c", _CODE, case], env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -145,3 +158,21 @@ async def test_a_module_that_cannot_load_never_fails_the_call(monkeypatch, error
     for _ in range(2):
         await first_call_modules.load_first_call_modules("openai")
     assert tried == list(first_call_modules.MODULES["openai"])
+
+
+async def test_first_calls_on_different_routes_load_one_at_a_time(monkeypatch):
+    """Two threads importing overlapping packages can each hold a lock the other needs."""
+    loading, overlapped = set(), []
+
+    def load(name):
+        thread = threading.get_ident()
+        loading.add(thread)
+        time.sleep(0.002)
+        overlapped.append(len(loading) > 1)
+        loading.discard(thread)
+
+    monkeypatch.setattr(first_call_modules, "_loaded", set())
+    monkeypatch.setattr(first_call_modules.importlib, "import_module", load)
+    await asyncio.gather(*map(first_call_modules.load_first_call_modules, first_call_modules.MODULES))
+    assert len(overlapped) == sum(map(len, first_call_modules.MODULES.values()))
+    assert not any(overlapped)

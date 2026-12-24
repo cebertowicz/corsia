@@ -319,12 +319,12 @@ async def chat_completion(
             retry_transient_errors=retry_transient_errors,
         ), external_model_identity)
 
+    await load_first_call_modules("litellm")
     extra_body = (
         _omlx_prompt_extras(messages, reasoning_effort, preserve_thinking, model)
         if is_omlx else _listed_effort(reasoning_effort, reasoning_levels)
     )
 
-    await load_first_call_modules("litellm")
     from llm.base import base_completion
     response = await _observed(api_base, base_completion(
         shape_messages(messages, model, omlx_server_id, is_omlx=is_omlx), tools,

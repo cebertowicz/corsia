@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import threading
 
 from loguru import logger
 
@@ -22,6 +23,8 @@ MODULES = {
     "openai": ("llm.providers.openai", "openai.resources.responses", *_HTTP),
     "anthropic": ("llm.providers.anthropic", "llm.hosted_catalog.cloud_models", *_HTTP),
     "litellm": (
+        "llm.providers.omlx",
+        "llm.reasoning_config",
         "llm.base",
         "llm.provider_overflow",
         "openai.resources.chat",
@@ -40,16 +43,20 @@ MODULES = {
 }
 
 _loaded: set[str] = set()
+# The routes enter the same packages at different points. Loading two at once can leave each thread
+# holding an import lock the other needs, so one loads at a time. Only worker threads wait here.
+_loading = threading.Lock()
 
 
 def _load(route: str) -> None:
-    for name in MODULES[route]:
-        try:
-            importlib.import_module(name)
-        except Exception as error:
-            # The call imports what it needs by itself and reports its own failure, so whatever
-            # goes wrong here, a moved module or a disk error, costs speed and not the call.
-            logger.warning("could not load {} before the first model call: {!r}", name, error)
+    with _loading:
+        for name in MODULES[route]:
+            try:
+                importlib.import_module(name)
+            except Exception as error:
+                # The call imports what it needs by itself and reports its own failure, so whatever
+                # goes wrong here, a moved module or a disk error, costs speed and not the call.
+                logger.warning("could not load {} before the first model call: {!r}", name, error)
 
 
 async def load_first_call_modules(route: str) -> None:
