@@ -6,6 +6,7 @@ import { _resetTurnStateForTests, applyLifecycle } from '$lib/ws/turnState';
 import { _resetCheckpointsForTests } from '$lib/stores/checkpoints';
 import MessageList from './MessageList.svelte';
 import { readerPlaced } from './messageListScrollControl';
+import { keepInView } from '$lib/actions/keepInView';
 
 // #1973: rows that change height in place, after the follow of the send that brought them has let go.
 const THREAD_ID = 'settling-rows-thread';
@@ -13,8 +14,10 @@ const VIEWPORT = 500;
 let content = 5000;
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
-let frames: FrameRequestCallback[] = [];
+const frames = new Map<number, FrameRequestCallback>();
+let lastFrame = 0;
 let realRaf: typeof requestAnimationFrame;
+let realCancel: typeof cancelAnimationFrame;
 
 const row = (id: string, extra: Record<string, unknown> = {}) => ({
 	id, thread_id: THREAD_ID, role: 'user', content: 'hello', created_at: '2026-08-01T00:00:00Z', ...extra,
@@ -44,17 +47,22 @@ async function settle(): Promise<void> {
 	await tick();
 	flushSync();
 	for (let i = 0; i < 5; i++) {
-		const pending = frames;
-		frames = [];
-		for (const frame of pending) frame(0);
+		// As in a browser, a callback can cancel a later one in the same frame.
+		for (const id of [...frames.keys()]) {
+			const frame = frames.get(id);
+			frames.delete(id);
+			frame?.(0);
+		}
 		flushSync();
 	}
 }
 
 beforeEach(() => {
 	realRaf = globalThis.requestAnimationFrame;
-	frames = [];
-	globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => frames.push(callback)) as typeof requestAnimationFrame;
+	realCancel = globalThis.cancelAnimationFrame;
+	frames.clear();
+	globalThis.requestAnimationFrame = (callback) => { frames.set(++lastFrame, callback); return lastFrame; };
+	globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
 	content = 5000;
 	host = document.createElement('div');
 	document.body.appendChild(host);
@@ -71,6 +79,7 @@ afterEach(() => {
 	component = null;
 	host.remove();
 	globalThis.requestAnimationFrame = realRaf;
+	globalThis.cancelAnimationFrame = realCancel;
 	activeThreadId.set(null);
 	messages.set([]);
 	_resetTurnStateForTests();
@@ -128,15 +137,31 @@ describe('a chat at its newest message follows rows that grow in place', () => {
 		show(row('a', { delivery_state: 'delivered' }));
 		const { element } = renderAtNewest();
 		await settle();
-		const realCancel = globalThis.cancelAnimationFrame;
-		globalThis.cancelAnimationFrame = (id) => { frames[id - 1] = () => {}; };
 		(component as { followBottom: () => void }).followBottom();
 		content += 24;
 		element.scrollTop = 300;
 		readerPlaced(element);
 		await settle();
-		globalThis.cancelAnimationFrame = realCancel;
 		expect(element.scrollTop).toBe(300);
+	});
+
+	it('leaves a reply field brought back by typing in view, though a line lands in the same frame', async () => {
+		show(row('a', { delivery_state: 'delivered' }));
+		const { element } = renderAtNewest();
+		element.style.overflowY = 'auto';
+		const field = document.createElement('textarea');
+		field.scrollIntoView = () => { element.scrollTop = 300; };
+		element.append(field);
+		const action = keepInView(field, { enabled: true });
+		await settle();
+		(component as { scrollToBottom: () => void }).scrollToBottom();
+		await settle();
+		field.dispatchEvent(new Event('input'));
+		(component as { followBottom: () => void }).followBottom();
+		content += 24;
+		await settle();
+		expect(element.scrollTop).toBe(300);
+		action.destroy();
 	});
 
 	it('writes nothing when older messages load or the same messages are read again', async () => {
