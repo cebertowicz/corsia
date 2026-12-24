@@ -11,7 +11,7 @@ from websockets.exceptions import WebSocketException
 
 from host_access import browser_cli, browser_dom_hit, browser_dom_write
 from host_access.browser_cdp import CdpClient, RunCommand
-from host_access.browser_dom_frames import walk_frames
+from host_access.browser_dom_frames import FrameWalk, walk_frames
 from host_access.browser_session_state import BrowserSessionError
 
 _CLICK_ERROR = ("The page gave an error or no answer while handling this click, so it may or may not have gone through. "
@@ -44,7 +44,8 @@ async def click_or_run(owner: Any, runtime: Any, command: RunCommand, endpoint: 
 async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], timeout: float) -> dict | None:
     """Click a wrapped link by one of its lines and say so as agent-browser does; None when the native click should run.
 
-    The page calls have no limit of their own, so they share the click's. A page that can't be looked at leaves the
+    The page calls have no limit of their own, so they share the click's. That time is the only limit on how many
+    frames and elements are searched: stopping at a count would refuse a link that is there to click. A page that can't be looked at leaves the
     click to the native path, which reports what is wrong with the page. Once the middle is known to be blank, a native
     press would miss and still be reported as a click, so a link that can't be pressed by a line is an error instead.
     """
@@ -52,10 +53,12 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
     try:
         async with asyncio.timeout(timeout), CdpClient(endpoint) as page:
             box = await browser_dom_hit.read_box(run, args[1])
-            if box is None or browser_dom_hit.is_empty(box) or not await _blank_centre(page, box):
+            if box is None or browser_dom_hit.is_empty(box):
                 return None
-            blank = True
-            found = await browser_dom_write.locate_target(run, page, args[1], by_line=True)
+            blank, walk = await _blank_centre(page, box)
+            if not blank:
+                return None
+            found = await browser_dom_write.locate_target(run, page, args[1], by_line=True, limited=False, walk=walk)
             if found is not None and not found.on_a_line:
                 return None  # no line is at the middle, but something else of the link's is, such as an image
             if found is not None:
@@ -97,11 +100,12 @@ async def _press(run: RunCommand, found: browser_dom_hit.Located, args: Sequence
         await asyncio.gather(click, return_exceptions=True)
 
 
-async def _blank_centre(page: CdpClient, box: dict) -> bool:
-    """Whether the page or one of its frames holds a wrapped element with this box and a blank middle."""
+async def _blank_centre(page: CdpClient, box: dict) -> tuple[bool, FrameWalk | None]:
+    """Whether the page or a frame holds a wrapped element with this box and a blank middle, and the frames if walked."""
     if await browser_dom_hit.blank_centre_lines(page, box):
-        return True
-    for frame in (await walk_frames(page)).frames:
+        return True, None
+    walk = await walk_frames(page, limited=False)
+    for frame in walk.frames:
         if await browser_dom_hit.blank_centre_lines(frame.session, box, frame.frame_id):
-            return True
-    return False
+            return True, walk
+    return False, walk

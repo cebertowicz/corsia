@@ -370,6 +370,26 @@ async def test_a_click_opens_a_link_that_wraps_around_a_blank_middle_in_chrome(n
                     browser_pane.clear_page_endpoint(thread, 'pane')
 
 
+async def test_a_click_opens_a_wrapped_link_inside_a_frame_from_another_site_in_chrome(native_owner):
+    thread = 'native-wrapped-far-frame'
+
+    async def title_becomes(expected):
+        async with asyncio.timeout(10):
+            while expected not in (said := await native_owner.run(thread, ('get', 'title'), session='existing')):
+                assert not said.startswith('Error:'), said
+                await asyncio.sleep(0.1)
+
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-far'))).startswith('Error:')
+        await title_becomes('blank middle true')
+        snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
+        ref = re.search(r'"See all" \[ref=(e\d+)\]', snapshot)
+        assert ref, snapshot
+        said = await native_owner.run(thread, ('click', '@' + ref.group(1)), session='existing')
+        assert not said.startswith('Error:'), said
+        await title_becomes('far link')
+
+
 async def test_a_click_on_a_wrapped_link_that_opens_a_confirm_box_says_so_and_returns_in_chrome(native_owner):
     thread = 'native-wrapped-confirm'
     with popup_fixture() as base:
@@ -706,6 +726,18 @@ def popup_fixture():
               return [document, document.querySelector('iframe').contentDocument].every(page => {
                 const link = page.querySelector('a'), box = link.getBoundingClientRect();
                 return !link.contains(page.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }); }</script>''',
+        # The same kind of link in a frame from another site, which Chrome runs in a process of its own.
+        '/wrapped-far': b'''<!doctype html><title>Far</title><script>
+            addEventListener('message', event => { document.title = event.data; });
+            const frame = document.createElement('iframe');
+            frame.style = 'display: block; width: 500px; height: 120px';
+            frame.src = location.origin.replace('127.0.0.1', 'localhost') + '/wrapped-far-child';
+            document.documentElement.append(frame);</script>''',
+        '/wrapped-far-child': b'''<!doctype html><p><span style="display: inline-block; width: 200px">List</span><a href="#"
+            onclick="parent.postMessage('far link', '*'); return false">See <br>all</a></p>
+            <script>const link = document.querySelector('a'), box = link.getBoundingClientRect();
+              const middle = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+              parent.postMessage('blank middle ' + !link.contains(middle), '*');</script>''',
         # A link of text, a line break and a tall image: its middle is on the image and on none of its line boxes.
         '/wrapped-image': b'''<!doctype html><title>Image</title><p style="font: 16px/20px sans-serif"><a href="#" id="pic"
             onclick="document.title = 'trusted ' + event.isTrusted; return false">Read<br><svg width="120" height="200"

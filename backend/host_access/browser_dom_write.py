@@ -9,7 +9,7 @@ from typing import Callable, Sequence
 from host_access import browser_dom_hit
 from host_access.browser_cdp import CdpClient, Rect, RunCommand, border_rect, protocol_int
 from host_access.browser_cdp_frames import Session
-from host_access.browser_dom_frames import locate_in_frames, moved, shifted, walk_frames
+from host_access.browser_dom_frames import FrameWalk, locate_in_frames, moved, shifted, walk_frames
 from host_access.browser_dom_hit import (
     Located, box_matches as _box_matches, cover_tag as _cover, in_viewport as _in_viewport,
     is_empty as _is_empty, isolated_context as _isolated_context, node_at_centre as _node_at_centre,
@@ -134,10 +134,11 @@ async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | No
         return (await _locate_in_page(run, cdp, selector, scroll=False))[0]
 
 
-async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_line: bool = False) -> Located | None:
+async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_line: bool = False,
+                        limited: bool = True, walk: FrameWalk | None = None) -> Located | None:
     """The node an agent ref or CSS selector names, in the page or a frame, located exactly as a write
     locates it (scrolling it into view as the native fill does); None when it can't be located."""
-    return (await _locate(run, page, selector, by_line=by_line))[0]
+    return (await _locate(run, page, selector, by_line=by_line, limited=limited, walked=walk))[0]
 
 
 async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
@@ -166,8 +167,8 @@ async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
     return name == "SELECT"
 
 
-async def _locate(run: RunCommand, page: CdpClient, selector: str, *,
-                  by_line: bool = False) -> tuple[Located | None, str, str | None]:
+async def _locate(run: RunCommand, page: CdpClient, selector: str, *, by_line: bool = False, limited: bool = True,
+                  walked: FrameWalk | None = None) -> tuple[Located | None, str, str | None]:
     """Find the node a write acts on, why not if absent, and the tag of what covers it.
 
     ``by_line`` (a click) also finds a wrapped link by one of its lines when the middle of its outline is blank.
@@ -178,6 +179,9 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str, *,
     before the page is scrolled to clear a cover, since a target in a frame always misses the page's hit
     test and would otherwise scroll the person's page on every write into a frame. That scroll moves the
     frames too, so their places are read again after it.
+
+    ``walked`` is a walk already made on this connection. Chrome names each cross-site frame once per connection, so
+    it is reused, with the frames' places read again. ``limited=False`` searches any number of frames and elements.
     """
     node, reason, box = await _locate_in_page(run, page, selector, by_line=by_line)
     walk = None
@@ -186,9 +190,10 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str, *,
         if node is not None and not deferred:
             return Located(node, page), reason, None
         if walk is None:
-            walk = await walk_frames(page)
+            walk = await moved(walked) if walked is not None else await walk_frames(page, limited=limited)
         found, framed, framed_cover = await locate_in_frames(
-            run, page, selector, box, walk, defer_when_missed=not retry and reason == "covered", by_line=by_line)
+            run, page, selector, box, walk, defer_when_missed=not retry and reason == "covered", by_line=by_line,
+            limited=limited)
         if framed == "ambiguous":
             return None, framed, None
         if node is not None:

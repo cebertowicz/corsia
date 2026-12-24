@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from host_access import browser_dom_frames, browser_dom_hit, browser_dom_write
+from host_access import browser_dom_frames, browser_dom_hit, browser_dom_write, browser_wrapped_click
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserSessionError
 
@@ -28,6 +28,8 @@ class Target:
         self.covers = covers or {}
         # The frames (by world) whose document holds an element with the target's box, whatever covers it.
         self.holds = set(holds)
+        # Per frame, how many elements its document has, when that matters.
+        self.elements = {}
         # Per frame, the lines of its wrapped element when the middle of the target's box is blank.
         self.lines = {}
         self.calls = []
@@ -98,7 +100,9 @@ class Target:
         if method == "Runtime.callFunctionOn" and "querySelectorAll" in params["functionDeclaration"]:
             self.hold_reads += 1
             frame = self.worlds[params["executionContextId"] - 1]
-            return {"result": {"type": "boolean", "value": frame in self.holds}}
+            limit = params["arguments"][1]["value"]
+            over = limit is not None and self.elements.get(frame, 0) > limit
+            return {"result": {"type": "boolean", "value": over or frame in self.holds}}
         if method == "DOM.resolveNode":
             self.resolved.append(params["backendNodeId"])
             return {"object": {"objectId": "field"}}
@@ -259,6 +263,52 @@ async def test_a_wrapped_link_on_the_page_with_a_look_alike_in_a_frame_is_refuse
     with pytest.raises(browser_dom_write.DomWriteRefused, match="more than one frame"):
         await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
     assert page.written == []
+
+
+class _NoNativeClick:
+    async def _run_admitted(self, *_args, **_kwargs):
+        raise AssertionError("the native click would miss this link")
+
+
+async def _click_with_the_pane_closed(monkeypatch, page, **frames):
+    _connect(monkeypatch, **{PAGE_URL: page}, **frames)
+    monkeypatch.setattr(browser_wrapped_click, "CdpClient", lambda _endpoint: page)
+    result, _ = await browser_wrapped_click.click_or_run(
+        _NoNativeClick(), None, _run, PAGE_URL, ("click", "@e2"), lease_id=None, timeout=5)
+    return json.loads(result.stdout)["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cross_site", [False, True])
+async def test_with_the_pane_closed_a_wrapped_link_is_clicked_on_a_page_with_more_frames_than_the_limit(monkeypatch, cross_site):
+    names = [f"frame-{number}" for number in range(browser_dom_frames.browser_cdp_frames.FRAME_LIMIT + 6)]
+    page, frames = _wrapped_on_page(), {}
+    page.owners = {name: 100 + number for number, name in enumerate(names)}
+    page.boxes.update({owner: {"content": FRAME_CONTENT} for owner in page.owners.values()})
+    page.frame_tree["childFrames"] = [] if cross_site else [{"frame": {"id": name}} for name in names]
+    if cross_site:
+        frames = {f"{FRAME_URL}/{name}": Target({}, {}, {"frame": {"id": name}}) for name in names}
+    assert await _click_with_the_pane_closed(monkeypatch, page, **frames) == {"clicked": "@e2"}
+    assert page.written == ["field"] and page.hold_reads + sum(frame.hold_reads for frame in frames.values()) == len(names) + 1
+
+
+@pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_is_clicked_beside_a_frame_with_more_elements_than_the_limit(monkeypatch):
+    page = _wrapped_on_page()
+    page.elements = {"child": browser_dom_frames._HOLDS_LIMIT + 1}
+    assert await _click_with_the_pane_closed(monkeypatch, page) == {"clicked": "@e2"}
+    assert page.written == ["field"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_in_a_cross_site_frame_is_clicked(monkeypatch):
+    """Chrome names a cross-site frame once per connection, so the look and the click share one walk."""
+    page = _page(hit=OWNER, owners={"oopif": OWNER})
+    page.hits[FRAMED_LINE_HIT] = OWNER
+    frame = _frame(hit=COVER)
+    frame.hits[LINE_HIT], frame.lines = LINK, {"oopif": LINES}
+    assert await _click_with_the_pane_closed(monkeypatch, page, **{FRAME_URL: frame}) == {"clicked": "@e2"}
+    assert frame.written == ["field"] and page.written == []
 
 
 @pytest.mark.asyncio
