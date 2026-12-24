@@ -444,7 +444,7 @@ describe('MeasurementPage Models change follows Cost', () => {
 	};
 	it.each([
 		['compared', cost(null), '$3.00 +17%'],
-		['not compared', cost(mark), '$3.00 not compared'],
+		['not compared', cost(mark), '$3.00 calculation changed'],
 		['unread', null, '$3.00'],
 	])('shows the class change of a Cost that is %s', async (_, body, expected) => {
 		let costAsked = false;

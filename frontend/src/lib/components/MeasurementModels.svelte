@@ -2,6 +2,7 @@
 	import {
 		loadMeasurementModels, MODEL_SIZE_CLASSES, type ModelRateReason, type ModelSizeCell, type ModelsState,
 	} from '$lib/stores/measurementModels';
+	import type { CostMark } from '$lib/stores/measurementCost';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { humanTokens } from '$lib/format';
 	import Button from './ui/Button.svelte';
@@ -17,10 +18,10 @@
 	const BLENDED_COLUMN = false;
 
 	/**
-	 * `compared` is Cost's own decision for the same scope and windows: false while its headline reads "not compared",
-	 * null until Cost has answered. A size class prints its percentage only when it is true.
+	 * `notCompared` is Cost's own decision for the same scope and windows: the mark its headline names while the windows
+	 * don't compare, null when they do, undefined until Cost has answered. A size class prints its percentage only on null.
 	 */
-	let { state, compared }: { state: ModelsState; compared: boolean | null } = $props();
+	let { state, notCompared }: { state: ModelsState; notCompared: CostMark | null | undefined } = $props();
 	/** The Other row is dropped when no model fell under the floor. */
 	const rows = $derived(state.rows.filter((row) => !(row.other && row.tasks === 0)));
 	const sizeColumns = $derived(MODEL_SIZE_CLASSES.filter((size) => rows.some((row) => row.sizes.some((cell) => cell.size === size))));
@@ -61,12 +62,12 @@
 	function cell(row: Row, size: string): ModelSizeCell | undefined {
 		return row.sizes.find((entry) => entry.size === size);
 	}
-	/** One class's figure and its change: "$1.07 -7%", "new" when the previous week had too few of the class, or Cost's "not compared". */
+	/** One class's figure and its change: "$1.07 -7%", "new" when the previous week had too few of the class, or the reason Cost gives for not comparing. */
 	function sizeRate(entry: ModelSizeCell): string {
 		const amount = `${entry.recording_gap ? 'at least ' : ''}${usd.format(entry.cost_per_task)}${entry.partial ? '*' : ''}`;
 		if (entry.change_reason === 'new') return `${amount} new`;
-		if (entry.cost_change === null || compared === null) return amount;
-		if (!compared) return `${amount} not compared`;
+		if (entry.cost_change === null || notCompared === undefined) return amount;
+		if (notCompared) return `${amount} ${notCompared.reason}`;
 		return `${amount} ${entry.cost_change >= 0 ? '+' : ''}${Math.round(entry.cost_change * 100)}%`;
 	}
 	function firstTry(entry: ModelSizeCell): string {
@@ -139,7 +140,7 @@
 										{#each sizeColumns as size (size)}
 											{@const entry = cell(row, size)}
 											{#if entry}
-												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
+												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span class:reason={notCompared}>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
 											{:else}
 												<td class="size none">—</td>
 											{/if}
@@ -216,11 +217,10 @@
 	td {
 		overflow-wrap: break-word;
 		text-align: left;
-		padding: 10px 10px 10px 0;
-		border-top: 1px solid var(--border-subtle);
+		padding: var(--space-3) 10px var(--space-3) 0;
 		vertical-align: middle;
 	}
-	thead th { color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-top: 0; padding-top: 0; padding-bottom: 6px; vertical-align: bottom; }
+	thead th { color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding-top: 0; padding-bottom: 6px; vertical-align: bottom; }
 	thead tr.sub th { padding-top: 0; }
 	thead th.by-size { padding-bottom: 2px; }
 	thead th.model,
@@ -231,6 +231,8 @@
 	td.tasks { width: 8%; }
 	tbody th { font-weight: 700; }
 	.size span { white-space: nowrap; }
+	/* A reason is words, not a figure: it wraps, so six size columns still fit the card. */
+	.size .reason { white-space: normal; }
 	/* Wide: the rate, then its first-try share on its own line, so the table fits beside the pie. */
 	.first-try { display: block; color: var(--text-secondary); }
 	.first-try .sep { display: none; }
@@ -288,9 +290,9 @@
 			clip-path: inset(50%);
 		}
 		/* A model is a block: its name, the labelled Share and Tasks pair, then its size cells. */
-		tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+		tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: var(--space-3) 0; }
 		tbody th,
-		tbody td { display: block; border: 0; width: auto; padding: 0; min-width: 0; }
+		tbody td { display: block; width: auto; padding: 0; min-width: 0; }
 		tbody th { grid-column: 1 / -1; }
 		td.spend,
 		td.tasks { width: auto; font-weight: 650; }
