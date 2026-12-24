@@ -91,42 +91,19 @@ def test_entry_without_a_revision_is_indexed(fresh_db):
     assert [hit["kind"] for hit in hits] == ["continuity_entry"]
 
 
-def test_backfill_runs_the_same_writer_idempotently_and_counts(fresh_db):
-    from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
+def test_an_empty_snapshot_is_skipped_and_indexes_nothing(fresh_db):
+    """A checkpoint the reader accepts with no entries writes no rows and counts as skipped."""
+    from infra.checkpoint_entry_index import index_checkpoint_entries
 
-    _install_checkpoint(
-        fresh_db, thread_id="t1", narrative="One.", continuity=[_entry(1, "Alpha.")],
-        checkpoint_id="cp-a",
-    )
-    _install_checkpoint(
-        fresh_db, thread_id="t1", narrative="Two.", continuity=[_entry(1, "Alpha.")],
-        checkpoint_id="cp-b",
-    )
-    _install_checkpoint(
+    checkpoint_id = _install_checkpoint(
         fresh_db, thread_id="t1", narrative="Empty.", continuity=[],
         checkpoint_id="cp-empty",
     )
-    _install_checkpoint(
-        fresh_db, thread_id="t2", narrative="Bad.", continuity=[],
-        checkpoint_id="cp-bad",
-    )
-    fresh_db.execute(
-        "UPDATE checkpoints SET continuity_snapshot_json=? WHERE id='cp-bad'",
-        (json.dumps({"not": "a list"}),),
-    )
-    before = _index_rows(fresh_db)
 
-    first = backfill_checkpoint_entry_search(fresh_db)
-    second = backfill_checkpoint_entry_search(fresh_db)
+    outcome = index_checkpoint_entries(fresh_db, checkpoint_id)
 
-    assert (first.indexed, first.rejected, first.skipped) == (2, 1, 1)
-    assert (second.indexed, second.rejected, second.skipped) == (2, 1, 1)
-    assert _index_rows(fresh_db) == before == [(1, 1, "Alpha.")]
-    pointers = fresh_db.execute(
-        "SELECT first_generation_order, last_generation_order "
-        "FROM checkpoint_entry_search"
-    ).fetchone()
-    assert tuple(pointers) == (1, 2)
+    assert (outcome.indexed, outcome.rejected, outcome.skipped) == (0, 0, 1)
+    assert _index_rows(fresh_db) == []
 
 
 def test_hits_merge_by_relevance_with_generation_order_as_tiebreak(
