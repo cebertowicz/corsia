@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from fastapi import FastAPI
 
 import app_lifecycle
 from host_access import browser_cli, browser_download, browser_executables, browser_identity, browser_launch
-from host_access.browser_copy_sweep import lock_profile_root
+from host_access.browser_copy_sweep import lock_folder
 from test_app_lifecycle_shutdown import _isolate_lifespan
 
 _BACKEND = """
@@ -79,11 +80,10 @@ def test_a_killed_backends_download_is_removed_only_after_its_installer_ends(tmp
                 pass
 
 
-def test_a_folder_being_created_hides_it_from_the_sweep(private):
-    """Between making the folder and locking it, the shared lock on the parent protects it."""
+def test_a_running_download_holds_off_the_sweep(private):
     home = private / "chrome-home-new"
     home.mkdir()
-    guard = lock_profile_root(private, exclusive=False)
+    guard = lock_folder(private, exclusive=False)
     try:
         assert browser_download.sweep_abandoned() == 0
         assert home.is_dir()
@@ -107,6 +107,18 @@ def test_the_sweep_creates_nothing_where_no_browser_was_used(tmp_path, monkeypat
     monkeypatch.setattr(browser_launch, "profile_root", lambda: tmp_path / "private")
     assert browser_download.sweep_abandoned() == 0
     assert not (tmp_path / "private").exists()
+
+
+async def test_waiting_for_a_sweep_does_not_stop_the_event_loop(tmp_path, private):
+    native = _script(tmp_path / "native", "exit 1\n")
+    sweeping = threading.Timer(1, os.close, [lock_folder(private, exclusive=True)])
+    sweeping.start()
+    download = asyncio.create_task(browser_download.install(native, tmp_path))
+    await asyncio.sleep(0.05)
+    assert sweeping.is_alive(), "the event loop stood still until the sweep ended"
+    assert not list(private.glob("chrome-home-*"))
+    with pytest.raises(browser_identity.BrowserIdentityError):
+        await download
 
 
 async def test_an_installer_that_starts_late_still_holds_the_lock(tmp_path, private, monkeypatch):
@@ -153,11 +165,11 @@ async def test_every_ending_releases_the_lock(tmp_path, private, monkeypatch, en
     monkeypatch.setattr(browser_cli, "invoke", install)
     if ending == "finished":
         await browser_download.install("native", tmp_path)
-        os.close(lock_profile_root(private / "chrome-installed", exclusive=True, nonblocking=True))
     else:
         with pytest.raises((browser_identity.BrowserIdentityError, browser_cli.CommandCancelled)):
             await browser_download.install("native", tmp_path)
     assert not list(private.glob("chrome-home-*"))
+    os.close(lock_folder(private, exclusive=True, nonblocking=True))
     with pytest.raises(OSError):
         os.fstat(locks[0])
 
