@@ -6,6 +6,7 @@ contains PLAIN. The person reads the same routes signed in.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import uuid
 
@@ -252,6 +253,24 @@ def _shape(value):
     return "text" if isinstance(value, str) else value
 
 
+_STATE_KEYS = {"state", "condition", "liveness", "label_key", "tone_key", "held_by", "status", "assignee", "size"}
+
+
+def _facts(value, key="", at=""):
+    """Each state word and time in an answer, by where it stands."""
+    if isinstance(value, dict):
+        return {k: v for name, item in value.items() for k, v in _facts(item, name, f"{at}/{name}").items()}
+    if isinstance(value, list):
+        return {k: v for index, item in enumerate(value) for k, v in _facts(item, key, f"{at}/{index}").items()}
+    if not isinstance(value, str):
+        return {}
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return {at: value} if key in _STATE_KEYS else {}
+    return {at: value}
+
+
 def _cloud_off(db, on=True):
     set_project_cloud_models_off("beta", cloud_models_off=on, db=db)
     db.commit()
@@ -298,6 +317,44 @@ async def test_a_fenced_agent_keeps_the_facts_and_loses_the_words(scene):
         if "PLAIN" in json.dumps(before[name]) and name != "/api/plans/operator/nodes/{node_id}/child":
             assert "PLAIN" in text, name
     assert sealed == set(before)  # the scene puts withheld words in every answer, so none passed by being empty
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_plan_keeps_its_states_and_times(scene):
+    before = {name: _facts(_person(*call)) for name, call in _paths(scene).items()}
+    _cloud_off(scene["db"])
+    for name, call in _paths(scene).items():
+        assert _facts(await _agent("agent", *call)) == before[name], name
+    seen = {(at.rpartition("/")[2], value) for facts in before.values() for at, value in facts.items()}
+    assert {("condition", "terminal"), ("liveness", "needs-review"), ("held_by", "user"),
+            ("status", "in_progress")} <= seen
+    assert any("/open_starts/" in at for facts in before.values() for at in facts)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_tasks_own_wait_stays_beside_a_withheld_one(scene):
+    """Only the withheld task, the branch over it and the plan's header lose what they wait for."""
+    db, plan, you = scene["db"], scene["plain"], _actor("plain", "alpha")
+    made = {}
+    for name, year, reason in (("open", 2030, "PLAIN supplier"), ("mixed", 2031, "PLAIN printer")):
+        branch = service.add_node(plan, kind="phase", title=f"PLAIN {name}", acceptance_criteria="PLAIN", db=db).id
+        leaf = service.add_node(plan, kind="task", title="PLAIN wait", acceptance_criteria="PLAIN", parent_id=branch,
+                                db=db).id
+        db.commit()
+        _op(db, plan, leaf, "arm_watch", you, expected_event=reason,
+            condition={"type": "deadline", "value": f"{year}-01-01T00:00:00+00:00"})
+        made[name], made[f"{name} leaf"] = branch, leaf
+    _op(db, plan, scene["waits"], "edit", you, parent_id=made["mixed"])
+    call = ("/api/plans/operator/threads/plain", {})
+    [before] = _person(*call)["plans"]
+    db.execute("UPDATE threads SET local_only=1 WHERE id IN ('sealed','worker')")
+    db.commit()
+    [after] = (await _agent("agent", *call))["plans"]
+    was, now = ({node["id"]: node.get("wait") for node in entry["nodes"]} for entry in (before, after))
+    for name in ("open", "open leaf", "mixed leaf"):
+        assert was[made[name]] and now[made[name]] == was[made[name]], name
+    for seen, kept in ((was[made["mixed"]], now[made["mixed"]]), (before["display"]["wait"], after["display"]["wait"])):
+        assert kept == {**seen, "label": WITHHELD_LOCAL_ONLY_CHAT}
 
 
 @pytest.mark.asyncio

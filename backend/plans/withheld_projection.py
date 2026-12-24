@@ -19,17 +19,20 @@ from plans.current import READ_KEYS
 _STATES = frozenset({
     "pending", "active", "paused", "review_requested", "accepted", "accepted_with_followup",
     "failed", "closed", "armed", "resolved", "expired", "draft", "raised", "parent_reviewed",
+    "awaiting_user",  # an approval's, in Activity
 })
 _ENUM_VALUES = {
-    **{key: _STATES for key in ("state", "prior_state", "new_state", "status")},
+    **{key: _STATES for key in ("state", "prior_state", "new_state")},
+    "status": _STATES | {"complete", "in_progress", "partial"},  # the last three are a cost's
     "kind": frozenset({"phase", "track", "task", "paused", "blocked", "waiting", "thread", "project_scope", "workspace_scope", "user", "external", "system", "human_review", "human_decision", "parent_agent"}),
-    "owner_kind": frozenset({"thread", "project_scope", "workspace_scope", "user", "external", "system"}),
-    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review"}),
+    **{key: frozenset({"thread", "project_scope", "workspace_scope", "user", "external", "system"})
+       for key in ("owner_kind", "held_by")},
+    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review", "terminal"}),
     "condition_type": frozenset({"deadline", "dependency", "event", "milestone"}),
     "type": frozenset({"deadline", "dependency", "event", "milestone"}),
     "label_key": frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"}),
     "tone_key": frozenset({"active", "human-review", "waiting", "complete", "failed", "closed"}),
-    "liveness": frozenset({"idle", "advancing", "waiting", "blocked", "paused"}),
+    "liveness": frozenset({"idle", "advancing", "waiting", "blocked", "paused", "needs-review"}),
     "assignee": frozenset({"user", "coordinator", "subagent"}),
     "size": frozenset({"XS", "S", "M", "L", "XL", "XXL", "unknown"}),
     "section": frozenset({"current", "recent", "later"}),
@@ -44,7 +47,8 @@ _ID_KEYS = frozenset({"id", "ranked_by", "unmet_dependencies", "attention_path"}
 
 
 def _timestamp(key: str, value: str) -> bool:
-    if not (key.endswith("_at") or key in {"as_of", "at", "date", "deadline", "scheduled_until", "until", "value"}):
+    if not (key.endswith("_at") or key in {"as_of", "at", "date", "deadline", "scheduled_until", "until", "value",
+                                         "open_starts"}):
         return False
     try:
         datetime.fromisoformat(value.replace("Z", "+00:00"))

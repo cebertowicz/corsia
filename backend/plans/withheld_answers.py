@@ -74,8 +74,8 @@ class PlanWords:
             return [self.parts(item, hits) for item in value]
         return value
 
-    def node(self, node: dict, intents: dict[str, str]) -> dict:
-        """One node of a plan the reader may read."""
+    def node(self, node: dict, intents: dict[str, str], held: dict[str, str] | None = None) -> dict:
+        """One node of a plan the reader may read; ``held`` gets its words when what it waits for is withheld."""
         hits: list[str] = []
         out = self.parts(node, hits)
         if hits:
@@ -84,6 +84,8 @@ class PlanWords:
                 out["execution"]["primary_reason"] = project(out["execution"].get("primary_reason"), words=hits[0])
         if words := intents.get(str(node["id"])):
             out.update({key: project(out.get(key), words=words) for key in _INTENT_TEXT})
+        if held is not None and hits and any(out.get(key) != node.get(key) for key in ("execution", "wait")):
+            held[str(node["id"])] = hits[0]
         return out
 
     def intents(self, node_ids: list[str]) -> dict[str, str]:
@@ -105,18 +107,23 @@ class PlanWords:
         hits: list[str] = []
         out = self.parts({key: value for key, value in entry.items() if key != "nodes"}, hits)
         if "nodes" in entry:
-            out["nodes"] = [self.node(node, intents) for node in nodes]
-            if any(node.get(key) != was.get(key) for node, was in zip(out["nodes"], nodes, strict=True)
-                   for key in ("execution", "wait")):
-                self._rolled_up_waits(out)
+            held: dict[str, str] = {}
+            out["nodes"] = [self.node(node, intents, held) for node in nodes]
+            self._rolled_up_waits(out, held)
         return out
 
     @staticmethod
-    def _rolled_up_waits(entry: dict) -> None:
+    def _rolled_up_waits(entry: dict, held: dict[str, str]) -> None:
         """A branch and the plan's header repeat the soonest wait beneath them, whoever it names."""
-        for holder in (entry["display"], *entry["nodes"]):
-            if holder.get("wait"):
-                holder["wait"] = project(holder["wait"])
+        by_id = {str(node["id"]): node for node in entry["nodes"]}
+        for node_id, words in held.items():
+            above = by_id.get(str(by_id[node_id]["parent_id"]))
+            while above is not None:
+                if above.get("wait") and str(above["id"]) not in held:
+                    above["wait"] = project(above["wait"], words=words)
+                above = by_id.get(str(above["parent_id"]))
+            if entry["display"].get("wait"):
+                entry["display"]["wait"] = project(entry["display"]["wait"], words=words)
 
 
 def envelope(answer: dict, *, recipient: str | None, documents: DocumentWords, db) -> dict:
