@@ -6,6 +6,7 @@ change or failure returns the entry; after it, only the bytes are left to go.
 
 from __future__ import annotations
 
+from datetime import timedelta
 import fcntl
 import os
 from pathlib import Path
@@ -17,10 +18,12 @@ from core import file_cleanup as cleanup, file_cleanup_remove as remover
 from core.file_cleanup_remove import settle_held
 from core.workspace_scaffolding import atomic_rename_noreplace_at
 from infra.database import TransactionOwnershipError
+from registry import models
 from registry.holding import holding_name
-from registry.keep_removals import removed_for_thread
+from registry.keep_removals import is_recorded, record_removal, removed_for_thread
 from registry.keep_store import write_keep
 from registry.keep_walk import DIRECTORY_FLAGS
+from registry.ownership import release_artifact
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, MOMENTS, SOON, STARTED, WHEN, agent, at, db, holding_folders, make_file, make_folder, register,
     removals, state_of, workspace,
@@ -95,6 +98,50 @@ def test_a_new_file_made_between_the_move_and_the_record_survives_with_its_regis
     assert entry.read_text() == "new" and state_of(db, made[0]) == "active"
     assert report.removed == [entry] and removals(db) == [str(entry)]  # The old one did leave.
     assert holding_folders(agent) == []
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_reregistration_after_the_replacement_check_preserves_the_identity(db, agent, at, released):  # noqa: F811
+    entry = make_file(agent / "working" / "draft.md", "old")
+    artifact = register(db, entry)
+    if released:
+        release_artifact(integration="local", type="document", external_id=str(entry), actor_thread_id=AGENT,
+                         authority="owner", reason="test released", source_path="test", db=db)
+    db.execute("UPDATE artifact_identities SET updated_at='old' WHERE id=?", (artifact,))
+    db.execute("UPDATE artifact_registrations SET updated_at='old' WHERE artifact_id=?", (artifact,))
+    db.commit()
+
+    def replace_and_register():
+        make_file(entry, "replacement")
+        models.register_artifact(integration="local", type="document", external_id=str(entry), path=str(entry),
+                                 parent_thread_id=AGENT, retention="ephemeral", db=db)
+        # The replacement may also disappear before the database lock. A fresh file check alone
+        # cannot establish that the old registration still belongs to the entry in holding.
+        entry.unlink()
+        identity = db.execute("SELECT updated_at FROM artifact_identities WHERE id=?", (artifact,)).fetchone()
+        registration = db.execute("SELECT updated_at FROM artifact_registrations WHERE artifact_id=?",
+                                  (artifact,)).fetchone()
+        assert (identity[0] == "old") == released
+        assert registration[0] != "old"
+
+    ran = at("as the lock is taken", replace_and_register)
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert ran and report.removed == [entry] and state_of(db, artifact) == "active"
+    assert not entry.exists() and removals(db) == [str(entry)]
+
+
+def test_an_unregistered_late_replacement_can_reactivate_the_identity(db, agent, at):  # noqa: F811
+    entry = make_file(agent / "working" / "draft.md", "old")
+    artifact = register(db, entry)
+    ran = at("as the lock is taken", lambda: make_file(entry, "replacement"))
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert ran and report.removed == [entry] and entry.read_text() == "replacement"
+    assert state_of(db, artifact) == "tombstone"
+    assert register(db, entry) == artifact and state_of(db, artifact) == "active"
 
 
 @pytest.mark.parametrize("taken", [False, True])
@@ -232,6 +279,33 @@ def test_an_entry_nobody_can_check_after_the_move_is_unread_and_not_refused(db, 
 
     (entry / "sub").chmod(0o755)
     assert report.unread == report.put_back == [entry] and report.refused == [] and removals(db) == []
+
+
+def test_expired_receipt_is_removed_once_before_its_held_entry_is_restored(db, agent, monkeypatch):  # noqa: F811
+    work = agent / "working"
+    path = work / "expired.md"
+    expired = SOON - timedelta(days=31)
+    holding = work / holding_name(expired)
+    held = make_file(holding / path.name, "recover me")
+    os.utime(held, (SOON.timestamp(), SOON.timestamp()))
+    record_removal(path, owner_thread_id=AGENT, is_folder=False, db=db, now=expired)
+    assert is_recorded(db, path, expired)
+    due = [make_file(work / name) for name in ("old-a.md", "old-b.md")]
+
+    expire = remover.expire_removals
+    expirations = []
+
+    def expiry(connection, now):
+        expirations.append(now)
+        expire(connection, now)
+
+    monkeypatch.setattr(remover, "expire_removals", expiry)
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert expirations == [SOON]
+    assert report.put_back == [path] and set(report.removed) == set(due)
+    assert path.read_text() == "recover me" and not holding.exists()
+    assert not is_recorded(db, path, expired)
 
 
 def test_bytes_the_disk_will_not_delete_stay_held_and_go_at_the_next_settling(db, agent):  # noqa: F811

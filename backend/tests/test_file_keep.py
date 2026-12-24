@@ -9,7 +9,7 @@ from core.thread_lifecycle_trims import _unit_is_stale
 from infra.database import get_db
 from registry import models, pane_layout
 from registry.keep_areas import WorkAreas
-from registry.keep_removals import record_removal, removed_for_thread
+from registry.keep_removals import expire_removals, record_removal, removed_for_thread
 from registry.keep_state import keep_state, leave_date
 from registry.keep_store import write_keep
 from registry.keep_walk import entry_facts
@@ -400,7 +400,7 @@ def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     assert not removed_for_thread(db, stranger, now)
     row = db.execute("SELECT state,metadata FROM artifact_identities WHERE id=?", (artifact["id"],)).fetchone()
     assert row["state"] == "tombstone" and '"cleanup"' in row["metadata"]
-    record_removal(tmp_path / "other", owner_thread_id=owner, is_folder=False, db=db, now=now + timedelta(days=31))
+    expire_removals(db, now + timedelta(days=31))
     assert db.execute("SELECT COUNT(*) FROM file_removal_panes").fetchone()[0] == 0
 
 
@@ -621,7 +621,8 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     assert refresh_for_thread(owner) is False
     assert cached_states(db, [child])[child] == previous
     assert tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()) == row
-    assert "RepoPolicyQueryError('unavailable')" in caplog.text
+    assert 'WorkAreas inventory failed: an unexpected error' in caplog.text
+    assert 'unavailable' not in caplog.text
 
 
 def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_path):

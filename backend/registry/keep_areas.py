@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 import logging
 import os
@@ -86,14 +85,9 @@ def _repo_inventory(db, workspace: Path, policies=None) -> list[Path]:
     return protected
 
 
-def scope_folders(db, workspace: Path) -> Iterator[Path]:
-    """The workspace's folder and each project's; ``ValueError`` at a project that has none."""
-    yield workspace
-    for row in db.execute("SELECT name,path FROM projects"):
-        root = project_row_folder(workspace, row)
-        if root is None:
-            raise ValueError("project root is unavailable")
-        yield root.resolve(strict=False)
+def project_scope_rows(db) -> list:
+    """Inputs to the work-area project fence, without consulting the filesystem."""
+    return db.execute("SELECT id,name,path FROM projects ORDER BY rowid").fetchall()
 
 
 def person_owned_paths(db) -> list[str]:
@@ -114,13 +108,18 @@ class WorkAreas:
         self.db = db
         self.workspace = (workspace or config.WORKSPACE).resolve(strict=False)
         self.valid = False
-        self.scopes: list[Path] = []
+        self.scopes: list[Path] = [self.workspace]
+        self.project_rows: list = []
         self.repos: list[Path] = []
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
         try:
-            for scope in scope_folders(db, self.workspace):  # One at a time: those before a failure are kept.
-                self.scopes.append(scope)
+            self.project_rows = project_scope_rows(db)
+            for row in self.project_rows:  # Keep the roots that resolved before a failure.
+                scope = project_row_folder(self.workspace, row)
+                if scope is None:
+                    raise ValueError("project root is unavailable")
+                self.scopes.append(scope.resolve(strict=False))
             if policy_invalid:
                 raise RepoPolicyQueryError("repository policy is malformed")
             self.repos = _repo_inventory(db, self.workspace, policies)

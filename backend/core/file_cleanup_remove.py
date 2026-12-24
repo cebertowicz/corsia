@@ -45,7 +45,9 @@ from core.workspace_scaffolding import AtomicRenameUnavailableError, atomic_rena
 from infra.database import TransactionOwnershipError, write_transaction
 from registry.holding import has_holding_prefix, holding_instant, holding_name
 from registry.keep_areas import WorkAreas
-from registry.keep_removals import is_recorded, record_removal
+from registry.keep_removals import (
+    TakenIdentities, expire_removals, identity_evidence, is_recorded, record_removal, retirement_candidates,
+)
 from registry.keep_walk import DIRECTORY_FLAGS, item_signature, open_directory, walk_at, walked_facts
 
 #: A rename the folder or its volume refuses.
@@ -91,7 +93,7 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
                 os.fsync(held_fd)
                 os.fsync(folder_fd)
                 recorded = _unchanged(held_fd, entry.name, found) and _record(
-                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout)
+                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout, report)
             except Exception as error:
                 recorded = _after_failure(db, entry, at, error, report)
             if recorded is None:
@@ -106,7 +108,8 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
 def _check(db, registry: Registry, entry: Entry, facts: tuple, now: datetime, rollout: str) -> str:
     """``NOT_KEPT`` when the entry may leave now, ``UNKNOWN`` when that cannot be read, else ``KEPT``."""
     try:
-        return NOT_KEPT if registry.current().still_due(db, entry, facts, now, rollout) else KEPT
+        due, _ = registry.current().still_due(db, entry, facts, now, rollout)
+        return NOT_KEPT if due else KEPT
     except Unchecked as error:
         _log("could not be checked", error)
         return UNKNOWN
@@ -151,30 +154,45 @@ def _holding_folder(entry: Entry, folder_fd: int, report: CleanupReport) -> Iter
 
 
 def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: tuple,
-            now: datetime, rollout: str) -> bool:
+            now: datetime, rollout: str, report: CleanupReport) -> bool:
     """Write the Deleted record unless something holds the entry now; say whether it was written.
 
     The registry is read before the write lock is taken. Under it the reading is only
     checked: one that is out of date gives the lock up and is made again.
     """
     where = {entry.path: held}
+    protected: set[str] = set()
     for _try in range(_TRIES):
         snapshot = registry.current(where)
+        due, drafts = snapshot.still_due(db, entry, facts, now, rollout, where)
+        if not due:
+            return False
         taken = snapshot.taken(entry, held, is_folder=is_folder)
+        evidence = retirement_candidates(db, taken)
         with write_transaction(db, scope="file_cleanup_record") as connection:
+            if not snapshot.live_inputs_match(connection, drafts):
+                break
+            current = identity_evidence(connection, evidence)
+            protected.update(artifact_id for artifact_id, _, _ in taken
+                             if artifact_id not in evidence or current.get(artifact_id) != evidence[artifact_id])
             if not snapshot.is_current(connection):
                 continue
-            if not snapshot.still_due(connection, entry, facts, now, rollout, where):
-                return False
+            identities = TakenIdentities(
+                [artifact_id for artifact_id, _, _ in taken],
+                [(artifact_id, str(entry.path) if exact else None) for artifact_id, _, exact in taken
+                 if artifact_id not in protected],
+            )
             record_removal(entry.path, owner_thread_id=entry.folder.owner, is_folder=is_folder,
-                           db=connection, now=at, taken=taken)
+                           db=connection, now=at, taken=identities)
             stamp = read_stamp(connection)
-        # Nothing else can write before the commit, so the reading stays true but for what just left.
-        # Set only after it: a commit that failed leaves the stamp as it was.
+        # Set after commit. While the lock was held, only this removal changed the snapshot.
         snapshot.stamp = stamp
         return True
-    logger.warning("file cleanup: the registry changed at every try to record a removal")
-    raise Unchecked
+    else:
+        logger.warning("file cleanup: the registry changed at every try to record a removal")
+        raise Unchecked
+    report.kept.append(entry.path)
+    return False
 
 
 def _after_failure(db, entry: Entry, at: datetime, error: Exception, report: CleanupReport) -> bool | None:
@@ -247,7 +265,7 @@ def _log(what: str, error: BaseException) -> None:
     logger.warning("file cleanup: an entry {}: {}", what, failure_category(error.__cause__ or error))
 
 
-def settle_held(db, report: CleanupReport | None = None) -> CleanupReport:
+def settle_held(db, report: CleanupReport | None = None, *, now: datetime | None = None) -> CleanupReport:
     """Finish or undo every removal a stop cut short; needs nothing else of a run.
 
     An entry with its Deleted record is deleted; one without goes back to its
@@ -256,6 +274,7 @@ def settle_held(db, report: CleanupReport | None = None) -> CleanupReport:
     if db.in_transaction:
         raise TransactionOwnershipError("settling held entries requires a clean connection")
     report = report if report is not None else CleanupReport()
+    expire_removals(db, now or datetime.now(timezone.utc))
     areas = WorkAreas(db)
     if not areas.valid:
         report.stopped = INVENTORY  # The scopes read before the failure are still settled.

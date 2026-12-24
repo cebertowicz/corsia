@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+from importlib import import_module
 from pathlib import Path
 from time import monotonic
 
@@ -57,6 +58,8 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) ->
     with _run_lock(db) as owns_attempt:
         if not owns_attempt:
             return
+        # Retirement uses the plan API. Load it before a cold child acquires any write lock.
+        import_module("plans.public")
         _recover(db, current)
         _finish_notes(db, current, zone)
         if recovery_only:
@@ -76,7 +79,7 @@ def _recover(db, now: datetime) -> None:
     report = CleanupReport()
     started = monotonic()
     try:
-        settle_held(db, report)
+        settle_held(db, report, now=now)
     except Exception as error:
         logger.warning("file cleanup restart recovery: {}", failure_category(error))
     _counts(result, report, monotonic() - started)

@@ -36,7 +36,7 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     if db.in_transaction:
         raise TransactionOwnershipError("the file cleanup requires a clean connection")
     now = now or datetime.now(timezone.utc)
-    report = settle_held(db, report)
+    report = settle_held(db, report, now=now)
     if not is_activated(db):
         report.stopped = NOT_ACTIVATED
         return report

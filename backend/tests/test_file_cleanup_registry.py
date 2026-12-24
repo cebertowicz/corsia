@@ -76,7 +76,10 @@ def test_whatever_is_committed_before_the_record_stops_the_removal(
 
     assert ran and page.read_text() == "work" and (entry / "sub" / "result.txt").exists()
     assert report.removed == report.refused == report.unread == [] and removals(db) == []
-    assert report.kept + report.put_back == [entry]
+    if what == "a waiting draft" and moment == "as the lock is taken":
+        assert report.kept == report.put_back == [entry]
+    else:
+        assert report.kept + report.put_back == [entry]
     assert state_of(db, artifact) == "active" and holding_folders(agent) == []
 
 
@@ -92,7 +95,29 @@ def test_a_project_added_inside_an_entry_stops_the_removal(db, workspace, agent,
 
     assert ran and (entry / "top.txt").read_text() == "work" and (entry / "sub" / "inside").is_dir()
     assert report.removed == report.refused == [] and removals(db) == [] and holding_folders(agent) == []
-    assert report.kept + report.put_back == [entry] and report.unread == report.put_back
+    if moment == "as the lock is taken":
+        assert report.kept == report.put_back == [entry] and report.unread == []
+    else:
+        assert report.kept + report.put_back == [entry] and report.unread == report.put_back
+
+
+def test_a_project_moved_as_the_lock_is_taken_puts_the_entry_back(db, workspace, agent, at):  # noqa: F811
+    entry = make_folder(agent / "draft")
+    _repository(db, workspace)
+    old = workspace / "projects" / "example"
+    new = old.with_name("moved")
+
+    def move_project():
+        old.rename(new)
+        db.execute("UPDATE projects SET path=? WHERE id='p'", (str(new),))
+        db.commit()
+
+    ran = at("as the lock is taken", move_project)
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert ran and new.is_dir() and (entry / "top.txt").read_text() == "work"
+    assert report.kept == report.put_back == [entry]
+    assert report.removed == report.refused == report.unread == removals(db) == []
 
 
 @pytest.mark.parametrize("moment", ["after the move", "after the last walk", "as the lock is taken"])
@@ -301,7 +326,9 @@ def test_a_removal_costs_the_same_however_much_is_registered(db, workspace, agen
         assert len(report.removed) == len(under_lock) == len(whole) == 3
         costs[size] = {"under the lock": list(under_lock), "each further entry": whole[1:], "first entry": whole[0]}
 
-    assert min(costs[10]["under the lock"][0]) > 0  # The counters do count.
+    for steps, names in costs[10]["under the lock"]:
+        assert steps > 0 and names == 0  # SQL is counted; path checks happen outside the lock.
+    assert costs[10]["first entry"][1] > 0
     assert costs[1000]["first entry"] > costs[10]["first entry"]  # And see the registry being read.
     assert costs[1000]["under the lock"] == costs[10]["under the lock"]
     assert costs[1000]["each further entry"] == costs[10]["each further entry"]

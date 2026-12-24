@@ -10,7 +10,7 @@ from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
-from registry.waiting_drafts import waiting_draft_marks
+from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
 
 
 def _date(value: str) -> datetime:
@@ -64,14 +64,14 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
     ).fetchall()
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
-    records += waiting_draft_marks(db, areas.workspace, index.memo)
+    records += waiting_draft_marks(waiting_drafts(db), areas.workspace, index.memo)
     return _marks_by_entry(unique, records, areas, index)
 
 
-def collect_draft_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
+def collect_draft_marks(drafts: list[dict], locations: list[tuple[Path, Path]], *, areas: WorkAreas,
                         index: EntryIndex) -> dict[Path, list[tuple[datetime | None, str]]]:
     """The waiting drafts' part of ``collect_marks``, for a caller that holds the rest already."""
-    marks = waiting_draft_marks(db, areas.workspace, index.memo)
+    marks = waiting_draft_marks(drafts, areas.workspace, index.memo)
     return _marks_by_entry(list(dict.fromkeys(locations)), marks, areas, index)
 
 

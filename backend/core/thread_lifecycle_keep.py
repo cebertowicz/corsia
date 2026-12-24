@@ -33,6 +33,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from core.file_cleanup_state import failure_category
 from core.thread_lifecycle_paths import remove_tree
 from registry import keep_state as reader
 from registry.entry_index import EntryIndex
@@ -92,7 +93,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         marks = reader.collect_marks(db, list(locations.values()), areas=areas, index=index)
         rollout = reader.rollout_date(db)
     except _UNREADABLE as exc:
-        logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)
+        logger.warning("Keep reader could not answer for {} paths: {}", len(paths), failure_category(exc))
         return _unknown(paths)
 
     # What is left is the platform's own entry in a thread folder: it goes with it.
@@ -109,7 +110,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
             leave, _shown = reader.leave_date(state, db, now, rollout=rollout)
             answers[entry] = KEPT if state["kept"] and leave > now else NOT_KEPT
         except _UNREADABLE as exc:
-            logger.warning("Keep reader could not answer for {}: {!r}", entry, exc)
+            logger.warning("Keep reader could not check an entry: {}", failure_category(exc))
             answers[entry] = UNKNOWN
     return answers
 

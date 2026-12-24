@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from infra.database import write_transaction
 from registry import models
+from registry.keep_facts import invalidate
 from registry.path_spelling import Respelling
 from registry.view import _pane_visible_where
 
@@ -48,12 +50,40 @@ def taken_with(path: Path, identities: Iterable[tuple[str, str]], *, is_folder: 
     return taken
 
 
+_IDENTITY_EVIDENCE_SQL = """SELECT i.id,i.state,i.path,i.updated_at,r.id,r.updated_at
+    FROM artifact_identities i LEFT JOIN artifact_registrations r ON r.artifact_id=i.id
+    WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY i.id,r.id"""
+
+
+def identity_evidence(db, ids: Iterable[str]) -> dict[str, list[tuple]]:
+    """Identity and registration versions, using only the indexed candidates' rows."""
+    ids = list(ids)
+    if not ids:
+        return {}
+    evidence: dict[str, list[tuple]] = {}
+    for row in db.execute(_IDENTITY_EVIDENCE_SQL, (json.dumps(ids),)):
+        evidence.setdefault(row[0], []).append(tuple(row[1:]))
+    return evidence
+
+
+def retirement_candidates(db, taken: list[tuple[str, str, bool]]) -> dict[str, list[tuple]]:
+    """Read registration evidence before checking whether the old names were reused."""
+    evidence = identity_evidence(db, (artifact_id for artifact_id, _, _ in taken))
+    return {artifact_id: rows for artifact_id, path, _ in taken
+            if (rows := evidence.get(artifact_id)) and rows[0][:2] == ('active', path) and _names_nothing(path)}
+
+
+@dataclass(frozen=True)
+class TakenIdentities:
+    pane_ids: list[str]
+    retire: list[tuple[str, str | None]]
+
+
 def _identities(connection, canonical: str, *, is_folder: bool,
-                taken: list[tuple[str, str, bool]] | None) -> tuple[list, str, tuple[str, ...]]:
+                taken: TakenIdentities | None) -> tuple[list, str, tuple[str, ...]]:
     """The identities this removal retires, and the SQL and values matching every one it showed."""
     if taken is not None:
-        return ([(row[0], canonical if row[2] else None) for row in taken if _names_nothing(row[1])],
-                "i.id IN (SELECT value FROM json_each(?))", (json.dumps([row[0] for row in taken]),))
+        return taken.retire, "i.id IN (SELECT value FROM json_each(?))", (json.dumps(taken.pane_ids),)
     # A removed folder takes every identity at or under its canonical path:
     # its own row plus anything below it. The range's upper bound is the
     # separator's next character, so a sibling that merely shares the
@@ -80,19 +110,15 @@ def is_recorded(db, path: Path, at: datetime) -> bool:
 
 def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: bool,
                    db, now: datetime | None = None,
-                   taken: list[tuple[str, str, bool]] | None = None) -> int:
+                   taken: TakenIdentities | None = None) -> int:
     """Record one removed entry and retire its identities in the same transaction.
 
-    With ``taken``, what ``taken_with`` found for an entry moved aside, ``path`` is
-    its canonical path and is used as given. Every list that showed the entry gets
-    the record, but an identity whose path names a file again belongs to that new
-    file and stays active.
+    For an entry moved aside, ``taken`` carries the pane identities and the subset
+    still eligible for retirement. Its canonical ``path`` is used as given.
     """
     now = now or datetime.now(timezone.utc)
     canonical = str(path) if taken is not None else str(Path(path).expanduser().resolve(strict=False))
     with write_transaction(db, scope="record_cleanup_removal") as connection:
-        from registry.keep_facts import invalidate
-
         invalidate(connection, canonical)
         identities, pane_match, match_parameters = _identities(
             connection, canonical, is_folder=is_folder, taken=taken)
@@ -122,12 +148,17 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
         )
         for artifact_id in ids:
             models.retire(artifact_id, tombstone=True, cause="cleanup", db=connection)
-        # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
-        cutoff = (now - timedelta(days=30)).isoformat()
+        return removal_id
+
+
+def expire_removals(db, now: datetime) -> None:
+    """Expire Deleted records and their pane entries before settling held bytes."""
+    # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
+    cutoff = (now - timedelta(days=30)).isoformat()
+    with write_transaction(db, scope="file_cleanup_expire_receipts") as connection:
         connection.execute("DELETE FROM file_removal_panes WHERE removal_id IN "
                            "(SELECT id FROM file_removals WHERE julianday(removed_at)<julianday(?))", (cutoff,))
         connection.execute("DELETE FROM file_removals WHERE julianday(removed_at)<julianday(?)", (cutoff,))
-        return removal_id
 
 
 def removed_for_thread(db, thread_id: str, now: datetime) -> list[dict]:
