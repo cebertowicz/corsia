@@ -72,6 +72,34 @@ async def test_a_call_with_no_known_caller_is_refused(world, caller):  # noqa: F
     assert _project_of(T_ALPHA) == P_ALPHA
 
 
+@pytest.mark.parametrize(("chat", "project"), [
+    (T_OPEN, None), (T_OPEN, P_ALPHA), (T_OPEN, P_SECRET), (T_ALPHA, P_BETA), (T_SECRET, None),
+])
+async def test_a_designated_agent_whose_row_cannot_be_read_is_refused(world, monkeypatch, chat, project):  # noqa: F811
+    monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda db=None: "no-such-thread")
+    before = _project_of(chat)
+
+    assert (await _set_project(chat, project, _thread_id="no-such-thread")).startswith(ONLY)
+    assert _project_of(chat) == before
+
+
+@pytest.mark.parametrize(("caller", "chat", "project", "counted"), [
+    (CALLER_ALPHA, T_ALPHA, P_BETA, [{"local_only": False}]),
+    (CORSIA_AGENT, T_ALPHA, P_SECRET, [{"local_only": True}]),
+    (CORSIA_AGENT, T_ALPHA, P_BETA, []),
+])
+async def test_a_refused_move_is_counted_once_by_kind(world, monkeypatch, caller, chat, project, counted):  # noqa: F811
+    events = []
+    monkeypatch.setattr(
+        "tools.conversation_project.emit_product_event",
+        lambda *name, thread_id, properties: events.append((*name, thread_id, properties)),
+    )
+
+    await _set_project(chat, project, _thread_id=caller)
+
+    assert events == [("project_fence", "move_refused", caller, properties) for properties in counted]
+
+
 async def test_a_refusal_says_the_same_for_ids_that_exist_and_ids_that_do_not(world):  # noqa: F811
     real = await _set_project(T_BETA, P_BETA, _thread_id=CALLER_ALPHA)
 

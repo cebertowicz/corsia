@@ -5,8 +5,7 @@ from typing import Any
 from infra.db_async import run_in_db
 from infra.passive_changes import append_agent_roster_transition
 from infra.product_events import emit_product_event
-from infra.project_fence import HistoryFence, read_caller
-from infra.thread_confinement import Reader
+from infra.project_fence import fenced_project_ids, read_caller
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
@@ -25,15 +24,16 @@ def _move_refusal(db, caller_id: str | None, project_ids: tuple[str | None, ...]
     A call with no thread is refused: the person moves a chat through the app, not here.
     """
     caller = read_caller(caller_id, db=db)
-    if not caller.is_corsia_agent:
+    fenced = fenced_project_ids(caller, db=db)
+    # A caller that can't be read is fenced from everything, not from a set, so it is refused even for no project.
+    if not caller.is_corsia_agent or not isinstance(fenced, frozenset):
         emit_product_event("project_fence", "move_refused", thread_id=caller_id, properties={"local_only": False})
         return ToolResultText(
             "Only the person and the CORSIA agent can move a chat between projects. "
             f"Ask the person to move it {_PERSON_MOVES}.",
             failed=True,
         )
-    fence = HistoryFence.for_reader(Reader.agent(caller_id), db=db)
-    walled = next((project for project in project_ids if fence.fences_project(project)), None)
+    walled = next((project for project in project_ids if project in fenced), None)
     if walled is None:
         return None
     emit_product_event("project_fence", "move_refused", thread_id=caller_id, properties={"local_only": True})
