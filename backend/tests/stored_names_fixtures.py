@@ -1,7 +1,6 @@
-"""A schema-78 store that holds every owner the 78 -> 79 migration converts.
+"""Rows that carry stored names, and rows that name the former product only as content.
 
-History fixture: the rows below are what builds before the rename wrote, so
-they carry the former product name on purpose. It is spelled once, as ``OLD``.
+The former name is here on purpose. It is spelled once, as ``OLD``.
 """
 
 from __future__ import annotations
@@ -9,15 +8,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from contextlib import closing
-from pathlib import Path
-
-from infra.database import initialize_schema
-from tests.schema_rewind import rewind_to_v88_policy
 
 OLD = "maestro"
 NEW = "corsia"
-FROM_VERSION = 78
 THREAD_ID = "t-1"
 SYSTEM_BODY = f"## 10-INTENT.md\n\nRules written while the product was called {OLD}."
 DEAD_LETTER_SEED = "-webhook-dead-letter"
@@ -85,8 +78,8 @@ def raw_metadata(name: str) -> str:
     )
 
 
-# Rows that mention the former name only as content. The migration must leave
-# each one exactly as stored.
+# Rows that mention the former name only as content. An upgrade must leave each
+# one exactly as stored.
 HISTORY = {
     "m-tool": json.dumps({
         "llm_tool_calls": [{"function": {"name": "read_file", "arguments": json.dumps(
@@ -135,65 +128,3 @@ def restart_registration(db: sqlite3.Connection, registration_id: str, turn_id: 
         "operation_id,turn_id) VALUES (?,?,'restart_recovery',?,'t0',NULL,?)",
         (registration_id, THREAD_ID, status, turn_id),
     )
-
-
-def _registry(db: sqlite3.Connection) -> None:
-    db.execute(
-        "INSERT INTO artifact_identities (id,integration,type,external_id,created_at,"
-        "updated_at) VALUES (?,'workspace','document','workspace://w/a.md','t0','t0')",
-        (ARTIFACT_ID,),
-    )
-    for registration_id, parent in (("reg-a", "thread-a"), (SCOPE_ID, "thread-b")):
-        db.execute(
-            "INSERT INTO artifact_registrations (id,artifact_id,parent_thread_id,"
-            "created_at,updated_at) VALUES (?,?,?,'t0','t0')",
-            (registration_id, ARTIFACT_ID, parent),
-        )
-    registration_event(db, derived(OLD, REGISTRATION_SEED, f"{ARTIFACT_ID}:rehomed:cause-1"),
-                       "rehomed", "cause-1")
-    registration_event(
-        db,
-        derived(OLD, REGISTRATION_SEED, f"{ARTIFACT_ID}:origin_node_retired:cause-2:{SCOPE_ID}"),
-        "origin_node_retired", "cause-2",
-    )
-    registration_event(db, derived(NEW, REGISTRATION_SEED, f"{ARTIFACT_ID}:pinned:cause-3"),
-                       "pinned", "cause-3")
-    registration_event(db, "0123456789ab", "registered", None)
-
-
-def build_store(path: Path, plant=None) -> None:
-    """Write the store at schema 78. ``plant`` adds rows before it is closed."""
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        rewind_to_v88_policy(db)
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("DROP TABLE system_bulletins")
-        db.execute("DROP TABLE system_bulletin_identity")
-        db.execute(
-            "INSERT INTO threads (id,user_id,title,model,next_message_seq,"
-            "created_at,updated_at) VALUES (?,'u','T','m',9,'t0','t0')",
-            (THREAD_ID,),
-        )
-        message(db, "m-installed", installed_metadata(OLD), seq=1)
-        message(db, "m-usage", usage_metadata(OLD), seq=2)
-        message(db, "m-raw", raw_metadata(OLD), seq=3)
-        message(db, "m-bare", None, seq=4)
-        for message_id, metadata in HISTORY.items():
-            message(db, message_id, metadata)
-        dead_letter(db, derived(OLD, DEAD_LETTER_SEED, "delivery-old"), "delivery-old")
-        dead_letter(db, derived(NEW, DEAD_LETTER_SEED, "delivery-new"), "delivery-new")
-        dead_letter(db, "abcdef123456", None)
-        _registry(db)
-        restart_registration(
-            db, derived(OLD, RESTART_SEED, f"external:{THREAD_ID}:{RESTART_TURN}"),
-            RESTART_TURN, "pending",
-        )
-        # Settled: the message it woke names this id, so it stays as written.
-        restart_registration(
-            db, derived(OLD, RESTART_SEED, f"external:{THREAD_ID}:turn-woken"),
-            "turn-woken", "woken",
-        )
-        if plant is not None:
-            plant(db)
-        db.execute(f"PRAGMA user_version={FROM_VERSION}")
-        db.commit()

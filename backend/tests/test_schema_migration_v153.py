@@ -5,47 +5,26 @@ import sqlite3
 
 import pytest
 
-from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
+from infra.database_migrations import migrate_to_current
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
-from infra.migration_140_to_141_worker_starts import migrate_140_to_141
-from infra.migration_152_to_153_observe_rules import migrate_152_to_153
 from events.observe_rules import sync_shipped_rules
 from infra.schema import SCHEMA_VERSION
-from tests.test_schema_migration_v141 import _V140
-
-_OBJECTS = (
-    "SELECT type,name,sql FROM sqlite_master WHERE tbl_name IN ('event_rules','event_route_decisions') "
-    "ORDER BY name"
-)
+from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041, v041_database
 
 
-def _v148() -> sqlite3.Connection:
-    """The 148 shape of both tables, with a route rule and its decision, from the 140 fixture."""
-    db = sqlite3.connect(":memory:")
-    db.executescript(_V140)
-    db.execute("BEGIN")
-    migrate_140_to_141(db)
+def test_an_upgrade_keeps_route_rules_and_their_decisions():
+    db = v041_database()
+    db.execute(
+        "INSERT INTO event_route_decisions (at,event_id,connector,event_type,watch_event,rule_id,thread_id,outcome,via) "
+        "VALUES ('2026-01-02','e1','github','push','push','rule-1','thread-1','woke','rule')"
+    )
     db.commit()
-    return db
+    migrate_to_current(db, SCHEMA_VERSION)
 
-
-def test_existing_rules_become_route_rules():
-    db = _v148()
-    db.execute("BEGIN")
-    migrate_152_to_153(db)
-    migrate_152_to_153(db)  # repeatable: the rebuild does not repeat
-    assert db.in_transaction
-    db.commit()
-    fresh = sqlite3.connect(":memory:")
-    fresh.executescript(EVENT_RULE_SCHEMA_SQL)
-
-    assert db.execute(_OBJECTS).fetchall() == fresh.execute(_OBJECTS).fetchall()
-    assert db.execute("SELECT id, kind, event_type, action, \"to\", tool, item_type FROM event_rules "
-                      "ORDER BY id").fetchall() == [
-        ("r1", "route", "pr.merged", "deliver", "thread:w", None, None),
-        ("r2", "route", "pr.merged", "run_script", "thread:w", None, None)]
-    assert db.execute("SELECT COUNT(*) FROM event_route_decisions").fetchone()[0] == 2
+    assert_upgrade_matches_fresh("event_rules", "event_route_decisions")
+    rules = db.execute('SELECT id, kind, event_type, action, "to", tool, item_type FROM event_rules').fetchall()
+    assert [tuple(row) for row in rules] == [("rule-1", "route", "push", "deliver", "thread:thread-1", None, None)]
+    assert [tuple(row) for row in db.execute("SELECT event_id, rule_id FROM event_route_decisions")] == [("e1", "rule-1")]
 
 
 def test_storage_ties_each_kind_to_its_own_fields_and_global_scope_to_a_shipped_rule_set():
@@ -70,28 +49,11 @@ def test_storage_ties_each_kind_to_its_own_fields_and_global_scope_to_a_shipped_
                    "authority_ref) VALUES ('route','a','a','project:p','github','agent:w','w','self')")
 
 
-def test_a_full_v148_install_takes_the_step_and_ends_where_a_fresh_install_starts():
-    assert SCHEMA_VERSION == 232 and MIGRATIONS[152] is migrate_152_to_153
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    db.execute("DROP TABLE activity_draft_acknowledgements")  # Added after schema 148.
-    for table in ("event_route_decisions", "event_rules"):
-        db.execute(f"DROP TABLE {table}")
-    db.executescript(_V140.split("CREATE TABLE automation_schedules")[0])
-    db.execute("PRAGMA user_version=148")
-    db.commit()
-    assert migrate_to_current(db, SCHEMA_VERSION).to_version == 232
-    fresh = sqlite3.connect(":memory:")
-    initialize_schema(fresh)
-    sync_shipped_rules(db)
-    sync_shipped_rules(fresh)
-    # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:
-    # that table is compared by columns, every other object by its SQL.
-    schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
-              "AND NOT (type='table' AND name='action_drafts') ORDER BY type,name")
-    drafts = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('action_drafts') ORDER BY name"
-    assert db.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-    assert db.execute(drafts).fetchall() == fresh.execute(drafts).fetchall()
-    assert db.execute("SELECT id FROM event_rules WHERE kind='observe' ORDER BY id").fetchall() == [
-        ("ruleset_github_mcp_pr_create",), ("ruleset_github_pr_create",)]
+def test_an_upgraded_install_gets_the_shipped_observe_rules_a_fresh_one_gets():
+    db, fresh = upgraded_v041(), fresh_database()
+    for connection in (db, fresh):
+        sync_shipped_rules(connection)
+        assert [row[0] for row in connection.execute("SELECT id FROM event_rules WHERE kind='observe' ORDER BY id")] == [
+            "ruleset_github_mcp_pr_create", "ruleset_github_pr_create"]
+    assert_upgrade_matches_fresh()
     assert not migrate_to_current(db, SCHEMA_VERSION).migrated

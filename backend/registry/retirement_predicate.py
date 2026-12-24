@@ -24,7 +24,7 @@ from typing import Any
 from infra.github_pr_identity import GITHUB_INTEGRATION, PR_TYPE
 
 #: A durable document living under the project workspace: the clause the
-#: user-comment exemption builds on, and the one schema migration 21->22 pins.
+#: user-comment exemption builds on.
 DURABLE_WORKSPACE_EXEMPT = """(i.retention='durable'
                AND json_extract(i.metadata, '$.zone')='workspace')"""
 
