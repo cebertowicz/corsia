@@ -31,16 +31,22 @@ def require_unfenced(runtime: Any, *, pane: bool = False) -> None:
         raise BrowserSessionError("browser session unavailable")
 
 
-async def _emit(outcome: str, cause: str) -> None:
-    await asyncio.to_thread(emit_product_event, "browser_signout", "site_clear",
-                            properties={"outcome": outcome, "cause": cause})
+async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> None:
+    """``watched``, on a finished clear: whether every frame was watched while the site was recorded."""
+    properties = {"outcome": outcome, "cause": cause}
+    if watched is not None:
+        properties["frames"] = "watched" if watched else "partly_watched"
+    await asyncio.to_thread(emit_product_event, "browser_signout", "site_clear", properties=properties)
 
 
-async def _clear_site(endpoint: str, site: str, origins: tuple[str, ...]) -> None:
-    if origins:
-        await browser_site_clear.clear(endpoint, site, recorded_origins=origins)
-    else:
-        await browser_site_clear.clear(endpoint, site)
+async def _clear_site(endpoint: str, site: str, origins: tuple[str, ...], keys: tuple[str, ...]) -> None:
+    recorded = {"recorded_origins": origins, "recorded_keys": keys}
+    await browser_site_clear.clear(endpoint, site, **{name: value for name, value in recorded.items() if value})
+
+
+def _log_frames(domain: str, watched: bool) -> None:
+    if not watched:
+        log.info("site clear for %s ran with a partial record of its frames", domain)
 
 
 async def recover_launch(runtime: Any) -> None:
@@ -52,11 +58,13 @@ async def recover_launch(runtime: Any) -> None:
         for domain, (sites, generation) in (await asyncio.to_thread(records.pending, profile)).items():
             await asyncio.to_thread(browser_grant_copy.drop, profile, domain)
             known = tuple(await asyncio.to_thread(records.origins, profile, domain))
+            keys, watched = await asyncio.to_thread(records.frames, profile, domain)
             for site in sites:
-                await _clear_site(runtime.chrome.endpoint, site, known)
+                await _clear_site(runtime.chrome.endpoint, site, known, keys)
             if not await asyncio.to_thread(records.complete, profile, domain, generation):
                 raise _Superseded("site clear superseded")
-            await _emit("cleared", LAUNCH)
+            _log_frames(domain, watched)
+            await _emit("cleared", LAUNCH, watched=watched)
     except Exception as exc:
         log.warning("site clear at launch failed (%s)", type(exc).__name__)
         await _emit("superseded" if isinstance(exc, _Superseded) else "clear_failed", LAUNCH)
@@ -95,7 +103,8 @@ async def _endpoint(owner: Any, runtime: Any) -> str | None:
     return await browser_cdp.browser_endpoint(run, "browser endpoint unavailable")
 
 
-async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tuple[str, ...]) -> bool:
+async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tuple[str, ...],
+                         keys: tuple[str, ...] = ()) -> bool:
     from host_access.browser_session_commands import require_settled
     await _acquire(runtime.action_lock)
     try:
@@ -108,7 +117,7 @@ async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tu
                 drop_copy(runtime.record)
                 return False
             for site in sites:
-                await _clear_site(endpoint, site, origins)
+                await _clear_site(endpoint, site, origins, keys)
             return True
         finally:
             runtime.command_lock.release()
@@ -206,13 +215,16 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
         return True  # A newer clear or a launch already cleared it.
     sites, generation = entry
     origins = tuple(await asyncio.to_thread(records.origins, profile, domain))
+    keys, watched = await asyncio.to_thread(records.frames, profile, domain)
     await asyncio.to_thread(browser_grant_copy.drop, profile, domain)
     confirmed = True
     holder_cleared = False
     for runtime in await _holders(owner, profile):
         try:
-            cleared = await _clear_runtime(owner, runtime, sites, origins)
+            cleared = await _clear_runtime(owner, runtime, sites, origins, keys)
             holder_cleared |= cleared and runtime.record.profile == profile
+            # Only a browser CORSIA launched has its frames watched (_endpoint says where it launches one).
+            watched = watched and not (cleared and runtime.chrome is None)
         except Exception as exc:
             log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
             await _emit("clear_failed", cause)
@@ -226,5 +238,6 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
         return True
     # Every browser that held the site is cleared, and no saved profile keeps it unrun (or its browser was cleared).
     completed = await asyncio.to_thread(records.complete, profile, domain, generation)
-    await _emit("cleared" if completed else "superseded", cause)
+    _log_frames(domain, watched)
+    await _emit("cleared" if completed else "superseded", cause, watched=watched)
     return True

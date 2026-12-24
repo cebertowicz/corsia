@@ -1,7 +1,8 @@
 """Durable site records for saved-login fill grants, and the agent fence while a site is cleared.
 
 A record is one site in ``<profile>.grant-sites.json``, with the origins on its domain seen while it was
-recorded; never a cookie, value or login. Each recorded (profile, domain) is in one ``SiteState``:
+recorded; never a cookie, value or login. The storage keys of its frames go in a file beside it
+(``browser_grant_frames``), written only from here. Each recorded (profile, domain) is in one ``SiteState``:
 
 | State   | Entered by | Left by | On failure |
 |---------|------------|---------|------------|
@@ -33,6 +34,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from host_access import browser_grant_frames as frame_file
 from host_access.browser_domain import url_domain
 
 log = logging.getLogger(__name__)
@@ -155,12 +157,53 @@ def origins(profile: str, domain: str) -> list[str]:
         return [origin for origin in _data(profile)[1] if url_domain(origin) == domain]
 
 
+def observe_frame(profile: str, key: str) -> None:
+    """Record the storage key of a frame on a recorded site; any other site's is dropped."""
+    domain = frame_file.key_domain(key)
+    if domain is None:
+        return
+    try:
+        with _records_lock:
+            if not _recorded(profile, domain) or not frame_file.add(profile, domain, key):
+                return
+            if _state((profile, domain)) is SiteState.PENDING:
+                _generation[(profile, domain)] = _generation.get((profile, domain), 0) + 1
+    except Exception as exc:
+        log.warning("could not record a frame for %s (%s)", domain, type(exc).__name__)
+
+
+def frame_missed(profile: str, domain: str) -> None:
+    """Note that a frame of a recorded site may have gone unseen, so its clear says so."""
+    try:
+        with _records_lock:
+            if _recorded(profile, domain):
+                frame_file.missed(profile, domain)
+    except Exception as exc:
+        log.warning("could not note a missed frame for %s (%s)", domain, type(exc).__name__)
+
+
+def frames(profile: str, domain: str) -> tuple[tuple[str, ...], bool]:
+    """The storage keys recorded for the site's frames, and whether every frame was watched meanwhile."""
+    with _records_lock:
+        keys, watched = frame_file.entry(profile, domain)
+        return tuple(keys), watched
+
+
+def _recorded(profile: str, domain: str) -> bool:
+    return any(url_domain(site) == domain for site in _read(profile))
+
+
 def arm(profile: str, site: str) -> None:
     """Write the record before a grant becomes active: ARMED, or still PENDING if a clear is owed."""
     site, key = _key(profile, site)
     with _records_lock:
         sites = _read(profile)
         _write(profile, [*sites, site])
+        if not any(url_domain(old) == key[1] for old in sites):
+            try:
+                frame_file.begin(profile, key[1])
+            except Exception as exc:  # A site with no entry counts as not fully watched; the approval goes on.
+                log.warning("could not start the frame record for %s (%s)", key[1], type(exc).__name__)
         if not _grants.get(key, 0) and any(url_domain(old) == key[1] for old in sites):
             _states[key] = SiteState.PENDING  # left by an earlier process or an unfinished clear
         _states.setdefault(key, SiteState.ARMED)
@@ -248,7 +291,9 @@ def complete(profile: str, domain: str, generation: int) -> bool:
     with _records_lock:
         if _generation.get(key, 0) != generation:
             return False
-        if _grants.get(key, 0):
+        rearmed = bool(_grants.get(key, 0))
+        frame_file.cleared(profile, domain, recorded=rearmed)
+        if rearmed:
             _states[key] = SiteState.ARMED
             return True
         _write(profile, [site for site in _read(profile) if url_domain(site) != domain])
