@@ -26,7 +26,7 @@ from typing import Any, Collection
 
 from loguru import logger
 
-from plans import ask_place, ask_place_rules as rules
+from plans import ask_place, ask_place_rules as rules, user_ask
 from plans.ask_place_sources import instances, probe, split_key
 
 #: Orphan rows seen per kind, summed over full reads since the process started.
@@ -110,27 +110,26 @@ def _lead_view(db, user_id: str, key: str, place_row: dict | None, lead_thread: 
 
 
 def _agent_later(db, rows: list[dict]) -> dict[str, rules.AgentLater]:
-    """Asks whose node sits in its own agent's Later: a task's node, a review's asking node."""
-    by_node: dict[str, list[str]] = {}
-    by_hold: dict[str, list[str]] = {}
+    """Asks whose node sits in its own agent's Later: a task's or decision's node, or the node
+    whose open review request is on a review's or draft's document (one per document)."""
+    by_node: dict[str, str] = {}
+    by_document: dict[str, str] = {}
     for row in rows:
         detail = row.get("detail") or {}
-        if row["kind"] == "task" and detail.get("node_id"):
-            by_node.setdefault(str(detail["node_id"]), []).append(row["key"])
-        elif row["kind"] == "review":
-            for hold in detail.get("hold_ids") or []:
-                by_hold.setdefault(str(hold), []).append(row["key"])
+        if row["kind"] in ("task", "decision") and detail.get("node_id"):
+            by_node[str(detail["node_id"])] = row["key"]
+        elif row["kind"] in ("review", "draft") and detail.get("artifact_id"):
+            by_document[str(detail["artifact_id"])] = row["key"]
+    owner = "LEFT JOIN threads t ON t.id=p.owner_id AND p.owner_kind='thread'"
     out: dict[str, rules.AgentLater] = {}
-    select = ("SELECT {key} AS id, t.title AS agent FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
-              " LEFT JOIN threads t ON t.id=p.owner_id AND p.owner_kind='thread' {join}"
-              " WHERE n.later=1 AND {key} IN (SELECT value FROM json_each(?))")
     for keys, sql in (
-        (by_node, select.format(key="n.id", join="")),
-        (by_hold, select.format(key="h.id", join="JOIN plan_node_holds h ON h.node_id=n.id")),
+        (by_node, "SELECT n.id, t.title AS agent FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
+                  f" {owner} WHERE n.later=1 AND n.id IN (SELECT value FROM json_each(?))"),
+        (by_document, user_ask.open_asks_sql("l.artifact_id AS id, t.title AS agent", joins=owner, by="all")
+                      + " AND n.later=1 AND l.artifact_id IN (SELECT value FROM json_each(?))"),
     ):
         if not keys:
             continue
         for hit in db.execute(sql, (json.dumps(list(keys)),)).fetchall():
-            for key in keys.get(str(hit["id"]), []):
-                out[key] = rules.AgentLater(agent=str(hit["agent"] or "its agent"))
+            out[keys[str(hit["id"])]] = rules.AgentLater(agent=str(hit["agent"] or "its agent"))
     return out

@@ -1195,13 +1195,16 @@ async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
         assert live.pending_process_exit.code == 1
         assert live.pending_process_exit.stderr == "unexpected exit"
         surface.assert_not_awaited()
+        # Under the thread's lock, as every caller retires: the exit's own settlement waits for it.
+        async with runtime._LIVE.lock("main-1"):
+            release.set()
+            await asyncio.wait_for(tool_task, timeout=1)
+            live.admitted_tool_tasks.discard(tool_task)
+            await asyncio.sleep(0.05)
+            assert await lifecycle.retire_live("main-1", lambda *_args: None) is True
     finally:
         release.set()
         await asyncio.wait_for(tool_task, timeout=1)
-        live.admitted_tool_tasks.discard(tool_task)
-    assert await lifecycle.retire_live(
-        "main-1", lambda *_args: None,
-    ) is True
     turn = main_db.execute(
         "SELECT status, error FROM active_turns WHERE id=?", (identity.turn_id,),
     ).fetchone()

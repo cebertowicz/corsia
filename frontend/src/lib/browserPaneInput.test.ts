@@ -74,6 +74,25 @@ describe('pane pointer input', () => {
   input.release(pointer(), { x: 20, y: 200 }, true);
   expect(send).not.toHaveBeenCalled();
  });
+ it('sends a tap whole after a touch whose end never arrived, and ignores that end if it comes late', () => {
+  const send = vi.fn(); const input = new BrowserPaneInput(send);
+  input.press(pointer(), { x: 20, y: 200 });
+  const next = { ...pointer(), pointerId: 2 };
+  input.press(next, { x: 60, y: 300 });
+  input.release(pointer(), { x: 20, y: 200 });
+  expect(send).not.toHaveBeenCalled();
+  input.release(next, { x: 60, y: 300 });
+  expect(send.mock.calls.map(([message]) => [message.eventType, message.x, message.y])).toEqual([['mouseMoved', 60, 300], ['mousePressed', 60, 300], ['mouseReleased', 60, 300]]);
+ });
+ it.each(['mouse', 'pen'])('keeps a %s press whole when a touch held before it ends late', pointerType => {
+  const send = vi.fn(); const input = new BrowserPaneInput(send);
+  input.press(pointer(), { x: 20, y: 200 });
+  const right = { ...pointer(pointerType), pointerId: 2, button: 2 };
+  input.press(right, { x: 60, y: 300 });
+  input.release(pointer(), { x: 20, y: 200 });
+  input.release(right, { x: 60, y: 300 });
+  expect(send.mock.calls.map(([message]) => [message.eventType, message.x, message.y, message.button])).toEqual([['mouseMoved', 60, 300, 'none'], ['mousePressed', 60, 300, 'right'], ['mouseReleased', 60, 300, 'right']]);
+ });
  it("tells the host with a tap's press only that its viewer asked for reduced motion", () => {
   let reduced = false;
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));

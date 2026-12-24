@@ -272,7 +272,7 @@ async def load_model(server_id: str, body: ModelBody):
         raise HTTPException(status, detail=result.get("message", "Load failed"))
 
     notify_cached_model_loaded(server_id, body.model, generation)
-    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
 
     emit_product_event(
         "model", "load.completed",
@@ -307,7 +307,7 @@ async def unload_model(server_id: str, body: ModelBody):
             "server_id": server_id,
         },
     )
-    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
     return result
 
 

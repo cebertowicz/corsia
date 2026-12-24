@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-import sqlite3
 
-from infra.database_migrations import MIGRATIONS
+from infra.database_migrations import migrate_to_current
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 
-def test_checkpoint_fts_migration_rebuilds_narrative_index() -> None:
-    db = sqlite3.connect(":memory:")
+def test_an_upgrade_keeps_checkpoint_search_on_the_narrative_only() -> None:
+    db = v041_database()
     try:
-        db.executescript("""
-            CREATE TABLE checkpoints (
-                generation_order INTEGER PRIMARY KEY,
-                raw_result TEXT,
-                continuity_snapshot_json TEXT
-            );
-            CREATE VIRTUAL TABLE checkpoints_fts USING fts5(
-                raw_result, continuity_snapshot_json,
-                content=checkpoints, content_rowid=generation_order
-            );
-            INSERT INTO checkpoints VALUES (1, 'narrative needle', 'continuity needle');
-        """)
-
-        MIGRATIONS[54](db)
+        db.execute(
+            "UPDATE checkpoints SET raw_result='narrative needle',continuity_snapshot_json='[\"continuity needle\"]'"
+        )
+        db.commit()
+        migrate_to_current(db, SCHEMA_VERSION)
 
         columns = [row[1] for row in db.execute("PRAGMA table_info(checkpoints_fts)")]
         assert columns == ["raw_result"]

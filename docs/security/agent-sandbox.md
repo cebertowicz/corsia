@@ -43,12 +43,13 @@ On macOS and Linux the shell sandbox fences each agent out of projects that aren
 - If CORSIA can't read a project's or repository's record, it fences more, not less.
 - An agent can't register a repository that sits inside a project it is fenced from.
 - `grep` and `glob` leave out folders the agent is fenced from, and the workspace's Git history, and say "Folders this agent can't read were left out." when they did.
-- Other tools that take a file path apply the same check: email attachments, browser screenshots, and the folders an agent gives an [isolated worker](untrusted-content.md#isolated-workers).
+- Other tools that take a file path apply the same check: registering or moving an artifact, opening a document, commenting on it, replying to or listing its comments, sending feedback on it or asking for its review, email attachments, browser screenshots, and the folders an agent gives an [isolated worker](untrusted-content.md#isolated-workers).
 - The workspace's Git history is closed to every agent ([What's refused](#whats-refused)). The `workspace_history` and `workspace_commit` tools refuse paths the agent is fenced from.
 
 **What the fence doesn't cover:**
 
 - **Chats.** An agent can read another project's chats by id ([Accounts and access](accounts-and-access.md#how-agents-act)).
+- **Some registered documents.** The document tools still open a document in another project's `shared/` folder, unless that project is set to Local models only. They open any document an agent has been asked to review until that review ends, and let it send feedback it already wrote. An agent can read and reply in a comment thread it started or was tagged in, unless the project is set to Local models only, and it can always answer in a thread CORSIA sent it a comment from.
 
 If two bodies of work must stay apart, give each its own workspace and CORSIA install.
 

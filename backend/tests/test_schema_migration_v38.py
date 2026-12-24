@@ -3,44 +3,26 @@
 from __future__ import annotations
 
 import sqlite3
+import pytest
+from tests.v041_database import upgraded_v041
 
 
-def test_agent_trigger_migration_preserves_rows_and_sequence():
-    from infra.database_migrations import MIGRATIONS, _CHECKPOINTS_38_DDL
-
-    db = sqlite3.connect(":memory:")
+def test_an_upgrade_keeps_checkpoints_and_admits_an_agent_trigger():
+    db = upgraded_v041()
+    insert = (
+        "INSERT INTO checkpoints "
+        "(id,thread_id,history_epoch,through_seq,through_message_id,trigger,mode,status,"
+        "source_harness,source_model,writer_harness,writer_model,continuity_base_revision,"
+        "continuity_base_snapshot_json,started_at) "
+        "VALUES (?,'thread-1',0,4,'message-4',?,'cold','installed',"
+        "'native','test','native','test',0,'[]','t1')"
+    )
     try:
-        db.execute("PRAGMA foreign_keys=OFF")
-        db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY)")
-        db.executescript(_CHECKPOINTS_38_DDL.replace(",'agent'", ""))
-        db.execute("ALTER TABLE checkpoints_new RENAME TO checkpoints")
-        db.execute("INSERT INTO threads VALUES ('thread-1')")
-        db.execute(
-            "INSERT INTO checkpoints "
-            "(id,thread_id,history_epoch,through_seq,through_message_id,trigger,mode,status,"
-            "source_harness,source_model,writer_harness,writer_model,continuity_base_revision,"
-            "continuity_base_snapshot_json,started_at) "
-            "VALUES ('old-row','thread-1',0,1,'m-1','manual','cold','installed',"
-            "'native','test','native','test',0,'[]','t0')"
-        )
-        db.commit()
-
-        MIGRATIONS[37](db)
-
-        assert db.execute("SELECT id, trigger FROM checkpoints").fetchall() == [
-            ("old-row", "manual")
-        ]
-        db.execute(
-            "INSERT INTO checkpoints "
-            "(id,thread_id,history_epoch,through_seq,through_message_id,trigger,mode,status,"
-            "source_harness,source_model,writer_harness,writer_model,continuity_base_revision,"
-            "continuity_base_snapshot_json,started_at) "
-            "VALUES ('agent-row','thread-1',0,2,'m-2','agent','cold','installed',"
-            "'native','test','native','test',0,'[]','t1')"
-        )
-        assert db.execute(
-            "SELECT trigger FROM checkpoints WHERE id='agent-row'"
-        ).fetchone() == ("agent",)
+        assert [tuple(row) for row in db.execute("SELECT id, trigger FROM checkpoints")] == [("checkpoint-1", "idle")]
+        db.execute(insert, ("agent-row", "agent"))
+        assert db.execute("SELECT trigger FROM checkpoints WHERE id='agent-row'").fetchone()[0] == "agent"
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(insert, ("other-row", "unknown"))
         triggers = {
             row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='trigger'"

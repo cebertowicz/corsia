@@ -1,10 +1,11 @@
 // Motion for the marks and tags over an image (ImageRegionLayer): Svelte
 // transition and animate functions on the motion tokens, run as Web Animations
 // so a fade or glide that turns back starts where the last one reached.
+import { ms } from '$lib/popoverMotion';
 
 function motion() {
 	const root = getComputedStyle(document.documentElement);
-	return { duration: Number.parseFloat(root.getPropertyValue('--dur-tight')) || 0, easing: root.getPropertyValue('--ease-snap').trim() || 'ease-out' };
+	return { duration: ms('--dur-tight'), easing: root.getPropertyValue('--ease-snap').trim() || 'ease-out' };
 }
 
 /**

@@ -116,8 +116,10 @@ def get_attention_state(artifact_id: str, *, db=None) -> str | None:
             _db.close()
 
 
-def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]]:
-    """Return metadata-raised non-asks and open asks no paused plan defers, optionally by subscriber.
+def list_raised(*, thread_id: str | None = None, db=None, later_asks: bool = False) -> list[dict[str, Any]]:
+    """Return metadata-raised non-asks and open asks nothing defers, optionally by subscriber.
+
+    ``later_asks``: Activity's list, which keeps an ask whose agent set its own task aside.
 
     An ask is visible because its hold is open, not because mutable artifact
     metadata happens to agree. The person's Later keeps it here: it changes only
@@ -160,7 +162,7 @@ def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]
             metadata = json.loads(rowd["metadata"]) if rowd["metadata"] else {}
             holds = ask_holds.get(artifact_id)
             if holds:
-                state = plans_public.ask_attention_state(_db, artifact_id)
+                state = plans_public.ask_attention_state(_db, artifact_id, later_asks=later_asks)
                 if state != ATTENTION_RAISED:
                     continue
                 metadata = {**metadata, "attention_state": state}
