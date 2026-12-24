@@ -460,7 +460,10 @@ def _artifact_notices_on_the_loop(source: str) -> list[int]:
 
 
 def test_no_coroutine_announces_a_changed_artifact_itself():
-    """Every notice reads who follows the artifact, so each caller on the loop needs a worker for it."""
+    """Every notice reads who follows the artifact, so a coroutine hands it to a worker.
+
+    This sees only a notice an ``async def`` sends itself, not one sent by a plain function it calls.
+    """
     backend = Path(__file__).resolve().parents[1]
     assert _artifact_notices_on_the_loop("async def f():\n    service.notify_changed(row)\n") == [2]
     found = {
