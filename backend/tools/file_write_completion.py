@@ -3,6 +3,10 @@
 One owner records the passive context notice for every supported save surface:
 the agent file tools wrap a string result here, and the document-editor API
 attaches the same failure text to its JSON receipt.
+
+A completed save also gives an agent's own instruction file its owner
+(:func:`own_owner`), so the step that loads it is handed the file the agent just
+wrote instead of waiting for the next start-up pass.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ _NOTICE_FAILURE = (
     "may still use earlier instructions."
 )
 _log = logging.getLogger(__name__)
+#: The outcomes of a governed receipt that say its write has not landed.
+_UNSETTLED = ("pending", "not_started")
 _GUIDANCE_ONLY = "For skills, bootloaders and context files only: "
 GUIDANCE_PARAMETERS = {
     "reason": {"type": "string", "description": _GUIDANCE_ONLY + "one line on why, naming the decision that changes (not the incident)."},
@@ -73,9 +79,70 @@ def complete_file_write(
     failure = record_context_source_change(
         path, thread_id=thread_id, workspace=workspace
     )
+    if not settling(result):
+        own_owner(path, thread_id=thread_id, workspace=workspace)
     if failure is None:
         return result
     return _with_line(result, "context_notice_error", _NOTICE_FAILURE)
+
+
+def _receipt(result: str) -> dict | None:
+    """The result as a JSON object, or None when it is not one."""
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def landed(result: str) -> bool:
+    """Whether a tool's reply says its save landed: a committed governed write, or a native success receipt.
+
+    A refused write is not. Every outcome a file tool attaches to a landed save reads the reply
+    here, so the rule is stated once.
+    """
+    receipt = _receipt(result)
+    if receipt is not None:
+        return receipt.get("registry_managed") is True and receipt.get("outcome") not in _UNSETTLED
+    return write_success_path(result) is not None
+
+
+def settling(result: str) -> bool:
+    """Whether a governed receipt says its write is still settling or never started.
+
+    Any other result has landed by the time a file tool completes its save, whatever shape its
+    receipt has: the write, edit and multi-edit tools each report their own. A refusal never reaches
+    a completed save, because a tool answers one before it writes.
+    """
+    receipt = _receipt(result)
+    return receipt is not None and receipt.get("registry_managed") is True and receipt.get("outcome") in _UNSETTLED
+
+
+def own_owner(path: Path, *, thread_id: str | None, workspace: Path) -> None:
+    """Give the agent's own instruction file its owner, at the save that landed on it.
+
+    Such a file reaches an agent's step only with a recorded owner, which the start-up pass
+    (``registry.instruction_owners.assign_missing_owners``) supplies at the next start. This is that
+    same call made sooner, and only for a file the saving thread owns by where it sits. A failure
+    leaves the save as it was: the next start still supplies the owner.
+    """
+    if not thread_id:
+        return
+    from infra.database import get_db
+    from registry.instruction_owners import classify, ensure_owner
+
+    db = get_db()
+    try:
+        file = classify(path, workspace=workspace, db=db)
+        if file is None or file.scope != "agent" or file.scope_id != thread_id:
+            return
+        # A file that already has an owner is left alone. ensure_owner reads workflow files from
+        # disk and opens its own write transaction, so no caller holds one here.
+        ensure_owner(path, workspace=workspace, db=db)
+    except Exception:
+        _log.warning("own instruction file owner failed for saved file %s", path, exc_info=True)
+    finally:
+        db.close()
 
 
 def _with_line(result: str, key: str, line: str) -> str:
@@ -92,15 +159,7 @@ def _with_line(result: str, key: str, line: str) -> str:
 
 def note_dropped_banner(result: str) -> str:
     """Say line 1 was left out, on the receipt of a write that landed; any other result is returned as is."""
-    try:
-        receipt = json.loads(result)
-    except (TypeError, ValueError):
-        receipt = None
-    if isinstance(receipt, dict):
-        landed = receipt.get("registry_managed") is True and receipt.get("outcome") not in ("pending", "not_started")
-    else:
-        landed = write_success_path(result) is not None
-    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed else result
+    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed(result) else result
 
 
 def managed_write(
