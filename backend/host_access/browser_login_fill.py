@@ -26,9 +26,12 @@ from host_access import browser_step_lifecycle
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_ready import _usable, clean_page
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
-from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
+from infra import (
+    credential_generations, saved_fill_identity, saved_login_fills, saved_login_results, saved_login_scope, saved_logins,
+)
 from infra.database import write_transaction
 from infra.key_store_values import MissingStoredValue
+from infra.tool_result_errors import ToolResultText, carry_failure
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -75,6 +78,12 @@ _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 
+def refused(text: str) -> ToolResultText:
+    """A fill's text that reads failed. Not every line of a fill that failed is one yet: a failed call's first line
+    shows in the chat, so those that name a username, or list usernames or items, need new wording first (#4149)."""
+    return ToolResultText(text, failed=True)
+
+
 def login_named(thread_id: str, site: str, username: str) -> str | None:
     """The id of the login this thread may use for this site and username, or None. Never shown to the agent."""
     return next((login.id for login in _usable(thread_id, site) if login.username == username), None)
@@ -100,16 +109,16 @@ async def fill_saved_login(thread_id: str, login_id: str, *, requested_seconds: 
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
     except ValueError:
-        return REFUSED["gone"]
+        return refused(REFUSED["gone"])
     owner = _owner()
     try:
         await owner._pin_native()
         runtime = await owner._admit(thread_id, lease_id=None, show_window=None, session="existing")
     except BrowserSessionError:
-        return NO_BROWSER
+        return refused(NO_BROWSER)
     async with runtime.action_lock:
         if browser_grant_records.fenced(runtime.record.site_profile):
-            return NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
+            return refused(NO_BROWSER)  # A site clear fences agent commands on browsers holding its site.
         try:
             status = await _fill(thread_id, login, runtime, partial(browser_session_commands._command, owner, runtime, None))
         except Exception as exc:  # noqa: BLE001 - any failure is the fixed page line; nothing typed escapes in it
@@ -124,9 +133,11 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
         await asyncio.to_thread(
             partial(saved_login_fills.request_fill, thread_id, login_id, requested_seconds=requested_seconds))
     except saved_login_fills.FillApprovalNotTheirs as refusal:
-        return str(refusal)  # nothing about another person's login reaches this person, a sign-in step included
+        return refused(str(refusal))  # nothing about another person's login reaches this person, a sign-in step included
     except saved_login_fills.FillApprovalError as refusal:
-        text = str(refusal)
+        # By its type, never by the login read below, which may have changed since: only this refusal names the username.
+        named = isinstance(refusal, saved_fill_identity.FillLoginOutOfDate)
+        text = str(refusal) if named else refused(str(refusal))
         try:
             login = await asyncio.to_thread(saved_logins.get_login, login_id)
         except ValueError:
@@ -137,7 +148,7 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
     except ValueError:
-        return REFUSED["gone"]
+        return refused(REFUSED["gone"])
     return ASKED.format(site=login.site, username=login.username)
 
 
@@ -339,23 +350,26 @@ async def _result(owner: Any, thread_id: str, login: saved_logins.SavedLogin, st
         text = await asyncio.to_thread(saved_login_results.fill_failed, thread_id, login.id)
         return await _person_step(owner, thread_id, login, text)
     if status in _PERSON_SIGNS_IN:
-        return await _person_step(owner, thread_id, login, _PERSON_SIGNS_IN[status].format(site=login.site))
+        return await _person_step(owner, thread_id, login, refused(_PERSON_SIGNS_IN[status].format(site=login.site)))
     line = UNKNOWN if status == "unknown" else REFUSED[status]
-    return line.format(site=login.site, username=login.username)
+    text = line.format(site=login.site, username=login.username)
+    return text if "{username}" in line else refused(text)  # one that names the username isn't converted yet
 
 
 async def _person_step(owner: Any, thread_id: str, login: saved_logins.SavedLogin, lead: str) -> str:
-    """Give the sign-in to the person; `lead` with the step's text, or DECLARATION_NOT_RECORDED."""
+    """Give the sign-in to the person; `lead` with the step's text, or DECLARATION_NOT_RECORDED.
+
+    A step the person declined takes `lead`'s verdict; the leads that name the username aren't refused() yet."""
     try:
         await owner.declare_person_step(thread_id, f"Sign in to {urlsplit(login.site).netloc} yourself.")
     except BrowserSessionError as exc:
         text = str(exc)
         if text in {browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED}:
-            return f"{lead} {text}"
+            return carry_failure(lead, f"{lead} {text}")
         # A step already open on this page (a password page or a person step) is the person's sign-in.
         if not text.startswith((browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP)):
-            return browser_control.DECLARATION_NOT_RECORDED
+            return refused(browser_control.DECLARATION_NOT_RECORDED)
     except Exception as exc:  # noqa: BLE001 - an unrecorded step is reported to the agent as such
         log.warning("saved-login person step couldn't be declared: %s", type(exc).__name__)
-        return browser_control.DECLARATION_NOT_RECORDED
+        return refused(browser_control.DECLARATION_NOT_RECORDED)
     return f"{lead} {browser_control.PERSON_STEP}{browser_control.seen_by_person(thread_id)}"
