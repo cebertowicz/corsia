@@ -112,7 +112,7 @@ class LocalModel:
 
 
 def memory_allows_local(ram_bytes: int) -> bool:
-    """Whether this Mac has the memory for any local model (24 GiB or more)."""
+    """Whether this Mac has the memory for any local model (``MIN_RAM_GIB`` or more)."""
     return ram_bytes >= MIN_RAM_GIB * GIB
 
 
