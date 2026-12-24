@@ -6,7 +6,7 @@ from datetime import datetime
 import json
 from typing import Any
 
-from infra.local_only import send_needs_hold
+from infra.local_only import reads_on_cloud
 from infra.project_fence import (
     ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
 )
@@ -138,22 +138,12 @@ def _marked_rows(rows: list[dict], recipient: str | None, *, db) -> frozenset[st
             WHERE t.local_only = 1 AND t.id IS NOT ?""",
         (json.dumps(keys), recipient),
     ).fetchall()
-    if not found or not _reads_on_cloud(recipient, db=db):
+    if not found:
+        return frozenset()
+    reader = db.execute("SELECT model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
+    if not reads_on_cloud(dict(reader) if reader else None, db=db):
         return frozenset()
     return frozenset(str(row["key"]) for row in found)
-
-
-def _reads_on_cloud(recipient: str | None, *, db) -> bool:
-    """Whether words recipient reads now can reach a cloud model.
-
-    A queued message runs on the model a switch is moving to. A read's answer goes into the turn
-    already running, on the current model, and then moves with the chat, so either one decides.
-    """
-    reader = db.execute("SELECT model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
-    return reader is None or any(
-        send_needs_hold({"local_only": True}, {"model": model}, db=db, emit_hold_event=False)
-        for model in {reader["model"], reader["pending_model"] or reader["model"]}
-    )
 
 
 def _withheld_row(row: dict, words: str) -> dict:
