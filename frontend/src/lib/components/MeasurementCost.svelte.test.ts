@@ -359,7 +359,7 @@ describe('MeasurementCost', () => {
 		const periods = render({ data: withAverage });
 		expect(periods.querySelectorAll('.cost .mob svg circle.ma')).toHaveLength(1);
 		expect(periods.querySelector('.cost .lg')?.textContent).toContain('4-week moving average');
-		expect([...periods.querySelectorAll('.cost table.sr-only tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
+		expect([...periods.querySelectorAll('.cost .sr-only > table tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
 		unmount(component!); host?.remove();
 		const days = render({ data: { ...withAverage, averagePeriods: 7, period: { ...withAverage.period!, grain: 'days' } } });
 		expect(days.querySelector('.cost .lg')?.textContent).toContain('7-day moving average');
