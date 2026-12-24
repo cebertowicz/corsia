@@ -161,6 +161,14 @@ describe('F7-F11 landing', () => {
 		expect(messagesRules).toMatch(/\.messages::before \{ content: ''; display: block; flex: none; height: var\(--messages-lead\); \}/);
 		expect(messagesRules).not.toMatch(/padding-top:|padding: calc\(var\(--header-height\)/);
 	});
+
+	it("keeps a status notice's room in the lead-in while a phone's keyboard replaces the header's", () => {
+		// preserveNoticeScroll moves the offset by the notice's height. A lead-in without that room moves the text instead.
+		const leads = [...messageListSource.matchAll(/--messages-lead: ([^;]+);/g)].map(([, value]) => value);
+		expect(leads).toHaveLength(2);
+		// Added in the outer sum, never inside the fallback that --messages-pad-top replaces.
+		for (const lead of leads) expect(lead).toMatch(/ \+ var\(--status-reading-height, 0px\)(?: \+ 24px)?\)$/);
+	});
 });
 
 describe('G2 pending area in Focus', () => {

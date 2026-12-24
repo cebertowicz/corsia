@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keepInView } from './keepInView';
+import { onReaderPlaced } from '$lib/components/messageListScrollControl';
 
 // A sheet's scroller whose visible height can shrink while its content stays put, a card at the end of that content,
 // and the card's reply field. Geometry is in content pixels; the scroller's top sits at a fixed place on screen.
@@ -218,6 +219,24 @@ describe('keepInView', () => {
 		keyboardUp(700);
 		expect(field.getBoundingClientRect().bottom).toBe(700);
 		expect(scrollTop).toBe(359);
+		action.destroy();
+	});
+
+	it('tells the transcript it placed the reader, for typing and for the keyboard, and only when it moved the transcript', () => {
+		const { owner, field, action, keyboardUp } = readingWithKeyboard();
+		const placed = vi.fn();
+		const stop = onReaderPlaced(owner, placed);
+		field.focus();
+		field.dispatchEvent(new Event('input'));
+		expect(placed).not.toHaveBeenCalled(); // the field was in view already
+		scrollTop = 100; // a streaming reply carried the field off
+		field.dispatchEvent(new Event('input'));
+		expect(scrollTop).toBe(0);
+		expect(placed).toHaveBeenCalledTimes(1);
+		keyboardUp(700);
+		expect(scrollTop).toBe(359);
+		expect(placed).toHaveBeenCalledTimes(2);
+		stop();
 		action.destroy();
 	});
 

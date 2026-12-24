@@ -17,6 +17,7 @@
 		insertTextAtCaret,
 		placeCaretAtEnd,
 		resizeInputBar,
+		publishSettledHeight,
 		uploadThreadAttachment,
 	} from './inputBarHelpers';
 	import { createComposerDrafts, sendAndRestoreDraft, type ComposerDraft } from './composerDrafts';
@@ -167,6 +168,7 @@
 				placeCaretAtEnd(inputEl);
 			}
 		}
+		publishSettledHeight(inputAreaEl);
 	}
 
 	function resetComposer() {
@@ -176,6 +178,7 @@
 		uploadError = '';
 		if (inputEl) inputEl.style.height = 'auto';
 		isMultiLine = false;
+		publishSettledHeight(inputAreaEl);
 	}
 
 	async function handleSend(deliveryIntent: ComposerDeliveryIntent = 'apply_now'): Promise<SendOutcome> {

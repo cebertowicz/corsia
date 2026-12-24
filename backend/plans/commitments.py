@@ -10,27 +10,7 @@ _OPEN_STATES = ("pending", "active", "review_requested")
 def attached_parent_node(plan_id: str, *, db):
     """Return the one live task whose structured attachment owns this child plan.
 
-    Consumed contract. ``infra.migration_7_to_8_lineage`` calls this while the
-    database is still at v7, so one definition of attachment serves both the
-    runtime and that frozen migration. Changing the *rule* is intended: the
-    migration follows CORSIA's current definition rather than keeping a
-    private copy, because a copy is what shipped a weaker predicate and
-    aborted a production release.
-
-    What the migration cannot survive is a change to the *data this reads*.
-    Every column below exists at v7, and reading one that does not would stop
-    an existing v7 database from migrating at all:
-
-    - ``plans.owner_kind``, ``owner_id``, ``parent_plan_id``
-    - ``plan_nodes.plan_id``, ``spawned_thread_id``, ``spawn_kind``,
-      ``archived_at``, ``state``
-    - ``plan_node_events.event``, ``payload_json`` (``$.child_plan_id``)
-
-    Raising ``PlanError`` on more than one live attachment is part of the
-    contract too; the migration reports which child plan failed rather than
-    guessing. If a future rule needs state that v7 lacks, snapshot the answer
-    into the migration instead of extending this function.
-    ``test_attachment_resolves_against_a_v7_database`` fails when this breaks.
+    Raises ``PlanError`` on more than one live attachment rather than guessing.
     """
 
     plan = service._plan_row(db, plan_id)

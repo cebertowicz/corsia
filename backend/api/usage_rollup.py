@@ -128,17 +128,21 @@ def usage_params(db, params: dict[str, Any]) -> dict[str, Any]:
     return {**bound, "rollup_through": rollup_bound(db, str(bound["from_ts"]), str(bound["to_ts"])) if hourly else ""}
 
 
-def usage_source(scope_threads: str | None, grain=None) -> str:
+def usage_source(scope_threads: str | None, grain=None, *, wide_scope: bool = False) -> str:
     """A subquery of hourly usage groups for the scope and window, aliased by the caller.
 
     Covered clean hours come from the rollup; hours past ``:rollup_through`` and
     dirty hours are grouped from the raw ledger by the same SQL. Rows carry
     ``COLUMNS``; a reader sums ``records`` where it used to count rows.
     ``scope_threads=None`` reads every thread's usage, including rows with none.
+    ``wide_scope`` says the scope is every thread a person owns: raw rows are then
+    found by time and checked against the scope, not looked up thread by thread.
     """
     def in_scope(column: str) -> str:
         return f" AND {column} IN (SELECT id FROM {scope_threads})" if scope_threads else ""
 
+    # The unary + keeps SQLite from choosing the per-thread index for this term.
+    raw_scope = in_scope("+u.thread_id" if wide_scope else "u.thread_id")
     raw = _grouped_select(grain is not None and grain.precision != 13)
     return f"""(
         SELECT {",".join(f"h.{column}" for column in COLUMNS)} FROM llm_usage_hourly h
@@ -147,12 +151,12 @@ def usage_source(scope_threads: str | None, grain=None) -> str:
         UNION ALL
         {raw} FROM llm_usage u
         WHERE u.created_at>=:from_ts AND u.created_at<:to_ts AND u.created_at>=:rollup_through
-          {in_scope("u.thread_id")}
+          {raw_scope}
         {_GROUP_BY}
         UNION ALL
         {raw} FROM llm_usage_hourly_dirty d
         JOIN llm_usage u ON u.created_at>=d.hour AND u.created_at<d.hour||':60'
-        WHERE d.hour>=:from_ts AND d.hour<:to_ts AND d.hour<:rollup_through{in_scope("u.thread_id")}
+        WHERE d.hour>=:from_ts AND d.hour<:to_ts AND d.hour<:rollup_through{raw_scope}
         {_GROUP_BY}
     )"""
 

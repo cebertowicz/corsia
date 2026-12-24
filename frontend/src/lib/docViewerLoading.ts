@@ -1,3 +1,4 @@
+import { get } from 'svelte/store';
 import { fetchContent, fetchRevision, type DocContent } from '$lib/api/docs';
 import type { DocumentFreshness } from '$lib/docFreshness';
 import type { DocOwnership } from '$lib/api/docOwnership';
@@ -6,7 +7,8 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { DocOpenError, docOpenRefusal, liveUnavailable, SNAPSHOT_REFUSAL_MESSAGE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 import { withDraftArtifactId, enrichDraftTarget, existingDraft, flushDraft, type DocSaveDraft } from '$lib/stores/docSaveQueue';
 import { commentDraftScope, dropCommentDraft } from '$lib/stores/commentDraft';
-import { openLiveDocument } from '$lib/stores/liveDocuments';
+import { liveDocumentBindings, openLiveDocument } from '$lib/stores/liveDocuments';
+import { isMissing } from '$lib/docViewerFailure';
 import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 import type { TabLoadSignal } from '$lib/artifactTabs';
 
@@ -112,20 +114,33 @@ async function load(options: LoadOptions): Promise<void> {
 		// admission; a document_live refusal leaves this draft available to copy.
 		const revision = await fetchRevision(target.path, target.projectId, draft.target.artifactId);
 		if (!isCurrent()) return;
-		if (!revision.exists) { options.onUnavailable(); return; }
+		if (!revision.exists && !revision.gone) { options.onUnavailable(); return; }
 		if (revision.artifact_id) enrichDraftTarget(target, revision.artifact_id);
-		if (!revision.writable || !await flushDraft(target)) {
+		// With no file at the path the save is refused, and that refusal tells the person where it went, beside their text.
+		const writable = revision.writable || !revision.exists;
+		if (!writable || !await flushDraft(target)) {
 			if (isCurrent()) options.onReady({ text: existingDraft(target)?.editText ?? draft.editText,
-				artifactId: revision.artifact_id ?? draft.target.artifactId, writable: revision.writable,
+				artifactId: revision.artifact_id ?? draft.target.artifactId, writable,
 				freshness: revision.freshness, revision: null, live: null });
 			return;
 		}
 	}
 	if (!isCurrent()) return;
 	const effective = withDraftArtifactId(target);
-	const response = await fetchContent(effective.path, {
-		projectId: effective.projectId, threadId: effective.threadId, liveOpen: true,
-	});
+	let response: DocContent;
+	try {
+		response = await fetchContent(effective.path, {
+			projectId: effective.projectId, threadId: effective.threadId, liveOpen: true,
+		});
+	} catch (error) {
+		// A live document open in this tab keeps its text under the file-gone line, which a move by CORSIA never shows.
+		const held = get(liveDocumentBindings)[target.instanceId];
+		if (!held || !isMissing(error)) throw error;
+		if ((await fetchRevision(target.path, target.projectId, held.artifactId)).gone !== 'missing') throw error;
+		if (isCurrent()) options.onReady({ text: held.text.toString(), artifactId: held.artifactId, writable: held.writable,
+			freshness: null, revision: null, live: held });
+		return;
+	}
 	if (!isCurrent()) return;
 	options.onSnapshot(existingDraft(target)?.editText ?? response.text);
 	const live = await openLiveDocument(effective, response.artifact?.id);
@@ -138,7 +153,7 @@ async function load(options: LoadOptions): Promise<void> {
 		// file is already written, so closing the tab owes no flush for it.
 		if (live.writable && live.durability.unwritten) {
 			if (live.text.toString() !== response.text) void flushDraft(effective);
-			else live.durability.written(live.durability.snapshot().localGeneration);
+			else live.durability.matchesFile();
 		}
 		return;
 	}

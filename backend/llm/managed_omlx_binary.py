@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from infra.platform_paths import app_bundle_root
 from llm.omlx_release import OMLX_VERSION
 
 OMLX_FORMULA = "jundot/omlx/omlx"
+# Shared with the macOS bundle; scripts/update_omlx_lock.py rewrites it for each oMLX release.
+OMLX_REQUIREMENTS = Path(__file__).with_name("omlx_requirements.lock")
 MANAGED_DIR = "managed-omlx"
 MANAGED_INSTANCE_ID = "corsia-managed"
 MANAGED_PORTS = range(8210, 8310)
@@ -44,14 +47,20 @@ def managed_omlx_executable(path: str | Path | None = None) -> str | None:
     return str(executable) if (environment / ".installed").is_file() and executable.is_file() else None
 
 
+def source_omlx_pin() -> str:
+    """What a completed source install records: the oMLX release and the package list it used."""
+    return f"{OMLX_VERSION} {hashlib.sha256(OMLX_REQUIREMENTS.read_bytes()).hexdigest()}"
+
+
 def source_omlx_outdated() -> bool:
-    """Whether the private source runtime was installed for a different oMLX pin."""
+    """Whether the private source runtime was installed for a different oMLX release or package list."""
     if app_bundle_root() is not None:
         return False
     try:
-        return (source_omlx_environment() / ".installed").read_text().strip() != OMLX_VERSION
+        installed = (source_omlx_environment() / ".installed").read_text().strip()
     except FileNotFoundError:
         return False
+    return installed != source_omlx_pin()
 
 
 def omlx_command(executable: str) -> list[str]:

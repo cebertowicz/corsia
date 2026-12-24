@@ -6,6 +6,7 @@ import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
 import { commentLanding } from './chatUnreadTargets';
+import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
 	pager: () => PagerState;
@@ -17,7 +18,8 @@ export type JumpPort = {
 	generation: () => number;
 };
 
-type Item = { destination: AttentionDestination; threadId: string; generation: number; version: number };
+/** `heldOn` is the pager the chat had when a read the jump needs failed; null while none has. */
+type Item = { destination: AttentionDestination; threadId: string; generation: number; version: number; heldOn: PagerState | null };
 
 export function createChatReplyJumper(port: JumpPort) {
 	let pending: Item | null = null;
@@ -27,13 +29,20 @@ export function createChatReplyJumper(port: JumpPort) {
 		item.version === version && item.threadId === get(activeThreadId) && item.generation === port.generation();
 	const loadedFor = (item: Item) => get(messages).some(row => row.thread_id === item.threadId && row.id === item.destination.id);
 	const stubFor = (item: Item) => port.runs().find(run => run.firstSeq <= item.destination.seq! && item.destination.seq! <= run.lastSeq);
+	const neededRun = (item: Item) => loadedFor(item) ? undefined : stubFor(item);
 	/** A page or Focus run read the jump needs is in flight or failed; its settling resumes the jump. */
 	const waiting = (item: Item) => {
-		if (port.pager().loading || port.pager().error) return true;
-		const run = loadedFor(item) ? undefined : stubFor(item);
-		const state = run && port.loads()[run.lastId];
-		return !!(state?.loading || state?.error);
+		const run = neededRun(item);
+		const pager = port.pager(), load = run && port.loads()[run.lastId];
+		const failed = pager.error || !!load?.error;
+		item.heldOn = failed ? pager : null;
+		return failed || pager.loading || !!load?.loading;
 	};
+	/**
+	 * Only the person's Retry continues a jump whose read failed. Retry keeps the pager; every re-read of the newest page
+	 * swaps it, and clears failures with no word from the person, who may be reading again by then.
+	 */
+	const abandoned = (item: Item) => !!item.heldOn && item.heldOn !== port.pager();
 
 	async function run(item: Item): Promise<boolean> {
 		const { destination, threadId } = item;
@@ -41,17 +50,20 @@ export function createChatReplyJumper(port: JumpPort) {
 		const loaded = () => loadedFor(item);
 		const stub = () => stubFor(item);
 		while (!loaded() && !stub() && port.pager().hasMore && !port.pager().error && !port.pager().loading && current(item)) {
-			const before = port.pager().oldestId;
+			const pager = port.pager(), before = pager.oldestId;
 			await port.loadOlder();
-			if (port.pager().oldestId === before) break;
+			// A re-read of the newest page swaps the pager and drops this read: ask again. The same pager, not moved, has no more to give.
+			if (port.pager() === pager && pager.oldestId === before) break;
 		}
 		if (!current(item)) return false;
 		if (waiting(item)) return true;
-		const run = stub();
-		while (!loaded() && run && current(item)) {
+		// A re-read can move the run's newest end, and its reads are recorded under that end: look the run up each time.
+		for (let run = stub(); !loaded() && run && current(item); run = stub()) {
 			if (waiting(item)) return true;
-			if (port.loads()[run.lastId]?.hasMore === false) break;
+			const before = port.loads()[run.lastId];
+			if (before?.hasMore === false) break;
 			await port.loadRun(run);
+			if (port.loads()[run.lastId] === before) break; // the read did not run
 		}
 		if (!loaded() || !current(item)) return false;
 		chatReplyJump.set(target);
@@ -70,6 +82,7 @@ export function createChatReplyJumper(port: JumpPort) {
 		chatReplyJump.set(null);
 		if (!landing) return false;
 		landing.scrollIntoView({ block: 'center' });
+		if (element) readerPlaced(element);
 		landing.focus({ preventScroll: true });
 		const landedClass = mark ? 'chat-reply-mark-landed' : 'chat-reply-landed';
 		landing.classList.add(landedClass);
@@ -84,7 +97,7 @@ export function createChatReplyJumper(port: JumpPort) {
 
 	function resume(): void {
 		if (!pending || running) return;
-		if (!current(pending)) { pending = null; return; }
+		if (!current(pending) || abandoned(pending)) { pending = null; return; }
 		if (waiting(pending)) return;
 		const item = pending;
 		running = true;
@@ -92,7 +105,7 @@ export function createChatReplyJumper(port: JumpPort) {
 			if (pending === item && !deferred) pending = null;
 		}).finally(() => {
 			running = false;
-			if (pending && !waiting(pending)) resume();
+			resume();
 		});
 	}
 
@@ -100,7 +113,7 @@ export function createChatReplyJumper(port: JumpPort) {
 		jump(destination: AttentionDestination) {
 			const threadId = get(activeThreadId);
 			if (!threadId || !destination.cid || typeof destination.seq !== 'number') return;
-			pending = { destination, threadId, generation: port.generation(), version: ++version };
+			pending = { destination, threadId, generation: port.generation(), version: ++version, heldOn: null };
 			resume();
 		},
 		resume,
