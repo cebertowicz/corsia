@@ -20,9 +20,7 @@ const guidance = (ownerId: string, workspace: string) => {
 test('save after deletion keeps typed text and explains the refusal', async ({ page, request }, info) => {
 	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
 	fs.unlinkSync(doc.docPath);
-	await doc.editor.click();
-	await page.keyboard.press('ControlOrMeta+End');
-	await page.keyboard.type('\nUnsaved writing.');
+	await typeAtDocumentEnd(page, '\nUnsaved writing.');
 	await expect(doc.editor).toContainText('Unsaved writing.');
 	const status = page.locator('.save-error[role="alert"]');
 	await expect(status).toHaveText('Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.');
@@ -37,6 +35,8 @@ test('a deleted file refusal disables Accept and leaves Reject available', async
 	await openComments(page, /^1 comment\b/);
 	await expectCommentsShown(doc.drawer);
 	await showAllThreads(doc.drawer);
+	// With nothing typed, the tab's own check that its file exists would put the document away before Accept is pressed.
+	await page.route('**/api/files/revision*', (route) => route.abort());
 	fs.unlinkSync(doc.docPath);
 	await doc.accept(doc.ids[0]).click();
 	await expect(doc.row(doc.ids[0]).getByRole('alert')).toHaveText('This document is deleted, so nothing changed.');
