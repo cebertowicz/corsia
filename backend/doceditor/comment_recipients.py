@@ -84,7 +84,8 @@ def locality_disposition(
     """
     from infra.local_only import send_held_text, send_needs_hold
 
-    recipient = db.execute("SELECT id,model,pending_model,title FROM threads WHERE id=?", (recipient_id,)).fetchone()
+    recipient = db.execute("SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?",
+                           (recipient_id,)).fetchone()
     name = (recipient["title"] if recipient else None) or recipient_id
     if sender is None:
         # The writing agent's row is gone, so its locality can't be read: fail closed.
@@ -285,7 +286,8 @@ def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None
     withheld = {row['author'] for row in rows if row['id'] is None}
     candidates = [dict(row) for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])]
     if candidates:
-        recipient = db.execute('SELECT id,model,pending_model,title FROM threads WHERE id=?', (recipient_id,)).fetchone()
+        recipient = db.execute('SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?',
+                               (recipient_id,)).fetchone()
         recipient = {**dict(recipient), **(reader or {})} if recipient else None
         withheld.update(sender['id'] for sender in candidates if recipient is None
                         or send_needs_hold(sender, recipient, db=db, emit_hold_event=False))
