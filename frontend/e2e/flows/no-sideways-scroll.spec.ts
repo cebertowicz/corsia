@@ -516,7 +516,7 @@ const SETTINGS_TAB_CONTENT: Record<string, string> = {
 	Skills: 'Skills',
 	Context: 'Context',
 	Projects: 'Active',
-	// The registry is keyed by the rendered tab label, and the label is now Credentials (#3659).
+	// The registry is keyed by the rendered tab label.
 	Credentials: 'Credentials',
 	System: 'Services',
 	Debug: 'Bundle freshness',

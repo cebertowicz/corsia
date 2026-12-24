@@ -376,8 +376,7 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	const ownerId = await createThread(request, ownerTitle);
 	const reviewerId = await createThread(request, `read-every-path-reviewer-${stamp}`);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
-	// A workspace context file is editable now (#3615); only the generated System projection under .corsia/context stays
-	// read-only. Seed on a projection file the disposable workspace already generated — read it, never write it.
+	// Only the generated System projection under .corsia/context is read-only (#3615). Seed on a projection file the disposable workspace already generated — read it, never write it.
 	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, '.corsia', 'context', '10-HOW-TO-WORK.md');
 	expect(fs.existsSync(docPath), 'the disposable workspace has the generated projection').toBeTruthy();
 	const READ_ONLY_DOC = fs.readFileSync(docPath, 'utf8');
@@ -723,7 +722,7 @@ for (const width of [1440, 393] as const) {
 		const sidebarRow = page.locator('aside.sidebar').getByRole('listitem').filter({ hasText: title });
 		const plan = page.getByRole('list', { name: 'Plan steps' });
 		const taskRow = plan.getByRole('listitem').filter({ hasText: 'Launch plan.md' }).filter({ has: page.locator('.count-text') }).first();
-		// The review bar is gone; while Details is closed, the count of what waits behind it lives in the Details button's label.
+		// While Details is closed, the count of what waits behind it lives in the Details button's label.
 		const bar = page.getByRole('button', { name: /^Document details · / });
 		const unreadPill = page.getByRole('button', { name: /\d+ comments?, \d+ unread/ }).first();
 

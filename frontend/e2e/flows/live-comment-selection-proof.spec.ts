@@ -236,7 +236,7 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await reader.getByPlaceholder('Comment, or @ to tag an agent').fill(ownDraft);
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue(ownDraft);
 			await expect(submitButton(reader)).toBeEnabled();
-			// #3088: closing the composer no longer aborts a post that was already pressed, so the first
+			// #3088: closing the composer doesn't stop a post that was already pressed, so the first
 			// pressed post goes out once, under its own body, now that its reservation has landed.
 			await expect.poll(() => creates.map((create) => create.body), { message: 'the pressed post went out once, under its own body' }).toEqual([body]);
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();

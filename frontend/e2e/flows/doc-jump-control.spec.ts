@@ -980,7 +980,6 @@ for (const theme of ['light', 'dark'] as const) {
 			for (let index = 0; index < 11; index += 1) addAgentReply(doc.artifactId, doc.roots[index], threadId, SECTIONS[index].reply, 'Maya Chen — Customer Support Operations');
 			await reloadComments(page, doc.artifactId);
 			// The backend pushes the new queue to the chat beside the document; here it is read again.
-			// #3349 removed AttentionDock; attentionQueueState is the store every other e2e reference moved to.
 			await page.evaluate(async () => (await import('/src/lib/stores/attentionQueueState.svelte.ts')).reload());
 			await expectControl(page, '12 new');
 

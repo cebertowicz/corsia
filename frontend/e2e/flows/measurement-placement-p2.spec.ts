@@ -260,7 +260,7 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		await serveMeasurement(page, project, agentId, agentTitle);
 		await loginByUrl(page, { waitForComposer: false });
 
-		// Activity no longer lists continue rows; the reader reaches the lane from the project
+		// The reader reaches the lane from the project
 		// scope's own sidebar row. loginByUrl leaves a phone's sidebar closed, and choosing a
 		// project closes it again (pickProject resets the surface), so open it by width at each
 		// step — the pattern agents-nav-management's openProjectScope uses.
@@ -334,7 +334,7 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 		// The rail closed itself when its destination was chosen.
 		railDismissed(page);
-		// #3223 removed the Measures button; Measurement stays in the sidebar.
+		// Measurement opens from the sidebar.
 		await openRail(page);
 		await page.getByRole('link', { name: 'Measurement', exact: true }).click();
 		// The rail closed itself when its destination was chosen.

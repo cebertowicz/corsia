@@ -22,7 +22,7 @@ const HOUR = 3_600_000;
 test.use({ timezoneId: 'America/Los_Angeles', locale: 'en-US', colorScheme: 'light', seedPerTest: true });
 test.beforeEach(({}, info) => test.skip(info.project.name === 'chromium-mobile', 'each frame sets its own viewport'));
 
-type Kind = 'review' | 'decision' | 'task' | 'reply' | 'message';
+type Kind = 'review' | 'decision' | 'task' | 'message';
 interface Source { thread_id: string; thread_label: string; project_id: null; project_label: null; parent_reviewed: true }
 interface World { now: number; rankedAt: string; threads: Record<string, string>; docs: Record<string, string>; ranker: string; comment: { rootId: string; replyId: string } }
 
@@ -102,7 +102,7 @@ function source(w: World, label: string): Source {
 	return { thread_id: w.threads[label], thread_label: label, project_id: null, project_label: null, parent_reviewed: true };
 }
 
-const RENDERER: Record<Kind, string> = { review: 'review', decision: 'decision', task: 'task', reply: 'reply', message: 'held-reply' };
+const RENDERER: Record<Kind, string> = { review: 'review', decision: 'decision', task: 'task', message: 'held-reply' };
 
 function item(w: World, key: string, kind: Kind, title: string, label: string, hours: number, position: number, reason: string, extra: Record<string, unknown>) {
 	return {
@@ -113,7 +113,7 @@ function item(w: World, key: string, kind: Kind, title: string, label: string, h
 	};
 }
 
-/** The six task items the approved frames draw, in their order. A document reply is not a task (#3349): it lives in Notifications. */
+/** The six tasks the approved frames draw, in their order. */
 function frameItems(w: World) {
 	const review = (doc: string) => ({ open: { artifact_id: w.docs[doc] }, detail: { artifact_id: w.docs[doc] } });
 	return [
@@ -151,24 +151,33 @@ function frameItems(w: World) {
 	];
 }
 
+/** The answered comment's document as the server lists it in Notifications: one row per document, opening on the comment. */
+function replyNotification(w: World) {
+	const id = w.docs.later;
+	const { rootId, replyId } = w.comment;
+	return {
+		key: `doc:${id}`, external_id: `doc:${id}`, renderer: 'document', kind: 'document', title: 'Plan pane: the Later row',
+		raised_at: new Date(w.now - 26 * HOUR).toISOString(), source: source(w, 'Structured Plans'), rank: null,
+		open: { artifact_id: id, comment_id: rootId },
+		detail: { artifact_id: id, unread: 1, latest_reply_id: replyId, agents: ['Structured Plans'], threads: [{ root_id: rootId, reply_id: replyId }] },
+	};
+}
+
 /** Kind, title, and the asking agent where frame i draws it (the rest rotate through LABELS). */
 const BULK: Array<[Kind, string, string?]> = [
 	['review', 'Approve the copy for the first-run screen that explains who owns which file.', 'Governance & Scopes'],
 	['decision', 'Decide whether a failed sign-in retries once or asks you.', 'CORSIA Conductor'],
 	['task', 'Check the Linux install line in the README on a clean machine.', 'Agent Substrate'],
 	['review', 'Approve the change to how long kept files last.', 'Ecosystem'],
-	['reply', 'Browser replied to your comment on the pane typing fix.', 'Browser'],
 	['decision', 'Decide which of two update messages a stranger sees.', 'Packaging & Onboarding'],
 	['review', 'Approve the wording of the update notice in Settings.', 'Structured Plans'],
 	['decision', 'Decide whether paused agents show in the left menu.', 'Quality Gate'],
 	['task', 'Connect the CORSIA mailbox so agents can email you.', 'Governance & Scopes'],
-	['reply', 'Quality Gate replied to your comment on review timing.', 'Quality Gate'],
 	['review', 'Approve the empty state for a project with no agents.', 'Agent Substrate'],
 	['decision', 'Decide how long a stopped worker’s files are kept.'],
 	['review', 'Approve the phone layout for the document pane.'],
 	['task', 'Choose the Mac that runs the local model.'],
 	['decision', 'Decide whether the changelog lists every agent’s work.'],
-	['reply', 'Ecosystem replied to your comment on the docs index.'],
 	['review', 'Approve the text that explains what agents can reach.'],
 	['decision', 'Decide whether Measurement shows cost per piece of work.'],
 ];
@@ -181,7 +190,7 @@ function fortyItems(w: World) {
 		'Agent Substrate', 6, 4, 'Every agent loads this text.', { open: { artifact_id: w.docs.whenToAsk }, detail: { artifact_id: w.docs.whenToAsk } });
 	const rest = Array.from({ length: 36 }, (_, k) => {
 		const [kind, title, drawn] = BULK[k % BULK.length];
-		const label = (k < BULK.length && drawn) || (kind === 'reply' ? title.split(' replied')[0] : LABELS[k % LABELS.length]);
+		const label = (k < BULK.length && drawn) || LABELS[k % LABELS.length];
 		return item(w, `bulk-${k}`, kind, title, label, 24 * (k + 1) + 1, k + 5, 'Ranked after the release items.',
 			{ open: { artifact_id: w.docs.readme }, detail: { artifact_id: w.docs.readme } });
 	});
@@ -226,17 +235,12 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	test.setTimeout(240_000);
 	const w = await seedWorld(request);
 	const items = frameItems(w);
-	// A document reply is served as a notification, never as a task (#3349). It carries the seeded comment's ids.
-	const reply = item(w, 'reply:later-row', 'reply', 'Structured Plans replied to your comment on the plan pane’s Later row.', 'Structured Plans', 26, 7,
-		'Nothing waits on it; it’s here so you see the reply.', { open: { artifact_id: w.docs.later }, detail: { artifact_id: w.docs.later, root_id: w.comment.rootId, reply_id: w.comment.replyId } });
 
 	// Desktop: the top item opens on arrival.
-	await serveActivity(page, w, items, [reply]);
+	await serveActivity(page, w, items, [replyNotification(w)]);
 	await arrive(page, 1440, 900);
 	await expect(rows(page)).toHaveCount(6);
 	await expect(openRow(page)).toContainText('saved passwords');
-	// A reply never appears in Your tasks, even though the queue serves one.
-	await expect(rows(page).filter({ hasText: 'Structured Plans replied' })).toHaveCount(0);
 	await expect(page.locator('.pane-col').getByRole('button', { name: 'Approve', exact: true })).toBeVisible({ timeout: 15_000 });
 	await shot(page, 'a-list-doc-1440.png');
 
@@ -264,6 +268,15 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	await expect(rows(page).nth(5)).toHaveAttribute('aria-current', 'true');
 	await shot(page, 'g2-message-not-sent-1440.png');
 	await page.unroute('**/api/held-replies/held-intel/approve');
+
+	// The document reply is in Notifications, and its row opens the document on that comment.
+	await page.getByRole('tab', { name: 'Notifications, 1', exact: true }).click();
+	await expect(rows(page)).toHaveCount(1);
+	await rows(page).first().click();
+	await expect(openRow(page)).toContainText('Plan pane: the Later row');
+	await expect(page.getByRole('region', { name: /^Comment by/ }).filter({ hasText: 'Why is Later folded by default?' }))
+		.toContainText('It stays folded so the plan shows what’s moving.', { timeout: 15_000 });
+	await shot(page, 'h-reply-1440.png');
 
 	// Forty items with the long fourth open.
 	await page.unroute(/\/api\/attention\/queue\?(.*&)?view=activity/);
@@ -295,9 +308,8 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	await page.mouse.move(196, 840);
 	await shot(page, 'd-list-393.png');
 	await rows(page).first().click();
-	// There's no Next any more: you move by picking a row, and the header's back takes you to the list (#3349's design, option C).
+	// The header's back takes you to the list, where you pick the next row (#3349's design, option C).
 	await expect(page.getByRole('button', { name: /^Your tasks/ })).toBeVisible();
-	await expect(page.getByRole('button', { name: /Next/ })).toHaveCount(0);
 	await expect(page.locator('.pane-col').getByRole('button', { name: 'Approve', exact: true })).toBeVisible({ timeout: 15_000 });
 	await shot(page, 'e-item-393.png');
 });

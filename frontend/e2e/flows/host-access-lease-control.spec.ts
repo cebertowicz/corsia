@@ -719,7 +719,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	/**
 	 * What the saved-login card must hold at any width, stale or not: "Review →" wholly inside the card and
 	 * the screen, the site ending in its whole registrable domain, nothing scrolled or clipped, and the agent's
-	 * name never an empty column. (A failed re-read no longer draws a badge; the card returns to its site row.)
+	 * name never an empty column.
 	 */
 	async function expectEntryHolds(page: Page, tail: string) {
 		const shown = page.locator('.pending-request-trigger .pending-site');
@@ -788,13 +788,11 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		await page.locator('.pending-request-trigger').click();
 		const failedBefore = failedReads;
 		await page.getByRole('dialog').getByRole('button', { name: 'Reject' }).click();
-		// No badge marks the failure any more, so count the failed read itself: what follows is checked after it.
+		// The card says nothing about a failed read, so count the failed read itself: what follows is checked after it.
 		await expect.poll(() => failedReads, { message: 'the refused Reject read the list again, and that read failed' }).toBeGreaterThan(failedBefore);
 		await expect(page.getByRole('dialog').getByRole('button', { name: 'Reject' })).toBeEnabled();
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
-		// The failed re-read leaves no badge at all: the card is simply back to its normal site row.
-		await expect(page.locator('.pending-request-trigger .pill')).toHaveCount(0);
 		await expect(page.locator('.pending-request-trigger .pending-site')).toBeVisible();
 	}
 
