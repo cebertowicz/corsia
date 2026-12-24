@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -162,6 +164,47 @@ def test_live_inspect_field_filters_the_listing(tmp_path, monkeypatch) -> None:
 
     assert set(result["entries"]) == {"facts"}
     assert result["entries"]["facts"][0]["statement"] == "a fact"
+
+
+@pytest.mark.parametrize("checkpoint_id", [None, "cp-1"])
+async def test_inspect_answers_while_saves_hold_the_lock_and_fill_the_pool(
+    isolated_db, checkpoint_id
+) -> None:
+    from infra import db_async
+    from infra.continuity_store import add_entry
+    from tools.continuity import ContinuityEditTool
+
+    db = _connect(str(isolated_db))
+    _seed_thread(db)
+    add_entry(
+        db, thread_id="thread-1", history_epoch=0, field="facts",
+        body=_statement("saved"),
+    )
+    _running(db)
+    db.commit()
+    call = {"operation": "inspect", "_thread_id": "thread-1", "_checkpoint_id": checkpoint_id}
+    release = threading.Event()
+    waiting_saves = [
+        asyncio.create_task(db_async.run_in_db(release.wait, 20))
+        for _ in range(db_async._pool._max_workers)
+    ]
+    await asyncio.sleep(0)  # each takes its worker before the look-ups are sent
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        # The timeout only stops a hang: a look-up behind these saves would wait for all of them.
+        async with asyncio.timeout(10):
+            listing = json.loads(await ContinuityEditTool().execute(**call))
+            missing = await ContinuityEditTool().execute(**call, entry_id=9)
+        assert not any(save.done() for save in waiting_saves)
+    finally:
+        release.set()
+        await asyncio.gather(*waiting_saves)
+        db.rollback()
+        db.close()
+
+    assert listing["entries"]["facts"] == [{"entry_id": 1, **_statement("saved")}]
+    assert missing == "Error: continuity entry 9 does not exist"
 
 
 def test_checkpoint_inspect_is_frozen_and_staged_add_reserves_real_id(

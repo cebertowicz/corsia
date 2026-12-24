@@ -14,6 +14,7 @@ from core.turn_core import (
     commit_turn_terminal, persist_turn_start_bound,
 )
 from core.turn_activity import turn_activity_frame
+from infra.failed_child_admission import failed_child_hook
 from subagents.codex_runtime_support import require_owned_accept_db, async_method as _async_method
 from subagents.codex_runtime_events import record_terminal_marker, settle_missing_tool_results
 from subagents.codex_runtime_event_delivery import (
@@ -102,6 +103,7 @@ async def _end_owned_turn(
     terminal_type: str = "turn_complete",
     db=None,
     defer_drive: bool = False,
+    failed_start: bool = False,  # with defer_drive: tell a delegated worker's owner
 ) -> TurnTerminalResult | TerminalSettlement:
     """Settle tool results, commit this exact Turn, then publish its terminal."""
     if identity is None:
@@ -125,6 +127,8 @@ async def _end_owned_turn(
             quarantine=_UNSETTLED_AT_TERMINAL if (
                 outcome != "cancelled" or live.input_delivery_unproven
             ) else None,
+            admission_failure_hook=failed_child_hook(error) if (
+                failed_start and outcome == "error" and not live.input_delivery_unproven) else None,
         )
     result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
     if result is not TurnTerminalResult.APPLIED:

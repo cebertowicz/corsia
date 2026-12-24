@@ -343,7 +343,7 @@ async def _finish_failed_app_server_spawn(
             terminal = await _end_owned_turn(
                 thread_id, live, live.corsia_turn, outcome,
                 error=detail, bcast=bcast, source="codex-app-server:input-rejected",
-                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True,
+                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True, failed_start=True,
             )
         except CommittedTerminalFailure:
             if not live.input_delivery_unproven:

@@ -13,16 +13,12 @@ import tomllib
 from pathlib import Path
 
 from infra.database import get_db
-from infra.thread_confinement import ConfinementRecordDamaged, read_dirs
+from infra.thread_confinement import CODEX_NOT_READ_ONLY, ConfinementRecordDamaged, read_dirs
 from subagents.cc_confinement import ConfinementRefused
 from subagents.codex_versions import CAPTURED_CODEX_VERSIONS, captured_versions
 from tools.confined_reads import UNTRUSTED_READ_TOOLS
 
 log = logging.getLogger(__name__)
-
-_NOT_LIMITED_TO_READING = (
-    "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
-)
 
 # Each listed version passed the full-array capture on start and resume.
 # CONFIG keys appear in core/config.schema.json for every listed version;
@@ -78,10 +74,10 @@ def assert_tools(definitions) -> None:
     for definition in definitions:
         tool = definition.get("function", definition)
         if definition.get("type") != "function" or tool.get("name") not in UNTRUSTED_READ_TOOLS:
-            raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+            raise ConfinementRefused(CODEX_NOT_READ_ONLY)
         names.append(tool["name"])
     if len(names) != len(UNTRUSTED_READ_TOOLS) or set(names) != UNTRUSTED_READ_TOOLS:
-        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+        raise ConfinementRefused(CODEX_NOT_READ_ONLY)
 
 
 def prepare_launch(session) -> None:
@@ -169,10 +165,10 @@ async def assert_captured_launch(session) -> None:
     except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
         # The error can quote the settings themselves, so only its kind is kept.
         log.warning("Read-only Codex agent refused: Codex settings unreadable: %s", type(exc).__name__)
-        raise ConfinementRefused(_NOT_LIMITED_TO_READING) from None
+        raise ConfinementRefused(CODEX_NOT_READ_ONLY) from None
     if changed:
         log.warning("Read-only Codex agent refused: not as checked: %s", ", ".join(sorted(changed)))
-        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+        raise ConfinementRefused(CODEX_NOT_READ_ONLY)
 
 
 async def _changed_features(session) -> set[str]:
