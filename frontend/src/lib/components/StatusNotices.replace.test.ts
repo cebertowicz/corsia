@@ -92,15 +92,23 @@ function pressEnter() {
 }
 
 describe('a notice that takes another’s place', () => {
-	it.each(['connection', 'restart'] as const)('keeps Dismiss away for a second after the %s notice goes, so a repeated press can’t reach it', async (kind) => {
+	it.each(['connection', 'restart'] as const)('shows the alert at once but keeps Dismiss from acting for a second after the %s notice goes', async (kind) => {
 		start(kind, 'security');
 		await change(clear[kind]);
-		expect(action()).toBeNull();
+		const said = host.querySelector('.notice.security[role="alert"]')!.textContent;
+		expect(said).toContain('Security audit found 3 problems');
+		action()!.click();
 		await wait(999);
-		expect(action()).toBeNull();
-		await wait(1);
-		expect(action()?.textContent).toBe('Dismiss');
+		expect(action()?.disabled).toBe(true);
+		action()!.click();
 		expect(deleted()).toEqual([]);
+		await wait(1);
+		expect(action()?.disabled).toBe(false);
+		// The alert is read out once: its words are the same before and after Dismiss comes in.
+		expect(host.querySelector('.notice.security[role="alert"]')!.textContent).toBe(said);
+		action()!.click();
+		await wait(0);
+		expect(deleted()).toHaveLength(1);
 	});
 
 	it('counts the second from the last time the connection came back', async () => {
@@ -110,25 +118,26 @@ describe('a notice that takes another’s place', () => {
 		await change(show.connection);
 		await change(clear.connection);
 		await wait(900);
-		expect(action()).toBeNull();
+		expect(action()?.disabled).toBe(true);
 		await wait(100);
-		expect(action()?.textContent).toBe('Dismiss');
+		expect(action()?.disabled).toBe(false);
 	});
 
-	it('shows a security alert at once when no other notice was in its place', async () => {
+	it('lets Dismiss act at once when no other notice was in its place', async () => {
 		start();
 		await change(show.security);
 		expect(action()?.textContent).toBe('Dismiss');
+		expect(action()?.disabled).toBe(false);
 	});
 
-	it('leaves a repeated Enter on Retry with nothing to act on, before and after the security notice is back', async () => {
+	it('leaves a repeated Enter on Retry with nothing to act on, before and after Dismiss comes in', async () => {
 		start('connection', 'security');
 		action()!.focus();
 		await change(clear.connection);
 		expect(document.activeElement).toBe(strip());
 		pressEnter();
 		await wait(1000);
-		expect(action()?.textContent).toBe('Dismiss');
+		expect(action()?.disabled).toBe(false);
 		expect(document.activeElement).toBe(strip());
 		pressEnter();
 		expect(deleted()).toEqual([]);

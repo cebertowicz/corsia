@@ -2,7 +2,7 @@ import type { DrainStatus, SecurityAlert } from '$lib/stores/connection';
 
 /**
  * The app shows at most one status notice: restart first, then connection, then security.
- * Security's Dismiss needs the server, so the security line hides while the restart or connection line shows.
+ * Security's Dismiss needs the server, so the security line returns when the restart or connection line clears.
  * Several conditions of one kind fold into one line that names the count.
  */
 export type StatusNoticeLine =

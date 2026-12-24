@@ -217,7 +217,6 @@ describe('StatusNotices', () => {
 
 	// APP-MAP B6: one line per kind, the connection or restart line first, then security.
 	it('shows one notice at a time, giving restart priority over connection and security', () => {
-		vi.useFakeTimers();
 		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		drainStatus.set(drain({ countdown: 5 }));
@@ -233,15 +232,12 @@ describe('StatusNotices', () => {
 		connectionState.set('connected');
 		securityAlert.set(alert);
 		flushSync();
-		vi.advanceTimersByTime(1000);
-		flushSync();
 		expect(kinds()).toEqual(['security']);
 		expect(host.querySelector('.notice.security')?.getAttribute('role')).toBe('alert');
 		expect(host.querySelector('.notice.security button')?.textContent).toBe('Dismiss');
 	});
 
 	it('hides security, whose Dismiss needs the server, while the connection or restart line shows, and brings it back after', () => {
-		vi.useFakeTimers();
 		securityAlert.set(alert);
 		component = mount(StatusNotices, { target: host });
 		flushSync();
@@ -259,8 +255,6 @@ describe('StatusNotices', () => {
 		expect(kinds()).toEqual(['restart']);
 
 		drainStatus.set(null);
-		flushSync();
-		vi.advanceTimersByTime(1000);
 		flushSync();
 		expect(kinds()).toEqual(['security']);
 	});
@@ -495,15 +489,12 @@ describe('StatusNotices', () => {
 
 		it('gives up its place each time it leaves, also after coming back during an exit', async () => {
 			mountNotice(false);
-			flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
-			runExit();
-			const notice = host.querySelector<HTMLElement>('.notice.connection')!;
-			notice.style.animationDuration = '0.12s';
+			const notice = host.querySelector<HTMLElement>('.notice.security')!;
 			for (let leave = 0; leave < 2; leave++) {
-				flushSync(() => drainStatus.set(drain()));
+				flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
 				await vi.waitFor(() => expect(notice.classList.contains('leaving')).toBe(true));
-				flushSync(() => drainStatus.set(null));
-				expect(host.querySelector('.notice.connection')).toBe(notice);
+				flushSync(() => { securityAlert.set(alert); connectionInterrupted.set(false); });
+				expect(host.querySelector('.notice.security')).toBe(notice);
 				expect(notice.classList.contains('leaving')).toBe(false);
 			}
 			expect(host.querySelectorAll('.notice:not(.leaving)')).toHaveLength(1);

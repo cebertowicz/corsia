@@ -15,21 +15,20 @@
 	let strip: HTMLDivElement;
 	$: updateOwnsDrain = holdsNewWork($updateOperation);
 
-	// A press repeated as Retry goes must not land on Dismiss, which deletes the alert for every client. So security
-	// comes back once its place has been empty for a second, twice the usual 500 ms limit between the presses of a double-click.
-	const SECURITY_RETURN_MS = 1000;
-	let securityWaits = false;
-	let securityReturn: ReturnType<typeof setTimeout> | undefined;
-	$: linkDown = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: null }).length > 0;
-	$: keepSecurityAway(linkDown);
-	function keepSecurityAway(down: boolean): void {
-		clearTimeout(securityReturn);
-		if (down) securityWaits = true;
-		else if (securityWaits) securityReturn = setTimeout(() => { securityWaits = false; }, SECURITY_RETURN_MS);
-	}
-	onDestroy(() => clearTimeout(securityReturn));
+	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: $securityAlert });
 
-	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: securityWaits ? null : $securityAlert });
+	// A press repeated as Retry goes must not land on Dismiss, which deletes the alert for every client. So Dismiss waits
+	// a second after another notice has held its place, twice the usual 500 ms limit between the presses of a double-click.
+	const DISMISS_WAIT_MS = 1000;
+	let dismissWaits = false;
+	let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+	$: holdDismiss(lines.some(({ kind }) => kind !== 'security'));
+	function holdDismiss(placeTaken: boolean): void {
+		clearTimeout(dismissTimer);
+		if (placeTaken) dismissWaits = true;
+		else if (dismissWaits) dismissTimer = setTimeout(() => { dismissWaits = false; }, DISMISS_WAIT_MS);
+	}
+	onDestroy(() => clearTimeout(dismissTimer));
 
 	let drainRefreshTimer: ReturnType<typeof setInterval> | null = null;
 	async function refreshDrain(): Promise<void> {
@@ -186,7 +185,7 @@
 				<span class="notice-text">{line.text}</span>
 				{#if line.report}<span class="notice-detail" use:fitReport={[line.report, line.date]}>{#if line.date}<span>{line.date}</span><span aria-hidden="true">·</span>{/if}<span>Report:</span> <code class="notice-path"><MiddleName name={line.report} tail={fileName(line.report)} /></code></span>{/if}
 			</span>
-			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} onclick={dismiss}>Dismiss</button>
+			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={dismissWaits} onclick={dismiss}>Dismiss</button>
 		</div>
 	{/if}
 {/each}
@@ -252,6 +251,8 @@
 		cursor: pointer;
 	}
 	.notice-action:hover { background: var(--bg-hover); }
+	/* Keeps its room while it waits, so nothing moves when it comes in. */
+	.notice-action:disabled { opacity: 0; cursor: default; }
 	/* Where touch is present, the pressable area is a full touch target. It stays inside the strip, so the notice takes no more room. */
 	@media (any-pointer: coarse) { .notice-action::after { content: ''; position: absolute; inset: calc((var(--touch-target) - 100%) / -2) 0; } }
 	.notice-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
