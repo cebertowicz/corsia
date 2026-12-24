@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Coroutine
+from collections.abc import Awaitable
 from functools import wraps
 from typing import Any, Callable
 
 from infra.db_async import run_in_db
 from infra.send_broadcast import broadcast_input_row, broadcast_newest_error
 from infra.send_post_admission import (
-    accept_through_cancellation,
+    fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
     request_boundary_for_admission,
@@ -21,6 +21,7 @@ from infra.send_post_admission import (
 from infra.send_types import InboxQueuedInput, SendRejected, SendResult
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
+from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
 from llm.resolution import ExecutionTarget, resolve_execution_target
 
@@ -199,30 +200,8 @@ async def _raise_if_committed_failure(admission: InputAdmission) -> str | None:
     return None
 
 
-async def _accept_input(
-    admit: Coroutine[Any, Any, InputAdmission],
-    text: str,
-    metadata: dict | None,
-    *,
-    role: str,
-    **publication: Any,
-) -> tuple[InputAdmission, str | None, InboxQueuedInput]:
-    """Commit one admission, then publish it, before any delivery work."""
-    admission = await admit
-    from jobs.corrections_recording import notify_if_owner  # best effort; never fails the send
-    notify_if_owner(admission.accepted, role=role, content=text, metadata=metadata)
-    delivery_after_failed_prefix = await _raise_if_committed_failure(admission)
-    queued = await publish_accepted_admission(
-        admission, text, metadata, role=role,
-        delivery_after_failed_prefix=delivery_after_failed_prefix, **publication,
-    )
-    return admission, delivery_after_failed_prefix, queued
-
-
 async def _deliver_admission(
     admission: InputAdmission,
-    delivery_after_failed_prefix: str | None,
-    queued: InboxQueuedInput,
     thread_row: Any,
     *,
     delivery_intent: str,
@@ -230,8 +209,25 @@ async def _deliver_admission(
     user: dict | None,
     ws: Any | None,
     after_persist_before_dispatch: Callable | None,
+    text: str,
+    metadata: dict | None,
+    role: str,
+    broadcast_input: bool,
+    broadcast_exclude_ws: Any | None,
+    on_admitted: Callable[[InboxQueuedInput], Awaitable[None]] | None,
     human_origin: bool,
 ) -> SendResult | InboxQueuedInput:
+    delivery_after_failed_prefix = await _raise_if_committed_failure(admission)
+    try:
+        queued = await publish_accepted_admission(
+            admission, text, metadata, role=role,
+            broadcast_input=broadcast_input, broadcast_exclude_ws=broadcast_exclude_ws,
+            delivery_after_failed_prefix=delivery_after_failed_prefix, on_admitted=on_admitted,
+        )
+    except asyncio.CancelledError as cancelled:
+        if isinstance(admission.batch, ClaimedBatch):
+            await fail_unrun_claim(admission, cancelled)
+        raise
     held = queued.admission_hold is not None
     limited = queued.held
     if limited is not None:
@@ -316,14 +312,12 @@ async def send_thread_input(
     """Accept one input exactly once, then deliver or request a safe boundary.
 
     ``on_admitted`` runs after the durable broadcast and before delivery work.
-    A sender cancelled during admission cannot take back an accepted input, and
-    nothing else starts the Turn it claimed, so delivery goes on without it (#2559).
     """
     del persist_input, is_retry, requested_model_id
     _require_thread_identity(thread_id, thread_row)
     if native_mode == "ws" and ws is None:
         raise SendRejected(500, "Native WebSocket send missing socket context")
-    from infra.reply_context import has_comment_candidates
+    from infra.reply_context import RejectedComments, has_comment_candidates
     comment_candidates = has_comment_candidates((metadata or {}).get("reply_context"))
     text = _accepted_text(content, trim_content, allow_empty_content, attachments, comment_candidates)
     message_id = input_id or idempotency_key or str(uuid.uuid4())
@@ -340,28 +334,28 @@ async def send_thread_input(
         broadcast_input=broadcast_input,
         touch_thread_on_insert=touch_thread_on_insert,
     )
-    accepted, cancellation = await accept_through_cancellation(_accept_input(
-        admit_prepared_input(
+    try:
+        admission = await admit_prepared_input(
             thread_id, role=role, content=text, intent=delivery_intent,
             message_id=message_id, turn_id=str(uuid.uuid4()), boot_epoch=_boot_epoch(),
             admitted_at=admitted_at, metadata=metadata, delivery_options=options,
             continuation=continuation,
-        ),
-        text, metadata, role=role, broadcast_input=broadcast_input,
-        broadcast_exclude_ws=broadcast_exclude_ws, on_admitted=on_admitted,
-    ))
-    admission, delivery_after_failed_prefix, queued = accepted
-    delivery = _deliver_admission(
-        admission, delivery_after_failed_prefix, queued, thread_row,
-        delivery_intent=delivery_intent, target=target, user=user, ws=ws,
+        )
+    except RejectedComments as exc:
+        cause = {"cause": exc.cause, **({"reference": exc.reference} if exc.reference else {})}
+        raise SendRejected(400, str(exc), metadata=cause) from exc
+    from jobs.corrections_recording import notify_if_owner  # best effort; never fails the send
+    notify_if_owner(admission.accepted, role=role, content=text, metadata=metadata)
+    return await _deliver_admission(
+        admission, thread_row,
+        delivery_intent=delivery_intent,
+        target=target, user=user, ws=ws,
         after_persist_before_dispatch=after_persist_before_dispatch,
-        human_origin=human_origin,
+        text=text, metadata=metadata, role=role,
+        broadcast_input=broadcast_input,
+        broadcast_exclude_ws=broadcast_exclude_ws,
+        on_admitted=on_admitted, human_origin=human_origin,
     )
-    if cancellation is not None:
-        from infra.background_tasks import track_background_task
-        track_background_task(asyncio.create_task(delivery))
-        raise cancellation
-    return await delivery
 
 
 def _accepted_text(

@@ -297,9 +297,7 @@ def test_only_send_thread_input_calls_the_corrections_admission_hook():
             ):
                 callers.append((path.relative_to(backend).as_posix(), function.name))
 
-    assert callers == [("infra/send_service.py", "_accept_input")]
-    service = (backend / "infra/send_service.py").read_text(encoding="utf-8")
-    assert service.count("_accept_input(") == 2  # its definition, and send_thread_input's one call
+    assert callers == [("infra/send_service.py", "send_thread_input")]
 
 
 def _seed_comment_and_answer_sources(db):

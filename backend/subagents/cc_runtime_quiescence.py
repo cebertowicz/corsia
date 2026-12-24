@@ -102,32 +102,31 @@ def fence_tool_failure(
 async def finish_tool_failure(
     child_thread_id: str, live: _Live, identity: TurnIdentity,
 ) -> None:
-    """Finish one retained exit from a retained driver, once its tool calls end.
+    """Settle a remembered exit from a retained driver, once its tool tasks end.
 
-    A database job cannot be interrupted, so a cancelled call may outlast any
-    close budget (#2559). The wait is unbounded only here: no lock is held and
-    neither the reader nor Stop joins this driver. A wait past one more close
-    budget is logged once, with the calls it is for.
+    A tool waiting on a write in a DB worker cannot be cancelled, only waited for,
+    and nothing else returns to an exit whose process is already gone. The wait has
+    no limit only because no lock is held here and a Stop does not join this driver.
     """
     from core.turn_core import drive_turn_settlement
     from subagents.cc_handle_close import _close_and_finalize
     from subagents.cc_process_exit import _CommittedTerminalFailure
     from subagents.cc_runtime_helpers import _default_broadcast
 
-    budget: float | None = _CLOSE_LIVE_TIMEOUT_S
-    while pending := {task for task in live.admitted_tool_tasks if not task.done()}:
-        ended, _ = await asyncio.wait(pending, timeout=budget)
+    timeout: float | None = _CLOSE_LIVE_TIMEOUT_S
+    while live.admitted_tool_tasks:
+        ended, _ = await asyncio.wait(tuple(live.admitted_tool_tasks), timeout=timeout)
         if not ended:
-            budget = None
+            timeout = None  # said once
             log.error(
-                "cc_runtime: %s turn %s cannot end until %d tool call(s) do; unsettled: %s",
-                child_thread_id, identity.turn_id, len(pending),
-                sorted(live.claimed_tool_calls & live.tool_step_ids.keys()),
+                "cc_runtime: %s exited with a tool still running; turn %s settles when the tool ends",
+                child_thread_id, identity.turn_id,
             )
     settlement = None
     try:
         async with _LIVE.lock(child_thread_id):
-            if _LIVE.get(child_thread_id) is not live or live.corsia_turn != identity:
+            if (_LIVE.get(child_thread_id) is not live or live.corsia_turn != identity
+                    or live.pending_process_exit is None):  # a Stop or a close settled it first
                 return
             finalized, settlement = await _close_and_finalize(
                 child_thread_id, live, _default_broadcast,
@@ -144,12 +143,16 @@ async def finish_tool_failure(
         await drive_turn_settlement(settlement)
 
 
-def finish_exit_after_tools(child_thread_id: str, live: _Live) -> None:
-    """Hand a kept exit to a retained driver: Stop joins the exit callback, so it cannot wait."""
+def settle_exit_after_tools(
+    child_thread_id: str, live: _Live, identity: TurnIdentity | None,
+) -> None:
+    """Hand a remembered exit to a retained driver: a Stop joins the exit callback, so it cannot wait."""
+    pending = live.pending_process_exit
+    if identity is None or pending is None or pending.identity != identity:
+        return
     from subagents.cc_stream_control import retain_terminal_driver
 
-    if pending := live.pending_process_exit:
-        retain_terminal_driver(live.session, finish_tool_failure(child_thread_id, live, pending.identity))
+    retain_terminal_driver(live.session, finish_tool_failure(child_thread_id, live, identity))
 
 
 async def halt_exact_live_before_transition(
