@@ -161,6 +161,7 @@ const LONG = 'When you asked for the change to the agreed schedule I wrote back 
 const longRows = (): Item[] => [
 	made('long', 18, WRITER, { doc: 'letter', point: 12, points: 12, went_wrong: LONG, about: Array.from({ length: 9 }, (_, index) => task(`Community events venue booking and holiday closure checks, part ${index + 1}`, index % 2 ? 'Confirm with each venue' : null)), instruction_file: { path: 'standards/venues.md', name: 'Venue booking and holiday closure checks for community events standard' }, ended: 'instruction' }),
 	made('address', 17, 'Community events and neighborhood partnerships agent', { went_wrong: 'I took the hours from https://www.cityofexample.gov/departments/parks-and-recreation/facilities/community-centers/north-side/hours-and-holiday-closures-current-season without checking the date.', about: [task('Venue list')], instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null }, ended: 'instruction' }),
+	made('decision', 16, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which of the four community centers should host the spring volunteer evening this year?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [task('Venue list')], ended: 'fixed' }),
 ];
 const STORES = ['Northgate', 'Riverside', 'Hillcrest', 'Lakeview', 'Old Town', 'Westfield', 'Meadowbrook', 'Harbor', 'Cedar Park', 'Fairview'];
 const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, index) => {

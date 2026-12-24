@@ -122,6 +122,16 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 	it('numbers a point whose correction has more than one', async () => {
 		expect(await said({ point: 2, points: 2 })).toContain('on “Q3 supplier letter” · point 2');
 	});
+	it('shortens a long name in the middle, wherever it is shown', async () => {
+		const long = (end: string) => `Community events venue booking and holiday closure checks, ${end}`;
+		const row = await said({
+			source: { kind: 'doc_comment', thread_id: 't1', artifact_id: 'a1', path: 'letter.md', title: long('letter 7'), comment_id: 'm1' },
+			about: [{ task_id: 'k1', title: long('part 9'), step_id: 's1', step_title: long('step 4') }],
+			instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null },
+		});
+		for (const end of ['letter 7”', 'part 9 (', 'step 4)', 'opening-hours.md']) expect(row).toContain(end);
+		expect(row?.match(/…/g)).toHaveLength(4);
+	});
 	it('says what is not recorded for one sorted before this was kept', async () => {
 		const text = await said({ went_wrong: null, about: null });
 		expect(text).toContain('What went wrong: not recorded');

@@ -1,4 +1,5 @@
 /** What "Mistakes you corrected" reads, and the words it says for each part. */
+import { shortenMiddle } from '$lib/browserSaveOfferText';
 
 export type ListId = 'waiting' | 'sorted' | 'set_aside';
 
@@ -59,6 +60,10 @@ export function countLines(counts: Counts): { id: ListId; total: number; count: 
 	return lines.filter((line) => line.total > 0);
 }
 
+/** The longest a name is shown: three lines at most in a phone's column. A longer one gives way in the middle, so its end still tells it apart. */
+const NAME = 60;
+const named = (name: string) => shortenMiddle(name, NAME);
+
 /** Where it was made, as the words that open it. */
 export function placeOf(item: Point): string {
 	const source = item.source;
@@ -66,9 +71,9 @@ export function placeOf(item: Point): string {
 	if (!source) return 'in chat';
 	if (source.kind === 'doc_comment') {
 		const name = source.title || source.path?.split('/').pop();
-		return name ? `on “${name}”` : 'on a document';
+		return name ? `on “${named(name)}”` : 'on a document';
 	}
-	if (source.kind === 'decision_answer') return source.title ? `on the decision “${source.title}”` : 'on a decision';
+	if (source.kind === 'decision_answer') return source.title ? `on the decision “${named(source.title)}”` : 'on a decision';
 	return source.kind === 'chat_comment' ? 'in a chat comment' : 'in chat';
 }
 
@@ -94,8 +99,8 @@ export function wentWrongText(item: Point): string {
 function aboutText(about: About[]): string {
 	if (!about.length) return 'not known';
 	const shown = about.filter((task) => !task.private).map((task) => {
-		const title = task.title ?? 'a task with no name';
-		return task.step_title ? `${title} (${task.step_title})` : title;
+		const title = task.title ? named(task.title) : 'a task with no name';
+		return task.step_title ? `${title} (${named(task.step_title)})` : title;
 	});
 	const hidden = about.length - shown.length;
 	if (hidden) shown.push(`${num(hidden)} ${hidden === 1 ? 'task' : 'tasks'} in Local only work`);
@@ -107,7 +112,7 @@ export function factsOf(item: Point): { label: string; value: string }[] {
 	const file = item.instruction_file;
 	return [
 		...(item.about ? [{ label: 'About', value: aboutText(item.about) }] : []),
-		...(file ? [{ label: 'Instruction written in', value: file.private ? 'a file in Local only work' : file.name || file.path }] : []),
+		...(file ? [{ label: 'Instruction written in', value: file.private ? 'a file in Local only work' : named(file.name || file.path) }] : []),
 		{ label: 'How it ended', value: endedText(item) },
 	];
 }
