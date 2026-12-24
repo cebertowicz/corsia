@@ -11,7 +11,7 @@ from host_access.browser_steps import BrowserStep, PasswordStep, PersonStep, ope
 from host_access.browser_step_plan import plan_write as _plan_write, step_row_state as _step_row_state
 from host_access.browser_step_plan import write_interruption_wake as _write_interruption_wake
 from host_access.browser_step_rules import (Answer, Decision, Event, Kind, StepState, _kind,
-                                            _session_changed, decide)
+                                            _session_changed, asks_for_sign_in, decide)
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -39,9 +39,9 @@ async def step_event(thread_id: str, event: Event, *,
     re-probe its page while no pane can (AR6).
 
     ``login_ready`` is the caller's saved-login lookup for this page's visit; it runs only where today's
-    decision would open a password step for the agent's own probe, and its answer decides again. It runs with
-    the lock released: it waits for the browser's own command lock, which a closing browser holds while it
-    sends session_ended here. So the second decision reads the state as it is then.
+    decision would send the agent to the person for a password (a tab list included), and its answer decides
+    again. It runs with the lock released: it waits for the browser's own command lock, which a closing browser
+    holds while it sends session_ended here. So the second decision reads the state as it is then.
     """
     lock = _probe_locks.setdefault(thread_id, asyncio.Lock())
     if event.name == "session_ended":  # Before the lock: a second decision may already be waiting for it ahead of this close.
@@ -51,7 +51,7 @@ async def step_event(thread_id: str, event: Event, *,
             _lookups.pop(thread_id, None)
         state = await _step_state(thread_id, event)
         decision = decide(state, event)
-        if login_ready is None or event.name != "probe" or decision.open_kind != "password":
+        if login_ready is None or event.name == "declare" or not asks_for_sign_in(decision):
             return await _apply(thread_id, state.open, event, decision, observer, page)
         looking = _lookups[thread_id] = object()
     assert event.result is not None

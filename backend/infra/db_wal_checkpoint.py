@@ -61,7 +61,7 @@ class WalCheckpoint:
                 started, started_cpu, started_usage = time.monotonic(), time.thread_time(), db_hold_spans.usage()
                 # PASSIVE neither waits for readers/writers nor takes the WAL
                 # writer lock. Another checkpointer returns busy immediately.
-                with startup_progress.database_writes(connection):
+                with startup_progress.database_io(connection):
                     result = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
                 _log_if_slow(time.monotonic() - started, time.thread_time() - started_cpu, started_usage,
                              wal_bytes, result)

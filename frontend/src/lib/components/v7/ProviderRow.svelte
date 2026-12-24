@@ -76,7 +76,7 @@
 		{:else}
 			<button
 				type="button"
-				class="pr-expand"
+				class="pr-expand press-tint"
 				aria-expanded={expanded}
 				aria-label="{provider.label} — {expanded ? 'collapse' : 'expand'}"
 				onclick={() => onToggleExpand?.()}

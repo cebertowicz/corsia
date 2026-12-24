@@ -1,6 +1,8 @@
 """Browser socket storage is private and optional until browser work begins."""
 
 import stat
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -33,3 +35,17 @@ def test_private_dir_refuses_preexisting_symlink_without_chmod(tmp_path):
     with pytest.raises(identity.BrowserIdentityError):
         identity.ensure_private_dir(link)
     assert stat.S_IMODE(target.stat().st_mode) == before
+
+
+@pytest.mark.parametrize('user_id', [501, 100000, 4294967294])
+def test_backend_imports_with_room_for_a_session_socket_for_any_user_id(user_id):
+    code = (f'import os; os.getuid = lambda: {user_id}; import main; '
+            'from host_access.processes import PROCESS_OWNER; '
+            'print(PROCESS_OWNER.browser_sessions().socket_dir)')
+    done = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parents[1],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    socket_dir = Path(done.stdout.splitlines()[-1])
+    assert socket_dir.parent == Path(f'/tmp/corsia-ab-{user_id}')
+    # The daemon gets the resolved folder, which macOS puts under /private; its own limit is 103 characters.
+    assert len(f'/private{socket_dir}/{"s" * 16}.sock') <= 103

@@ -18,11 +18,11 @@ test('draft account is used by the first send', async ({ page }, testInfo) => {
 	const seeded = JSON.parse(fixture(`
 import json, os
 from pathlib import Path
-from connections.account_evidence import mark_discovery
 from connections.account_receipts import capture_receipt
 from connections import harness_usage
 from connections.models import upsert_connection
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import default_account
+from e2e_mock_harnesses import publish_discovery, sign_in_default, signed_in_account
 from infra.database import get_db
 upsert_connection(type='cli', provider='codex', status='available', config={'binary': '/bin/e2e-codex', 'app_server': True})
 upsert_connection(type='cli', provider='claude-code', status='available', config={'binary': '/bin/e2e-claude'})
@@ -30,25 +30,23 @@ db = get_db()
 now = '2026-10-28T00:00:00+00:00'
 model = 'codex/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (model,'codex','codex','e2e-draft-account',model,'E2E Draft Account','codex',now,now))
+rows = [(model, 'codex', 'e2e-draft-account', model, 'E2E Draft Account', 'codex', 128000)]
+sign_in_default('codex', rows, db=db)
 a = default_account('codex', db=db)
-b = add_account('codex', 'Draft Picked Account', db=db)
-b = set_account_state(b['id'], 'signed_in', expected_revision=b['revision'], db=db)
-home = Path(b['source_home']).resolve()
-assert home.is_relative_to(Path(os.environ['CORSIA_STATE_DIR']).resolve())
-(home / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
+b = signed_in_account('codex', 'Draft Picked Account', db=db)
+assert Path(b['source_home']).resolve().is_relative_to(Path(os.environ['CORSIA_STATE_DIR']).resolve())
+# The defaults may be from an earlier test on this instance, so they list this test's models too.
 for account in (a, b):
-    receipt = capture_receipt('codex', account_id=account['id'], db=db)
-    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={model: {'available': True, 'context_window': 128000}}, db=db)
+    publish_discovery(account, rows, db=db)
 db.commit()
 harness_usage.record_allowed(provider='codex', receipt=capture_receipt('codex', account_id=b['id'], db=db), source='discovery', db=db)
 other_model = 'claude-code/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (other_model,'claude-code','claude-code','e2e-draft-account',other_model,'E2E Other Vendor','claude-code',now,now))
-first = default_account('claude-code', db=db)
-other = add_account('claude-code', 'Other Vendor Account', db=db)
-other = set_account_state(other['id'], 'signed_in', expected_revision=other['revision'], db=db)
-for account in (first, other):
-    receipt = capture_receipt('claude-code', account_id=account['id'], db=db)
-    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={other_model: {'available': True}}, db=db)
+other_rows = [(other_model, 'claude-code', 'e2e-draft-account', other_model, 'E2E Other Vendor', 'claude-code', 128000)]
+sign_in_default('claude-code', other_rows, db=db)
+other = signed_in_account('claude-code', 'Other Vendor Account', db=db)
+for account in (default_account('claude-code', db=db), other):
+    publish_discovery(account, other_rows, db=db)
 db.commit()
 print(json.dumps({'chosen': b['id'], 'other': other['id'], 'default': a['id']}))
 db.close()

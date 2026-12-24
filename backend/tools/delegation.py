@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db
-from infra.delegation_status import model_switch_status, read_delegate_status
+from infra.delegation_status import model_switch_status, read_delegate_status, refused_status_text
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.queries import get_thread_for_user
 from infra.send_service import SendRejected, send_thread_input
@@ -209,7 +209,7 @@ class DelegateCreateThreadTool(Tool):
         return (
             "Create a CORSIA thread for delegated work. Use thread_kind=chat for "
             "a visible thread the user may enter; use thread_kind=subagent for a "
-            "hidden child and provide parent_thread_id or rely on the current thread."
+            "hidden child of the current thread."
         )
 
     @property
@@ -236,7 +236,7 @@ class DelegateCreateThreadTool(Tool):
                 },
                 "parent_thread_id": {
                     "type": ["string", "null"],
-                    "description": "Parent/provenance thread. Defaults to current thread for subagents.",
+                    "description": "For thread_kind=chat: the thread this chat came from. Leave it out for a subagent; its parent is always the current thread.",
                 },
                 "effort": EFFORT_FIELD,
             },
@@ -361,7 +361,7 @@ class DelegateStatusTool(Tool):
         if result is None:
             return f"Error: Thread not found: {thread_id}"
         if isinstance(result, dict):
-            return result["restriction_reason"]
+            return refused_status_text(result)
         thread_row, active, conductor_scopes, recent, checkpoint = result
         held = thread_row.pop("held_admission")
         model_switch = model_switch_status(thread_row)

@@ -290,10 +290,11 @@ async def _shut_down() -> None:
 
 async def _assert_next_startup_claims_it_again() -> None:
     from functools import partial
-
+    import infra.app_loop as app_loop
     from infra.db_async import run_in_db
     from infra.thread_recovery import recover_threads
 
+    app_loop.capture(asyncio.get_running_loop())  # stands in for the new process
     recovered = await run_in_db(partial(
         recover_threads, boot_epoch="next-boot", recovered_at="t9", successor_id=lambda _thread: "next-turn",
     ))

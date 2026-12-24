@@ -80,11 +80,10 @@ def _provider(thread_id: str, checkpoint_id: str) -> CheckpointProviderForkReque
 def _client(monkeypatch) -> TestClient:
     from api import checkpoints
 
-    monkeypatch.setattr(
-        checkpoints,
-        "authenticate",
-        lambda token: {"id": "user-1"} if token == "valid" else None,
-    )
+    async def _auth(token):
+        return {"id": "user-1"} if token == "valid" else None
+
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth)
     app = FastAPI()
     app.include_router(checkpoints.router, prefix="/api")
     return TestClient(app)

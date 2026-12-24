@@ -11,8 +11,6 @@ from tools.grep import GrepTool
 from tools.promote import PromoteArtifactTool
 from auth_fixtures import OWNER_TOKEN
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 
 

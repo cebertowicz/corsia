@@ -166,6 +166,43 @@ def bytes_freed_by_deleting(path: Path) -> int:
     return size if _folder_clones(path) is False else 0
 
 
+#: Small enough that a step ends well inside the update's one-minute wait even where freeing a
+#: GiB takes many seconds.
+_DELETE_STEP_BYTES = 1 << 30
+
+
+def delete_backup(path: Path) -> None:
+    """Delete ``path``, reporting startup progress as its blocks are freed.
+
+    Freeing a large backup's blocks can take over a minute, and one ``unlink`` reports nothing while
+    it does. The name goes first, so a stop part way never leaves a shortened file that looks like a
+    backup: the system frees the rest once nothing holds the file open. A file with another name (a
+    hard link) is left whole. A symlink, or a file that cannot be opened, is deleted in one step and
+    logged, so what a link points to is never touched. A refused step is logged, not raised: the
+    backup is already deleted, and closing the file frees the rest.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as error:
+        log.warning("Deleting backup %s in one step: %s", path.name, error)
+        path.unlink()
+        return
+    try:
+        path.unlink()
+        held = os.fstat(fd)
+        if held.st_nlink:
+            return
+        for end in range(held.st_size - _DELETE_STEP_BYTES, 0, -_DELETE_STEP_BYTES):
+            try:
+                os.ftruncate(fd, end)
+            except OSError as error:
+                log.warning("Freeing deleted backup %s in one step: %s", path.name, error)
+                return
+            startup_progress.beat()
+    finally:
+        os.close(fd)
+
+
 def next_to_delete(frees: dict[Path, int], shortfall: int) -> Path:
     """The oldest file that must go to free ``shortfall`` bytes, more than 0 and at most what all free.
 
@@ -212,7 +249,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_writes(snapshot):
+                with startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")

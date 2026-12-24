@@ -143,7 +143,7 @@ async def resume_same_turn_after_checkpoint_locked(
 ) -> TurnIdentity:
     """Replace one bound Codex handle and send the supplied continuation."""
     from llm.resolution import resolve_thread_target
-    from subagents import codex_runtime as runtime, codex_runtime_broadcast, codex_turn_settlement, codex_live_fence
+    from subagents import codex_runtime as runtime, codex_runtime_broadcast, codex_turn_settlement, codex_live_fence, codex_runtime_retire
 
     identity = expected_live.corsia_turn
     session = expected_live.session
@@ -204,7 +204,7 @@ async def resume_same_turn_after_checkpoint_locked(
         raise CommittedTerminalFailure(terminal, error) from error
     if resumed != identity:
         raise RuntimeError("Codex checkpoint continuation changed Turn identity")
-    await run_in_db(runtime._retire_registered_thread_artifacts, thread_id,
+    await run_in_db(codex_runtime_retire._retire_registered_thread_artifacts, thread_id, held_lock=held_lock,
                     keep_thread_id=runtime._CODEX_THREADS.get(thread_id))
     return identity
 

@@ -16,8 +16,6 @@ import pytest
 
 from tests.event_routing_helpers import mk_thread
 
-pytestmark = pytest.mark.integration
-
 
 # A hang guard, not a pacing budget: a loaded shard must not cross it while a
 # script that sleeps for seconds is still behaving correctly.
