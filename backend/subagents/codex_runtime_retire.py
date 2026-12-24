@@ -64,6 +64,15 @@ def _drop_provider_thread(thread_id: str, retiring: str | None, held_lock: async
     return False
 
 
+async def _stop_stored_session(thread_id: str, owned: object | None, held_lock: asyncio.Lock) -> bool:
+    """Stop the stored idle session; once Stop abandons the lock, only the one this retirement owned."""
+    def newer_turns() -> bool:
+        return _APP_SESSIONS.get(thread_id) is not owned and not _LIVE.holds(thread_id, held_lock)
+
+    # Asked again afterwards: a newer turn can store its session while the owned one is stopping.
+    return newer_turns() or await _terminate_app_session(thread_id) or newer_turns()
+
+
 async def _retire_locked(
     thread_id: str,
     *,
@@ -76,6 +85,8 @@ async def _retire_locked(
     _LIVE.require_held(thread_id, held_lock)
     changed = False
     live = _LIVE.get(thread_id)
+    live_session = getattr(live, "session", None)
+    owned = _APP_SESSIONS.get(thread_id) if live is None else live_session
     retiring = _retiring_provider_thread(thread_id, live)
     bcast = broadcast or _default_broadcast
     drain_result = (
@@ -106,12 +117,11 @@ async def _retire_locked(
                 create_marker=False,
             )
         live.provider_context_untrusted = True
-    live_session = getattr(live, "session", None) if live is not None else None
     app_session = _APP_SESSIONS.get(thread_id)
     if app_session is not None:
         changed = True
         if app_session is not live_session:
-            if not await _terminate_app_session(thread_id):
+            if not await _stop_stored_session(thread_id, owned, held_lock):
                 return False
     if live is not None:
         changed = True

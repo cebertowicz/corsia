@@ -150,8 +150,11 @@ async def _read(cdp, target: dict, domain: str) -> _Shown:
             if key and (origin := _origin(key.split("^")[0], domain)):
                 shown.origins.add(origin)
                 shown.storage_keys.add(key)
-    except CdpCallError as exc:
-        if exc.reason not in GONE or target_id in await _targets(cdp):
+    except (CdpCallError, TimeoutError) as exc:
+        # A page that has gone gives no answer. Its address still says whose it was. A frame or a blank page that gives
+        # no answer fails the clear.
+        unknown = isinstance(exc, TimeoutError) and not (named and target["type"] == "page")
+        if unknown or not await _went_away(cdp, target_id, exc):
             raise
         shown.session = None
     return shown
@@ -164,7 +167,8 @@ async def _look(cdp, domain: str) -> _Shown:
         raise RuntimeError("browser contexts could not be read")
     targets = await _targets(cdp)
     found, others = _Shown(), {}
-    for target_id, target in targets.items():
+    # Frames first, so a page that gives no answer doesn't hold up reading its frames.
+    for target_id, target in sorted(targets.items(), key=lambda item: item[1]["type"] != "iframe"):
         shown = await _read(cdp, target, domain)
         if shown.origins:
             found.origins |= shown.origins
@@ -198,8 +202,8 @@ async def _end_worker(cdp, session: str) -> None:
     the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
 
-    A worker that gives no answer fails the clear, even one that only waits for a slow response: nothing else shows
-    that it has ended.
+    A worker that gives no answer fails the clear, even one that only waits for a slow response, unless it or the page
+    or frame it belongs to has gone by then.
     """
     try:
         await _end_workers_of(cdp, session)

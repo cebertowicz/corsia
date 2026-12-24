@@ -257,11 +257,12 @@ def person_owner_label(owner: str | None, *, db, user_id: str | None = None, own
 
 
 def shared_roots(*, workspace: Path, db) -> list[Path]:
-    """Return every workspace and project ``shared/`` root, resolved once."""
+    """Return every workspace and project ``shared/`` root, resolved once, from one read of the projects."""
+    from core.project_context import resolve_project_row_paths
+
     roots = [workspace.resolve(strict=False)]
-    rows = db.execute("SELECT id FROM projects").fetchall()
-    for row in rows:
-        root = resolve_project_root(workspace, str(row["id"]), db=db)
+    for row in db.execute("SELECT name, path FROM projects").fetchall():
+        _name, root = resolve_project_row_paths(workspace, project_name=row["name"], raw_path=row["path"])
         if root is not None:
             roots.append(root.resolve(strict=False))
     return [root / "shared" for root in roots]
