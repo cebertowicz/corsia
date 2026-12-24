@@ -57,16 +57,20 @@ def failed_spawn_seams(monkeypatch):
     return seams
 
 
-def _finish_failed(thread_id, live, session, exc, **overrides):
+async def _finish_failed_under_lock(thread_id, live, session, exc, **kwargs):
     from subagents import codex_runtime
 
+    lock = codex_runtime._LIVE.lock(thread_id)
+    async with lock:
+        return await codex_runtime._finish_failed_app_server_spawn(
+            thread_id, live, session, exc, MagicMock(), held_lock=lock, **kwargs
+        )
+
+
+def _finish_failed(thread_id, live, session, exc, **overrides):
     kwargs = dict(db=None, terminalize=True)
     kwargs.update(overrides)
-    return _run(
-        codex_runtime._finish_failed_app_server_spawn(
-            thread_id, live, session, exc, MagicMock(), **kwargs
-        )
-    )
+    return _run(_finish_failed_under_lock(thread_id, live, session, exc, **kwargs))
 
 
 def test_failed_admission_that_cannot_fence_refuses_without_releasing(
@@ -221,12 +225,9 @@ def _register_provider_thread(live) -> str:
 
 
 async def _start_missing_rollout_failure(owner, live, session, held, *, terminalize):
-    from subagents import codex_runtime
-
     task = asyncio.create_task(
-        codex_runtime._finish_failed_app_server_spawn(
-            owner, live, session, _missing_rollout(), MagicMock(),
-            db=None, terminalize=terminalize,
+        _finish_failed_under_lock(
+            owner, live, session, _missing_rollout(), db=None, terminalize=terminalize,
         )
     )
     assert await asyncio.to_thread(held.started.wait, 10)
@@ -303,19 +304,18 @@ async def test_cancelled_missing_rollout_still_carries_the_committed_settlement(
 async def test_missing_rollout_uses_the_callers_connection_on_its_own_thread(
     monkeypatch, failed_spawn_seams,
 ):
-    from subagents import codex_runtime, codex_runtime_retire
+    from subagents import codex_runtime_retire
 
     live, session = _failed_spawn_live("fs-owned-db")
     owned = MagicMock()
     calls = []
     monkeypatch.setattr(
         codex_runtime_retire, "_retire_registered_thread_artifacts",
-        lambda thread_id, db: calls.append((thread_id, db, threading.get_ident())),
+        lambda thread_id, db, **_kwargs: calls.append((thread_id, db, threading.get_ident())),
     )
 
-    await codex_runtime._finish_failed_app_server_spawn(
-        "fs-owned-db", live, session, _missing_rollout(), MagicMock(),
-        db=owned, terminalize=False,
+    await _finish_failed_under_lock(
+        "fs-owned-db", live, session, _missing_rollout(), db=owned, terminalize=False,
     )
 
     assert calls == [("fs-owned-db", owned, threading.get_ident())]
