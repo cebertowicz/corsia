@@ -188,11 +188,11 @@ async def execute_claimed_batch(
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    await _broadcast_batch(batch)
-    if announce_claim:
-        await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
     try:
+        await _broadcast_batch(batch)
+        if announce_claim:
+            await announce_successor_turn(batch)
         return await _execute_claimed_batch(
             batch,
             evidence=evidence,
@@ -337,10 +337,10 @@ async def drive_idle_thread(
     """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
     from infra.thread_inputs import start_idle_turn
+    from infra.turn_claim import run_claiming
 
-    admission = None if shutting_down() else await run_in_db(
-        start_idle_turn,
-        thread_id,
+    admission = None if shutting_down() else await run_claiming(
+        start_idle_turn, thread_id, claim_of=lambda claim: claim,
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),
