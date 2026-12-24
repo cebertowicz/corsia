@@ -143,6 +143,7 @@ function envelope(threadId: string, world: World) {
           done: world.steps.length - open.length,
           total: nodes.length,
           open: open.length,
+          open_above: open.length,
           liveness: "waiting",
         },
         display: planDisplay("needs_you", "human-review"),

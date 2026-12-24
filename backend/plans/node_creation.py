@@ -152,24 +152,29 @@ def _open_order_slot(
     if order_key is not None and order_key < 0:
         raise service.PlanInputError("order key must be non-negative")
     open_siblings = aggregates.open_siblings_sql(connection)
-    key = None
-    if order_key is not None:
-        displaced = connection.execute(
-            "SELECT order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
-            f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
-            (plan_id, parent_id, order_key),
-        ).fetchone()
-        key = None if displaced is None else int(displaced["order_key"])
-    if key is None:
-        key = _next_order(connection, plan_id, parent_id)
+    displaced = None if order_key is None else connection.execute(
+        "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
+        (plan_id, parent_id, order_key),
+    ).fetchone()
+    if displaced is None:
+        return _next_order(connection, plan_id, parent_id)
+    key = int(displaced["order_key"])
+    # Open siblings can share a key, and their ids then order them. One that shares the
+    # displaced key and sorts above it stays above, so the new node takes the next key.
+    tied = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} AND order_key=? AND id<?)",
+        (plan_id, parent_id, key, displaced["id"]),
+    ).fetchone()[0]
     writer_context.execute(
         # An insert shifts its siblings' order, which is not their change:
         # their revisions stay put (see service.touch_node).
-        connection, "UPDATE plan_nodes SET order_key=order_key+1 WHERE plan_id=? AND parent_id IS ? "
-        f"AND order_key>=? AND {open_siblings}",
-        (plan_id, parent_id, key),
+        connection, "UPDATE plan_nodes SET order_key=order_key+1+? WHERE plan_id=? AND parent_id IS ? "
+        f"AND (order_key,id)>=(?,?) AND {open_siblings}",
+        (tied, plan_id, parent_id, key, displaced["id"]),
     )
-    return key
+    return key + tied
 
 
 def _insert_node_row(

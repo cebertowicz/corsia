@@ -1,5 +1,5 @@
 import { test, expect } from '../support/test';
-import { openAppPastLanding } from '../support/corsia';
+import { openAppPastLanding, openSidebar } from '../support/corsia';
 
 const source = { thread_id: 'child', thread_label: 'Reviewer', project_id: null, project_label: null, parent_reviewed: true };
 const detail = {
@@ -84,7 +84,10 @@ test('focus follows a sent held message to the next task', async ({ page }) => {
 		return route.fulfill({ json: { state: 'sent' } });
 	});
 	await openAppPastLanding(page);
+	await openSidebar(page);
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	// On a phone the Activity list opens an item's detail on its row; the held message's detail holds the send.
+	if ((page.viewportSize()?.width ?? 0) <= 768) await page.locator('[data-activity-row]').filter({ hasText: heldDetail.title }).click();
 	const send = page.getByRole('button', { name: 'Send', exact: true });
 	await send.focus();
 	await page.keyboard.press('Enter');

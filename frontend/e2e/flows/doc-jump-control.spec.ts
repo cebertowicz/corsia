@@ -49,10 +49,10 @@ const CHAT = [
 
 const IMAGE_THREAD_TITLE = 'Walkthrough review';
 
-// One backend serves every test in the run and outlives each of them, so a fixed session title means the
+// One backend serves every test in the run and outlives each of them, so a fixed thread title means the
 // sidebar carries several rows with the same words by the later tests: `sidebarThread`'s exact getByText then
 // hits strict mode, and a `.first()` on a title opens whichever row the list happens to put first, which is
-// another test's document. Each test titles its own session, and every place that opens a thread by title
+// another test's document. Each test titles its own thread, and every place that opens a thread by title
 // uses that test's title, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
@@ -980,7 +980,7 @@ for (const theme of ['light', 'dark'] as const) {
 			for (let index = 0; index < 11; index += 1) addAgentReply(doc.artifactId, doc.roots[index], threadId, SECTIONS[index].reply, 'Maya Chen — Customer Support Operations');
 			await reloadComments(page, doc.artifactId);
 			// The backend pushes the new queue to the chat beside the document; here it is read again.
-			await page.evaluate(async () => (await import('/src/lib/stores/attentionDock.svelte.ts')).reload());
+			await page.evaluate(async () => (await import('/src/lib/stores/attentionQueueState.svelte.ts')).reload());
 			await expectControl(page, '12 new');
 
 			// Beside the comments pill: both stay whole and clear of each other.

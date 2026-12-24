@@ -23,35 +23,71 @@ from subagents.codex_live_fence import (
 
 def _retire_registered_thread_artifacts(
     thread_id: str, db=None, *, keep_thread_id: str | None = None,
+    held_lock: asyncio.Lock | None = None,
 ) -> bool:
+    """Archive the thread's active Codex registrations.
+
+    A caller whose job can outlive its transition lock passes that lock. Once Stop
+    abandons it, a newer turn may have started its own provider thread, so only the
+    provider threads first registered before that moment are archived.
+    """
     from registry import models
 
     with write_transaction(db, scope="retire_codex_thread_artifacts") as _db:
+        # Read inside the write: a newer turn registers only after the lock is abandoned.
+        abandoned_at = None if held_lock is None else _LIVE.abandoned_at(held_lock)
+        # CROSS JOIN fixes the join order: this thread's registrations, never every Codex identity.
         rows = _db.execute(
             """SELECT i.id,i.external_id
-               FROM artifact_identities i
-               JOIN artifact_registrations r ON r.artifact_id=i.id
+               FROM artifact_registrations r
+               CROSS JOIN artifact_identities i ON i.id=r.artifact_id
                WHERE r.parent_thread_id=? AND i.integration='codex'
                  AND i.type='thread' AND i.state='active'
                  AND r.relationship_state IN ('owner-pinned', 'owner-active')
-                 AND (? IS NULL OR i.external_id<>?)""",
-            (thread_id, keep_thread_id, keep_thread_id),
+                 AND (? IS NULL OR i.external_id<>?)
+                 AND (? IS NULL OR r.created_at<?)""",
+            (thread_id, keep_thread_id, keep_thread_id, abandoned_at, abandoned_at),
         ).fetchall()
         for row in rows:
             models.retire(row["id"], db=_db)
         return bool(rows)
 
 
+def _retiring_provider_thread(thread_id: str, live: _LiveCodex | None) -> str | None:
+    return _CODEX_THREADS.get(thread_id) or getattr(live, "codex_thread_id", None)
+
+
+def _drop_provider_thread(thread_id: str, retiring: str | None, held_lock: asyncio.Lock) -> bool:
+    """Forget the in-memory provider thread id; once Stop abandons the lock, only the retiring one."""
+    if _LIVE.holds(thread_id, held_lock) or _CODEX_THREADS.get(thread_id) == retiring:
+        return _CODEX_THREADS.pop(thread_id, None) is not None
+    return False
+
+
+async def _stop_stored_session(thread_id: str, owned: object | None, held_lock: asyncio.Lock) -> bool:
+    """Stop the stored idle session; once Stop abandons the lock, only the one this retirement owned."""
+    def newer_turns() -> bool:
+        return _APP_SESSIONS.get(thread_id) is not owned and not _LIVE.holds(thread_id, held_lock)
+
+    # Asked again afterwards: a newer turn can store its session while the owned one is stopping.
+    return newer_turns() or await _terminate_app_session(thread_id) or newer_turns()
+
+
 async def _retire_locked(
     thread_id: str,
     *,
+    held_lock: asyncio.Lock,
     db=None,
     broadcast=None,
     keep_resume_handle: bool = False,
 ) -> bool:
     """Retire local state, optionally preserving the durable provider thread."""
+    _LIVE.require_held(thread_id, held_lock)
     changed = False
     live = _LIVE.get(thread_id)
+    live_session = getattr(live, "session", None)
+    owned = _APP_SESSIONS.get(thread_id) if live is None else live_session
+    retiring = _retiring_provider_thread(thread_id, live)
     bcast = broadcast or _default_broadcast
     drain_result = (
         await _quiesce_tool_turn(thread_id, live, bcast, db=db)
@@ -81,12 +117,11 @@ async def _retire_locked(
                 create_marker=False,
             )
         live.provider_context_untrusted = True
-    live_session = getattr(live, "session", None) if live is not None else None
     app_session = _APP_SESSIONS.get(thread_id)
     if app_session is not None:
         changed = True
         if app_session is not live_session:
-            if not await _terminate_app_session(thread_id):
+            if not await _stop_stored_session(thread_id, owned, held_lock):
                 return False
     if live is not None:
         changed = True
@@ -99,10 +134,24 @@ async def _retire_locked(
                 extra_pops=[_CODEX_THREADS, _APP_SESSIONS],
             )
     if not keep_resume_handle:
-        if _CODEX_THREADS.pop(thread_id, None) is not None:
-            changed = True
-        changed = await run_in_db_unless_owned(db, _retire_registered_thread_artifacts, thread_id, db=db) or changed
+        changed = _drop_provider_thread(thread_id, retiring, held_lock) or changed
+        changed = await run_in_db_unless_owned(
+            db, _retire_registered_thread_artifacts, thread_id, db=db, held_lock=held_lock,
+        ) or changed
     return changed
+
+
+async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db, held_lock: asyncio.Lock) -> None:
+    """Forget a provider thread that Codex can no longer resume, and its artifacts."""
+    _drop_provider_thread(thread_id, live.codex_thread_id, held_lock)
+    try:
+        await run_in_db_unless_owned(
+            db, _retire_registered_thread_artifacts, thread_id, db=db, held_lock=held_lock,
+        )
+    finally:
+        # A handle lookup during the job can restore the old id; keep a newer turn's id.
+        if _CODEX_THREADS.get(thread_id) == live.codex_thread_id:
+            _CODEX_THREADS.pop(thread_id, None)
 
 
 async def _mark_dead_locked(thread_id: str, *, broadcast=None) -> None:

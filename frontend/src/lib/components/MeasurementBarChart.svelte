@@ -104,16 +104,18 @@
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
 	<div class="dsk" use:watchWidth>{@render svg(desktop)}</div>
-	<table class="sr-only">
-		<caption>{chartLabel}</caption>
-		<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th><th scope="col">{axisTitle}</th><th scope="col">n</th>{#if hasAverage}<th scope="col">{averageName}</th>{/if}</tr></thead>
-		<tbody>
-			{#each points.filter((p) => !p.empty) as point}
-				{@const marked = breakFor(point.start)}
-				<tr><th scope="row">{point.start}{marked ? `, ${marked.text}` : ''}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
-			{/each}
-		</tbody>
-	</table>
+	<div class="sr-only">
+		<table>
+			<caption>{chartLabel}</caption>
+			<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th><th scope="col">{axisTitle}</th><th scope="col">n</th>{#if hasAverage}<th scope="col">{averageName}</th>{/if}</tr></thead>
+			<tbody>
+				{#each points.filter((p) => !p.empty) as point}
+					{@const marked = breakFor(point.start)}
+					<tr><th scope="row">{point.start}{marked ? `, ${marked.text}` : ''}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
 	<figcaption>{caption}</figcaption>
 </figure>
 

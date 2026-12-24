@@ -480,3 +480,65 @@ def test_the_clone_check_says_no_and_logs_only_a_real_failure(tmp_path, monkeypa
         assert sqlite_clone.can_clone_beside(tmp_path / "live.db") is False
     assert [record.exc_info[1] for record in caplog.records] == ([failure] if logged else [])
     assert list(tmp_path.iterdir()) == []
+
+
+def test_deleting_a_backup_reports_as_it_goes_and_hides_the_name_first(tmp_path, monkeypatch):
+    backup = tmp_path / "live.db.pre-migration-v1-20260101T000000Z.bak"
+    backup.write_bytes(b"x" * 4096)
+    seen = []
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    monkeypatch.setattr(sqlite_clone.startup_progress, "beat", lambda: seen.append(backup.exists()))
+    sqlite_clone.delete_backup(backup)
+    assert seen == [False, False, False]
+    assert not backup.exists()
+
+
+def test_a_refused_step_after_the_name_is_gone_does_not_fail_the_deletion(tmp_path, monkeypatch, caplog):
+    backup = tmp_path / "old.bak"
+    backup.write_bytes(b"x" * 4096)
+
+    def refuse(_fd, _length):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    monkeypatch.setattr(sqlite_clone.os, "ftruncate", refuse)
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+        sqlite_clone.delete_backup(backup)
+    assert not backup.exists()
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
+def test_deleting_a_backup_leaves_another_name_for_it_whole(tmp_path, monkeypatch):
+    backup, kept = tmp_path / "old.bak", tmp_path / "kept.bak"
+    backup.write_bytes(b"x" * 4096)
+    kept.hardlink_to(backup)
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    sqlite_clone.delete_backup(backup)
+    assert not backup.exists()
+    assert kept.read_bytes() == b"x" * 4096
+
+
+def test_a_backup_that_cannot_be_opened_is_still_deleted_and_logged(tmp_path, monkeypatch, caplog):
+    backup = tmp_path / "old.bak"
+    backup.write_bytes(b"x" * 4096)
+
+    def refuse(*_args):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    # Undone at once: pytest needs the real os.open to remove tmp_path.
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__), monkeypatch.context() as patched:
+        patched.setattr(sqlite_clone.os, "open", refuse)
+        sqlite_clone.delete_backup(backup)
+    assert not backup.exists()
+    [record] = caplog.records
+    assert "old.bak" in record.getMessage() and "Too many open files" in record.getMessage()
+
+
+def test_deleting_a_linked_backup_leaves_what_the_link_points_to(tmp_path, monkeypatch):
+    kept, backup = tmp_path / "kept.db", tmp_path / "old.bak"
+    kept.write_bytes(b"x" * 4096)
+    backup.symlink_to(kept)
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    sqlite_clone.delete_backup(backup)
+    assert not backup.is_symlink()
+    assert kept.read_bytes() == b"x" * 4096

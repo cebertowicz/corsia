@@ -87,6 +87,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -100,6 +101,7 @@ from infra.sqlite_clone import (
     bytes_freed_by_deleting,
     can_clone_beside,
     clone_database,
+    delete_backup,
     next_to_delete,
 )
 from infra.database import write_transaction
@@ -369,6 +371,12 @@ _BACKUP_FREE_FLOOR_BYTES = int(
 _PRE_MIGRATION_BACKUPS_KEEP = max(
     1, int(os.getenv("CORSIA_PRE_MIGRATION_BACKUPS_KEEP", "2"))
 )
+
+#: Temporary diagnosis for #3978, log only: from here a backup deletion logs at WARNING, the level
+#: the diagnostic log keeps. One second is well below the 60 seconds of startup silence that
+#: fails an update, so a step that adds to one shows. Delete this and the WARNING level, with the "database
+#: opened" line in ``app_startup_init``, once an update of a large database has shown the fix works.
+_BACKUP_DELETION_SLOW_SECONDS = 1.0
 
 #: How long a losing starter waits for the migration's write lock.
 #:
@@ -1182,23 +1190,34 @@ def pre_migration_backups(source: Path) -> list[Path]:
     return [path for _, _, path in sorted(found)]
 
 
+def _deletion_level(took: float) -> int:
+    """WARNING for a slow deletion.
+
+    The diagnostic log keeps standard-library records only from WARNING up.
+    """
+    return logging.WARNING if took >= _BACKUP_DELETION_SLOW_SECONDS else logging.INFO
+
+
 def _delete_backups(victims: list[Path], reason: str) -> None:
-    """Delete backups, logging one INFO line with the count and bytes reclaimed."""
+    """Delete backups, logging one line with the count, bytes reclaimed and time taken."""
     removed = 0
     reclaimed = 0
+    started = time.monotonic()
     for path in victims:
         try:
             size = path.stat().st_size
-            path.unlink()
+            delete_backup(path)
         except OSError as error:
             log.warning("Could not remove pre-migration backup %s: %s", path, error)
             continue
         removed += 1
         reclaimed += size
     if removed:
-        log.info(
-            "Pruned %d pre-migration backup(s), reclaimed %d bytes (%s)",
-            removed, reclaimed, reason,
+        took = time.monotonic() - started
+        log.log(
+            _deletion_level(took),
+            "Pruned %d pre-migration backup(s), reclaimed %d bytes in %.1fs (%s)",
+            removed, reclaimed, took, reason,
         )
 
 
@@ -1228,9 +1247,12 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
         if free + sum(frees.values()) < required:
             raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
         path = next_to_delete(frees, required - free)
-        path.unlink()
-        log.info("Pruned pre-migration backup %s, reclaimed %d bytes (making room for the backup)",
-                 path.name, frees[path])
+        started = time.monotonic()
+        delete_backup(path)
+        took = time.monotonic() - started
+        log.log(_deletion_level(took),
+                "Pruned pre-migration backup %s, reclaimed %d bytes in %.1fs (making room for the backup)",
+                path.name, frees[path], took)
 
 
 def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
