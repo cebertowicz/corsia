@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,6 +13,8 @@ from codex_runtime_fixtures import _codex_target, _make_mock_app_session, _reset
 from tests.child_parent_notice_helpers import delegated, wakes
 
 pytestmark = pytest.mark.asyncio
+
+FROM_PARENT = {"sender_kind": "agent", "from_thread": "parent"}
 
 
 @pytest.fixture
@@ -32,7 +35,7 @@ def worker(isolated_db, monkeypatch):
     db.commit()
     delegated(db)
     admitted = admit_input("worker", role="user", content="work", intent="apply_now", message_id="input",
-                           turn_id="turn", boot_epoch="boot", admitted_at="t", db=db)
+                           turn_id="turn", boot_epoch="boot", admitted_at="t", metadata=FROM_PARENT, db=db)
     db.commit()
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-worker", session=_make_mock_app_session("provider-worker"),
@@ -47,7 +50,7 @@ def worker(isolated_db, monkeypatch):
 
     monkeypatch.setattr(public, "drive_threads", drive)
     monkeypatch.setattr(codex_runtime, "_fence_exact_live", AsyncMock(return_value=True))
-    yield SimpleNamespace(db=db, live=live, driven=driven)
+    yield SimpleNamespace(db=db, live=live, driven=driven, batch=admitted.batch)
     db.close()
     _reset_runtime()
 
@@ -86,22 +89,99 @@ async def test_cancelled_start_tells_the_parent_nothing(worker):
     assert wakes(worker.db) == [] and worker.driven == []
 
 
-async def test_failed_start_with_a_message_waiting_tells_the_parent_nothing(worker, monkeypatch):
-    """The waiting message becomes the worker's next Turn, so the worker has not stopped."""
-    from infra import thread_execution
+def _wait_behind(worker, message_id="next", metadata=FROM_PARENT):
+    """Queue a message behind the running Turn; it becomes the worker's next one."""
     from infra.thread_driver import admit_input
 
-    next_turn = AsyncMock()
-    monkeypatch.setattr(thread_execution, "drive_claimed_batch", next_turn)
-    admit_input("worker", role="user", content="more", intent="apply_now", message_id="next",
-                turn_id="unused", boot_epoch="boot", admitted_at="t", db=worker.db)
+    admit_input("worker", role="user", content="more", intent="apply_now", message_id=message_id,
+                turn_id="unused", boot_epoch="boot", admitted_at="t", metadata=metadata, db=worker.db)
     worker.db.commit()
+
+
+def _sent_by(worker, metadata):
+    worker.db.execute("UPDATE messages SET metadata=? WHERE id='input'", (json.dumps(metadata),))
+    worker.db.commit()
+
+
+@pytest.fixture
+def next_turn(monkeypatch):
+    from infra import thread_execution
+
+    driven = AsyncMock()
+    monkeypatch.setattr(thread_execution, "drive_claimed_batch", driven)
+    return driven
+
+
+async def test_parent_learns_its_message_did_not_run_while_the_worker_goes_on(worker, next_turn):
+    _wait_behind(worker)
 
     await _fail_start(worker, ValueError("start refused"))
 
     assert _status(worker.db) == "error"
     next_turn.assert_awaited_once()
+    told = wakes(worker.db)
+    assert len(told) == 1 and worker.driven == ["parent"]
+    assert "start refused" in told[0]["content"] and '"failed_message_ids": ["input"]' in told[0]["content"]
+    assert "did not run" in told[0]["content"] and "has stopped" not in told[0]["content"]
+
+
+@pytest.mark.parametrize("metadata", [{}, {"sender_kind": "agent", "from_thread": "someone-else"}])
+async def test_parent_is_not_told_of_a_message_it_did_not_send(worker, next_turn, metadata):
+    """The worker is running and nothing the parent asked for was lost."""
+    _sent_by(worker, metadata)
+    _wait_behind(worker)
+
+    await _fail_start(worker, ValueError("start refused"))
+
+    next_turn.assert_awaited_once()
     assert wakes(worker.db) == [] and worker.driven == []
+
+
+async def test_a_worker_that_then_stops_is_still_reported(worker, next_turn):
+    """The lost message's notice must not pass for the later stop's, though the error is the same."""
+    from infra.failed_child_admission import settle_failed_batch
+
+    _wait_behind(worker)
+    await _fail_start(worker, ValueError("start refused"))
+    await settle_failed_batch(next_turn.await_args.args[0], ValueError("start refused"))
+
+    told = [row["content"] for row in wakes(worker.db)]
+    assert len(told) == 2
+    assert "did not run" in told[0] and "has stopped" in told[1]
+
+
+async def test_native_worker_reports_the_lost_message_too(worker, next_turn):
+    from infra.failed_child_admission import settle_failed_batch
+
+    _wait_behind(worker)
+    await settle_failed_batch(worker.batch, ValueError("start refused"))
+
+    next_turn.assert_awaited_once()
+    told = wakes(worker.db)
+    assert len(told) == 1 and "did not run" in told[0]["content"]
+    assert worker.driven == ["parent"]
+
+
+async def test_a_wake_lost_in_the_same_turn_does_not_hide_the_lost_message(worker, next_turn):
+    """The wake's own report names only the wake, so the parent still needs to hear of its message."""
+    from events.delivery import enqueue_event_wake
+    from infra.failed_child_admission import settle_failed_batch
+
+    enqueue_event_wake("worker", "system.restart.recovery", "recover", message_id="wake")
+    _wait_behind(worker, "asked")
+    await _fail_start(worker, ValueError("first refused"))
+    mixed = next_turn.await_args.args[0]
+    assert [item.message_id for item in mixed.items] == ["wake", "asked"]
+    _wait_behind(worker, "last")
+
+    await settle_failed_batch(mixed, ValueError("second refused"))
+
+    reports = worker.db.execute(
+        "SELECT content FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:wake:%'").fetchall()
+    assert len(reports) == 1 and "asked" not in reports[0]["content"]
+    told = [row["content"] for row in wakes(worker.db)]
+    assert len(told) == 2
+    assert "second refused" in told[1] and '"failed_message_ids": ["asked"]' in told[1]
 
 
 async def test_unproven_delivery_is_not_reported_as_a_failed_start(worker):

@@ -7,7 +7,7 @@ from datetime import datetime
 import json
 from typing import Any
 
-from infra.local_only import send_needs_hold
+from infra.local_only import reads_on_cloud
 from infra.project_fence import (
     ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
 )
@@ -128,7 +128,9 @@ class Withheld:
 
     def _reads_on_cloud(self) -> bool:
         if self._cloud is None:
-            self._cloud = _reads_on_cloud(self._recipient, db=self._db)
+            reader = self._db.execute(
+                "SELECT model, pending_model FROM threads WHERE id=?", (self._recipient,)).fetchone()
+            self._cloud = reads_on_cloud(dict(reader) if reader else None, db=self._db)
         return self._cloud
 
     def chats(self, threads: Iterable[str | None]) -> dict[str, str]:
@@ -253,19 +255,6 @@ def _document_agents(rows: list[dict], withheld: Withheld, *, db) -> dict[str, d
         if author["id"] in chats:
             named.setdefault(documents[author["artifact_id"]], {})[author["title"]] = chats[author["id"]]
     return named
-
-
-def _reads_on_cloud(recipient: str | None, *, db) -> bool:
-    """Whether words recipient reads now can reach a cloud model.
-
-    A queued message runs on the model a switch is moving to. A read's answer goes into the turn
-    already running, on the current model, and then moves with the chat, so either one decides.
-    """
-    reader = db.execute("SELECT model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
-    return reader is None or any(
-        send_needs_hold({"local_only": True}, {"model": model}, db=db, emit_hold_event=False)
-        for model in {reader["model"], reader["pending_model"] or reader["model"]}
-    )
 
 
 def _withheld_row(row: dict, words: str) -> dict:

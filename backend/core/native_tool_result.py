@@ -75,6 +75,10 @@ def _persist_tool_row(
                 handler.thread_id, handler.turn_id, "native_observer"
             ),
         )
+        if observation and observation.artifact:
+            from registry.service import notify_changed
+
+            notify_changed(observation.artifact)
     except Exception as exc:
         from loguru import logger
 
@@ -116,10 +120,6 @@ async def handle_native_tool_complete(
         media_metadata=media_metadata,
     )
     tool_meta = stored["metadata"]
-    if observation and observation.artifact:
-        from registry.service import notify_changed
-
-        notify_changed(observation.artifact)
     if observation and observation.activity:
         from doceditor.presence import publish_document_activity
 
