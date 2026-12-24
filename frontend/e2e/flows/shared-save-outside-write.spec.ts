@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { openDetails } from '../support/documentBar';
 import { open, seed } from '../support/reviewFixtures';
 
 test('@flow:shared-save-outside-write a restore refuses an outside edit made during publication', async ({ page, request }, info) => {
@@ -22,7 +23,7 @@ test('@flow:shared-save-outside-write a restore refuses an outside edit made dur
 	let released = false;
 	try {
 		await open(page, doc, 'closed', 'light');
-		await page.getByRole('button', { name: 'History', exact: true }).click();
+		await (await openDetails(page)).getByRole('button', { name: 'History', exact: true }).click();
 		const rows = page.locator('[data-doc-history-drawer] .vrow');
 		await expect.poll(() => rows.count()).toBeGreaterThan(1);
 		await rows.last().click();

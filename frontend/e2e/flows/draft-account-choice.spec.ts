@@ -33,13 +33,16 @@ db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_
 rows = [(model, 'codex', 'e2e-draft-account', model, 'E2E Draft Account', 'codex', 128000)]
 sign_in_default('codex', rows, db=db)
 a = default_account('codex', db=db)
+# With the default limited, a new thread goes to the oldest ready account; the pick below is the other one.
+ready = signed_in_account('codex', 'Draft Ready Account', db=db)
 b = signed_in_account('codex', 'Draft Picked Account', db=db)
 assert Path(b['source_home']).resolve().is_relative_to(Path(os.environ['CORSIA_STATE_DIR']).resolve())
 # The defaults may be from an earlier test on this instance, so they list this test's models too.
-for account in (a, b):
+for account in (a, ready, b):
     publish_discovery(account, rows, db=db)
 db.commit()
-harness_usage.record_allowed(provider='codex', receipt=capture_receipt('codex', account_id=b['id'], db=db), source='discovery', db=db)
+for account in (ready, b):
+    harness_usage.record_allowed(provider='codex', receipt=capture_receipt('codex', account_id=account['id'], db=db), source='discovery', db=db)
 other_model = 'claude-code/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (other_model,'claude-code','claude-code','e2e-draft-account',other_model,'E2E Other Vendor','claude-code',now,now))
 other_rows = [(other_model, 'claude-code', 'e2e-draft-account', other_model, 'E2E Other Vendor', 'claude-code', 128000)]
@@ -69,7 +72,8 @@ db.close()
 `, seeded.default);
 	await page.locator('button.model-chip').click();
 	await page.locator('button.model-chip').click();
-	await expect(page.locator('.limit-held')).toBeVisible();
+	// The limited default no longer holds the draft: another account is ready.
+	await expect(page.locator('.limit-held')).toHaveCount(0);
 	const otherChooser = page.locator('.model-sheet button.picker-account-title').filter({ hasText: 'Claude Code' });
 	await expect(otherChooser).toBeVisible();
 	await otherChooser.click();
@@ -81,6 +85,7 @@ db.close()
 	await chooser.click();
 	const row = page.locator('button.account-usage-row.picker', { hasText: 'Draft Picked Account' });
 	await expect(row).toBeEnabled();
+	await expect(row).toHaveAttribute('aria-pressed', 'false');
 	await row.click();
 	await expect(row).toHaveAttribute('aria-pressed', 'true');
 	await expect(page.locator('.limit-held')).toHaveCount(0);
