@@ -175,7 +175,7 @@ def _start_current_corrections_classifier() -> None:
 
 
 def _schedule_pinned_harness_install() -> None:
-    """Install CORSIA's Claude Code and Codex copies off the startup path; nothing waits on the download.
+    """Install CORSIA's Claude Code, Codex and gws copies off the startup path; nothing waits on the downloads.
 
     Disposable test runs fetch nothing.
     """
@@ -183,22 +183,12 @@ def _schedule_pinned_harness_install() -> None:
 
     import infra.app_loop as app_loop
     from connections.pinned_harness import install_used_harnesses
+    from tools.gws_run import install_missing_gws
 
     if os.environ.get("CORSIA_TEST_MODE") == "1":
         return
     app_loop.submit(install_used_harnesses())
-
-
-def _schedule_replaced_gws_removal() -> None:
-    """Delete the gws an update replaced, off the startup path. Disposable test runs share the host's copy."""
-    import os
-
-    import infra.app_loop as app_loop
-    from tools.gws_run import drop_replaced_versions
-
-    if os.environ.get("CORSIA_TEST_MODE") == "1":
-        return
-    app_loop.submit(asyncio.to_thread(drop_replaced_versions))
+    app_loop.submit(asyncio.to_thread(install_missing_gws))
 
 
 def _schedule_comment_search_fill() -> None:
@@ -290,7 +280,6 @@ async def _start_runtime_services() -> None:
     await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
-    _schedule_replaced_gws_removal()
     _schedule_comment_search_fill()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop

@@ -83,7 +83,6 @@ git() {
     return 0
 }
 redeploy_sync_python_dependencies() { [ "$FAILURE" = "redeploy_sync_python_dependencies" ] && return 1; return 0; }
-redeploy_fetch_gws() { return 0; }
 redeploy_build() { [ "$FAILURE" = "redeploy_build" ] && return 1; return 0; }
 prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
 """,

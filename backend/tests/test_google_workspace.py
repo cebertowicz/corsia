@@ -336,22 +336,16 @@ def test_a_missing_gws_is_not_found_and_nothing_is_fetched(monkeypatch, tmp_path
     )
 
 
-@pytest.mark.parametrize(("in_home", "bundled", "told"), [(True, False, True), (False, False, False), (True, True, False)])
-def test_a_missing_gws_names_the_installer_only_on_the_install_it_sets_up(
-    monkeypatch, tmp_path, no_download, in_home, bundled, told,
-):
+@pytest.mark.parametrize("bundled", [False, True])
+def test_a_missing_gws_says_how_to_get_it_on_a_source_install(monkeypatch, tmp_path, no_download, bundled):
     from infra import platform_paths
     from tools import managed_runtime
 
-    install = tmp_path / ".corsia"
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(gws_run, "CHECKOUT", (install if in_home else tmp_path / "elsewhere").resolve())
     monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: tmp_path / "Empty.app" if bundled else None)
     monkeypatch.setattr(managed_runtime, "installed_runtime_path", lambda kind, **_k: None)
     with pytest.raises(GwsUnavailable) as caught:
         gws_run.gws_program()
-    assert str(caught.value).startswith(gws_messages.NOT_FOUND)
-    assert ("bash ~/.corsia/scripts/install.sh" in str(caught.value)) is told
+    assert str(caught.value) == gws_messages.NOT_FOUND + ("" if bundled else gws_messages.FETCHED_AT_START)
 
 
 def test_the_installed_lookup_fetches_nothing_and_finds_only_a_verified_pin(monkeypatch, tmp_path, no_download):
@@ -372,45 +366,71 @@ def test_the_installed_lookup_fetches_nothing_and_finds_only_a_verified_pin(monk
     assert managed_runtime.installed_runtime_path("gws", root=root) == install / "gws"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("current", "test_mode", "left"), [
-    (True, None, ["current"]),
-    (False, None, ["0.0.1"]),
-    (True, "1", ["0.0.1", "current"]),
-])
-async def test_a_start_deletes_the_gws_an_update_replaced(monkeypatch, tmp_path, no_download, current, test_mode, left):
-    """The old copy goes only once the running version's own is there, and never from a disposable test run."""
-    import app_startup_runtime
-    import infra.app_loop as app_loop
+@pytest.fixture
+def gws_cache(monkeypatch, tmp_path):
+    """A runtime cache holding gws 0.0.1, and a pin for 9.9.9 that downloads from a local file."""
+    import dataclasses
+    import hashlib
+    import tarfile
+
+    from infra import platform_paths
     from tools import managed_runtime
 
-    monkeypatch.setattr(managed_runtime, "runtime_cache_root", lambda home=None: tmp_path)
+    program, archive, cache = tmp_path / "gws", tmp_path / "gws.tar.gz", tmp_path / "cache"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(program, "gws")
     selected = managed_runtime.machine_key()
-    pin = managed_runtime.RUNTIME_PINS["gws"][selected]
-    old = tmp_path / "gws" / "0.0.1" / selected
+    pins = managed_runtime.RUNTIME_PINS["gws"]
+    monkeypatch.setitem(pins, selected, dataclasses.replace(
+        pins[selected], version="9.9.9", url=archive.as_uri(), sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
+    monkeypatch.setattr(managed_runtime, "runtime_cache_root", lambda home=None: cache)
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: None)
+    old = cache / "gws" / "0.0.1" / selected
     old.mkdir(parents=True)
-    (old / "gws").write_text("old", encoding="utf-8")
     old.chmod(0o555)
-    if current:
-        install = managed_runtime._install_dir("gws", selected, pin, tmp_path)
-        install.mkdir(parents=True)
-        (install / "gws").write_text("#!/bin/sh\n", encoding="utf-8")
-        (install / "gws").chmod(0o755)
-        managed_runtime._marker_path(install).write_text(
-            json.dumps({"kind": "gws", "arch": selected, **managed_runtime._pin_record(pin)}), encoding="utf-8")
-    if test_mode is None:
-        monkeypatch.delenv("CORSIA_TEST_MODE", raising=False)
-    else:
-        monkeypatch.setenv("CORSIA_TEST_MODE", test_mode)
-    submitted = []
-    monkeypatch.setattr(app_loop, "submit", submitted.append)
+    return types.SimpleNamespace(
+        archive=archive,
+        versions=lambda: sorted(path.name for path in (cache / "gws").iterdir() if not path.name.startswith(".")),
+    )
 
-    app_startup_runtime._schedule_replaced_gws_removal()
-    for work in submitted:
-        await work
 
-    versions = sorted(folder.name for folder in (tmp_path / "gws").iterdir() if not folder.name.startswith("."))
-    assert versions == [pin.version if name == "current" else name for name in left]
+def test_a_start_fetches_a_missing_gws_and_drops_the_one_it_replaces(gws_cache):
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["9.9.9"]
+    assert gws_run.gws_program().read_text(encoding="utf-8") == "#!/bin/sh\n"
+
+
+def test_a_start_with_its_own_gws_leaves_another_installs_version(gws_cache, monkeypatch):
+    """Every install on the computer shares the cache, so only a fetch may delete the version it replaces."""
+    from tools import managed_runtime
+
+    managed_runtime.ensure_runtime("gws")
+    monkeypatch.setattr(managed_runtime, "_download", lambda *_a, **_k: pytest.fail("already installed"))
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["0.0.1", "9.9.9"]
+
+
+def test_a_failed_fetch_is_logged_and_the_next_start_tries_again(gws_cache, caplog):
+    good = gws_cache.archive.read_bytes()
+    gws_cache.archive.write_bytes(b"cut off")
+    with caplog.at_level("WARNING", logger=gws_run.log.name):
+        gws_run.install_missing_gws()
+    assert "could not set up CORSIA's gws copy" in caplog.text
+    assert "0.0.1" in gws_cache.versions()
+    with pytest.raises(GwsUnavailable):
+        gws_run.gws_program()
+    gws_cache.archive.write_bytes(good)
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["9.9.9"]
+
+
+def test_the_app_fetches_nothing_at_start(gws_cache, monkeypatch, tmp_path):
+    from infra import platform_paths
+
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: tmp_path / "CORSIA.app")
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["0.0.1"]
 
 
 @pytest.fixture
