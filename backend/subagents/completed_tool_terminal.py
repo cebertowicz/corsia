@@ -31,6 +31,23 @@ async def save_before_terminal(turn_id: str, save: Callable[[], Awaitable[_T]]) 
     return await retry_until_committed(attempt, subject=f"a tool result of turn {turn_id}")
 
 
+async def save_stand_in(
+    turn_id: str, save: Callable[[], Awaitable[object]], *, ends_turn: bool,
+) -> bool:
+    """Save a stand-in for a missing tool result; False when the call's real result is there.
+
+    ``ends_turn`` waits out a refusing lock (``save_before_terminal``). A Turn that is still
+    running tries once instead: its owner holds the event lock a Stop or a steer needs.
+    """
+    from core.tool_result_delivery import ToolCallAlreadyAnswered
+
+    try:
+        await (save_before_terminal(turn_id, save) if ends_turn else save())
+    except ToolCallAlreadyAnswered:
+        return False
+    return True
+
+
 def exit_detail(
     error: str | BaseException,
     code: int | None,

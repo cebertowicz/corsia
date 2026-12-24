@@ -14,7 +14,7 @@ import pytest
 from infra import lock_retry, write_admission
 from infra.database import get_db, write_transaction
 from test_cc_corsia_fault_rerun import driven  # noqa: F401
-from test_cc_tool_failure_fence import _live_with_result_step
+from test_cc_tool_failure_fence import _live_with_result_step, _tool_use
 from test_cc_tool_result_echo_binding import _seed_thread
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults", "driven")
@@ -27,7 +27,7 @@ class _HeldLock:
     """The write lock, held by another thread until the save named ``until`` is refused."""
 
     def __init__(self):
-        self.until, self.refused = "", []
+        self.until, self.refused, self.writes = "", [], None
         self._held, self._release = threading.Event(), threading.Event()
         self._thread = threading.Thread(target=self._hold, daemon=True)
 
@@ -37,6 +37,8 @@ class _HeldLock:
             with write_transaction(db, scope="another_writer"):
                 self._held.set()
                 self._release.wait(20)
+                if self.writes is not None:
+                    self.writes(db)
         finally:
             db.close()
 
@@ -247,3 +249,125 @@ async def test_codex_turn_ends_when_its_missing_result_is_refused(isolated_db, m
         assert status == "error"
         assert MISSING_SAVE in lock.refused
         assert len(_tool_rows(db)) == 1
+
+
+def _real_result(turn_id: str, step_id: str, call_id: str, name: str, arguments: dict):
+    """A write that saves the call's real result, as the tool bridge does."""
+    from core.tool_result_delivery import persist_tool_execution_result
+
+    return lambda db: persist_tool_execution_result(
+        thread_id="thread-1", turn_id=turn_id, invocation_id="late", assistant_step_id=step_id,
+        provider_tool_call_id=call_id, name=name, arguments=arguments, content="real result",
+        is_error=False, db=db)
+
+
+@asynccontextmanager
+async def _claude(db, identity):
+    """A live Claude Code session with one open call, its reader stopped and its events off the loop."""
+    from subagents.cc_runtime_events import _make_on_event
+    from subagents.cc_runtime_state import _LIVE
+
+    live = await _live_with_result_step(db, identity, lambda *_: None, [])
+    live.session._reader.cancel()
+    await asyncio.gather(live.session._reader, return_exceptions=True)
+    live.session._on_event = _make_on_event(live, "thread-1", lambda *_: None, None)
+    try:
+        yield live
+    finally:
+        await live.session.terminate()
+        _LIVE.pop("thread-1", None)
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_claude_code_real_result_saved_during_the_wait_gets_no_stand_in(isolated_db, lock):
+    from subagents.cc_event_tool_settlement import settle_missing_tool_results
+
+    db, frames = get_db(), []
+    identity = _seed_thread(db)
+    async with _claude(db, identity) as live:
+        lock.writes = _real_result(
+            identity.turn_id, live.tool_step_ids["call"], "call", "read_file", {"path": "file.txt"})
+        lock.take(MISSING_SAVE)
+        await settle_missing_tool_results(
+            live=live, child_id="thread-1", identity=identity,
+            bcast=lambda _thread, frame: frames.append(frame), db=None, ends_turn=True)
+        assert MISSING_SAVE in lock.refused
+        assert _tool_rows(db) == ["real result"]
+        assert [frame["type"] for frame in frames] == ["step_text"]
+        assert not live.tool_step_ids and live.tools_settled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_codex_real_result_saved_during_the_wait_gets_no_stand_in(isolated_db, lock):
+    from subagents.codex_runtime_events import settle_missing_tool_results
+    from subagents.codex_runtime_state import _LIVE
+
+    db, frames = get_db(), []
+    identity = _seed_thread(db)
+    async with _codex(db, identity) as session:
+        session._reader = asyncio.create_task(asyncio.sleep(0))
+        live = _LIVE.get("thread-1")
+        lock.writes = _real_result(identity.turn_id, live.tool_step_ids["call-turn"], "call-turn", "edit", {})
+        lock.take(MISSING_SAVE)
+        await settle_missing_tool_results(
+            live=live, thread_id="thread-1", identity=identity,
+            bcast=lambda _thread, frame: frames.append(frame))
+        assert MISSING_SAVE in lock.refused
+        assert _tool_rows(db) == ["real result"]
+        assert [frame["type"] for frame in frames] == ["step_text"]
+        assert not live.tool_step_ids and live.tools_settled.is_set()
+
+
+async def _stop(live, _identity):
+    from subagents.cc_handle_close import close_and_finalize
+
+    assert await close_and_finalize("thread-1", live, lambda *_: None) is True
+
+
+async def _preempt(live, identity):
+    from subagents.cc_preempt import _settle_preempted_turn
+
+    assert await _settle_preempted_turn("thread-1", live, identity, sent=True, bcast=lambda *_: None, db=None)
+
+
+async def _result(live, _identity):
+    await live.session._on_event({"kind": "result", "subtype": "success", "result": "done", "is_error": False})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end, status", [(_stop, "cancelled"), (_preempt, "completed"), (_result, "completed")])
+async def test_claude_code_turn_ends_on_every_other_path(isolated_db, lock, end, status):
+    """Stop, a newer message and the turn's own result each wait out the lock, then end the turn."""
+    db = get_db()
+    identity = _seed_thread(db)
+    async with _claude(db, identity) as live:
+        lock.take(MISSING_SAVE)
+        await end(live, identity)
+        assert lock.refused == [MISSING_SAVE]
+        assert await _ended(db, identity.turn_id) == status
+        assert len(_tool_rows(db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_turn_tries_a_refused_stand_in_once(isolated_db, monkeypatch, lock):
+    """A step that lands after an interrupt holds the event lock a Stop needs, so it never waits."""
+    from infra.database import is_lock_refusal
+    from subagents import cc_event_steps
+
+    db = get_db()
+    identity = _seed_thread(db)
+    settle = cc_event_steps.settle_missing_tool_results
+
+    async def settle_under_lock(**kwargs):
+        lock.take(MISSING_SAVE)
+        await settle(**kwargs)
+
+    monkeypatch.setattr(cc_event_steps, "settle_missing_tool_results", settle_under_lock)
+    async with _claude(db, identity) as live:
+        live.interrupt_requested = True
+        with pytest.raises(Exception) as refused:
+            await live.session._on_event(_tool_use("call-2", "other.txt"))
+        assert is_lock_refusal(refused.value)
+        assert lock.refused == [MISSING_SAVE]
+        assert not live.event_lock.locked()
