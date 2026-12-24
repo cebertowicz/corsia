@@ -286,10 +286,9 @@ async def handle_process_exit(
         live, identity, code, stderr
     ):
         return False
-    quiesced = await quiesce_live_tools(
+    if not await quiesce_live_tools(
         child_thread_id, live, identity, timeout_s=_CLOSE_LIVE_TIMEOUT_S
-    )
-    if not quiesced:
+    ):
         finish_exit_after_tools(child_thread_id, live)
         raise RuntimeError(f"Claude Code process exit did not quiesce: {child_thread_id}")
     if needs_terminal and identity is None:
