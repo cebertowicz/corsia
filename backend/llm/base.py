@@ -16,7 +16,6 @@ from loguru import logger
 from infra import provider_usage
 from infra.constants import LLM_MAX_RETRIES as _MAX_RETRIES, LLM_RETRY_DELAYS as _RETRY_DELAYS
 from llm.base_streaming import streaming_completion as _streaming_completion_impl
-from llm.first_call_modules import load_first_call_modules
 
 if TYPE_CHECKING:
     from llm.router import LLMResponse
@@ -359,9 +358,9 @@ async def _completion_with_retries(
     from llm.router import _is_transient_error, provider_error_response
     from llm.providers.omlx_supervisor import request_slot
 
-    await load_first_call_modules()
     transient_attempts = _MAX_RETRIES if retry_transient_errors else 1
-    attempt, overflow_retried = 0, False
+    attempt = 0
+    overflow_retried = False
     while True:
         try:
             async with request_slot(omlx_server_id):
