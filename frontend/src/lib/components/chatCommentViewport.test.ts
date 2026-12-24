@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { keepAboveSheet } from './chatCommentViewport';
+import { onReaderPlaced } from './messageListScrollControl';
 import { liftSheetCap } from '$lib/sheetClearance';
 import { createSheetDrag } from '$lib/sheetDrag.svelte';
 
@@ -41,6 +42,16 @@ describe('keepAboveSheet', () => {
 		const { panel, scroller } = setup(300);
 		run(panel, scroller, new DOMRect(0, 200, 200, 20));
 		expect(scroller.scrollTop).toBe(500);
+	});
+
+	it('tells the transcript it was moved for its reader, only when it was', () => {
+		const { panel, scroller } = setup(300);
+		const placed = vi.fn();
+		onReaderPlaced(scroller, placed);
+		run(panel, scroller, new DOMRect(0, 200, 200, 20));
+		expect(placed).not.toHaveBeenCalled();
+		run(panel, scroller, new DOMRect(0, 600, 200, 20));
+		expect(placed).toHaveBeenCalledTimes(1);
 	});
 
 	it('caps the sheet to leave the pressed text room above it, only when asked to', () => {
