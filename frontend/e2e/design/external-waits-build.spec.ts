@@ -442,21 +442,20 @@ test('plan copy: open-agent control and missing-task notice', async ({ page, req
 	await r2Chat(page, request, by('Docs refresh'));
 	const open = page.getByRole('button', { name: 'Open the agent working on Draft release notes beside this chat' });
 	await expect(open).toHaveAttribute('title', 'Open the agent beside this chat');
-	for (const width of [1920, 393]) {
+	const notice = page.getByText('That task isn’t in this plan.');
+	// Phone width first: focusing a plan task on a wide window leaves the Workspace panel over the chat once it narrows (#4812).
+	for (const width of [393, 1920]) {
 		await view(page, width, width === 393 ? 852 : 1080, 'light');
-		if (width === 393) {
-			// Focusing a plan task at 1920 opened the Workspace panel, which covers the chat at this width.
-			await page.getByRole('button', { name: 'Close drawer' }).click();
-			await page.getByRole('button', { name: /^Open plan —/ }).click();
-		}
+		if (width === 393) await page.getByRole('button', { name: /^Open plan —/ }).click();
 		await open.hover();
 		await shot(page, `copy-20-${width}`);
+		await expect(notice).toHaveCount(0);
 		await page.evaluate(async (threadId) => {
 			const path = '/src/lib/planNodeFocus.ts';
 			const { focusPlanNode } = await import(/* @vite-ignore */ path);
 			await focusPlanNode(threadId, 'missing-task');
 		}, by('Docs refresh').id);
-		await expect(page.getByText('That task isn’t in this plan.')).toBeVisible();
+		await expect(notice).toBeVisible();
 		await shot(page, `copy-2-${width}`);
 	}
 });

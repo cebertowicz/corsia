@@ -41,7 +41,7 @@ async function captureSettings(page: Page, testInfo: TestInfo, theme: 'dark' | '
 
 test.describe('@surface:settings scheduled updates parity', () => {
 	test('captures the approved settings, sheet, retry, and drain-cue matrix', async ({ page }, testInfo) => {
-		// Each of the four sizes and themes opens the app afresh twice; on a CI runner the last one passed a minute.
+		// Four passes over four sizes and themes open the app afresh 16 times; on a CI runner the last one passed a minute.
 		test.setTimeout(150_000);
 		let schedule: Schedule = { automatic: false, time: '03:00', tonight_at: null };
 		let rejectScheduleSave = false;
