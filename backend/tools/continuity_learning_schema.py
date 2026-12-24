@@ -40,9 +40,9 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
     "went_wrong": {
         "type": "string", "minLength": 1,
         "description": (
-            "Required for a note, miss or serious; omit for instruction or not_correction. The call you made "
-            "that went wrong, in one sentence, naming no person or organization. If you can't tell which call, "
-            "say what came out wrong and that you can't tell."
+            "Required for a note, miss or serious; for instruction, only when a call of yours did go wrong; omit "
+            "for not_correction. The call you made that went wrong, in one sentence, naming no person or "
+            "organization. If you can't tell which call, say what came out wrong and that you can't tell."
         ),
     },
     "about": {
