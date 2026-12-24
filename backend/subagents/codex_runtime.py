@@ -770,12 +770,11 @@ async def _retire_compacted_provider_context(
             thread_id,
         )
         await _retire_locked(
-            thread_id, held_lock=lock,
-            db=db,
-            broadcast=broadcast,
+            thread_id, held_lock=lock, db=db, broadcast=broadcast,
             keep_resume_handle=True,
         )
-        _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
+        if _LIVE.holds(thread_id, lock):  # Otherwise the mark can be a newer turn's.
+            _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
 
 
 async def _feed_existing_codex(
