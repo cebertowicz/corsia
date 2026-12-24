@@ -272,6 +272,16 @@ class HistoryFence:
         return FencedSubject(
             project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
 
+    def without_words(self, item: dict, *words: str) -> dict:
+        """A listed chat or turn with ``words`` blanked when its history is fenced from here; its status stays.
+
+        ``item`` carries its thread's ``project_id`` and ``local_only_cut_seq``. A chat with a cut is
+        blanked whole, because a list doesn't say which message a preview came from.
+        """
+        if self.fences_project(item["project_id"]) or self.hidden_below(item["local_only_cut_seq"]) is not None:
+            return {**item, **dict.fromkeys(words)}
+        return item
+
     def hidden_below(self, cut: int | None) -> int | None:
         """The message number at and below which a thread's messages are hidden here.
 

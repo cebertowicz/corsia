@@ -1,4 +1,4 @@
-"""Hold ``corsia_api``'s document and file routes to the document and file tools' project rule.
+"""Hold ``corsia_api``'s document, file, chat and instruction routes to the native tools' project rule.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This asks for
 them, before the route runs: it turns what the call names (an id, a comment, a path, an identity, a
@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
+
+from fastapi import HTTPException
 
 from doceditor.comments import get_comment
 from infra import config
@@ -30,11 +32,37 @@ _COMMENT_ROUTE = "/api/comments/{comment_id}"
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
 #: The two routes a document's current owner may always use, wherever that agent works now.
 _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"})
+_CHAT = "/api/threads/{thread_id}"
+#: Routes that return what a chat holds.
+_CHAT_HISTORY = frozenset({
+    ("GET", f"{_CHAT}/messages"),
+    ("POST", f"{_CHAT}/messages/refresh"),
+    ("GET", f"{_CHAT}/messages/{{message_id}}/tool-results/{{tool_call_id}}"),
+    ("GET", f"{_CHAT}/checkpoints"),
+    ("GET", f"{_CHAT}/updates"),
+    ("GET", f"{_CHAT}/context-snapshot/next-turn"),
+    ("GET", "/api/doc-feedback/thread/{thread_id}"),
+})
+#: Routes that add to a chat's history or comments.
+_CHAT_CHANGES = frozenset({
+    ("POST", f"{_CHAT}/checkpoints"),
+    ("POST", f"{_CHAT}/checkpoints/{{checkpoint_id}}/cancel"),
+    ("POST", f"{_CHAT}/system-message"),
+    ("POST", f"{_CHAT}/chat-comments"),
+    ("POST", f"{_CHAT}/chat-comment-threads"),
+    ("POST", f"{_CHAT}/messages/{{message_id}}/comments/{{cid}}/viewed"),
+})
+#: Routes that read or change the instruction files and skills of a project or chat.
+_INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
+_LEFT_LOCAL_ONLY = (
+    "`{}` was once in a Local only project, so corsia_api doesn't return its history. "
+    "Use get_thread_history, which returns the messages sent since it left.")
 
 
-def holds_to_project(path: str) -> bool:
-    """Whether a registered route reaches documents or files, by its path template."""
-    return path.startswith(_FILE_ROUTES) or path == _COMMENT_ROUTE or (
+def holds_to_project(method: str, path: str) -> bool:
+    """Whether a registered route reaches documents, files, chats or instructions, by its path template."""
+    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path == _COMMENT_ROUTE or (
+        (method, path) in _CHAT_HISTORY | _CHAT_CHANGES) or (
         "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
@@ -133,8 +161,37 @@ class _Check:
             return refusal
         return self.listing(_text(values, "thread_id"), _text(values, "project_id"))
 
+    def history(self, thread_id: str) -> str | None:
+        """A chat that left a Local only project: these routes can't leave out only the part before that."""
+        row = get_thread_for_user(thread_id, self.user_id, db=self.db)
+        return _LEFT_LOCAL_ONLY.format(thread_id) if row and row["local_only_cut_seq"] is not None else None
+
+    def instructions(self, values: dict[str, Any]) -> str | None:
+        """The project or chat whose instructions these are, and each file the call would add to them."""
+        target = _text(values, "target_id")
+        if refusal := self.listing(_text(values, "thread_id"), _text(values, "project_id")) or self.listing(target, target):
+            return refusal
+        files = values.get("files")
+        named = [name.strip() for name in (values.get("path"), *(files if isinstance(files, list) else ()))
+                 if isinstance(name, str) and name.strip()]
+        if not named:
+            return None
+        from api.context_bootloader import _current_files, _target_from_body
+
+        try:
+            layer = _target_from_body(values, self.db, self.user_id)
+        except HTTPException:  # the route refuses it
+            return None
+        listed = set(_current_files(layer, self.db))
+        for name in named:
+            # Read as the route reads it: a relative name sits in the layer's own folder.
+            file = str((layer.root.expanduser().resolve() / name).resolve())
+            if not {name, file} & listed and (refusal := other_project_refusal(self.actor, file, db=self.db)):
+                return refusal
+        return None
+
     def listing(self, thread_id: str | None, project_id: str | None) -> str | None:
-        """A whole thread's or project's documents."""
+        """A whole chat or project."""
         fence = HistoryFence.for_reader(Reader.agent(self.actor), db=self.db)
         if thread_id and thread_id != self.actor and get_thread_for_user(thread_id, self.user_id, db=self.db):
             if (subject := fence.wholly_fenced(self.db, thread_id)) is not None:
@@ -144,10 +201,10 @@ class _Check:
         return None
 
 
-def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload: bytes) -> str | None:
+def project_route_refusal(actor: str, user_id: str, route, scope: dict, payload: bytes) -> str | None:
     """Why this agent may not make this call, or None."""
     template = getattr(route, "path", "")
-    if not holds_to_project(template):
+    if not holds_to_project(scope["method"], template):
         return None
     opens_files = template.startswith(_FILE_ROUTES)
     params, places = _targets(route, scope, payload)
@@ -160,6 +217,10 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return refusal
         if refusal := check.listing(params.get("thread_id"), params.get("project_id")):
             return refusal
+        if (scope["method"], template) in _CHAT_HISTORY:
+            return check.history(params["thread_id"])
+        if template.startswith(_INSTRUCTION_ROUTES):
+            return next(filter(None, (check.instructions(place) for place in places)), None)
         if opens_files:
             return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES

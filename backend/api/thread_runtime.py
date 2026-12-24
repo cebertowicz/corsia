@@ -103,9 +103,13 @@ async def active_turn_state(thread_id: str, token: str = ""):
     user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
+    from infra.project_fence import HistoryFence
+    from infra.thread_confinement import Reader
+
     db = get_db()
     try:
         thread_row = get_thread_for_user(thread_id, user["id"], db=db)
+        fence = HistoryFence.for_reader(Reader.from_user(user), db=db)
     finally:
         db.close()
     if not thread_row:
@@ -121,16 +125,12 @@ async def active_turn_state(thread_id: str, token: str = ""):
         state_turn_buffers.snapshot(thread_id, identity)
         if identity is not None else None
     )
-    snapshot = (
-        {
-            key: internal[key]
-            for key in (
-                "thread_id", "reasoning", "content", "active_tools",
-                "started_at", "seq",
-            )
-        }
-        if internal is not None else None
-    )
+    snapshot = None
+    if internal is not None:
+        shown = fence.without_words({**dict(thread_row), **internal}, "reasoning", "content", "active_tools")
+        snapshot = {key: shown[key] for key in (
+            "thread_id", "reasoning", "content", "active_tools", "started_at", "seq",
+        )}
     return {"active": snapshot is not None, "state": snapshot}
 
 

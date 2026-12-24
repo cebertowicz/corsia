@@ -111,9 +111,9 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     restriction = await run_in_db(internal_route_restriction, Reader.agent(actor), user_id, route, scope)
     if restriction is not None:
         return {"status": 200, "data": restriction.payload()}
-    from tools.conductor_api_documents import document_route_refusal
+    from tools.conductor_api_projects import project_route_refusal
 
-    if refusal := await run_in_db(document_route_refusal, actor, user_id, route, scope, payload):
+    if refusal := await run_in_db(project_route_refusal, actor, user_id, route, scope, payload):
         raise ApiCallError(refusal.removesuffix("."))  # the caller adds the full stop
     status = 500
     response = bytearray()

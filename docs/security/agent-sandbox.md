@@ -2,7 +2,7 @@
 
 How CORSIA confines an agent's shell commands and file tools, on macOS and Linux, without a lease. Leases are on [Host access](host-access.md).
 
-**In short:** agents run as your user. File tools reach only the workspace and registered repositories. Shell commands run inside an OS sandbox that lets them read and write the workspace, read a few tool-settings folders, and reach the network freely. A project agent's shell and file tools are also fenced out of other projects (the CORSIA agent is fenced less, [below](#projects)); chat tools are not, so the workspace is still the boundary that holds for every tool.
+**In short:** agents run as your user. File tools reach only the workspace and registered repositories. Shell commands run inside an OS sandbox that lets them read and write the workspace, read a few tool-settings folders, and reach the network freely. A project agent is also fenced out of other projects' files, shared documents and chats (the CORSIA agent is fenced less, [below](#projects)). The fence doesn't cover everything in the workspace, so the workspace is still the boundary that holds for every tool.
 
 ## Layers
 
@@ -45,11 +45,12 @@ On macOS and Linux the shell sandbox fences each agent out of projects that aren
 - `grep` and `glob` leave out folders the agent is fenced from, and the workspace's Git history, and say "Folders this agent can't read were left out." when they did.
 - Other tools that name a file, by its path or by an artifact's id, apply the same check: registering, looking up, moving or changing an artifact, opening a document, commenting on it, replying to, listing or changing its comments, sending feedback on it or asking for its review, email attachments, browser screenshots, and the folders an agent gives an [isolated worker](untrusted-content.md#isolated-workers).
 - A project's shared documents are inside its fence, with their titles, descriptions and comments. `artifact_list` leaves out other projects' documents and says "Shared documents in projects this agent can't read were left out." Documents in the workspace's top `shared/` folder stay open to every agent. An agent whose chat moved to another project can still list the documents it owns, hand them over and release them.
+- Another project's chats are inside its fence. The tools that read or search messages and checkpoints, or check on an agent, refuse a chat in a project the agent is fenced from (`backend/infra/project_fence.py`). A search across chats leaves those out and says "History from projects this agent can't read was left out." No lease opens a chat. Chats outside any project stay open to every agent. When a chat moves out of a project set to Local models only, these tools no longer show agents its messages from before the move.
 - The workspace's Git history is closed to every agent ([What's refused](#whats-refused)). The `workspace_history` and `workspace_commit` tools refuse paths the agent is fenced from.
 
 **What the fence doesn't cover:**
 
-- **Chats.** An agent can read another project's chats by id ([Accounts and access](accounts-and-access.md#how-agents-act)).
+- **Names and messages between agents.** An agent can see projects' names and can send a message to an agent in another project.
 - **Documents an agent was asked about.** The document tools open any document an agent has been asked to review until that review ends, and let it send feedback it already wrote. An agent can read and reply in a comment thread it started or was tagged in, unless the project is set to Local models only, and it can always answer in a thread CORSIA sent it a comment from.
 
 If two bodies of work must stay apart, give each its own workspace and CORSIA install.

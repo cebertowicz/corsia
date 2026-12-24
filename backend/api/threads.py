@@ -79,9 +79,11 @@ async def list_threads(token: str, archived: int = 0):
         # sets it, because every child it creates is a hidden subagent.
         # AP2 forbids re-introducing a semantic classification column that
         # could resurrect the old divergence.
+        from infra.project_fence import HistoryFence
         from infra.thread_confinement import Reader, hidden_clause, project_thread
 
         reader = Reader.from_user(user)
+        fence = HistoryFence.for_reader(reader, db=db)
         visible, identity = hidden_clause(reader, "s")
         sql = f"""SELECT s.*,
                CASE WHEN {visible} THEN {LAST_MESSAGE_PREVIEW} END as last_message
@@ -100,7 +102,9 @@ async def list_threads(token: str, archived: int = 0):
             projected = []
             coordination = []
             for row in rows:
-                item = project_thread(reader, row)
+                item = fence.without_words(project_thread(reader, row), "switch_error", "last_message")
+                if fence.fences_project(item["project_id"]):  # search_history still titles a chat with a cut
+                    item["title"] = None
                 for column in _LIST_INTERNAL_COLUMNS:
                     item.pop(column, None)
                 item['last_message'] = strip_answer_tags(item['last_message'])

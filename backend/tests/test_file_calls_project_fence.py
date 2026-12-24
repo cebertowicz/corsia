@@ -27,7 +27,7 @@ from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup help
 )
 from tests.test_document_calls_project_fence import _call, _corsia_agent, _document, _records
 from tools.artifacts import ArtifactRegisterTool, ArtifactResolveTool
-from tools.conductor_api_documents import holds_to_project
+from tools.conductor_api_projects import holds_to_project
 from tools.conductor_api_policy import registered_routes, route_class
 from tools.document_reviews import create_request
 
@@ -277,7 +277,8 @@ def test_every_route_that_takes_a_file_document_or_comment_asks_the_project_ques
         for field in dependant.body_params:
             names |= set(getattr(field.field_info.annotation, "model_fields", {}))
         named = sorted(filter(_names_a_file, names))
-        if named and not (holds_to_project(route.path) or route.path.startswith("/api/delegation/docs/")):
+        held = any(holds_to_project(method, route.path) for method in getattr(route, "methods", ()) or ())
+        if named and not (held or route.path.startswith("/api/delegation/docs/")):
             uncovered[route.path] = named
 
     assert set(uncovered) == _PROJECT_SETUP, uncovered
