@@ -347,7 +347,7 @@ export async function enterMeasurement(page: Page, state: string) {
 	};
 	if (state === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();
 	else if (state === 'error-long') await expect(section(page).getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: GIVES_UP });
-	else await expect(section(page)).toContainText(says[state] ?? 'Counts the corrections CORSIA recognized.');
+	else await expect(section(page)).toContainText(says[state] ?? 'This counts the corrections CORSIA recognized.');
 	// A change of project or agent reads again; the frame is of the settled screen.
 	await expect(section(page).locator('.refreshing.on')).toHaveCount(0);
 }
@@ -371,5 +371,5 @@ export async function openAndReturn(page: Page, list: ListId, index: number) {
 	await listItems(page, list).nth(index).locator('button.link').click();
 	await expect(page.locator('.measurement-scroller')).toHaveCount(0);
 	await openSidebarLink(page);
-	await expect(section(page)).toContainText('Counts the corrections CORSIA recognized.');
+	await expect(section(page)).toContainText('This counts the corrections CORSIA recognized.');
 }

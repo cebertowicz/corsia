@@ -18,11 +18,13 @@ const TALL: Record<number, number> = { 1440: 3200, 393: 5200 };
 /** Seen again among the sections around it, in the window a person has. */
 const AMONG = ['ideal', 'sorted', 'loading', 'error-long', 'empty', 'kinds', 'returned'];
 
-async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference') {
-	const context = await browser.newContext({ viewport: size, baseURL: test.info().project.use.baseURL, hasTouch: true, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
+async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false) {
+	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, baseURL: test.info().project.use.baseURL, hasTouch: true, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
 	const page = await context.newPage();
 	return { page, done: () => context.close() };
 }
+/** The walk's steps that change something in motion are recorded, since a still can't show it. */
+const RECORDED: Record<string, string> = { '1.': 'open-close', '5a': 'message', '6a': 'cannot-reach', '6b': 'row-leaves', '7.': 'heights' };
 const scroller = (page: Page) => page.locator('.measurement-scroller');
 const settle = (page: Page) => page.evaluate(async () => {
 	const running = () => document.getAnimations().filter((item) => item.playState === 'running' && item.effect?.getComputedTiming().iterations !== Infinity);
@@ -104,7 +106,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		const step = async (name: string, state: string, run: (page: Page, seen: string[]) => Promise<void>, reduced = false) => {
 			const seen: string[] = [];
 			const errors: string[] = [];
-			const { page, done } = await newPage(browser, size, 'light', reduced ? 'reduce' : 'no-preference');
+			const recording = RECORDED[name.slice(0, 2)];
+			const { page, done } = await newPage(browser, size, 'light', reduced ? 'reduce' : 'no-preference', !!recording);
 			page.on('pageerror', (error) => errors.push(String(error)));
 			let problem = '';
 			try {
@@ -115,6 +118,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				problem = String((error as Error).message ?? error).split('\n').slice(0, 6).join(' / ');
 				await shot(page, `failed-${failed.length}`).catch(() => undefined);
 			} finally { await done(); }
+			if (recording) await page.video()?.saveAs(path.join(OUT, `motion-${recording}-${size.width}.webm`));
 			if (errors.length) problem = `${problem} PAGE ERROR: ${errors.join(' | ')}`.trim();
 			if (problem) failed.push(name);
 			report.push([`## ${problem ? 'FAILED' : 'passed'}: ${name}`, ...seen.map((line) => `- ${line}`), ...(problem ? [`- problem: ${problem}`] : [])].join('\n'));
@@ -311,8 +315,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.unroute('**/api/delegation/threads/*/status*');
 			for (const [what, heights] of [['opening', opened], ['closing', closed], ['the error line', said]] as const) expect(heights.length, `${what} was drawn in one jump`).toBeGreaterThan(2);
 		});
-		await step('8. The tap areas of neighbouring rows do not overlap', 'ideal', async (page, seen) => {
-			for (const id of ['waiting', 'sorted', 'set_aside'] as const) await openList(page, id);
+		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
+			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).count()) await openList(page, id);
 			await settle(page);
 			const gaps = await section(page).evaluate((el) => {
 				const areas = [...el.querySelectorAll<HTMLElement>('button.link')].map((button) => {
@@ -322,7 +326,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				}).sort((a, b) => a.top - b.top);
 				return areas.flatMap((area, index) => areas.slice(index + 1).filter((next) => next.top < area.bottom - 0.5 && next.left < area.right && next.right > area.left).map((next) => `${area.name} / ${next.name}: ${(area.bottom - next.top).toFixed(1)} px`));
 			});
-			seen.push(gaps.length ? `overlaps: ${gaps.join('; ')}` : 'no two tap areas overlap, with all three lists open');
+			seen.push(gaps.length ? `overlaps: ${gaps.join('; ')}` : 'no two tap areas overlap, with every list open');
 			expect(gaps).toEqual([]);
 		});
 		await step('6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
