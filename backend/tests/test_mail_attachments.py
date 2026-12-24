@@ -23,12 +23,17 @@ def working_root(tmp_path, monkeypatch):
 def test_attachment_must_be_inside_thread_working_root(working_root, tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
-    with pytest.raises(DraftRefused, match="missing or unreadable"):
-        attachments.inspect("thread", [str(outside)], 100)
     link = working_root / "link"
     link.symlink_to(outside)
-    with pytest.raises(DraftRefused, match="missing or unreadable"):
-        attachments.inspect("thread", ["link"], 100)
+    for value, name in ((str(outside), "outside.txt"), ("link", "link")):
+        with pytest.raises(DraftRefused) as refused:
+            attachments.inspect("thread", [value], 100)
+        assert str(refused.value) == (
+            f"Attachment {name} is outside this thread's working folder. "
+            f"Copy it into {working_root} and attach the copy."
+        )
+    with pytest.raises(DraftRefused, match="Attachment gone.txt is missing or unreadable"):
+        attachments.inspect("thread", ["gone.txt"], 100)
     with pytest.raises(DraftRefused, match="missing or unreadable"):
         attachments.add("thread", EmailMessage(), [{"path": str(outside), "size": 6}])
 

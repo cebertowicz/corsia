@@ -31,7 +31,12 @@ def inspect(thread_id: str, paths: Any, limit: int | None) -> list[dict[str, Any
                 path = resolve_path(value, root, thread_id=thread_id)
             except PermissionError as exc:
                 raise DraftRefused(str(exc)) from None
-            if not path.is_relative_to(root) or not path.is_file():
+            if not path.is_relative_to(root):
+                raise DraftRefused(
+                    f"Attachment {Path(value).name} is outside this thread's working folder. "
+                    f"Copy it into {root} and attach the copy."
+                )
+            if not path.is_file():
                 raise OSError
             size = path.stat().st_size
         except (OSError, ValueError):
