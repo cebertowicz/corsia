@@ -18,6 +18,7 @@ test('draft account is used by the first send', async ({ page }, testInfo) => {
 	const seeded = JSON.parse(fixture(`
 import json, os
 from pathlib import Path
+from connections.account_profiles import account_label
 from connections.account_receipts import capture_receipt
 from connections import harness_usage
 from connections.models import upsert_connection
@@ -33,7 +34,7 @@ db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_
 rows = [(model, 'codex', 'e2e-draft-account', model, 'E2E Draft Account', 'codex', 128000)]
 sign_in_default('codex', rows, db=db)
 a = default_account('codex', db=db)
-# With the default limited, a new thread goes to the oldest ready account; the pick below is the other one.
+# With the default limited, a new thread goes to the ready account with the fewest chats, then the oldest; the pick below is the other one.
 ready = signed_in_account('codex', 'Draft Ready Account', db=db)
 b = signed_in_account('codex', 'Draft Picked Account', db=db)
 assert Path(b['source_home']).resolve().is_relative_to(Path(os.environ['CORSIA_STATE_DIR']).resolve())
@@ -51,9 +52,9 @@ other = signed_in_account('claude-code', 'Other Vendor Account', db=db)
 for account in (default_account('claude-code', db=db), other):
     publish_discovery(account, other_rows, db=db)
 db.commit()
-print(json.dumps({'chosen': b['id'], 'other': other['id'], 'default': a['id']}))
+print(json.dumps({'chosen': b['id'], 'other': other['id'], 'default': a['id'], 'defaultName': account_label(a, db=db)['name']}))
 db.close()
-`).trim()) as { chosen: string; other: string; default: string };
+`).trim()) as { chosen: string; other: string; default: string; defaultName: string };
 	const { chosen, other } = seeded;
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await openAppByUrl(page);
@@ -72,8 +73,6 @@ db.close()
 `, seeded.default);
 	await page.locator('button.model-chip').click();
 	await page.locator('button.model-chip').click();
-	// The limited default no longer holds the draft: another account is ready.
-	await expect(page.locator('.limit-held')).toHaveCount(0);
 	const otherChooser = page.locator('.model-sheet button.picker-account-title').filter({ hasText: 'Claude Code' });
 	await expect(otherChooser).toBeVisible();
 	await otherChooser.click();
@@ -83,6 +82,12 @@ db.close()
 	const chooser = page.locator('.model-sheet button.picker-account-title').filter({ hasText: 'Codex' });
 	await expect(chooser).toBeVisible();
 	await chooser.click();
+	// The page has the limit once the default's row can't be chosen. It no longer holds the draft: another account is ready.
+	const limitedRow = page.locator('.model-sheet section[aria-label="Codex"] button.account-usage-row.picker')
+		.filter({ has: page.getByText(seeded.defaultName, { exact: true }) });
+	await expect(limitedRow).toBeDisabled();
+	await expect(limitedRow).toHaveAttribute('aria-pressed', 'false');
+	await expect(page.locator('.limit-held')).toHaveCount(0);
 	const row = page.locator('button.account-usage-row.picker', { hasText: 'Draft Picked Account' });
 	await expect(row).toBeEnabled();
 	await expect(row).toHaveAttribute('aria-pressed', 'false');
