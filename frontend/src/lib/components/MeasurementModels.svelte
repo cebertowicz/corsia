@@ -258,7 +258,7 @@
 		font-size: 13px;
 		color: var(--text-primary);
 	}
-	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; padding: 4px 0; border-top: 1px solid var(--border-subtle); }
+	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; min-height: var(--list-row-min-height); }
 	.legend span { overflow-wrap: anywhere; }
 	.legend i { width: 12px; height: 12px; }
 	.legend b { font-weight: 650; font-variant-numeric: tabular-nums; }
