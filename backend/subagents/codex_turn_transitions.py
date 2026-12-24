@@ -195,10 +195,13 @@ async def resume_same_turn_after_checkpoint_locked(
         outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
         if settle_delivery_terminal is not None:
             await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
+        from infra.failed_child_admission import failed_child_hook
+
         terminal = await codex_turn_settlement._end_owned_turn(
             thread_id, expected_live, identity, outcome, error=str(error),
             bcast=codex_runtime_broadcast._default_broadcast, source="codex:checkpoint-replacement",
             defer_drive=True,
+            admission_failure_hook=failed_child_hook(str(error)) if outcome == "error" else None,
         )
         assert isinstance(terminal, TerminalSettlement)
         raise CommittedTerminalFailure(terminal, error) from error

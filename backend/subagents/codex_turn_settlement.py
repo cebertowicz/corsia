@@ -102,8 +102,10 @@ async def _end_owned_turn(
     terminal_type: str = "turn_complete",
     db=None,
     defer_drive: bool = False,
+    admission_failure_hook=None,
 ) -> TurnTerminalResult | TerminalSettlement:
     """Settle tool results, commit this exact Turn, then publish its terminal."""
+    assert admission_failure_hook is None or defer_drive, "only a deferred terminal carries the notice"
     if identity is None:
         if live.tool_step_ids:
             raise RuntimeError(
@@ -125,6 +127,7 @@ async def _end_owned_turn(
             quarantine=_UNSETTLED_AT_TERMINAL if (
                 outcome != "cancelled" or live.input_delivery_unproven
             ) else None,
+            admission_failure_hook=admission_failure_hook,
         )
     result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
     if result is not TurnTerminalResult.APPLIED:

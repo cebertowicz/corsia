@@ -32,6 +32,13 @@ def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
         return (), False
 
 
+def failed_child_hook(error, *, message_ids=()):
+    """The settlement hook that tells the owner of a child whose Turn failed to start."""
+    def hook(db, thread_id, turn_id):
+        return record_failed_child(db, thread_id, error, turn_id=turn_id, message_ids=message_ids)
+    return hook
+
+
 async def drive_failed_child(result):
     """Drive only committed recipients, without changing the settlement result."""
     drives, poke = result
@@ -56,7 +63,5 @@ async def settle_failed_batch(batch, error, *, notify=True):
     detail = terminal_error_detail(error) or None
     hook = None
     if notify and outcome == "error":
-        def hook(db, thread_id, turn_id):
-            return record_failed_child(db, thread_id, detail, turn_id=turn_id,
-                                       message_ids=tuple(item.message_id for item in batch.items))
+        hook = failed_child_hook(detail, message_ids=tuple(item.message_id for item in batch.items))
     await settle_turn_terminal(batch.turn_id, outcome, detail, admission_failure_hook=hook)
