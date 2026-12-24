@@ -6,7 +6,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export const connectionState = writable<ConnectionState>('disconnected');
 export const connectionError = writable<string | null>(null);
-/** An authenticated socket was lost and its replacement hasn't authenticated yet. */
+/** A signed-in person's socket was lost, or never got through, and none has authenticated since. */
 export const connectionInterrupted = writable(false);
 
 export type DrainTurnBlocker = {

@@ -95,7 +95,7 @@ describe('StatusNotices', () => {
 		expect(host.textContent).not.toContain('thread-1');
 	});
 
-	it('folds everything a restart waits for into one count of running tasks', () => {
+	it('folds everything a restart waits for into one count, never called tasks', () => {
 		drainStatus.set(drain({
 			activeProcesses: 5, activeTurns: 2, ownedProcessGroups: 1, browserCommands: 2,
 			blockingTurns: [turn('Inspect Batch 2 history/tool storage', 1), turn('Other turn', 2)],
@@ -104,14 +104,14 @@ describe('StatusNotices', () => {
 		flushSync();
 
 		expect(host.querySelectorAll('.notice')).toHaveLength(1);
-		expect(text('.notice.restart')).toBe('Restart waits for 5 running tasks');
-		for (const word of ['turn', 'process', 'browser command', 'supervisor', 'admission', 'thread-']) {
+		expect(text('.notice.restart')).toBe('Restart waits for 5 things to finish');
+		for (const word of ['task', 'turn', 'process', 'browser command', 'supervisor', 'admission', 'thread-']) {
 			expect(host.textContent).not.toContain(word);
 		}
 
 		drainStatus.set(drain({ activeProcesses: 1, hostAccessSupervisors: 1 }));
 		flushSync();
-		expect(text('.notice.restart')).toBe('Restart waits for 1 running task');
+		expect(text('.notice.restart')).toBe('Restart waits for 1 thing to finish');
 
 		drainStatus.set(drain());
 		flushSync();
@@ -217,6 +217,7 @@ describe('StatusNotices', () => {
 
 	// APP-MAP B6: one line per kind, the connection or restart line first, then security.
 	it('shows one notice at a time, giving restart priority over connection and security', () => {
+		vi.useFakeTimers();
 		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		drainStatus.set(drain({ countdown: 5 }));
@@ -232,12 +233,15 @@ describe('StatusNotices', () => {
 		connectionState.set('connected');
 		securityAlert.set(alert);
 		flushSync();
+		vi.advanceTimersByTime(1000);
+		flushSync();
 		expect(kinds()).toEqual(['security']);
 		expect(host.querySelector('.notice.security')?.getAttribute('role')).toBe('alert');
 		expect(host.querySelector('.notice.security button')?.textContent).toBe('Dismiss');
 	});
 
 	it('hides security, whose Dismiss needs the server, while the connection or restart line shows, and brings it back after', () => {
+		vi.useFakeTimers();
 		securityAlert.set(alert);
 		component = mount(StatusNotices, { target: host });
 		flushSync();
@@ -255,6 +259,8 @@ describe('StatusNotices', () => {
 		expect(kinds()).toEqual(['restart']);
 
 		drainStatus.set(null);
+		flushSync();
+		vi.advanceTimersByTime(1000);
 		flushSync();
 		expect(kinds()).toEqual(['security']);
 	});
@@ -286,7 +292,7 @@ describe('StatusNotices', () => {
 		button.click();
 		expect(request).toHaveBeenCalledTimes(2);
 		respond(new Response(null, { status: 204 }));
-		await vi.waitFor(() => expect(document.activeElement).toBe(composer));
+		await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('.status-notices')));
 		expect(get(securityAlert)).toBeNull();
 		expect(get(toasts)).toEqual([]);
 	});
@@ -489,12 +495,15 @@ describe('StatusNotices', () => {
 
 		it('gives up its place each time it leaves, also after coming back during an exit', async () => {
 			mountNotice(false);
-			const notice = host.querySelector<HTMLElement>('.notice.security')!;
+			flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
+			runExit();
+			const notice = host.querySelector<HTMLElement>('.notice.connection')!;
+			notice.style.animationDuration = '0.12s';
 			for (let leave = 0; leave < 2; leave++) {
-				flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
+				flushSync(() => drainStatus.set(drain()));
 				await vi.waitFor(() => expect(notice.classList.contains('leaving')).toBe(true));
-				flushSync(() => { securityAlert.set(alert); connectionInterrupted.set(false); });
-				expect(host.querySelector('.notice.security')).toBe(notice);
+				flushSync(() => drainStatus.set(null));
+				expect(host.querySelector('.notice.connection')).toBe(notice);
 				expect(notice.classList.contains('leaving')).toBe(false);
 			}
 			expect(host.querySelectorAll('.notice:not(.leaving)')).toHaveLength(1);

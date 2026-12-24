@@ -8,14 +8,28 @@
 	import { toasts } from '$lib/stores/toast';
 	import { toastTopSurface } from '$lib/stores/toastTop';
 	import { statusNoticeLayout } from '$lib/stores/statusNotices';
-	import { focusableElements } from '$lib/actions/focusTrap';
 	import MiddleName from './MiddleName.svelte';
 	import { statusNoticeLines } from './statusNoticeLines';
 
 	export let actionsCovered = false;
 	let strip: HTMLDivElement;
 	$: updateOwnsDrain = holdsNewWork($updateOperation);
-	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: $securityAlert });
+
+	// A press repeated as Retry goes must not land on Dismiss, which deletes the alert for every client. So security
+	// comes back once its place has been empty for a second, twice the usual 500 ms limit between the presses of a double-click.
+	const SECURITY_RETURN_MS = 1000;
+	let securityWaits = false;
+	let securityReturn: ReturnType<typeof setTimeout> | undefined;
+	$: linkDown = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: null }).length > 0;
+	$: keepSecurityAway(linkDown);
+	function keepSecurityAway(down: boolean): void {
+		clearTimeout(securityReturn);
+		if (down) securityWaits = true;
+		else if (securityWaits) securityReturn = setTimeout(() => { securityWaits = false; }, SECURITY_RETURN_MS);
+	}
+	onDestroy(() => clearTimeout(securityReturn));
+
+	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: securityWaits ? null : $securityAlert });
 
 	let drainRefreshTimer: ReturnType<typeof setInterval> | null = null;
 	async function refreshDrain(): Promise<void> {
@@ -41,22 +55,17 @@
 
 	let stripHeight = 0;
 	let publishedHeight = 0;
-	let visibleCount = 0;
-	let holdOnShrink = false;
 	let dismissed = false;
 	// The header band leaves with the capsule. The room under it closes once the capsule has gone (closeRoom), so the
 	// text never rises through the fading words. While a notice shows, both use the strip's measured height.
-	$: publishLayout(lines.length ? stripHeight : 0, lines.length);
+	$: publishLayout(lines.length ? stripHeight : 0);
 	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false }));
 
-	function publishLayout(height: number, count: number) {
-		if (count !== visibleCount) {
-			holdOnShrink = count < visibleCount && !dismissed;
-			visibleCount = count;
-			dismissed = false;
-		}
+	// Only Dismiss may move the text to close the space. Any other time a notice goes or gets shorter, the text stays put.
+	function publishLayout(height: number) {
+		if (lines.length) dismissed = false;
 		if (height === publishedHeight) return;
-		statusNoticeLayout.set({ height, readingHeight: height || $statusNoticeLayout.readingHeight, holdOnShrink });
+		statusNoticeLayout.set({ height, readingHeight: height || $statusNoticeLayout.readingHeight, holdOnShrink: !dismissed });
 		publishedHeight = height;
 	}
 
@@ -64,7 +73,7 @@
 	const leaving = new Set<HTMLElement>();
 
 	function closeRoom() {
-		if (!lines.length && !leaving.size) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink });
+		if (!lines.length && !leaving.size) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: !dismissed });
 	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -111,36 +120,16 @@
 		}
 	}
 
-	// Read focus before Svelte makes the outgoing notice inert.
-	$: if (strip) void handoffLeavingFocus(strip, lines);
-	async function handoffLeavingFocus(root: HTMLElement, next: typeof lines) {
+	// Read focus before Svelte makes the outgoing notice inert. It then rests on the strip, where no key acts: the next
+	// Enter was meant for the action that went, and in the message box it would send the draft.
+	$: if (strip) void restLeavingFocus(strip, lines);
+	async function restLeavingFocus(root: HTMLElement, next: typeof lines) {
 		const button = document.activeElement;
 		const outgoing = button?.matches('.notice-action:focus-visible') && root.contains(button) ? button.closest('.notice') : null;
 		if (!outgoing || next.some(({ kind }) => outgoing.classList.contains(kind))) return;
 		await tick();
 		if (document.activeElement !== document.body && document.activeElement !== button) return;
-		const main = root.closest('main');
-		if (!main || actionsCovered) return;
-		const nextAction = root.querySelector<HTMLElement>('.notice:not(.leaving) .notice-action');
-		const composer = main.querySelector<HTMLElement>('[data-message-composer]:not([aria-disabled="true"])');
-		const target = nextAction ?? composer ?? visibleFocusFallback(main, root.getBoundingClientRect().top);
-		target?.focus({ preventScroll: true });
-	}
-
-	function visibleFocusFallback(main: HTMLElement, readingTop: number) {
-		function isVisible(control: HTMLElement, topEdge: number) {
-			if (control.tabIndex < 0 || control.closest('[inert], [hidden]')) return false;
-			if (control.checkVisibility?.({ visibilityProperty: true }) === false) return false;
-			const { left, right, top, bottom, width, height } = control.getBoundingClientRect();
-			if (width <= 0 || height <= 0 || top < topEdge || bottom > window.innerHeight
-				|| left < 0 || right > window.innerWidth) return false;
-			return control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
-		}
-
-		const header = main.querySelector<HTMLElement>('.shell-header');
-		const viewControl = focusableElements(main).find((control) => !header?.contains(control)
-			&& !control.closest('.status-notices, .main-close-tap') && isVisible(control, readingTop));
-		return viewControl ?? (header && focusableElements(header).find((control) => isVisible(control, 0)));
+		if (!actionsCovered) root.focus({ preventScroll: true });
 	}
 
 	function fitReport(detail: HTMLElement, _report: readonly (string | null)[]) {
@@ -168,7 +157,7 @@
 
 <!-- The notice floats under the header. The wrapper registers as the toast-top surface so toasts land
      below the notice's settled position while it animates in. -->
-<div class="status-notices" class:shown={lines.length > 0} bind:clientHeight={stripHeight} bind:this={strip}>
+<div class="status-notices" class:shown={lines.length > 0} tabindex="-1" bind:clientHeight={stripHeight} bind:this={strip}>
 <div class="notice-stack" use:toastTopSurface>
 {#each lines as line (line.kind)}
 	{#if line.kind === 'restart'}
@@ -211,7 +200,7 @@
 	.status-notices {
 		position: absolute; z-index: 10;
 		top: var(--header-bottom); left: 0; right: calc(var(--artifact-header-inset, 0px) + var(--pane-overlay-inset, 0px));
-		pointer-events: none;
+		pointer-events: none; outline: none;
 	}
 	.status-notices.shown { padding: var(--notice-gap) 0; }
 	/* app.css gives everything a 0.01ms transition here, which would measure the strip once without its padding. */

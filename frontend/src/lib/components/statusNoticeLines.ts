@@ -2,7 +2,7 @@ import type { DrainStatus, SecurityAlert } from '$lib/stores/connection';
 
 /**
  * The app shows at most one status notice: restart first, then connection, then security.
- * Security's Dismiss needs the server, so the security line returns when the restart or connection line clears.
+ * Security's Dismiss needs the server, so the security line hides while the restart or connection line shows.
  * Several conditions of one kind fold into one line that names the count.
  */
 export type StatusNoticeLine =
@@ -26,13 +26,13 @@ function restartLine(drain: Exclude<DrainStatus, null>): StatusNoticeLine {
 		return { kind: 'restart', countdown: drain.countdown, text: `in ${plural(drain.countdown, 'second', 'seconds')}` };
 	}
 	// Every piece of running work the restart waits on, as one count: agents' turns, the commands and browser actions
-	// they started, and turns about to start are all running tasks to the person.
+	// they started, and turns about to start. "Task" is a plan item to the person, so the count doesn't use it.
 	const waiting = Math.max(drain.activeProcesses, drain.blockingTurns.length);
 	if (waiting === 0) return { kind: 'restart', countdown: null, text: 'Restart waits for running work to finish', title: null };
 	if (waiting === 1 && drain.blockingTurns.length === 1) {
 		return { kind: 'restart', countdown: null, text: 'Restart waits for', title: drain.blockingTurns[0].title };
 	}
-	return { kind: 'restart', countdown: null, text: `Restart waits for ${plural(waiting, 'running task', 'running tasks')}`, title: null };
+	return { kind: 'restart', countdown: null, text: `Restart waits for ${plural(waiting, 'thing', 'things')} to finish`, title: null };
 }
 
 /** "Dec 4" for the audit's day ("2026-12-04"), read as a local calendar day; null when the audit has no day. */
