@@ -27,6 +27,8 @@ test('@flow:shared-save-outside-write a restore refuses an outside edit made dur
 		const rows = page.locator('[data-doc-history-drawer] .vrow');
 		await expect.poll(() => rows.count()).toBeGreaterThan(1);
 		await rows.last().click();
+		// Restore does nothing until the version's text has loaded.
+		await expect(page.locator('.diff-line', { hasText: 'Step 12:' }).first()).toBeVisible();
 		const response = page.waitForResponse(r => r.url().includes('/api/files/history/restore') && r.request().method() === 'POST');
 		await page.getByRole('button', { name: 'Restore', exact: true }).click();
 		await expect.poll(async () => (await (await request.get(`${control}/status`, { params: { path: doc.docPath } })).json()).arrived,
