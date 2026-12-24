@@ -5,7 +5,7 @@ import {
 import { selectProjectScope } from '../support/measurement-fixture';
 
 // Each shot shows this section alone: the runner shoots the top and the bottom of the page, and the section sits in
-// the middle of it. Frames with the sections around it in view come from corrected-mistakes-frames.spec.ts.
+// the middle of it. Frames with the sections around it in view come from corrected-mistakes-first-day.spec.ts.
 const ALONE = '.measurement-page > :not(header):not([data-testid="measurement-corrected-mistakes"]) { display: none !important; }';
 
 const ALL = ['ideal', 'sorted', 'waiting', 'set-aside', 'all-open', 'kinds', 'long', 'one', 'first', 'agent', 'unasked', 'empty', 'empty-project', 'empty-agent', 'empty-page',

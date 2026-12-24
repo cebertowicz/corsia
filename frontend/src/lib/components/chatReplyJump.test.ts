@@ -26,11 +26,12 @@ function setup(overrides: { runs?: RunStub[]; loads?: () => Record<string, RunLo
 	const loadOlder = vi.fn(async () => { messages.set([row('a')]); pager.oldestId = 'a'; });
 	const loadRun = vi.fn(overrides.loadRun ?? (async () => {}));
 	let generation = 1;
+	const missed = vi.fn();
 	const jumper = createChatReplyJumper({
 		pager: () => pager, runs: () => overrides.runs ?? [], loads: overrides.loads ?? (() => ({})),
-		loadOlder, loadRun, element: () => element, generation: () => generation,
+		loadOlder, loadRun, element: () => element, generation: () => generation, missed,
 	});
-	return { pager, jumper, loadOlder, loadRun, invalidate: () => { generation++; } };
+	return { pager, jumper, loadOlder, loadRun, missed, invalidate: () => { generation++; } };
 }
 
 describe('reply navigation while the pager settles', () => {
@@ -151,6 +152,14 @@ describe('a message another screen asked for', () => {
 		pager.loading = false;
 		jumper.resume();
 		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+	});
+
+	it('says so when the whole chat has been read and the message is not in it', async () => {
+		const { pager, jumper, loadOlder, missed } = setup();
+		loadOlder.mockImplementation(async () => { messages.set([row('b')]); pager.oldestId = 'b'; pager.hasMore = false; });
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(missed).toHaveBeenCalledTimes(1));
+		expect(element.querySelector('.chat-message-landed')).toBeNull();
 	});
 
 	it('marks nothing once the person is in another chat', async () => {

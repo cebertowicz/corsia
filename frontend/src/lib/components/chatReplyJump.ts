@@ -17,6 +17,8 @@ export type JumpPort = {
 	generation: () => number;
 	/** Stops this visit's own landings (last read, live edge), so they cannot take the reader off a message they asked for. */
 	holdLandings?: () => void;
+	/** The message asked for is not in the chat, so nothing was gone to. */
+	missed?: () => void;
 };
 
 type Target = Pick<AttentionDestination, 'id' | 'seq' | 'cid' | 'user_message_id'>;
@@ -24,8 +26,7 @@ type Target = Pick<AttentionDestination, 'id' | 'seq' | 'cid' | 'user_message_id
 type Item = { destination: Target; threadId: string; generation: number; version: number; whole?: boolean };
 
 /** Goes to a message and marks it until the reader's next press or key, as a document keeps the comment it landed on marked. */
-function landOnMessage(row: HTMLElement | null | undefined) {
-	if (!row) return;
+function landOnMessage(row: HTMLElement) {
 	row.scrollIntoView({ block: 'center' });
 	row.tabIndex = -1;
 	row.focus({ preventScroll: true });
@@ -73,7 +74,11 @@ export function createChatReplyJumper(port: JumpPort) {
 			if (port.loads()[run.lastId]?.hasMore === false) break;
 			await port.loadRun(run);
 		}
-		if (!loaded() || !current(item)) return false;
+		if (!current(item)) return false;
+		if (!loaded()) {
+			if (item.whole) port.missed?.();
+			return false;
+		}
 		chatReplyJump.set(target);
 		await tick();
 		await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -84,7 +89,8 @@ export function createChatReplyJumper(port: JumpPort) {
 		const element = port.element();
 		if (item.whole) {
 			chatReplyJump.set(null);
-			landOnMessage(element?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.messageId)}"]`));
+			const row = element?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.messageId)}"]`);
+			if (row) landOnMessage(row); else port.missed?.();
 			return false;
 		}
 		const comment = get(messages).find(message => message.id === target.messageId && message.thread_id === threadId)
