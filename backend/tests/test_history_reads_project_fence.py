@@ -124,7 +124,7 @@ def world(isolated_db, monkeypatch):  # noqa: ARG001 - isolated_db builds the sc
     _sql(
         "INSERT OR REPLACE INTO settings(key,value,updated_at)"
         " VALUES ('corsia_agent_thread_id',?,'t')",
-        (json.dumps({"session_id": CORSIA_AGENT}),),
+        (json.dumps({"thread_id": CORSIA_AGENT}),),
     )
     # The checkpoint half of a search reads the two FTS indexes startup builds.
     db = _db()
