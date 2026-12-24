@@ -144,7 +144,7 @@ def settle_exit_after_tools(
     async def finish() -> None:
         while live.admitted_tool_tasks:
             await asyncio.wait(tuple(live.admitted_tool_tasks))
-        if live.pending_process_exit is pending:  # else a Stop or a close settled it first
+        if live.pending_process_exit is not None:  # else a Stop or a close settled it first
             await finish_tool_failure(child_thread_id, live, identity)
 
     log.error(

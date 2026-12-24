@@ -250,11 +250,11 @@ async def _retire_idle_exit(
 
 async def _settle_active_exit(
     child_thread_id: str, live: _Live, identity: TurnIdentity | None,
-    code: int | None, stderr: str, broadcast: Broadcast, db, finish_callback,
+    code: int | None, stderr: str | BaseException, broadcast: Broadcast, db, finish_callback,
 ) -> tuple[bool, TerminalSettlement | None]:
-    terminal = await finish_callback(
-        child_thread_id, live, code, stderr, broadcast, db, defer_drive=db is None,
-    )
+    if (pending := live.pending_process_exit) is not None:  # a tool's failure may have joined it since
+        code, stderr = pending.code, pending.stderr
+    terminal = await finish_callback(child_thread_id, live, code, stderr, broadcast, db, defer_drive=db is None)
     result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
     if identity is not None and live.pending_process_exit is not None:
         raise RuntimeError(f"Claude Code process exit was not durably settled: {child_thread_id}")

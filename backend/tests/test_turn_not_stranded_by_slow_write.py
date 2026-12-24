@@ -90,6 +90,49 @@ async def test_exit_settles_once_a_tool_stuck_in_a_write_ends(isolated_db, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("save_ends", ["within_the_wait", "after_the_wait"])
+async def test_exit_settles_when_the_tool_was_saving_its_result(isolated_db, monkeypatch, save_ends):
+    """The cut-off save succeeds and its result joins the remembered exit, which must still settle."""
+    from api import cc_attach
+    from infra.database import get_db
+    from subagents import cc_process_exit, harness_tool_bridge
+    from subagents.cc_runtime_state import _LIVE
+
+    db = get_db()
+    identity = _seed_thread(db)
+    broadcast = lambda _thread, _frame: None
+    monkeypatch.setattr("infra.state.broadcast_to_thread", broadcast)
+    if save_ends == "after_the_wait":
+        monkeypatch.setattr(cc_process_exit, "_CLOSE_LIVE_TIMEOUT_S", 0.05)
+    live = await _live_with_result_step(db, identity, broadcast, [])
+    saved, release = threading.Event(), threading.Event()
+    save = _held_after_commit(harness_tool_bridge._persist_delivery, saved, release)
+    monkeypatch.setattr(harness_tool_bridge, "_persist_delivery", save)
+    tool = asyncio.create_task(cc_attach._execute_admitted_tool(live, "thread-1", {
+        "name": "read_file", "arguments": {"path": "file.txt"},
+        "invocation_id": "invocation", "provider_tool_call_id": "call",
+    }))
+    try:
+        await _until(saved.is_set)
+        live.session._proc.kill()
+        await _until(lambda: live.pending_process_exit is not None)
+        if save_ends == "after_the_wait":
+            await _until(lambda: live.session._reader.done())
+        assert _status(db, identity.turn_id) == "running", "the save is still in flight"
+        release.set()
+        await asyncio.gather(tool, return_exceptions=True)
+        await _until(lambda: _status(db, identity.turn_id) != "running")
+        assert _status(db, identity.turn_id) == "error"
+        await _until(lambda: _LIVE.get("thread-1") is None)
+    finally:
+        release.set()
+        await asyncio.gather(tool, return_exceptions=True)
+        await live.session.terminate()
+        _LIVE.pop("thread-1", None)
+        db.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["admission", "publication", "idle_start", "eval"])
 async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypatch, step):
     """Whatever step the cancellation lands on, the committed Turn is ended."""
