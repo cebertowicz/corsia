@@ -21,6 +21,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - In Settings > Providers, clicking or tapping the arrow at the end of a provider's row now opens and closes the row. Before, the row shrank under the press, so a press on the arrow missed it and did nothing.
 - In the shared browser on a phone, a touch that the phone never reports as finished no longer blocks the taps and drags after it. Before, the page ignored them until the browser view reconnected.
 - Starting a turn in a very long chat no longer holds up other saves for a second or more on an install updated to v0.5.2 or later. That update rebuilt some of the database's indexes, and since then CORSIA read the whole chat, while other saves waited, each time it recorded what the agent had been given. Nothing was lost.
+- When a tool result arrives after a Claude Code agent has moved on to its next step, CORSIA no longer freezes while it finds the step the result belongs to. Before, it read every tool result in the chat, and everything else in the app waited.
 - When an agent adds a task in front of another one in its plan, or splits a task in two, the new task now lands right beside it. Before, it landed lower down whenever something above had already finished.
 - When several chats start or resume together right after CORSIA starts, their first replies no longer fail because CORSIA was still setting up how it reads model answers. Before, a chat on a local model, or on a model used through an API key, could end in an error then, and CORSIA didn't try again.
 
