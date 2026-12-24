@@ -20,4 +20,4 @@ it('reads every duration token through the shared reader', () => {
 			return text.split('\n').flatMap((line, index) => (/cssVar\([^)\w]--dur-|getPropertyValue\((['"`]--dur-|[A-Za-z_$])/.test(line) && !line.includes('setProperty(') ? [`${file}:${index + 1}`] : []));
 		});
 	expect(offenders, `read these with ms() from ${READER}`).toEqual([]);
-});
+}, 30_000); // reads every source file, which takes seconds on a busy machine
