@@ -27,6 +27,7 @@ from connections.microsoft.errors import (
 )
 from google_account_helpers import make_only_corsia
 from infra.database import get_db
+from tests.httpx_stand_in import replace_async_client
 
 CLIENT_ID = "11111111-1111-4111-8111-111111111111"
 OTHER_CLIENT = "44444444-4444-4444-8444-444444444444"
@@ -36,7 +37,6 @@ REFRESH = "refresh-token-canary"
 ACCESS = "access-token-canary"
 EVERYWHERE = AppReach(mode="all", project_ids=frozenset(), outside_projects=False)
 PERSON = ("person", "person")
-_REAL_CLIENT = httpx.AsyncClient
 MSA_ORGANIZATION_ERROR = json.loads(
     (Path(__file__).parent / "fixtures" / "microsoft" / "organization_msa_unsupported.json").read_text()
 )
@@ -80,10 +80,10 @@ def microsoft(monkeypatch):
 
     def factory(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(fake.handler)
-        return _REAL_CLIENT(*args, **kwargs)
+        return httpx.AsyncClient(*args, **kwargs)
 
-    monkeypatch.setattr(oauth.httpx, "AsyncClient", factory)
-    monkeypatch.setattr(client.httpx, "AsyncClient", factory)
+    replace_async_client(monkeypatch, oauth, factory)
+    replace_async_client(monkeypatch, client, factory)
     monkeypatch.setattr(oauth, "_pending", {})
     monkeypatch.setattr(oauth, "_latest_add_failures", {})
     return fake
