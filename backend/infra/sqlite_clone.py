@@ -241,10 +241,13 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     target_wal = target.with_name(f"{target.name}-wal")
     try:
         if has_wal:
-            _clone_file(wal, target_wal)
+            with span("backup_clone"):
+                _clone_file(wal, target_wal)
         snapshot = sqlite3.connect(target)
         try:
-            version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
+            # The first read has no -shm to use, so SQLite reads the whole cloned WAL to index it.
+            with span("backup_open"):
+                version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
             if version != expected_user_version:
                 raise CloneInconsistent(
                     f"cloned database reads user_version {version}, expected {expected_user_version}"

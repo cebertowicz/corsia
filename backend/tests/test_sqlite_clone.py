@@ -564,6 +564,6 @@ def test_a_slow_upgrade_logs_where_its_write_hold_went(tmp_path, ladder, caplog,
     held = [r.getMessage() for r in caplog.records if "scope=migrate_schema" in r.getMessage()]
     assert len(held) == 1
     parts = held[0].split("spans=")[1].split(" ")[0]
-    assert [part.split(":")[0] for part in parts.split(",")] == [
-        "backup_clone", "backup_fold", "backup_sync", "commit", "step_7", "step_8", "validate",
+    assert [part.split("/")[0] for part in parts.split(",")] == [
+        "backup_clone:2", "backup_fold:1", "backup_open:1", "backup_sync:1", "commit:1", "step_7:1", "step_8:1", "validate:1",
     ]
