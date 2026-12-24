@@ -86,6 +86,7 @@ class DocCommentsListTool(Tool):
                     user_id=actor["user_id"],
                     db=db,
                     allow_register=False,
+                    comment_id=comment_id,
                 )
                 if aid is None:
                     return {"found": False, "comments": [], "closed_count": 0}

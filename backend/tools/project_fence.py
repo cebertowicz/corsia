@@ -98,7 +98,7 @@ class Fence:
         if root is None:
             return None
         _event("refused", self.caller, local_only=root.local_only)
-        return refusal_copy(str(path), root.project, root.local_only, root.conductor, history=not leasable)
+        return refusal_copy(str(path), root.project, root.local_only, root.conductor, leasable=leasable)
 
 
 def _drop_nested(roots: list[FencedRoot]) -> tuple[FencedRoot, ...]:

@@ -64,14 +64,15 @@ _WORKSPACE_AGENT_COPY = (
     "`{subject}` is in a workspace agent's private folder, outside your scope. "
     "Ask the CORSIA agent, or use `request_host_access` for reviewed temporary access."
 )
-# A history read has no lease that opens it: chat history and checkpoints come from
-# CORSIA's own database, not from project files a reviewed lease covers. So the thread
-# wording says what is true instead of offering a route that stays refused (row R5).
-_THREAD_ORDINARY_COPY = (
+# No lease opens a history read (chat history and checkpoints come from CORSIA's own
+# database, not from project files a reviewed lease covers) or a file an artifact or
+# document tool names. So this wording says what is true instead of offering a route
+# that stays refused (row R5).
+_UNLEASABLE_ORDINARY_COPY = (
     "`{subject}` is in project `{name}`, outside your scope. "
     "Host access doesn't open it. Ask the CORSIA agent."
 )
-_THREAD_UNKNOWN_SCOPE_COPY = (
+_UNLEASABLE_UNKNOWN_SCOPE_COPY = (
     "`{subject}` is outside your scope. "
     "Host access doesn't open it. Ask the CORSIA agent."
 )
@@ -90,18 +91,18 @@ def refusal_copy(
     local_only: bool,
     conductor: str | None,
     *,
-    history: bool = False,
+    leasable: bool = True,
 ) -> str:
     """The approved refusal wording for one fenced subject, whether a path or a thread.
 
-    ``history`` marks a read of a thread's history, where no host-access lease applies:
-    the two wordings that offer one swap for the thread variants, and Local only, which
-    already says host access does not open it, stays identical.
+    ``leasable=False`` is for a call no host-access lease covers: the two wordings that
+    offer one swap for variants that don't, and Local only, which already says host
+    access does not open it, stays identical.
     """
     if project is None:
-        return (_THREAD_UNKNOWN_SCOPE_COPY if history else _WORKSPACE_AGENT_COPY).format(subject=subject)
+        return (_WORKSPACE_AGENT_COPY if leasable else _UNLEASABLE_UNKNOWN_SCOPE_COPY).format(subject=subject)
     if not local_only:
-        template = _THREAD_ORDINARY_COPY if history else _ORDINARY_COPY
+        template = _ORDINARY_COPY if leasable else _UNLEASABLE_ORDINARY_COPY
         return template.format(subject=subject, name=project)
     who = f" (`{conductor}`)" if conductor else ""
     return _LOCAL_ONLY_COPY.format(subject=subject, name=project, conductor=who)
@@ -114,7 +115,7 @@ def thread_refusal(subject: FencedSubject, thread_id: str, *, caller: str | None
     emit_product_event(
         "project_fence", "refused", thread_id=caller, properties={"local_only": subject.local_only}
     )
-    return refusal_copy(thread_id, subject.project, subject.local_only, subject.conductor, history=True)
+    return refusal_copy(thread_id, subject.project, subject.local_only, subject.conductor, leasable=False)
 
 
 @dataclass(frozen=True, slots=True)

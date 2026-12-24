@@ -121,6 +121,15 @@ def save_tags(db, comment: dict, agent_ids: list[str]) -> None:
         reopen_unless_agreed(db, root_id(comment))
 
 
+def tagged_on_thread(db, artifact_id: str, root_id: str, agent_id: str) -> bool:
+    """Whether a comment in this one thread of this document tags the agent."""
+    return db.execute(
+        "SELECT 1 FROM doc_comments c JOIN doc_comment_tags t ON t.comment_id=c.id "
+        "WHERE (c.id=? OR c.parent_id=?) AND c.artifact_id=? AND t.agent_id=? LIMIT 1",
+        (root_id, root_id, artifact_id, agent_id),
+    ).fetchone() is not None
+
+
 def _person_names(db, rows: list[dict]) -> dict[str, str]:
     """Display names of the accounts these rows tag, one key lookup per distinct account.
 

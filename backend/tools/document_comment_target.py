@@ -8,40 +8,63 @@ validate a creation the same way, so they import these from here rather than rep
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from doceditor.comment_action_errors import CommentActionError, not_active_message
 from doceditor.comment_actions import validate_create
+from doceditor.comment_recipients import tagged_on_thread
 from doceditor.comments import get_comment, validate_client_id
+from doceditor.feedback_state import has_pending_for_document
 from doceditor.review_lifecycle import pending_request
 from infra.auth import may_access_artifact
 from registry import models as registry_models
 from registry import service as registry_service
 from registry.shared_principals import is_shared_document_path
-from tools.artifact_tool_helpers import other_project_refusal
 
 
 def json_result(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
 
 
-def _check_project(art: dict[str, Any] | None, path: str | None, actor_thread_id: str | None, db) -> None:
-    """Refuse a file in a project this agent is outside of.
+def _asked_of_agent(db, artifact_id: str, agent_id: str, *, own_feedback: bool) -> bool:
+    """Whether this call finishes a review of the document this agent was asked for."""
+    return pending_request(db, artifact_id, agent_id) is not None or (
+        own_feedback and has_pending_for_document(
+            db, author_kind="agent", author_id=agent_id, artifact_id=artifact_id)
+    )
 
-    Two registered documents stay open to it: one that project shares, and one it has an open
-    request to review, which the person can make from any project.
+
+def _check_project(
+    art: dict[str, Any] | None, path: str | None, actor_thread_id: str | None, db,
+    *, comment_id: str | None, own_feedback: bool,
+) -> None:
+    """Refuse a file in a project this agent is outside of, unless it is one of these registered documents.
+
+    - One it has an open request to review, which the person can make from any project.
+    - One it still has unsent or undelivered feedback on, for the call that sends that feedback
+      (``own_feedback``): a review can end before its feedback reaches the owner.
+    - Outside a Local only project, one its project shares, or the one comment thread
+      (``comment_id``) this agent was tagged on.
     """
     from infra.config import WORKSPACE
+    from tools.project_fence import fence_for_thread
 
-    if actor_thread_id is None:
+    if actor_thread_id is None or not path or "://" in path:
         return
-    if art is not None and path and (
-        is_shared_document_path(path, workspace=WORKSPACE, db=db)
-        or pending_request(db, art["id"], actor_thread_id) is not None
-    ):
+    fence = fence_for_thread(actor_thread_id, db=db)
+    root = fence.matching_root(Path(path))
+    if root is None:
         return
-    if refusal := other_project_refusal(actor_thread_id, path, db=db):
-        raise PermissionError(refusal)
+    if art is not None:
+        if _asked_of_agent(db, art["id"], actor_thread_id, own_feedback=own_feedback):
+            return
+        if not root.local_only and (
+            (comment_id and tagged_on_thread(db, art["id"], comment_id, actor_thread_id))
+            or is_shared_document_path(path, workspace=WORKSPACE, db=db)
+        ):
+            return
+    raise PermissionError(fence.refusal(Path(path), leasable=False))
 
 
 def resolve_doc_target(
@@ -52,15 +75,21 @@ def resolve_doc_target(
     user_id: str,
     db,
     allow_register: bool,
+    comment_id: str | None = None,
+    own_feedback: bool = False,
 ) -> tuple[str | None, str | None, dict[str, Any] | None]:
-    """Return a target's artifact id, path and registration; ``actor_thread_id`` is None for the person."""
+    """Return a target's artifact id, path and registration; ``actor_thread_id`` is None for the person.
+
+    ``comment_id`` names the one comment thread a call reads, and ``own_feedback`` marks the call that
+    only sends what this agent already wrote: ``_check_project`` lets each through where it is due.
+    """
     if artifact_id:
         art = registry_models.get_artifact(artifact_id, db=db)
         if art is None or art["state"] != "active":
             raise ValueError(not_active_message(artifact_id))
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise PermissionError("Artifact not found")
-        _check_project(art, art["path"], actor_thread_id, db)
+        _check_project(art, art["path"], actor_thread_id, db, comment_id=comment_id, own_feedback=own_feedback)
         return art["id"], art["path"], None
 
     normalized = registry_service.normalize_file_path(doc_path, db=db)
@@ -68,7 +97,7 @@ def resolve_doc_target(
         raise ValueError(f"doc_path is outside the registrable roots: {doc_path}")
     canonical, _zone, _tmp = normalized
     art = registry_service.resolve_file_identity(canonical, db=db)
-    _check_project(art, canonical, actor_thread_id, db)
+    _check_project(art, canonical, actor_thread_id, db, comment_id=comment_id, own_feedback=own_feedback)
     if art is not None:
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise PermissionError("Artifact not found")
