@@ -1,6 +1,8 @@
 # Exact versions of the packages oMLX needs, for the app build and the source install.
 # Written by scripts/update_omlx_lock.py. The omlx line makes pip refuse this list for any
 # other oMLX release. Packages that oMLX itself fixes to a Git commit are left out.
+# If you change a version by hand, also add every new package it needs: pip installs a package
+# missing from this list at its newest version, without an error.
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
