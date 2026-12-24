@@ -130,7 +130,8 @@ def test_project_conductor_apis_reject_workspace_scope(isolated_db):
         pytest.param("{", id="malformed-json"),
         pytest.param(json.dumps("candidate"), id="non-object-json"),
         pytest.param(sqlite3.Binary(b"\xff"), id="invalid-utf8"),
-        pytest.param(json.dumps({"session_id": "   "}), id="blank-session-id"),
+        pytest.param(json.dumps({"thread_id": "   "}), id="blank-thread-id"),
+        pytest.param(json.dumps({"session_id": "candidate"}), id="unconverted-key"),
     ],
 )
 def test_workspace_readers_reject_corrupt_designation(
@@ -177,7 +178,7 @@ def test_set_conductor_change_invalidates_old_and_new_epochs_only(
                 "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
                 (
                     "corsia_agent_thread_id",
-                    json.dumps({"session_id": "old"}),
+                    json.dumps({"thread_id": "old"}),
                     "t",
                 ),
             )
@@ -232,7 +233,7 @@ def test_set_conductor_rolls_back_designation_when_epoch_invalidation_fails(
                 "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
                 (
                     "corsia_agent_thread_id",
-                    json.dumps({"session_id": "old"}),
+                    json.dumps({"thread_id": "old"}),
                     "t",
                 ),
             )

@@ -276,7 +276,7 @@ async def eval_turn(
 
     try:
         with tracer.start_as_current_span("corsia.eval.request") as eval_span:
-            eval_span.set_attribute("eval.session_id", thread_id)
+            eval_span.set_attribute("eval.thread_id", thread_id)
             eval_span.set_attribute("eval.model", model)
             eval_span.set_attribute("eval.scenario", str(metadata.get("scenario") or ""))
             eval_span.set_attribute("eval.mode", str(metadata.get("mode") or ""))

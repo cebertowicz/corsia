@@ -13,7 +13,7 @@ from tests.test_plan_read_other_thread import _reader_tool, _threads, db  # noqa
 def _cloud_reader(db):
     db.execute(
         "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-        (json.dumps({"session_id": "reader"}),),
+        (json.dumps({"thread_id": "reader"}),),
     )
     db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('project-b',1)")
     db.commit()
