@@ -167,7 +167,7 @@ export function publishSettledHeight(inputAreaEl: HTMLElement | undefined) {
  * Grow the composer and publish its height; never touch the transcript.
  *
  * The reserved band under the transcript is `--input-bar-height`, and the
- * transcript re-pins its own live edge when that band grows.
+ * transcript re-pins its own live edge when that band changes height.
  */
 export function resizeInputBar(
     el: HTMLElement,

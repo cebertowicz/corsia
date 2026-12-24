@@ -1,6 +1,18 @@
 import { tick } from 'svelte';
 import { NEAR_BOTTOM_PX } from '$lib/nearBottom';
 
+const READER_PLACED = 'corsia:reader-placed';
+
+/** A script has just moved the transcript to what its reader asked for. No wheel, touch or key says so, so the mover does. */
+export function readerPlaced(transcript: HTMLElement): void {
+	transcript.dispatchEvent(new Event(READER_PLACED));
+}
+
+export function onReaderPlaced(transcript: HTMLElement | undefined, note: () => void): () => void {
+	transcript?.addEventListener(READER_PLACED, note);
+	return () => transcript?.removeEventListener(READER_PLACED, note);
+}
+
 /** Keeps transcript scrolling separate from the component's rendering and landing state. */
 export class MessageListScrollControl {
 	#pendingReleaseFrame: number | null = null;

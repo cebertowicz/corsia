@@ -5,6 +5,7 @@ import { openAtDivider, threadUpdateCards, visitDividers } from '$lib/stores/thr
 import { _resetTurnStateForTests, applyLifecycle } from '$lib/ws/turnState';
 import { _resetCheckpointsForTests } from '$lib/stores/checkpoints';
 import MessageList from './MessageList.svelte';
+import { readerPlaced } from './messageListScrollControl';
 
 // #1973: rows that change height in place, after the follow of the send that brought them has let go.
 const THREAD_ID = 'settling-rows-thread';
@@ -121,6 +122,21 @@ describe('a chat at its newest message follows rows that grow in place', () => {
 		applyLifecycle(THREAD_ID, { turnId: 'turn-1', turnOrder: 1 });
 		await settle();
 		expect(writes).toEqual([]);
+	});
+
+	it('leaves a reader where a script has just put them, though a line lands in the same frame', async () => {
+		show(row('a', { delivery_state: 'delivered' }));
+		const { element } = renderAtNewest();
+		await settle();
+		const realCancel = globalThis.cancelAnimationFrame;
+		globalThis.cancelAnimationFrame = (id) => { frames[id - 1] = () => {}; };
+		(component as { followBottom: () => void }).followBottom();
+		content += 24;
+		element.scrollTop = 300;
+		readerPlaced(element);
+		await settle();
+		globalThis.cancelAnimationFrame = realCancel;
+		expect(element.scrollTop).toBe(300);
 	});
 
 	it('writes nothing when older messages load or the same messages are read again', async () => {

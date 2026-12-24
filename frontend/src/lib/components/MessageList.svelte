@@ -26,7 +26,7 @@
 	import { runHasMore, type RunLoad, type RunStub } from '$lib/focusRuns';
 	import { needsWakeRetry } from './pendingWakeRetry';
 	import { isHumanMessage } from './transcriptRowKinds';
-	import { MessageListScrollControl } from './messageListScrollControl';
+	import { MessageListScrollControl, onReaderPlaced } from './messageListScrollControl';
 	import { createFocusWorkBlock } from './focusWorkBlock.svelte';
 	import { visibleChatAnswerRows } from '$lib/chatAnswerText';
 	let { messagesEl = $bindable(), layoutRoot = undefined, userIsNearBottom = $bindable(true), ignoreScrollEvents = $bindable(false), hideScrollFab = false, onOpenLightbox, hasMoreMessages = false, loadingOlderMessages = false, olderLoadFailed = false, onLoadOlder, firstLoadPending = false, firstLoadFailed = false, onRetryFirstLoad, threadId = undefined, turnSummaries = {}, historyComplete = undefined, focusRuns = [], runLoads = {}, onLoadRun }: {
@@ -272,14 +272,14 @@
 	let wasPinnedBeforeLayoutChange = $state(true);
 	$effect(() => { wasPinnedBeforeLayoutChange = userIsNearBottom; });
 	$effect(() => observeLayoutHeight(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, () => followBottom(true)));
+	$effect(() => onReaderPlaced(messagesEl, () => scrollControl.noteUserScroll()));
 	export const captureBottomOffset = () => scrollControl.captureBottomOffset();
 	export const restoreBottomOffset = () => scrollControl.restoreBottomOffset();
 </script>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- The transcript is read: a field drawn in it (a margin card's reply) never scrolls it for a change of size, except the on-screen keyboard coming up over that field while it has focus (keepInView). -->
 <div
-	class="messages"
-	data-reading-scroller
+	class="messages" data-reading-scroller
 	bind:this={messagesEl}
 	onscroll={onMessagesScroll}
 	onwheel={onWheel}
