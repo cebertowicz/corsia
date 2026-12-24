@@ -4,8 +4,8 @@ A governed write opens SQLite write transactions (``stage_durable_write``,
 ``apply_durable_write``, ``register_durable_write``, ``complete_durable_write``,
 ``register_category_index``) and takes an ``fcntl.flock`` on the shared category
 index. Both may wait on another writer, so the whole publication runs on the DB
-executor; the registry's socket nudge stays on the event loop (see
-``test_durable_writes.py::test_corsia_write_and_edit_tools_use_durable_shared_seam``).
+executor, and so does the registry's nudge to open tabs, which reads who follows
+the document (``test_durable_writes.py::test_corsia_write_and_edit_tools_use_durable_shared_seam``).
 
 ``CORSIA_DB_LOOP_WRITE_STRICT=1`` makes any write transaction opened on the loop
 raise, so a reintroduced on-loop publication fails these cases and the tool

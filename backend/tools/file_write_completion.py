@@ -111,9 +111,8 @@ def managed_write(
     """The agent file tools' one write: through the registry when a thread owns it, else in
     place through ``handle`` or a bound descriptor; then the context notice. Returns the result.
 
-    ``notify=False`` defers the registry's socket nudge to the caller, which must
-    fire it on the event loop with :func:`announce_published_write`; a caller that
-    runs this off the loop (where the broadcast layer cannot schedule) needs it."""
+    Blocking, so a coroutine runs it on a worker, the registry's notice to open tabs included.
+    ``notify=False`` leaves that notice to the caller's :func:`announce_published_write`."""
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
     from registry.registration_origin import origin_from_tool_context
@@ -165,26 +164,21 @@ def _report_plain_write(decision, path: Path, before: bytes | None, thread_id: s
         db.close()
 
 
-def announce_published_write(result: str) -> str:
-    """Fire the deferred artifact nudge for a governed write from the caller's loop.
+def announce_published_write(result: str) -> None:
+    """Blocking. Send the notice a governed write made with ``notify=False`` still owes its open tabs.
 
-    The registry broadcast layer schedules onto the running event loop, so a write
-    that ran off it (``notify=False``) cannot nudge an open tab itself. This
-    caller-side seam fires that one nudge on the loop, after the committed write,
-    exactly as the registry did before the write moved off the loop. A failed or
-    ungoverned result carries no artifact and nudges nothing.
+    A failed or ungoverned result carries no artifact and sends nothing.
     """
     from registry import service
 
     try:
         receipt = json.loads(result)
     except (TypeError, ValueError):
-        return result
+        return
     if isinstance(receipt, dict) and receipt.get("registry_managed") is True:
         artifact = receipt.get("artifact")
         if artifact:
             service.notify_changed(artifact)
-    return result
 
 
 def save_guided_write(
@@ -195,7 +189,7 @@ def save_guided_write(
     expected: bytes | None = None,
     **write_args,
 ) -> str:
-    """Blocking. Save an agent tool's guidance write through the history primitive.
+    """Blocking. Save an agent tool's guidance write through the history primitive, then tell open tabs.
 
     ``expected`` is the file's bytes as the caller read them before its text read (``read_regular``);
     never the text, which loses CRLF and lone CR and so would refuse an unchanged file."""
@@ -207,7 +201,7 @@ def save_guided_write(
         author=saver_author(thread_id=kwargs.get("_thread_id")), reason=kwargs.get("reason"),
         evidence=kwargs.get("evidence"), expected=None if expected is None else {path: digest(expected)},
         write=lambda target_path, data: results.append(
-            managed_write(target_path, data.decode(), kwargs, **write_args)
+            managed_write(target_path, data.decode(), kwargs, notify=False, **write_args)
         ),
     )
     receipt = results[0] if results else None
@@ -215,17 +209,6 @@ def save_guided_write(
         _with_line(receipt, f"{target.kind}_history", saved.line)
         if receipt is not None and saved.line
         else receipt or saved.line or ""
-    )
-    return result
-
-
-async def save_guided_write_and_announce(path: Path, text: str, target, kwargs: dict, **write_args) -> str:
-    """Save guidance off-loop, then nudge its managed artifact from the caller loop."""
-    from infra.db_async import run_off_db
-
-    result = await run_off_db(
-        save_guided_write, path, text, target, kwargs,
-        notify=False, **write_args,
     )
     announce_published_write(result)
     return result

@@ -30,7 +30,7 @@ from doceditor.document_save import DocumentSaveError, agent_document_writer
 from doceditor.writer_line import Queued
 from infra.auth import may_access_artifact
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.failure_reference import new_error_reference
 from registry import models as registry_models
 from registry import service as registry_service
@@ -154,7 +154,7 @@ async def _through(root_id: str, artifact_id: str, thread_id: str, user_id: str,
 async def _create(request: CommentInput, client_id: str | None):
     row, registered, feedback, created = await create_validated_comment(request, client_id)
     if registered:
-        registry_service.notify_changed(row["artifact_id"])
+        await run_read(registry_service.notify_changed, row["artifact_id"])
     await _drive(feedback["woken"])
     return row, registered, feedback, created
 
