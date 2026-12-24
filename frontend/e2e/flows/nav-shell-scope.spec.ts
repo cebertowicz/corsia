@@ -80,7 +80,7 @@ test.describe('@flow:nav-shell @surface:navigation v2 shell — project scope + 
 		expect((after.threads || []).find((x: any) => x.id === looseId)?.project_id).toBe(projId);
 	});
 
-	test('palette keyboard nav: ↓↓ + Enter selects a project across sections', async ({ page, request }) => {
+	test('palette keyboard nav: ↓ and ↑ cross sections, and Enter opens the project', async ({ page, request }) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'keyboard model is viewport-independent; verified on desktop');
 
 		const stamp = Date.now();

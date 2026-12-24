@@ -78,6 +78,7 @@ for (const width of [1440, 393]) {
 			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
 		} else {
 			await expect.poll(async () => (await button.boundingBox())!.x, { message: 'the button follows the end of the selected line' }).toBeGreaterThan(column.x + column.width * 0.5);
+			box = (await button.boundingBox())!;
 			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
 			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
 		}

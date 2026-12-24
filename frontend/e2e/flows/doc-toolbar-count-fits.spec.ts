@@ -748,6 +748,8 @@ for (const { split, atMin, scheme, name, width = 1440, wide = false } of TAB_CLO
 		if (longName) {
 			// A name past the pill's cap is shortened, and the close stays whole inside the row (asserted above).
 			expect(wholeName, `a name past the pill's cap is shortened: ${JSON.stringify(geometry.name)}`).toBe(false);
+			// A long name drawn whole and clipped by its box is not shortened: the text drawn must carry the cut.
+			expect(geometry.name.shown, `a name past the pill's cap draws with its middle cut: ${JSON.stringify(geometry.name)}`).toContain('…');
 		}
 		// The bar's form follows the strip's own room, whatever the width: words only where the strip can hold them.
 		expect(geometry.reloadCompact, `File changed goes compact only where the strip is short: ${JSON.stringify([geometry.stripWidth, geometry.reloadCompact])}`).toBe(geometry.stripWidth <= 544);

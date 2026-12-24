@@ -763,6 +763,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		const threadId = await createThread(request, title);
 		const fill = fillRequest(threadId, 1, overrides);
 		let reads = 0;
+		let failedReads = 0;
 		await page.route('**/api/host-access/leases**', async (route) => {
 			if (route.request().method() === 'POST') {
 				await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'lease revision is stale' }) });
@@ -770,6 +771,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 			}
 			const root = new URL(route.request().url()).searchParams.get('root_thread_id');
 			if (root === threadId && stale && reads++ > 0) {
+				failedReads++;
 				await route.abort('failed');
 				return;
 			}
@@ -784,7 +786,10 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		if (!stale) return;
 		// A Reject the server refuses as changed makes the control read the list again; that read fails, so the request is out of date.
 		await page.locator('.pending-request-trigger').click();
+		const failedBefore = failedReads;
 		await page.getByRole('dialog').getByRole('button', { name: 'Reject' }).click();
+		// No badge marks the failure any more, so count the failed read itself: what follows is checked after it.
+		await expect.poll(() => failedReads, { message: 'the refused Reject read the list again, and that read failed' }).toBeGreaterThan(failedBefore);
 		await expect(page.getByRole('dialog').getByRole('button', { name: 'Reject' })).toBeEnabled();
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
