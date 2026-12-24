@@ -980,6 +980,7 @@ def test_process_discovery_redacts_arguments_and_signal_revalidates_binding() ->
         assert "literal-secret" not in " ".join(metadata.arguments)
         assert "[REDACTED]" in metadata.arguments
         assert not hasattr(metadata, "environment")
+        assert metadata.executable_fingerprint is not None
 
         with pytest.raises(processes.ProcessBindingError, match="creation"):
             processes.signal_bound_process(
@@ -1033,6 +1034,7 @@ def test_identity_bound_backend_descendant_can_be_signaled() -> None:
     child = _spawn_sleeper()
     try:
         metadata = discover_processes(pid=child.pid)[0]
+        assert metadata.executable_fingerprint is not None
         signal_bound_process(
             pid=child.pid,
             create_time=metadata.create_time,
