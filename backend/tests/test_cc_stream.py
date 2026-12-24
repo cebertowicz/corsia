@@ -803,6 +803,39 @@ class TestReaderRobustness:
 
         assert "CORSIA CC bridge error: OperationalError: database is locked [SQLITE_BUSY_SNAPSHOT]" in exits[0]
 
+    @pytest.mark.asyncio
+    async def test_reader_crash_is_named_when_the_cli_also_wrote_stderr(self, fake_claude, monkeypatch):
+        """#3658: a CLI warning must not replace the crash that ended the Turn; both are kept."""
+        import asyncio
+
+        from core.stop_causes import is_corsia_fault
+        from infra.write_admission import ADMISSION_TIMEOUT, _synthetic_refusal
+        from subagents.cc_stream import CCStreamSession
+
+        exits: list[str] = []
+        exited = asyncio.Event()
+
+        async def on_event(ev):
+            raise _synthetic_refusal("database is locked: write admission waited 30s", ADMISSION_TIMEOUT)
+
+        async def on_exit(code, stderr):
+            exits.append(stderr)
+            exited.set()
+
+        async def read_stderr():
+            return "a warning the CLI printed\n"
+
+        sess = CCStreamSession(binary=fake_claude, session_id="s",
+                               on_event=on_event, on_exit=on_exit)
+        monkeypatch.setattr(sess, "_read_stderr", read_stderr)
+        await sess.start()
+        await asyncio.wait_for(exited.wait(), timeout=15)
+
+        first, rest = exits[0].split("\n", 1)
+        assert first.startswith("CORSIA CC bridge error: OperationalError: database is locked")
+        assert rest == "a warning the CLI printed\n"
+        assert is_corsia_fault(exits[0])
+
 
 class TestExitCausality:
     @pytest.mark.asyncio

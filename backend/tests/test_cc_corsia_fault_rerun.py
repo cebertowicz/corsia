@@ -245,6 +245,68 @@ async def test_rerun_refused_before_it_runs_writes_the_held_back_notice(isolated
     assert tuple(notice) == ("corsia-fault-unanswered:t1", "cc_error", "process_exited")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["refused", "never_saved", "other_fault"])
+async def test_a_refused_result_save_reruns_once_with_the_result_kept(isolated_db, monkeypatch, driven, case):
+    """The tool ran and write admission refused its result (#3658): one re-run, which sees the result.
+
+    A result the exit could not save either, or any other fault, ends visibly with no re-run:
+    the next run could not tell that the call already happened.
+    """
+    from api import cc_attach
+    from core._tool_result_delivery_support import ToolResultBindingError
+    from history.projection import render_portable_history
+    from infra import completed_tool_results
+    from infra.write_admission import _synthetic_refusal
+    from subagents import harness_tool_bridge
+    from tools.recorded_call import CompletedToolFailure
+
+    monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *_: None)
+    db = get_db()
+    identity = _seed_thread(db)
+    live = await _live_with_result_step(db, identity, lambda *_: None, [])
+    session = live.session
+    error = _synthetic_refusal(
+        "database is locked: write admission for persist_harness_tool_result waited 30s", ADMISSION_TIMEOUT,
+    ) if case != "other_fault" else RuntimeError("a fault that is not the lock's")
+
+    async def refuse(*_args, **_kwargs):
+        raise error
+
+    def unbindable(*_args, **_kwargs):
+        raise ToolResultBindingError("no exact declaration for this result")
+
+    monkeypatch.setattr(harness_tool_bridge, "_persist_delivery_off_loop", refuse)
+    if case == "never_saved":
+        monkeypatch.setattr(completed_tool_results, "_persist_one_completed_tool_result", unbindable)
+    try:
+        with pytest.raises(CompletedToolFailure):
+            await cc_attach._execute_admitted_tool(live, "thread-1", {
+                "name": "read_file", "arguments": {"path": "file.txt"},
+                "invocation_id": "invocation", "provider_tool_call_id": "call",
+            })
+        await asyncio.wait_for(asyncio.shield(session._terminal_driver), 5)
+        assert db.execute(
+            "SELECT status FROM active_turns WHERE id=?", (identity.turn_id,),
+        ).fetchone()["status"] == "error"
+        [result] = [message for turn in render_portable_history("thread-1", db=db).turns
+                    for message in turn.messages if message.role == "tool"]
+        assert result.synthetic_tool_result is (case == "never_saved")
+        if case != "refused":
+            assert not _continues(db, "thread-1") and len(_notices(db, "thread-1")) == 1
+            return
+        assert [row["id"] for row in _continues(db, "thread-1")] == [PREFIX + identity.turn_id]
+        assert _notices(db, "thread-1") == []
+        # What the re-run starts from: the finished call's real result, then the continue line.
+        assert result.content == "canonical completed result"
+        [batch] = [call.args[0] for call in driven.await_args_list]
+        assert [(item.message_id, item.content) for item in batch.items] == [(PREFIX + identity.turn_id, CONTENT)]
+    finally:
+        await session.terminate()
+        _LIVE.pop("thread-1", None)
+        db.close()
+
+
 def test_failed_rerun_has_no_third_run(isolated_db):
     db = get_db()
     _turn(db, model="claude-code/sonnet")
@@ -268,3 +330,21 @@ async def test_stop_is_never_rerun(isolated_db):
     live.checkpoint_wait_scope.request_stop()
     await finish_process_exit("thread", live, 1, REFUSED, lambda *_: None, db)
     assert not _continues(db, "thread")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash", ["", "CORSIA CC bridge error: RuntimeError: boom\n"])
+async def test_a_reader_crash_keeps_the_sign_in_cause_the_cli_reported(isolated_db, driven, crash):
+    """The crash text now comes before the CLI's own line (#3658); the notice and its cause stay the same."""
+    db = get_db()
+    _turn(db, model="claude-code/sonnet")
+    await _exit(db, "thread", "t1", crash + "Not logged in \u00b7 Please run /login")
+    assert not _continues(db, "thread")
+    [notice] = db.execute(
+        "SELECT content,json_extract(metadata,'$.cause') AS cause,json_extract(metadata,'$.cause_kind') AS kind "
+        "FROM messages WHERE thread_id='thread' AND json_extract(metadata,'$.type')='cc_error'",
+    ).fetchall()
+    assert tuple(notice) == (
+        "Claude is signed out of Claude Code. Sign it in again under Settings \u203a Providers.",
+        "process_exited", "sign_in_expired",
+    )
