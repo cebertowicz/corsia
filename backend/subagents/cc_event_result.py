@@ -313,7 +313,7 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
     if ctx.live.tool_step_ids:
         await settle_missing_tool_results(
             live=ctx.live, child_id=ctx.child_id,
-            identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db,
+            identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db, ends_turn=True,
         )
     is_error, metadata = _result_metadata(
         ctx, ev, identity=identity, apply_now_interrupt_owns_result=apply_now,
