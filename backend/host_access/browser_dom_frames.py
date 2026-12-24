@@ -2,7 +2,8 @@
 
 One action walks at most FRAME_LIMIT documents once and scans each document at most once for a box:
 64 documents × 25,000 elements × 1 scan, plus at most two frame hit-test passes, each walking at
-most 25,000 ancestors per frame. A scan over the cap counts as a possible match. After a scroll, each
+most 25,000 ancestors per frame. A scan over the cap counts as a possible match. A click also looks for a
+wrapped link's lines in each frame its hit test missed, one uncapped scan of the frame a pass. After a scroll, each
 frame owner's box is read at most SETTLE_READS times while waiting for the owners to hold still.
 """
 from __future__ import annotations
@@ -252,11 +253,11 @@ async def _hit_on_a_line(page: CdpClient, frame: ChildFrame, box: dict) -> Locat
         if hit and not frame.cross_process:
             node = await browser_dom_hit.matching_ancestor(page, hit, shifted(box, shift))
             if node:
-                return Located(node, page, frame.frame_id)
+                return Located(node, page, frame.frame_id, on_a_line=True)
         elif hit == frame.owner and (inner := await node_at_centre(frame.session, line)):
             node = await browser_dom_hit.matching_ancestor(frame.session, inner, box)
             if node:
-                return Located(node, frame.session, None, shift)
+                return Located(node, frame.session, None, shift, on_a_line=True)
     return None
 
 

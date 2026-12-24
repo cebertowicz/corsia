@@ -1,11 +1,12 @@
 """A native click on a link that wraps: it runs inside the page only when the middle of the link's outline is blank."""
 import asyncio
 import json
+from functools import partial
 
 import pytest
 
-from host_access import browser_dom_write, browser_wrapped_click
-from host_access.browser_cli import CommandResult
+from host_access import browser_dom_write, browser_session_commands, browser_wrapped_click
+from host_access.browser_cli import CommandCancelled, CommandResult
 from host_access.browser_dom_frames import FrameWalk
 from host_access.browser_dom_hit import Located
 from host_access.browser_session_state import BrowserSessionError
@@ -43,7 +44,7 @@ class Frame:
 def page(monkeypatch):
     """A page that holds a wrapped link, blank in the middle; each part can be changed by a test."""
     page = Page()
-    found = Located(7, page)
+    found = Located(7, page, on_a_line=True)
     state = {"box": BOX, "lines": {None: LINES}, "frames": [], "found": found, "write": None, "written": []}
 
     async def read_box(_run, _selector):
@@ -59,6 +60,8 @@ def page(monkeypatch):
 
     async def locate_target(_run, _page, _selector, *, by_line):
         assert by_line
+        if isinstance(state["found"], Exception):
+            raise state["found"]
         return state["found"]
 
     async def write_to(located, args):
@@ -98,18 +101,29 @@ async def test_a_click_on_a_wrapped_link_with_a_blank_middle_runs_in_the_page_an
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", [
     {"lines": {}},
-    {"found": None},
+    {"found": Located(7, browser_wrapped_click.CdpClient(PAGE))},
     {"box": None},
     {"box": dict.fromkeys(BOX, 0)},
     {"box": BrowserSessionError("This page couldn't be checked")},
     {"box": OSError("no connection")},
     {"box": TimeoutError()},
-], ids=["middle not blank", "not found", "no box", "empty box", "page not readable", "no connection", "no answer"])
+], ids=["middle not blank", "its image at the middle", "no box", "empty box", "page not readable", "no connection", "no answer"])
 async def test_any_other_click_runs_natively_once(page, change):
     page.update(change)
     owner = Owner()
     assert await _click(owner) == (NATIVE, False)
     assert owner.ran == [("click", "@e2")] and page["written"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [None, BrowserSessionError("too many frames"), OSError("no connection"), TimeoutError()],
+                         ids=["covered", "page not readable", "no connection", "no answer"])
+async def test_a_link_with_a_blank_middle_that_cant_be_pressed_is_an_error_and_not_a_native_click(page, found):
+    page["found"] = found
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="Nothing was clicked"):
+        await _click(owner)
+    assert owner.ran == [] and page["written"] == []
 
 
 @pytest.mark.asyncio
@@ -141,6 +155,18 @@ async def test_the_native_click_gets_only_the_time_the_look_at_the_page_left(pag
     owner = Owner()
     assert await _click(owner) == (NATIVE, False)
     assert 0 < owner.limits[0] <= 4.96
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_uses_up_the_limit_is_an_error_and_starts_no_native_click(page, monkeypatch):
+    async def held(_run, _selector):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(browser_wrapped_click.browser_dom_hit, "read_box", held)
+    owner = Owner()
+    with pytest.raises(BrowserSessionError, match="Nothing was clicked: the page took too long"):
+        await browser_wrapped_click.click_or_run(
+            owner, None, _no_command, PAGE, ("click", "@e2"), lease_id=None, timeout=0.05)
+    assert owner.ran == []
 
 
 def _held_click(monkeypatch, statuses):
@@ -176,9 +202,18 @@ async def test_a_click_that_opens_a_box_answers_as_the_native_click_does_and_sto
 
 
 @pytest.mark.asyncio
-async def test_a_page_that_never_answers_the_click_ends_it_at_the_clicks_own_time_limit(page, monkeypatch):
+@pytest.mark.parametrize("command_held", [False, True])
+async def test_a_page_that_never_answers_the_click_ends_it_at_the_clicks_own_time_limit(page, monkeypatch, command_held):
     ended, command = _held_click(monkeypatch, [NO_BOX])
     owner = Owner()
+    if command_held:  # the limit passes while agent-browser is being asked about a box
+        class Held:
+            async def _run_admitted(self, *_args, **_kwargs):
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    raise CommandCancelled(CommandResult(-1, "", "")) from None
+        command = partial(browser_session_commands._command, Held(), None, None)
     with pytest.raises(BrowserSessionError, match="may or may not have gone through"):
         await browser_wrapped_click.click_or_run(owner, None, command, PAGE, ("click", "@e2"), lease_id=None, timeout=0.05)
     assert owner.ran == [] and ended == [True]

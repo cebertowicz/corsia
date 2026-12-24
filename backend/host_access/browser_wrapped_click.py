@@ -16,6 +16,10 @@ from host_access.browser_session_state import BrowserSessionError
 
 _CLICK_ERROR = ("The page gave an error or no answer while handling this click, so it may or may not have gone through. "
                 "Take a snapshot to see what the page shows now.")
+_MISSED = ("Nothing was clicked. This element's text wraps around a blank middle, and none of its lines could be pressed: "
+           "something may cover it, or the page may still be changing. Take a new snapshot and try again, or click "
+           "another element.")
+_NO_TIME = "Nothing was clicked: the page took too long to answer. Take a snapshot to see what it shows now."
 # A click is answered in milliseconds. One that isn't may be held by a box it opened, such as a confirm.
 _BOX_CHECK_SECONDS = 1.0
 
@@ -31,34 +35,45 @@ async def click_or_run(owner: Any, runtime: Any, command: RunCommand, endpoint: 
         started = time.monotonic()
         if clicked := await _click_wrapped(command, endpoint, args, timeout):
             return browser_cli.CommandResult(0, json.dumps({"success": True, "data": clicked}), ""), False
-        timeout = max(0.0, timeout - (time.monotonic() - started))  # one limit covers the look and the click
+        timeout -= time.monotonic() - started  # the command's one limit covers the look and the click
+        if timeout <= 0:
+            raise BrowserSessionError(_NO_TIME)
     return await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
 
 
 async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], timeout: float) -> dict | None:
     """Click a wrapped link by one of its lines and say so as agent-browser does; None when the native click should run.
 
-    The page calls have no limit of their own, so they share the click's. A page that can't be looked at, or gives no
-    answer, leaves the click to the native path, which reports what is wrong with the page.
+    The page calls have no limit of their own, so they share the click's. A page that can't be looked at leaves the
+    click to the native path, which reports what is wrong with the page. Once the middle is known to be blank, a native
+    press would miss and still be reported as a click, so a link that can't be pressed by a line is an error instead.
     """
-    pressing = False
+    blank = pressing = False
     try:
         async with asyncio.timeout(timeout), CdpClient(endpoint) as page:
             box = await browser_dom_hit.read_box(run, args[1])
             if box is None or browser_dom_hit.is_empty(box) or not await _blank_centre(page, box):
                 return None
+            blank = True
             found = await browser_dom_write.locate_target(run, page, args[1], by_line=True)
-            if found is None:
-                _record("not found, left to the native click")
-                return None
-            pressing = True
-            opened_box = await _press(run, found, args)
+            if found is not None and not found.on_a_line:
+                return None  # no line is at the middle, but something else of the link's is, such as an image
+            if found is not None:
+                pressing = True
+                opened_box = await _press(run, found, args)
     except (BrowserSessionError, OSError, TimeoutError, WebSocketException) as exc:
-        if not pressing:
-            return None
-        _record(f"no result ({type(exc).__name__})")
-        # The page function may have pressed before it failed, so the native click must not press again.
-        raise BrowserSessionError(_CLICK_ERROR) from exc
+        if pressing:
+            _record(f"no result ({type(exc).__name__})")
+            # The page function may have pressed before it failed, so the native click must not press again.
+            raise BrowserSessionError(_CLICK_ERROR) from exc
+        if blank:
+            _record(f"not clicked ({type(exc).__name__})")
+            raise BrowserSessionError(_MISSED) from exc
+        logger.info("browser click left to the native click, page not looked at: {}", type(exc).__name__)
+        return None
+    if found is None:
+        _record("not clicked (no line could be pressed)")
+        raise BrowserSessionError(_MISSED)
     _record("opened a box" if opened_box else "clicked")
     return {"clicked": args[1], **({"dialogOpened": True} if opened_box else {})}
 

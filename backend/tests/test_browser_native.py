@@ -381,6 +381,17 @@ async def test_a_click_on_a_wrapped_link_that_opens_a_confirm_box_says_so_and_re
         assert '"dialogOpened": true' in said, said
 
 
+async def test_a_click_on_a_wrapped_link_with_its_own_image_at_the_middle_stays_a_real_press_in_chrome(native_owner):
+    """No line of the link holds its middle, but its image does, so the click must reach the page as the browser's own input."""
+    thread = 'native-wrapped-image'
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-image'))).startswith('Error:')
+        shape = await native_owner.run(thread, ('eval', 'imageMiddle()'), session='existing')
+        assert 'true' in shape, shape
+        said = await native_owner.run(thread, ('click', '#pic'), session='existing')
+        assert 'trusted true' in await native_owner.run(thread, ('get', 'title'), session='existing'), said
+
+
 async def test_native_pane_open_writes_on_a_stale_or_off_page_ref_say_why(native_owner, monkeypatch):
     """A re-rendered ref says to take a new snapshot; a hidden element has no box; an off-page link never comes into view."""
     from host_access import browser_control
@@ -695,6 +706,15 @@ def popup_fixture():
               return [document, document.querySelector('iframe').contentDocument].every(page => {
                 const link = page.querySelector('a'), box = link.getBoundingClientRect();
                 return !link.contains(page.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }); }</script>''',
+        # A link of text, a line break and a tall image: its middle is on the image and on none of its line boxes.
+        '/wrapped-image': b'''<!doctype html><title>Image</title><p style="font: 16px/20px sans-serif"><a href="#" id="pic"
+            onclick="document.title = 'trusted ' + event.isTrusted; return false">Read<br><svg width="120" height="200"
+              style="background: #ccc"></svg></a></p>
+            <script>function imageMiddle() {
+              const link = document.querySelector('a'), box = link.getBoundingClientRect();
+              const x = box.x + box.width / 2, y = box.y + box.height / 2;
+              return link.contains(document.elementFromPoint(x, y)) && !Array.from(link.getClientRects()).some(line =>
+                x > line.left && x < line.right && y > line.top && y < line.bottom); }</script>''',
         # A smooth-scrolling page: scrollintoview returns before its targets stop moving.
         '/smooth': b'''<!doctype html><title>Smooth</title><style>html { scroll-behavior: smooth }
             li { height: 40px } #cover { position: fixed; top: 0; right: 0; width: 160px; height: 60px;

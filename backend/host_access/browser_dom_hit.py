@@ -50,13 +50,15 @@ class Located:
 
     ``cdp`` is the target the node lives in: the page, or a cross-site frame's own target. ``frame_id`` names
     the in-page frame whose world the write runs in (None for the target's main frame). ``shift`` is the
-    frame origin to add to a rect measured by ``cdp`` for it to be in the page's pixels.
+    frame origin to add to a rect measured by ``cdp`` for it to be in the page's pixels. ``on_a_line``: the middle of
+    the node's outline missed it, and one of its lines was hit instead.
     """
 
     node: int
     cdp: Session
     frame_id: str | None = None
     shift: tuple[float, float] = (0, 0)
+    on_a_line: bool = False
 
 
 async def read_box(run: RunCommand, selector: str) -> dict | None:

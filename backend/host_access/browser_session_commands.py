@@ -30,13 +30,6 @@ _SAVED_DROPDOWN_REFUSAL = ("That target is a dropdown, and in a browser session 
                            "choose a dropdown's option. Nothing was changed. Choose it with browser_input's select.")
 
 
-def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
-    unresolved = [failure for failure in failures if failure is not None]
-    if unresolved:
-        pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
-
-
 def require_settled(runtime: Any) -> None:
     """Keep an unsettled client owned until its completion can be verified."""
     if runtime.attempt is not None:
@@ -377,7 +370,12 @@ async def end_session(thread_id: str, session: str, *, agent_close: bool = False
 
 
 async def _command(owner: Any, runtime: Any, lease_id: str | None, args: Sequence[str], timeout: float) -> browser_cli.CommandResult:
-    result, _unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+    try:
+        result, _unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+    except browser_cli.CommandCancelled as exc:
+        # The session has kept its evidence by now. On Python 3.11 asyncio.timeout turns only a plain CancelledError into
+        # TimeoutError, so a caller's time limit would otherwise end as a cancelled call.
+        raise asyncio.CancelledError from exc
     if result.timed_out or result.completion == "interrupted":
         raise BrowserSessionError(browser_cli.BROWSER_BUSY)
     return result

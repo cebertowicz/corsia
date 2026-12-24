@@ -192,7 +192,7 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str, *,
         if framed == "ambiguous":
             return None, framed, None
         if node is not None:
-            return Located(node, page), reason, None
+            return Located(node, page, on_a_line=reason == _ON_A_LINE), reason, None
         if found is not None:
             return found, "covered", None
         deferred = framed == "retry"
