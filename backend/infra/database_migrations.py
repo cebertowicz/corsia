@@ -317,6 +317,7 @@ from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
 from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
+from infra.migration_231_to_232_correction_points import migrate_231_to_232
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
@@ -424,7 +425,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -436,7 +437,8 @@ foreign-key violation either.
 An index rename writes no row either: 229 drops ``idx_llm_usage_session`` and creates
 ``idx_llm_usage_thread`` over the same columns, and renames the thread indexes on
 ``messages``, ``active_turns`` and ``artifact_reconcile_receipts`` the same way, so
-nothing it touches can gain a foreign-key violation.
+nothing it touches can gain a foreign-key violation. 231 drops two unique indexes on
+``outcome_events`` and adds one on ``context_change_journal``, with no row written.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
@@ -1070,6 +1072,7 @@ if ASK_PLACES_FROM_VERSION in MIGRATIONS:
 MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 MIGRATIONS[229] = migrate_229_to_230
 MIGRATIONS[230] = migrate_230_to_231
+MIGRATIONS[231] = migrate_231_to_232
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

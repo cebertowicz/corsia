@@ -25,8 +25,6 @@ def _legacy_db() -> sqlite3.Connection:
     # Startup migrations receive sqlite's default positional rows.
     db = sqlite3.connect(":memory:")
     initialize_schema(db)
-    for name in _INDEXES:
-        db.execute(f"DROP INDEX {name}")
     db.execute("PRAGMA user_version=147")
     db.commit()
     return db
@@ -40,12 +38,21 @@ def _fact(db, event_name: str, subject: str, key: str) -> None:
     )
 
 
-def test_v148_fresh_schema_has_both_indexes() -> None:
-    assert SCHEMA_VERSION == 231
+def test_v148_step_adds_both_indexes_and_enforces_one_fact_per_subject() -> None:
+    assert SCHEMA_VERSION == 232
     assert MIGRATIONS[147] is migrate_147_to_148
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    assert _indexes(db) == sorted(_INDEXES)
+    db = _legacy_db()
+    try:
+        migrate_147_to_148(db)
+        assert _indexes(db) == sorted(_INDEXES)
+        _fact(db, "learning_loop.correction_triage", "message:one", "a")
+        _fact(db, "learning_loop.correction_outcome", "message:one", "b")
+        with pytest.raises(sqlite3.IntegrityError):
+            _fact(db, "learning_loop.correction_triage", "message:one", "d")
+        with pytest.raises(sqlite3.IntegrityError):
+            _fact(db, "learning_loop.correction_outcome", "message:one", "e")
+    finally:
+        db.close()
 
 
 def test_v148_failure_after_the_step_rolls_back_the_indexes_and_version(monkeypatch) -> None:
@@ -69,20 +76,16 @@ def test_v148_failure_after_the_step_rolls_back_the_indexes_and_version(monkeypa
         db.close()
 
 
-def test_v148_upgrade_matches_a_fresh_install_and_enforces_one_fact_per_subject() -> None:
+def test_v148_upgrade_ends_without_the_indexes_step_231_drops() -> None:
     db = _legacy_db()
     try:
         _fact(db, "learning_loop.correction_triage", "message:one", "a")
         _fact(db, "learning_loop.correction_outcome", "message:one", "b")
         _fact(db, "measurement.correction", "message:one", "c")
         db.commit()
-        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 231
-        assert _indexes(db) == sorted(_INDEXES)
-        with pytest.raises(sqlite3.IntegrityError):
-            _fact(db, "learning_loop.correction_triage", "message:one", "d")
-        with pytest.raises(sqlite3.IntegrityError):
-            _fact(db, "learning_loop.correction_outcome", "message:one", "e")
-        _fact(db, "measurement.correction", "message:one", "f")  # other events are not constrained
+        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 232
+        assert _indexes(db) == []
+        assert db.execute("SELECT count(*) FROM outcome_events").fetchone()[0] == 3
         assert migrate_to_current(db, SCHEMA_VERSION).migrated is False
     finally:
         db.close()

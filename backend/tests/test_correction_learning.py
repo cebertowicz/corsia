@@ -335,7 +335,7 @@ def test_terminal_outcome_is_immutable_and_dropped_needs_reason(tmp_path: Path) 
     result = record_terminal_outcome(db, thread_id=THREAD, subject_key=SUBJECT, outcome="fixed")
 
     assert result["outcome"] == "fixed"
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="already has its outcome"):
         record_terminal_outcome(db, thread_id=THREAD, subject_key=SUBJECT, outcome="watch")
     with pytest.raises(ValueError, match="requires reason"):
         record_terminal_outcome(db, thread_id=THREAD, subject_key="message:other", outcome="dropped")

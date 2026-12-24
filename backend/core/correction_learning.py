@@ -1,4 +1,4 @@
-"""Immutable correction triage and terminal-outcome facts for the learning loop."""
+"""Immutable triage and terminal-outcome facts for each point of a correction, for the learning loop."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from core.correction_point_facts import read_point, record_point_fact, refuse_recorded
 from core.lesson_case import CORRECTION_CAUSES as CAUSES
 
 TRIAGE_EVENT = "learning_loop.correction_triage"
@@ -138,18 +139,6 @@ def _present(attributes: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in attributes.items() if value is not None}
 
 
-def _refuse_dropped(result: Any) -> None:
-    """Refuse a fact whose allowlist dropped a field, so the caller's transaction records nothing.
-
-    The facts are immutable, so a stored fact missing a reason this module required would be permanent.
-    """
-    if result.dropped_keys:
-        raise ValueError(
-            f"{', '.join(result.dropped_keys)} was not accepted (over 500 characters, an id with a space, "
-            "or credential-like text); nothing was recorded. Correct it and call again."
-        )
-
-
 def _subject_exists(db: sqlite3.Connection, thread_id: str, subject_key: str) -> None:
     from core.corrections_recording import CORRECTION_EVENT
 
@@ -182,14 +171,15 @@ def _loaded_target(db: sqlite3.Connection, thread_id: str, target_file: object) 
 def record_triage(
     db: sqlite3.Connection, *, thread_id: str, subject_key: str, tier: object, cause: object = None,
     new_work: object = None, new_work_signal: object = None, target_file: object = None,
-    serious_lowered_reason: object = None,
+    serious_lowered_reason: object = None, point: object = None,
 ) -> dict[str, Any]:
-    """Write the one immutable, receipt-backed triage fact for a correction.
+    """Write the one immutable, receipt-backed triage fact for one point of a correction.
 
     Follows the triage in skill ``memory-placement``: a not-a-correction gets nothing
     but its tier, a Miss or Serious answers its cause, and the file it changed is
     named only when one was loaded.
     """
+    point_number = read_point(point)
     tier_value = _require(tier, TIERS, "tier")
     if tier_value == "not_correction":
         extras = (cause, new_work, new_work_signal, target_file, serious_lowered_reason)
@@ -218,33 +208,27 @@ def record_triage(
     if proposed_serious and tier_value != "serious" and not lowered:
         raise ValueError("Serious is proposed because this task took an outside or hard-to-undo tool effect; serious_lowered_reason is required to lower it")
     _subject_exists(db, thread_id, subject_key)
-    existing = db.execute(
-        "SELECT 1 FROM outcome_events WHERE event_name=? AND subject_key=? LIMIT 1",
-        (TRIAGE_EVENT, subject_key),
-    ).fetchone()
-    if existing:
-        raise ValueError("a triage fact already exists for this correction subject")
-    from infra.outcome_events import record_outcome_event
-
-    result = record_outcome_event(
-        db, dedupe_key=f"{TRIAGE_EVENT}:{subject_key}", event_name=TRIAGE_EVENT,
-        source="agent", provenance="agent_recorded", ts=_now(), subject_key=subject_key,
-        agent_thread_id=thread_id, attributes=_present({
+    refuse_recorded(db, TRIAGE_EVENT, subject_key, point_number, "triage")
+    event_id = record_point_fact(
+        db, event_name=TRIAGE_EVENT, kind="triage", thread_id=thread_id, subject_key=subject_key,
+        too_long="Name fewer tasks in about, or shorten went_wrong, and call again.",
+        point=point_number, ts=_now(), attributes=_present({
             "tier": tier_value, "cause": cause_value, "new_work": None if new_work is None else str(new_work),
             "new_work_signal": signal, "target_file": target,
             "serious_proposed": None if tier_value == "not_correction" else ("yes" if proposed_serious else "no"),
             "serious_lowered_reason": lowered,
         }),
     )
-    _refuse_dropped(result)
-    return {"subject_key": subject_key, "event_id": result.event_id, "target_file": target}
+    return {"subject_key": subject_key, "point": point_number, "event_id": event_id, "target_file": target}
 
 
 def record_terminal_outcome(
     db: sqlite3.Connection, *, thread_id: str, subject_key: str, outcome: object,
     reason: object = None, lesson_id: object = None, workflow_version: object = None,
+    point: object = None,
 ) -> dict[str, Any]:
-    """Write exactly one terminal correction outcome; dropped needs a reason."""
+    """Write the one terminal outcome of one point of a correction; dropped needs a reason."""
+    point_number = read_point(point)
     outcome_value = _require(outcome, TERMINAL_OUTCOMES, "outcome")
     clean_reason = reason.strip() if isinstance(reason, str) else None
     if outcome_value == "dropped" and not clean_reason:
@@ -255,22 +239,14 @@ def record_terminal_outcome(
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f"{field} must be a non-empty string when supplied")
     _subject_exists(db, thread_id, subject_key)
-    existing = db.execute(
-        "SELECT 1 FROM outcome_events WHERE event_name=? AND subject_key=? LIMIT 1",
-        (OUTCOME_EVENT, subject_key),
-    ).fetchone()
-    if existing:
-        raise ValueError("a terminal outcome already exists for this correction subject")
-    from infra.outcome_events import record_outcome_event
-
-    result = record_outcome_event(
-        db, dedupe_key=f"{OUTCOME_EVENT}:{subject_key}", event_name=OUTCOME_EVENT,
-        source="agent", provenance="agent_recorded", ts=_now(), subject_key=subject_key,
-        agent_thread_id=thread_id, attributes=_present({
+    refuse_recorded(db, OUTCOME_EVENT, subject_key, point_number, "outcome")
+    event_id = record_point_fact(
+        db, event_name=OUTCOME_EVENT, kind="outcome", thread_id=thread_id, subject_key=subject_key,
+        too_long="Shorten reason and call again.",
+        point=point_number, ts=_now(), attributes=_present({
             "outcome": outcome_value, "reason": clean_reason,
             "lesson_id": lesson_id.strip() if isinstance(lesson_id, str) else None,
             "workflow_version": workflow_version.strip() if isinstance(workflow_version, str) else None,
         }),
     )
-    _refuse_dropped(result)
-    return {"subject_key": subject_key, "event_id": result.event_id, "outcome": outcome_value}
+    return {"subject_key": subject_key, "point": point_number, "event_id": event_id, "outcome": outcome_value}
