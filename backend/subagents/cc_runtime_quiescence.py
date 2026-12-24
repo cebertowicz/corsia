@@ -128,6 +128,32 @@ async def finish_tool_failure(
         await drive_turn_settlement(settlement)
 
 
+def settle_exit_after_tools(
+    child_thread_id: str, live: _Live, identity: TurnIdentity | None,
+) -> None:
+    """Settle a remembered exit once the tool tasks that outlasted its budget end.
+
+    A tool waiting on a write in a DB worker cannot be cancelled, only waited for,
+    and nothing else returns to an exit whose process is already gone.
+    """
+    pending = live.pending_process_exit
+    if identity is None or pending is None or pending.identity != identity:
+        return
+    from subagents.cc_stream_control import retain_terminal_driver
+
+    async def finish() -> None:
+        while live.admitted_tool_tasks:
+            await asyncio.wait(tuple(live.admitted_tool_tasks))
+        if live.pending_process_exit is not None:  # else a Stop or a close settled it first
+            await finish_tool_failure(child_thread_id, live, identity)
+
+    log.error(
+        "cc_runtime: %s exited with a tool still running; turn %s settles when the tool ends",
+        child_thread_id, identity.turn_id,
+    )
+    retain_terminal_driver(live.session, finish())
+
+
 async def halt_exact_live_before_transition(
     child_thread_id: str,
     expected_turn_id: str,
