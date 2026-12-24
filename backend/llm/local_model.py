@@ -22,7 +22,8 @@ log = logging.getLogger(__name__)
 #: recording comes from; an oMLX older than it has no recommender. The bundle
 #: ships ``omlx_release.OMLX_VERSION``, which must be this release or newer.
 #: 0.7.3's through 0.8.5's ``admin/model_recommender.py`` are byte-identical to this release's;
-#: 0.8.7's, unchanged in 0.8.8, adds Jundot-uploaded mlx-community builds and new size estimates, with the same row keys.
+#: 0.8.7's, unchanged in 0.8.8, adds Jundot-uploaded mlx-community builds and new size estimates, and
+#: 0.8.9's changes DeepSeek V4.1's memory estimate; the row keys are the same in all of them.
 OMLX_RECOMMENDER_MIN = "0.7.1rc1"
 
 GIB = 1024**3
