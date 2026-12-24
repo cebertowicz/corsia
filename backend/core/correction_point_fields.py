@@ -47,7 +47,7 @@ def _about(db: sqlite3.Connection, thread_id: str, value: object) -> list[dict[s
         if not _readable_work(db, thread_id, task_id):
             raise ValueError(
                 f"about names {task_id}, which is not a task or a workflow run in a plan you can read; nothing "
-                "was recorded. Leave it out of about and call again. With no other task to name, leave about out."
+                "was recorded. Check the id and call again. If you can't tell which task, leave it out."
             )
         if step_id is not None and not _is_under(db, step_id, task_id):
             raise ValueError(

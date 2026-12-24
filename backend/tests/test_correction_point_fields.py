@@ -161,7 +161,7 @@ def test_work_an_agent_cannot_read_an_unknown_id_and_a_plain_phase_get_one_refus
     for task_id in (outside, "no-such-task", phase):
         assert _refusal({**SORTED, "about": [{"task_id": task_id}]}) == (
             f"about names {task_id}, which is not a task or a workflow run in a plan you can read; nothing was "
-            "recorded. Leave it out of about and call again. With no other task to name, leave about out."
+            "recorded. Check the id and call again. If you can't tell which task, leave it out."
         )
     assert _none_stored(db)
 
