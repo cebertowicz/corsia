@@ -18,9 +18,8 @@ export type JumpPort = {
 	generation: () => number;
 };
 
-/** A read that can fail and offer Retry: the pager's older page, or a Focus run by its newest row's id. */
-type Read = PagerState | string;
-type Item = { destination: AttentionDestination; threadId: string; generation: number; version: number; failed?: Read | null };
+/** `heldOn` is the pager the chat had when a read the jump needs failed; null while none has. */
+type Item = { destination: AttentionDestination; threadId: string; generation: number; version: number; heldOn: PagerState | null };
 
 export function createChatReplyJumper(port: JumpPort) {
 	let pending: Item | null = null;
@@ -31,21 +30,19 @@ export function createChatReplyJumper(port: JumpPort) {
 	const loadedFor = (item: Item) => get(messages).some(row => row.thread_id === item.threadId && row.id === item.destination.id);
 	const stubFor = (item: Item) => port.runs().find(run => run.firstSeq <= item.destination.seq! && item.destination.seq! <= run.lastSeq);
 	const neededRun = (item: Item) => loadedFor(item) ? undefined : stubFor(item);
-	const hasFailed = (read: Read) => typeof read === 'string' ? !!port.loads()[read]?.error : read.error;
-	/** The failed read the jump is held on, if any. */
-	const failedRead = (item: Item): Read | null =>
-		[port.pager(), neededRun(item)?.lastId].find(read => read !== undefined && hasFailed(read)) ?? null;
 	/** A page or Focus run read the jump needs is in flight or failed; its settling resumes the jump. */
 	const waiting = (item: Item) => {
-		item.failed = failedRead(item);
 		const run = neededRun(item);
-		return !!item.failed || port.pager().loading || !!(run && port.loads()[run.lastId]?.loading);
+		const pager = port.pager(), load = run && port.loads()[run.lastId];
+		const failed = pager.error || !!load?.error;
+		item.heldOn = failed ? pager : null;
+		return failed || pager.loading || !!load?.loading;
 	};
 	/**
-	 * Only the person's Retry continues a jump whose read failed. Retry clears the failure on the read itself; a re-read
-	 * of the newest page puts another read in its place and leaves it failed. The person may be reading again by then.
+	 * Only the person's Retry continues a jump whose read failed. Retry keeps the pager; every re-read of the newest page
+	 * swaps it, and clears failures with no word from the person, who may be reading again by then.
 	 */
-	const abandoned = (item: Item) => !!item.failed && hasFailed(item.failed) && failedRead(item) !== item.failed;
+	const abandoned = (item: Item) => !!item.heldOn && item.heldOn !== port.pager();
 
 	async function run(item: Item): Promise<boolean> {
 		const { destination, threadId } = item;
@@ -116,7 +113,7 @@ export function createChatReplyJumper(port: JumpPort) {
 		jump(destination: AttentionDestination) {
 			const threadId = get(activeThreadId);
 			if (!threadId || !destination.cid || typeof destination.seq !== 'number') return;
-			pending = { destination, threadId, generation: port.generation(), version: ++version };
+			pending = { destination, threadId, generation: port.generation(), version: ++version, heldOn: null };
 			resume();
 		},
 		resume,

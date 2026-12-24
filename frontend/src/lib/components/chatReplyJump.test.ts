@@ -196,16 +196,36 @@ describe('reply navigation while the pager settles', () => {
 		let runs = [stub];
 		let loads: Record<string, RunLoad> = {};
 		const loadRun = vi.fn(async (run: RunStub) => { loads = { ...loads, [run.lastId]: load({ error: true }) }; });
-		const pager = createPager({ hasMore: true, oldestId: 'old' });
+		let pager = createPager({ hasMore: true, oldestId: 'old' });
 		const jumper = createChatReplyJumper({
 			pager: () => pager, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await settled();
+		pager = refreshPager(pager);
 		runs = [{ ...stub, lastSeq: 12, lastId: 'newer' }];
 		jumper.resume();
 		await settled();
 		expect(loadRun).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['run first', 'page first'])('lands after both a Focus run read and an older page failed and the person retried each, %s', async (order) => {
+		let loads: Record<string, RunLoad> = {};
+		const { pager, jumper, loadRun } = setup({ runs: [stub], loads: () => loads, loadRun: async () => { loads = { last: load({ error: true }) }; } });
+		const retryRun = () => { loads = { last: load({ error: false }) }; jumper.resume(); };
+		const retryPage = () => { pager.error = false; jumper.resume(); };
+		jumper.jump(destination('a'));
+		await settled();
+		pager.error = true; // the person scrolled to the top and that page failed too
+		jumper.resume();
+		const [first, second] = order === 'run first' ? [retryRun, retryPage] : [retryPage, retryRun];
+		first();
+		await settled();
+		expect(landedOn('a')).toBe(false);
+		expect(loadRun).toHaveBeenCalledTimes(1);
+		messages.set([row('a')]);
+		second();
+		await vi.waitFor(() => expect(landedOn('a')).toBe(true));
 	});
 
 	it('keeps the click through a failed Focus run read until its retry succeeds', async () => {
