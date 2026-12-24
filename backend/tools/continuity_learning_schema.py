@@ -6,9 +6,14 @@ from core.correction_learning import CAUSES, NEW_WORK_SIGNALS, TERMINAL_OUTCOMES
 
 LEARNING_OPERATIONS = ("triage", "outcome")
 LEARNING_OPERATION_FIELDS = {
-    "triage": {"subject_key", "tier", "cause", "new_work", "new_work_signal", "target_file", "serious_lowered_reason"},
-    "outcome": {"subject_key", "outcome", "reason", "lesson_id", "workflow_version"},
+    "triage": {
+        "subject_key", "point", "tier", "went_wrong", "about", "cause", "new_work", "new_work_signal",
+        "target_file", "serious_lowered_reason",
+    },
+    "outcome": {"subject_key", "point", "outcome", "reason", "lesson_id", "workflow_version", "instruction_file"},
 }
+# ``went_wrong`` is owed for three tiers, which ``core.correction_point_fields`` refuses in words that are
+# enough to send the call again. Listed here it would be refused by name only.
 LEARNING_REQUIRED_FIELDS = {
     "triage": ("subject_key", "tier"),
     "outcome": ("subject_key", "outcome"),
@@ -21,9 +26,35 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
         "type": "string", "minLength": 1,
         "description": "The immutable correction subject named by the correction note.",
     },
+    "point": {
+        "type": "integer", "minimum": 1,
+        "description": (
+            "When the correction makes more than one point, this point's number: 1, 2, 3, in the order the "
+            "person made them. The same number on its triage and its outcome. Leave it out when there is one point."
+        ),
+    },
     "tier": {
         "type": "string", "enum": list(TIERS),
         "description": "The System correction tier.",
+    },
+    "went_wrong": {
+        "type": "string", "minLength": 1,
+        "description": (
+            "Required for a note, miss or serious; optional for instruction; omit for not_correction. The call "
+            "you made that went wrong, in one sentence, naming no person or organization. If you can't tell "
+            "which call, say what came out wrong and that you can't tell."
+        ),
+    },
+    "about": {
+        "type": "array",
+        "items": {
+            "type": "object", "additionalProperties": False, "required": ["task_id"],
+            "properties": {"task_id": {"type": "string"}, "step_id": {"type": "string"}},
+        },
+        "description": (
+            "The tasks this point is about, each by `task_id`, with `step_id` for the step where the wrong call "
+            "was made when the task ran in steps. Several tasks are fine. Leave it out when you can't tell which task."
+        ),
     },
     "cause": {
         "type": "string", "enum": list(CAUSES),
@@ -56,5 +87,11 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
     "workflow_version": {
         "type": "string", "minLength": 1,
         "description": "The workflow version that carries the correction; use with outcome workflow.",
+    },
+    "instruction_file": {
+        "type": "string", "minLength": 1,
+        "description": (
+            "The file you wrote this point's instruction into, once it is written. Leave it out if you wrote none."
+        ),
     },
 }

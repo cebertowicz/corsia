@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from core.correction_point_facts import read_point, record_point_fact, refuse_recorded
+from core.correction_point_fields import read_instruction_file, read_said, refuse_gone_document
 from core.lesson_case import CORRECTION_CAUSES as CAUSES
 
 TRIAGE_EVENT = "learning_loop.correction_triage"
@@ -171,21 +172,23 @@ def _loaded_target(db: sqlite3.Connection, thread_id: str, target_file: object) 
 def record_triage(
     db: sqlite3.Connection, *, thread_id: str, subject_key: str, tier: object, cause: object = None,
     new_work: object = None, new_work_signal: object = None, target_file: object = None,
-    serious_lowered_reason: object = None, point: object = None,
+    serious_lowered_reason: object = None, point: object = None, went_wrong: object = None,
+    about: object = None,
 ) -> dict[str, Any]:
     """Write the one immutable, receipt-backed triage fact for one point of a correction.
 
     Follows the triage in skill ``memory-placement``: a not-a-correction gets nothing
     but its tier, a Miss or Serious answers its cause, and the file it changed is
-    named only when one was loaded.
+    named only when one was loaded. A Note, Miss or Serious says what went wrong.
     """
     point_number = read_point(point)
     tier_value = _require(tier, TIERS, "tier")
     if tier_value == "not_correction":
-        extras = (cause, new_work, new_work_signal, target_file, serious_lowered_reason)
+        extras = (cause, new_work, new_work_signal, target_file, serious_lowered_reason, went_wrong, about)
         if any(value is not None for value in extras):
-            raise ValueError("a not_correction triage records only its tier")
+            raise ValueError("a not_correction triage records only its tier and its point")
         cause_value = signal = target = None
+        said: dict[str, Any] = {}
     else:
         if cause is None and tier_value in ("miss", "serious"):
             raise ValueError("cause is required for a miss or serious correction")
@@ -199,6 +202,7 @@ def record_triage(
         else:
             signal = None
         target = _loaded_target(db, thread_id, target_file)
+        said = read_said(db, thread_id, tier_value, went_wrong, about)
     proposed_serious = tier_value != "not_correction" and serious_proposed(db, thread_id, subject_key)
     lowered = serious_lowered_reason.strip() if isinstance(serious_lowered_reason, str) else None
     if serious_lowered_reason is not None and not lowered:
@@ -208,6 +212,7 @@ def record_triage(
     if proposed_serious and tier_value != "serious" and not lowered:
         raise ValueError("Serious is proposed because this task took an outside or hard-to-undo tool effect; serious_lowered_reason is required to lower it")
     _subject_exists(db, thread_id, subject_key)
+    refuse_gone_document(db, subject_key)
     refuse_recorded(db, TRIAGE_EVENT, subject_key, point_number, "triage")
     event_id = record_point_fact(
         db, event_name=TRIAGE_EVENT, kind="triage", thread_id=thread_id, subject_key=subject_key,
@@ -216,7 +221,7 @@ def record_triage(
             "tier": tier_value, "cause": cause_value, "new_work": None if new_work is None else str(new_work),
             "new_work_signal": signal, "target_file": target,
             "serious_proposed": None if tier_value == "not_correction" else ("yes" if proposed_serious else "no"),
-            "serious_lowered_reason": lowered,
+            "serious_lowered_reason": lowered, **said,
         }),
     )
     return {"subject_key": subject_key, "point": point_number, "event_id": event_id, "target_file": target}
@@ -225,7 +230,7 @@ def record_triage(
 def record_terminal_outcome(
     db: sqlite3.Connection, *, thread_id: str, subject_key: str, outcome: object,
     reason: object = None, lesson_id: object = None, workflow_version: object = None,
-    point: object = None,
+    point: object = None, instruction_file: object = None,
 ) -> dict[str, Any]:
     """Write the one terminal outcome of one point of a correction; dropped needs a reason."""
     point_number = read_point(point)
@@ -239,6 +244,8 @@ def record_terminal_outcome(
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f"{field} must be a non-empty string when supplied")
     _subject_exists(db, thread_id, subject_key)
+    refuse_gone_document(db, subject_key)
+    instruction = read_instruction_file(db, thread_id, instruction_file)
     refuse_recorded(db, OUTCOME_EVENT, subject_key, point_number, "outcome")
     event_id = record_point_fact(
         db, event_name=OUTCOME_EVENT, kind="outcome", thread_id=thread_id, subject_key=subject_key,
@@ -247,6 +254,7 @@ def record_terminal_outcome(
             "outcome": outcome_value, "reason": clean_reason,
             "lesson_id": lesson_id.strip() if isinstance(lesson_id, str) else None,
             "workflow_version": workflow_version.strip() if isinstance(workflow_version, str) else None,
+            "instruction_file": instruction,
         }),
     )
     return {"subject_key": subject_key, "point": point_number, "event_id": event_id, "outcome": outcome_value}

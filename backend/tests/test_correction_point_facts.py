@@ -15,7 +15,7 @@ from tests.test_correction_learning import NOW, SUBJECT, THREAD, _db
 def _triage(db: sqlite3.Connection, **fields):
     return record_triage(
         db, thread_id=THREAD, subject_key=SUBJECT,
-        **{"tier": "note", "new_work": "no", **fields},
+        **{"tier": "note", "new_work": "no", "went_wrong": "It used an old figure.", **fields},
     )
 
 
