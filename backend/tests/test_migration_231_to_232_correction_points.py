@@ -120,6 +120,7 @@ def test_upgrade_undo_and_upgrade_again_on_a_file_database(tmp_path: Path) -> No
             _fact(db, TRIAGE_EVENT, "message:1", "{}", ":again")
         db.rollback()
 
+        result.backup_path.unlink()  # named to the second, so a second upgrade could want the same name
         assert migrate_to_current(db, SCHEMA_VERSION).to_version == 232
         assert _facts(db) == point_one
         assert NOTE_INDEX in _indexes(db) and not OLD_INDEXES & _indexes(db)
