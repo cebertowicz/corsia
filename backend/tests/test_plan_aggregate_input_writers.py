@@ -182,7 +182,7 @@ ALLOWED: dict[str, tuple[str, str]] = {
         "hook", "UPDATE with caller-named columns from _TOUCH_COLUMNS; the single revision writer",
     ),
     "plans/node_creation.py::_insert_node_row": (
-        "hook", "the one creation path: two INSERTs, current shape and pre-v51 shape",
+        "hook", "the one creation path: the single INSERT of the current node shape",
     ),
     "plans/node_creation.py::_open_order_slot": (
         "exempt", "slot shift: order_key only, deliberately raw so siblings keep their revision",
