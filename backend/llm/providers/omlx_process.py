@@ -48,6 +48,21 @@ def log_path(runtime_dir: Path, server_id: str) -> Path:
     return runtime_dir / f"omlx-{server_id}.log"
 
 
+def _start_time(proc: Any) -> float:
+    """When the process started, on a scale a system clock change doesn't move, unlike ``create_time()``.
+
+    psutil compares two ``Process`` objects by this value but has no public name for it, and a
+    record read after CORSIA restarts needs the value itself.
+    """
+    return proc._proc.create_time(monotonic=True)
+
+
+def _is_recorded(proc: psutil.Process, record: dict[str, Any]) -> bool:
+    if "started" in record:
+        return _start_time(proc) == record["started"]
+    return proc.create_time() == record["create_time"]  # written before records held "started"
+
+
 def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOwnerPid = PORT_OWNER_UNKNOWN,
              preserve_legacy: bool = False) -> int | None:
     """Return a live spawn record, preserving a legacy one unless a probe proves a mismatch."""
@@ -65,7 +80,7 @@ def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOw
         pid = record["pid"]
         if type(pid) is int and pid > 0:
             proc = psutil.Process(pid)
-            if (proc.create_time() == record["create_time"] and proc.is_running()
+            if (_is_recorded(proc, record) and proc.is_running()
                     and proc.status() != psutil.STATUS_ZOMBIE):
                 return pid
     except (OSError, ValueError, TypeError, KeyError, psutil.Error):
@@ -81,14 +96,15 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
-    """Bind the supervisor's spawn record to this process's creation time and, for a managed server, its build."""
+    """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
     try:
-        created = psutil.Process(pid).create_time()
+        proc = psutil.Process(pid)
+        created, started = proc.create_time(), _start_time(proc)
     except psutil.Error:
         clear_pid(runtime_dir, server_id)
         return
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    record: dict[str, int | float | str] = {"pid": pid, "create_time": created}
+    record: dict[str, int | float | str] = {"pid": pid, "create_time": created, "started": started}
     if omlx_version is not None:
         record["omlx"] = omlx_version
     pid_path(runtime_dir, server_id).write_text(json.dumps(record))
