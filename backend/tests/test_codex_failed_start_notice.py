@@ -21,6 +21,7 @@ def worker(isolated_db, monkeypatch):
     from infra.thread_driver import admit_input
     from plans import public
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     db = get_db()
@@ -46,7 +47,7 @@ def worker(isolated_db, monkeypatch):
         driven.extend(threads)
 
     monkeypatch.setattr(public, "drive_threads", drive)
-    monkeypatch.setattr(codex_runtime, "_fence_exact_live", AsyncMock(return_value=True))
+    monkeypatch.setattr(codex_turn_spawn, "_fence_exact_live", AsyncMock(return_value=True))
     yield SimpleNamespace(db=db, live=live, driven=driven)
     db.close()
     _reset_runtime()
@@ -60,11 +61,12 @@ async def _fail_start(worker, error):
     """Fail the start as the runtime does, then drive what the ended Turn released."""
     from core import turn_core
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     lock = codex_runtime._LIVE.lock("worker")
     with pytest.raises(codex_runtime.CommittedTerminalFailure) as raised:
         async with lock:
-            await codex_runtime._finish_failed_app_server_spawn(
+            await codex_turn_spawn._finish_failed_app_server_spawn(
                 "worker", worker.live, worker.live.session, error, MagicMock(),
                 db=None, held_lock=lock, terminalize=True)
     await turn_core.drive_turn_settlement(raised.value.settlement)
