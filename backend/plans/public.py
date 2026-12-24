@@ -72,13 +72,7 @@ from plans.decisions import (
     update as update_decision,
 )
 from plans.user_settle import prepare as prepare_user_settlement
-from plans.service import (
-    _event as record_node_event,
-    _node_row as node_row,
-    ensure_plan, get_node, record_runner_event,
-)
-from plans.ask_endings import detail as ask_ending_detail
-from plans.holds import clear_write as clear_hold_write
+from plans.service import _node_row as node_row, ensure_plan, get_node, record_runner_event
 from plans.receipts import (
     load as load_mutation_receipt,
     record as record_mutation_receipt,
@@ -254,7 +248,7 @@ from plans.admission_attempts import latest_accepted_starts
 from plans.admission_origin import registration_origin
 from plans.models import PlanLivenessSignal
 from plans.pause_authority import set_aside_while_paused, thread_paused_since
-from plans.projections import later_leaves, liveness_signal, open_delegated_node_ids
+from plans.projections import later_leaves, liveness_signal
 from plans.plan_write import transaction as plan_transaction
 from plans.selection_validity import attributed_selection, selection_valid
 from plans.turn_admission import snapshot_after_admission
@@ -321,7 +315,7 @@ from plans.delegation_child_lifecycle import (
 from plans.delegation_turn_end import on_worker_turn_end
 from plans.delegation_reply import plan_is_empty as plan_is_empty
 from plans.delegation_needs import answer as answer_worker_needs
-from plans.hierarchy import _set_parent as set_parent_plan, derive_parent_plan_id, rehome
+from plans.hierarchy import rehome
 from plans.upkeep_notice import is_plans_tool as is_plans_tool, notice_for as upkeep_notice_for
 
 # Tool calls and model usage attributed to plan work (tools/, core/, subagents/, api/measurement_chain).
@@ -339,35 +333,15 @@ from plans.usage_calls import (
     _report_defect as report_usage_defect,
 )
 
-# Frozen schema migrations (infra/migration_*).
-from plans.archival import release_held, _require_no_open_children as require_no_open_children
-from plans.blocked_wait import convert_hold as convert_blocked_hold
-from plans.event_wait import give_deadline as give_event_wait_deadline
-from plans.scheduled_wait import (
-    MOVED_REASON as MOVED_PAUSE_REASON, is_agent_pause, lift_agent_plan_pause,
-    schedule_pause as schedule_agent_pause, schedule_task as schedule_moved_task,
-)
+# Attachments, owed verdicts, Later reviews, and the write guard the upgrade runner lifts.
 from plans.commitments import attached_parent_node
-from plans.dependencies import move_dependents
-from plans.lifecycle import archive_ended_owner
-from plans.service import touch_node
-from plans.admission import release as release_attempt
-from plans.delegation_harvest import returned_steps as returned_worker_steps
 from plans.delegation_owed_verdict import notify_owed_verdicts, owed_verdict_ages, owed_verdicts
 from plans.later_review import due as later_reviews_due, reviews as review_later_piles
 # A plan call that takes a task out of Later says to read the priorities first.
 from plans.later_pull import tell_left_later, titles_in_later
 from plans import automated_mutation_keys
-from plans.hierarchy import shown_worker_plan
-from plans.service import _transition as transition_node_in
-from plans.worker_retirement import (
-    CLOSED_WITH_DELEGATION, STOOD_DOWN,
-    _suppress_open_steps as fail_open_worker_steps,
-    close_open_steps as close_open_worker_steps,
-)
+# Seed scripts write nodes straight to the table, then compute the stored sums with this.
 from plans.aggregates_rebuild import rebuild as rebuild_plan_aggregates
-from plans.aggregates_recount import stored_mismatches as plan_aggregate_mismatches
-from plans.node_states import is_container_sql as container_sql
 from plans.writer_context import sanctioned_write as sanctioned_plan_write
 # What one or more nodes, commitments or plans cost in dollars, priced from their usage rows.
 from plans.usage_cost import usage_dollars

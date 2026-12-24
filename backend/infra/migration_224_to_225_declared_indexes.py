@@ -6,11 +6,11 @@ migrations only, and no migration creates ``idx_messages_session``, ``idx_messag
 and every read that forces it with ``INDEXED BY`` (the Measurement tool-results and plan-activity
 reads, the machinery-cost job, the owed-verdict read, turn summaries) refuses with
 ``no such index``. An upgraded install was seen without ``idx_threads_user``; why it lacked it is
-not established. The frozen canonical dev schema 78 already carries all four.
+not established.
 
 The other two ``SCHEMA_SQL`` active-turn partial indexes, ``idx_active_turns_idle_checkpoint_due``
-and ``idx_active_turns_pending_usage``, are created by steps 9 -> 10 and 13 -> 14, so every
-upgraded database has them and they are not repeated here.
+and ``idx_active_turns_pending_usage``, are in every database from schema 166 on,
+so they are not repeated here.
 
 Each statement is the one ``infra.schema`` declares, text for text; the migration test compares
 the stored definitions with a fresh database's. A statement runs only where its table has every

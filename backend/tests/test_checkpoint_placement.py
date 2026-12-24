@@ -19,6 +19,7 @@ from tests.test_continuity_staging import (
     _seed_thread,
     _tool_db,
 )
+from tests.v041_database import fresh_database, upgraded_v041
 
 
 def _lesson(text: str, refs: list[dict] | None = None) -> dict:
@@ -48,56 +49,23 @@ def _mark(db, entry_id: int, thread_id: str = "thread-1"):
 # -- schema --------------------------------------------------------------------
 
 
-def test_migration_40_adds_marks_and_admits_review_keeping_staged_rows() -> None:
-    from infra.migration_39_to_40_placement_marks import migrate_39_to_40
-
-    db = _connect()
-    db.execute("CREATE TABLE checkpoints (id TEXT PRIMARY KEY)")
-    db.execute(
-        "CREATE TABLE continuity_entries (thread_id TEXT, history_epoch INTEGER,"
-        " entry_id INTEGER, revision INTEGER)"
-    )
-    db.execute(
-        "CREATE TABLE checkpoint_staged_edits ("
-        " checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,"
-        " edit_order INTEGER NOT NULL,"
-        " operation TEXT NOT NULL CHECK (operation IN ('add','replace','drop')),"
-        " entry_id INTEGER NOT NULL CHECK (entry_id > 0), field TEXT NOT NULL,"
-        " body TEXT, reason TEXT, source_ref TEXT, base_entry_revision INTEGER,"
-        " outcome TEXT NOT NULL DEFAULT 'pending', outcome_detail TEXT,"
-        " created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, resolved_at TEXT,"
-        " PRIMARY KEY (checkpoint_id, edit_order))"
-    )
-    db.execute("INSERT INTO checkpoints VALUES ('cp')")
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_staged_edits_admit_a_review_and_placement_marks_are_checked(build) -> None:
+    db = build()
+    db.execute("PRAGMA foreign_keys=OFF")
     db.execute(
         "INSERT INTO checkpoint_staged_edits (checkpoint_id,edit_order,operation,"
-        "entry_id,field,reason) VALUES ('cp',1,'drop',3,'facts','stale')"
+        "entry_id,field) VALUES ('cp',1,'review',3,'decisions')"
     )
-
-    migrate_39_to_40(db)
-
-    columns = {row[1] for row in db.execute("PRAGMA table_info(continuity_entries)")}
-    assert {"placement_state", "placement_revision", "placement_detail"} <= columns
-    kept = db.execute("SELECT operation,reason FROM checkpoint_staged_edits").fetchall()
-    assert [tuple(row) for row in kept] == [("drop", "stale")]
-    db.execute(
-        "INSERT INTO checkpoint_staged_edits (checkpoint_id,edit_order,operation,"
-        "entry_id,field) VALUES ('cp',2,'review',3,'decisions')"
+    entry = (
+        "INSERT INTO continuity_entries (thread_id,history_epoch,entry_id,field,body,"
+        "created_at,updated_at,placement_state,placement_revision,placement_detail) "
+        "VALUES ('t',0,?,'facts','{}','t','t',?,1,'where it went')"
     )
-    with pytest.raises(sqlite3.IntegrityError):
-        db.execute(
-            "INSERT INTO continuity_entries (thread_id,history_epoch,entry_id,"
-            "revision,placement_state) VALUES ('t',0,1,1,'bogus')"
-        )
-
-
-def test_migration_40_staging_copy_matches_the_live_schema_while_current() -> None:
-    from infra.continuity_staging import STAGING_SCHEMA_SQL
-    from infra.migration_39_to_40_placement_marks import STAGING_40_DDL
-    from infra.schema import SCHEMA_VERSION
-
-    if SCHEMA_VERSION == 231:
-        assert STAGING_40_DDL == STAGING_SCHEMA_SQL
+    db.execute(entry, (1, "written"))
+    with pytest.raises(sqlite3.IntegrityError, match="placement_state"):
+        db.execute(entry, (2, "bogus"))
+    db.close()
 
 
 # -- fork review ---------------------------------------------------------------
