@@ -33,7 +33,8 @@ test('@flow:artifact-tab-relocate keeps an open document tab at its relocated pa
 	});
 	expect(moved.ok(), await moved.text()).toBeTruthy();
 
-	await expect(page.locator('.tab-title').filter({ hasText: relocatedName })).toHaveText(relocatedName);
+	// The tab's title element carries the full name in its title attribute; the name itself can draw shortened (MiddleName).
+	await expect(page.locator('.tab-title').filter({ hasText: relocatedName })).toHaveAttribute('title', relocatedName);
 	await expect(page.locator('.cm-content')).toContainText(a.body);
 	await expect(page.locator('.cm-comment-anchor')).toHaveCount(1);
 	await page.locator('.cm-comment-anchor').click();
