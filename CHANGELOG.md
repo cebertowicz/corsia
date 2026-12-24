@@ -11,47 +11,100 @@ thing it repaired, or left out.
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
 - A calendar invite sent from a mail account other than Google or Microsoft now gives its start and end as an exact moment. Before, it named a time zone that calendar apps couldn't look up, so guests in another time zone, and your own calendar, could show the wrong hour.
-- A call an agent made that was refused or didn't do all it was asked now shows as a failed call, and a script of yours that makes it gets a failed exit, for these: a CORSIA API call answered with an error, or refused because the agent may not read that chat; a status check on a chat the agent may not read; a stop that left an agent still working; a handoff of work to a Claude Code agent that could not start; a refused event rule; a failed check of whether you're in the chat; and a project creation that was refused or failed. Before, they showed as done, so the agent could believe they had worked.
-- A chat no longer fails every new message until you restart CORSIA when the end of a checkpoint can't be saved, for example because the database is busy or the disk is full. CORSIA keeps trying until it is saved, and the chat carries on. Stopping a reply just as its checkpoint starts no longer leaves the chat in that state either. A message that is waiting for a checkpoint when CORSIA restarts is now sent after the restart instead of failing.
-- A comment you leave on a document while its agent on Claude Code is busy with other work is now answered right away when the agent's last finished step ran two or more tools at once. The v0.5.2 notes said this already worked, but on Claude Code it didn't: the side run that answers the comment couldn't start then, and your comment waited until the agent finished or changed its task, or its turn ended.
-- A local model on oMLX with a context window above 262,144 tokens now uses all of it, as far as your computer's memory allows. Before, CORSIA condensed the chat as if the model stopped at 262,144 tokens. A model CORSIA installed earlier changes too, the next time CORSIA reads its list of local models. A window you saved for the model still applies. If you had set exactly 262,144 in oMLX for a model CORSIA installed, set it once more after the update.
 - A message an agent was still getting ready to answer when you quit or restarted CORSIA now waits and is sent when CORSIA starts again. Before, if the agent finished getting ready while CORSIA was closing, the message was sent too late to be answered, ended in an error after the restart, and was not sent again. A message already on its way to the agent's model when CORSIA closes may still go unanswered, so look for one after a restart.
-- A save to a file that has History is now recorded while CORSIA is still looking for changes made outside it. Before, on a large, busy workspace, the save could wait 30 seconds for that search and be left out of History, or show later as made by an unknown editor with no reason.
-- A second comment on a document whose agent is idle is now answered as quickly as the first. Before, the agent wasn't started for a comment that joined a document task it already had, so the comment could wait several minutes, or longer when that task was waiting for a later date.
 - A sign-in to a connected app that fails now always shows that it failed. Before, if CORSIA was slow to save its record of the attempt, the app could go back to offering Sign in without saying anything had gone wrong.
-- A workflow step settled by a check script (`settle:`) now settles while the lead agent that registered the script is paused. The check waits only while the plan that holds the step is paused, and runs when that plan resumes. Before, pausing the lead agent held every such step, so a finished review of another agent's work wasn't posted until the lead agent resumed.
-- Agents on Claude Code now run Claude Code 2.1.356, its newest final release (up from 2.1.354).
-- An agent you've approved to use your saved login for a site is now told to sign in with it when it meets the site's password page. Before, if it looked at the page first, you got a task to enter the password yourself. You still get that task if the sign-in doesn't go through, or if you have more than one login saved for that site.
 - An agent's call that was refused or didn't do what it was asked now shows as a failed call, and a script of yours that makes it gets a failed exit, for these: reading a chat's history or checkpoints when the agent may not read that chat; searching one chat in another project that the agent may not read; a checkpoint that isn't there; moving a chat that isn't there, or to a project that isn't there; a lessons report that couldn't be made; a responsibility file, priorities file or skill that was saved but not delivered to its agent; and bringing over what your other tools know, when that was refused or couldn't start, nothing could be read, or none of the skills you picked was brought over or already here. Before, they showed as done, so the agent could believe they had worked.
-- An answer from a Claude model you use through an Anthropic API key can now be as long as the maximum listed for that model in the LiteLLM price list CORSIA uses. Before, CORSIA cut it off at 32,000 tokens, thinking included, even on models that allow more.
-- An Anthropic API key no longer adds models named only "latest", such as Claude Opus Latest, to your model list. They had no context window or price of their own, so they showed as unavailable and a chat couldn't run on them. The numbered models they stand for, such as Claude Opus 5.6, are listed as before.
-- An update that upgrades a large database now sees that CORSIA is still working while it reads through a large index. Before, CORSIA reported nothing during that step, so after a minute the update could take it for stuck and go back to the version you had.
-- Checking that an account's sign-in still works, or reading which models it offers, no longer holds up other saves for as long when you have several accounts of one provider with Roll over when an account hits its limit on, and one of them is at its limit. Before, CORSIA counted every chat's account again for each mix of project, model and account in use, while other changes waited to save. It now counts once.
-- Checking which account a request belongs to no longer holds up the rest of the app while the disk is slow. Before, when one request checked its sign-in, every other request, chat update and streamed reply waited for that check, so on a slow disk a single check could freeze everything for seconds. The check now runs in the background, and requests keep working while it runs.
-- Command-line setup with no terminal to answer in now stops with one line that says so. Before, it ended in a Python error.
 - Connecting the agents' GitHub account no longer tells the agent to sign it out when the account may be fine: while CORSIA is still checking it with GitHub, when GitHub can't be reached, when CORSIA doesn't know your own GitHub login yet, or when the GitHub CLI is missing. Before, an agent that followed that advice ended a good sign-in, and you had to enter a new code. It is now told to check again, to ask you to sign in to GitHub on this computer with your own account, or to install the GitHub CLI.
-- CORSIA now starts on a Mac account whose numeric user ID is 100000 or higher, which accounts managed by a company or school can have. Before, the app couldn't start there at all.
 - If a restart cannot start CORSIA with its new background-service settings, it puts the previous settings back, and now tries up to 15 times, a second apart, to start CORSIA with them while macOS is still closing the old copy. Before, it tried only once, so CORSIA could stay down until you ran the recovery command it printed. If CORSIA still cannot start, the restart reports the failure as before.
-- If Take over fails after CORSIA has started on your earlier install's data, putting that install back no longer needs disk space for one more full copy of its database, on a disk that can clone files, as Macs normally can. Before, it could run out of space and leave no CORSIA running, with the data only in its backup.
-- In Activity, what you've chosen or typed on a decision now stays when your answer to an earlier one finishes saving. Before, if you moved on while an answer was still being saved, it could clear the decision you had moved to.
 - In Settings > Providers, clicking or tapping the arrow at the end of a provider's row now opens and closes the row. Before, the row shrank under the press, so a press on the arrow missed it and did nothing.
-- In the light theme, error messages and other red words are now a darker red that is easier to read. Before, they were pale enough to be hard to make out on a white background.
-- Measurement's Decisions and tasks for you per outcome no longer counts a task you paused yourself. It counts the decisions agents raise with you and the tasks they block on you. Before, each task you paused raised the figure, for all agents together and for the agent whose task it was. Past periods are corrected too.
-- Measurement's Workflows section now counts work sent back as your correction only when you sent it back, and counts each time you asked for changes once, whether or not an agent then recorded a rejection. Before, an agent's own review that sent work back was counted under Your corrections per run, a run's line could say you sent it back, and a request for changes that no rejection followed was not counted.
-- On the Mac app, the `corsia` command no longer prints “Checkout” and “Dirty state” lines with CORSIA's status. They describe a source checkout, which the app doesn't have.
-- Only the newest model of each kind from Claude Code and Codex is now switched on, and each is listed once. Before, every version was switched on, and some were listed under two names. The older ones stay in Settings, where you can switch them on, and a model you switch on or off from now on stays that way when a newer one comes out. This applies to your current install too: models you had switched off stay off, and older ones go off even if you had once switched them back on, because CORSIA did not record that. Chats and agents already using an older model keep working.
-- Plan task dollar figures no longer say "at least" because of a usage-recording failure, a call not recorded yet, or a turn with no measurement on a model with no public API price, such as a local one. Before, any such gap hedged the dollars although the figure was exact. Dollars on a priced or unknown model still say "at least", and the token line is unchanged.
-- Quitting or restarting CORSIA no longer waits for a tool that an agent on Claude Code is still running. Before, CORSIA could stay open until that tool finished. The tool is stopped, the agent picks the work up again when CORSIA next starts, and messages you had queued behind it are still sent.
-- Saving a checkpoint in a long chat no longer holds up other saves while CORSIA reads that chat's plan. The plan is now read before the save begins. If the plan changes in between, it is read again before the save, and during the save only if it changes a second time.
 - Starting a turn in a very long chat no longer holds up other saves for a second or more on an install updated to v0.5.2 or later. That update rebuilt some of the database's indexes, and since then CORSIA read the whole chat, while other saves waited, each time it recorded what the agent had been given. Nothing was lost.
-- The library CORSIA uses to talk to connected apps is updated to 1.30.0. A tool that declares its result format by pointing to a document outside itself now returns an error to the agent when a result uses that part, though the app has done the work; the fix is on the app's side.
-- The skill list agents get no longer cuts the description of a skill you or your agents added. Before, it stopped at 500 characters without saying so, which lost the end of a longer one, where a description often says when not to use the skill. Past the first 40 added skills, the rest are still listed by name only, and a skill brought over from another tool still has its description shortened to 500 characters when it is added. A chat already running gets the full text at its next checkpoint.
 - When an agent adds a task in front of another one in its plan, or splits a task in two, the new task now lands right beside it. Before, it landed lower down whenever something above had already finished.
-- When an agent hands back a review, CORSIA now looks only at the work under review to check that the reviewer had no part in it. Before, it read every task in every plan while other saves waited, which could take seconds on an install with many tasks.
 - When several chats start or resume together right after CORSIA starts, their first replies no longer fail because CORSIA was still setting up how it reads model answers. Before, a chat on a local model, or on a model used through an API key, could end in an error then, and CORSIA didn't try again.
+
+## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
+
+Released 2026-12-23.
+
+### Highlights
+
+- Updating a large database is no longer taken for stuck while CORSIA reads through a large index.
+- In several places where a slow disk could freeze the whole app, it now keeps working.
+- A chat no longer fails every new message when the end of a checkpoint can’t be saved.
+- Only the newest Claude Code and Codex model of each kind stays on; older ones remain in Settings.
+- Quitting or restarting no longer waits for a tool a Claude Code agent is still running.
+- Two cases where a comment on a document could wait several minutes or longer are fixed.
+
+### Upgrading
+
+- If you are updating from 0.5.1, the first start after this update takes longer than usual, once, while CORSIA upgrades your data. Updating from 0.5.2 has no data upgrade.
+
+### Setup and updates
+
+- An update that upgrades a large database now sees that CORSIA is still working while it reads through a large index. Before, CORSIA reported nothing during that step, so after a minute the update could take it for stuck and go back to the version you had.
 - When the disk is too full for an update's safety backup, the update is now refused before it starts and your older safety backups are kept. Before, on a disk where a backup can share space with your data, as on a Mac, CORSIA could count those backups at their full size, delete them, find it had gained almost no room, and still not start. Take over now counts those backups the same way, so it can ask for more free space than before. When older backups do have to be deleted to make room, any that isn't needed for that is kept.
+- If Take over fails after CORSIA has started on your earlier install's data, putting that install back no longer needs disk space for one more full copy of its database, on a disk that can clone files, as Macs normally can. Before, it could run out of space and leave no CORSIA running, with the data only in its backup.
+- CORSIA now starts on a Mac account whose numeric user ID is 100000 or higher, which accounts managed by a company or school can have. Before, the app couldn't start there at all.
+- On the Mac app, the `corsia` command no longer prints “Checkout” and “Dirty state” lines with CORSIA's status. They describe a source checkout, which the app doesn't have.
+- Command-line setup with no terminal to answer in now stops with one line that says so. Before, it ended in a Python error.
+
+### Chat
+
+- A chat no longer fails every new message until you restart CORSIA when the end of a checkpoint can't be saved, for example because the database is busy or the disk is full. CORSIA keeps trying until it is saved, and the chat carries on. Stopping a reply just as its checkpoint starts no longer leaves the chat in that state either. A message that is waiting for a checkpoint when CORSIA restarts is now sent after the restart instead of failing.
+- Quitting or restarting CORSIA no longer waits for a tool that an agent on Claude Code is still running. Before, CORSIA could stay open until that tool finished. The tool is stopped, the agent picks the work up again when CORSIA next starts, and messages you had queued behind it are still sent.
+
+### Reliability
+
+- Checking which account a request belongs to no longer holds up the rest of the app while the disk is slow. Before, when one request checked its sign-in, every other request, chat update and streamed reply waited for that check, so on a slow disk a single check could freeze everything for seconds. The check now runs in the background, and requests keep working while it runs.
 - When your disk is slow to write, CORSIA no longer freezes while it writes a line of its own log. Before, the whole app waited for that line, sometimes for several seconds. If CORSIA crashes or is force-quit, the last lines from just before that can be missing from the log.
 - While a reply is being written, CORSIA no longer holds up the rest of the app to read the Focus setting. Before, a slow disk at the start of a reply could freeze every open chat until that read finished.
+- Saving a checkpoint in a long chat no longer holds up other saves while CORSIA reads that chat's plan. The plan is now read before the save begins. If the plan changes in between, it is read again before the save, and during the save only if it changes a second time.
+
+### Models and providers
+
+- Only the newest model of each kind from Claude Code and Codex is now switched on, and each is listed once. Before, every version was switched on, and some were listed under two names. The older ones stay in Settings, where you can switch them on, and a model you switch on or off from now on stays that way when a newer one comes out. This applies to your current install too: models you had switched off stay off, and older ones go off even if you had once switched them back on, because CORSIA did not record that. Chats and agents already using an older model keep working.
+- A local model on oMLX with a context window above 262,144 tokens now uses all of it, as far as your computer's memory allows. Before, CORSIA condensed the chat as if the model stopped at 262,144 tokens. A model CORSIA installed earlier changes too, the next time CORSIA reads its list of local models. A window you saved for the model still applies. If you had set exactly 262,144 in oMLX for a model CORSIA installed, set it once more after the update.
+- An answer from a Claude model you use through an Anthropic API key can now be as long as the maximum listed for that model in the LiteLLM price list CORSIA uses. Before, CORSIA cut it off at 32,000 tokens, thinking included, even on models that allow more.
+- Checking that an account's sign-in still works, or reading which models it offers, no longer holds up other saves for as long when you have several accounts of one provider with Roll over when an account hits its limit on, and one of them is at its limit. Before, CORSIA counted every chat's account again for each mix of project, model and account in use, while other changes waited to save. It now counts once.
+- An Anthropic API key no longer adds models named only "latest", such as Claude Opus Latest, to your model list. They had no context window or price of their own, so they showed as unavailable and a chat couldn't run on them. The numbered models they stand for, such as Claude Opus 5.6, are listed as before.
+- Agents on Claude Code now run Claude Code 2.1.356, its newest final release (up from 2.1.354).
+
+### Comments and suggestions
+
+- A comment you leave on a document while its agent on Claude Code is busy with other work is now answered right away when the agent's last finished step ran two or more tools at once. The v0.5.2 notes said this already worked, but on Claude Code it didn't: the side run that answers the comment couldn't start then, and your comment waited until the agent finished or changed its task, or its turn ended.
+- A second comment on a document whose agent is idle is now answered as quickly as the first. Before, the agent wasn't started for a comment that joined a document task it already had, so the comment could wait several minutes, or longer when that task was waiting for a later date.
+
+### Documents
+
+- A save to a file that has History is now recorded while CORSIA is still looking for changes made outside it. Before, on a large, busy workspace, the save could wait 30 seconds for that search and be left out of History, or show later as made by an unknown editor with no reason.
+
+### Activity
+
+- In Activity, what you've chosen or typed on a decision now stays when your answer to an earlier one finishes saving. Before, if you moved on while an answer was still being saved, it could clear the decision you had moved to.
+
+### The shared browser
+
+- An agent you've approved to use your saved login for a site is now told to sign in with it when it meets the site's password page. Before, if it looked at the page first, you got a task to enter the password yourself. You still get that task if the sign-in doesn't go through, or if you have more than one login saved for that site.
+
+### Agents and connected tools
+
+- A call an agent made that was refused or didn't do all it was asked now shows as a failed call, and a script of yours that makes it gets a failed exit, for these: a CORSIA API call answered with an error, or refused because the agent may not read that chat; a status check on a chat the agent may not read; a stop that left an agent still working; a handoff of work to a Claude Code agent that could not start; a refused event rule; a failed check of whether you're in the chat; and a project creation that was refused or failed. Before, they showed as done, so the agent could believe they had worked.
+- The skill list agents get no longer cuts the description of a skill you or your agents added. Before, it stopped at 500 characters without saying so, which lost the end of a longer one, where a description often says when not to use the skill. Past the first 40 added skills, the rest are still listed by name only, and a skill brought over from another tool still has its description shortened to 500 characters when it is added. A chat already running gets the full text at its next checkpoint.
+- The library CORSIA uses to talk to connected apps is updated to 1.30.0. A tool that declares its result format by pointing to a document outside itself now returns an error to the agent when a result uses that part, though the app has done the work; the fix is on the app's side.
+
+### Plans and priorities
+
+- A workflow step settled by a check script (`settle:`) now settles while the lead agent that registered the script is paused. The check waits only while the plan that holds the step is paused, and runs when that plan resumes. Before, pausing the lead agent held every such step, so a finished review of another agent's work wasn't posted until the lead agent resumed.
+- When an agent hands back a review, CORSIA now looks only at the work under review to check that the reviewer had no part in it. Before, it read every task in every plan while other saves waited, which could take seconds on an install with many tasks.
+- Plan task dollar figures no longer say "at least" because of a usage-recording failure, a call not recorded yet, or a turn with no measurement on a model with no public API price, such as a local one. Before, any such gap hedged the dollars although the figure was exact. Dollars on a priced or unknown model still say "at least", and the token line is unchanged.
+
+### Measurement
+
+- Measurement's Decisions and tasks for you per outcome no longer counts a task you paused yourself. It counts the decisions agents raise with you and the tasks they block on you. Before, each task you paused raised the figure, for all agents together and for the agent whose task it was. Past periods are corrected too.
+- Measurement's Workflows section now counts work sent back as your correction only when you sent it back, and counts each time you asked for changes once, whether or not an agent then recorded a rejection. Before, an agent's own review that sent work back was counted under Your corrections per run, a run's line could say you sent it back, and a request for changes that no rejection followed was not counted.
+
+### Interface
+
+- In the light theme, error messages and other red words are now a darker red that is easier to read. Before, they were pale enough to be hard to make out on a white background.
 
 ## v0.5.2 — Set work aside for later, comments answered while agents are busy, and a shared browser that handles sign-in codes and files
 
