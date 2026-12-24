@@ -74,7 +74,7 @@ def test_a_file_still_using_the_retired_key_fails_validation_loudly() -> None:
         "maestro.workflow is CORSIA metadata, which no reader reads under maestro; "
         "move it to corsia.yaml beside SKILL.md",
     ]
-    assert "maestro" not in result.metadata
+    assert result.corsia is None
 
 
 def test_another_tools_metadata_is_left_alone_even_under_the_same_field_names() -> None:
