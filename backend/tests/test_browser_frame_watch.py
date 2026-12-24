@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -189,6 +189,35 @@ async def test_a_key_asked_for_before_the_frame_changed_over_is_asked_for_again(
     asked = len(world.cdp.sent)
     await world.tells(method, "page", **params)
     assert len(world.cdp.sent) == asked  # it has its key
+
+
+@pytest.mark.parametrize(("outer", "inner"), [("http", "https"), ("https", "http")])
+@pytest.mark.parametrize("first", ["early", "refused"])
+async def test_a_frame_is_inside_its_own_site_only_when_the_scheme_matches_too(world, outer, inner, first):
+    page, own = f"{outer}://www.example.com/", f"{inner}://login.example.com/^0{outer}://example.com"
+    await world.page()
+    await world.shows("page", "P", page)
+    await world.answer(key=page)
+    await world.frame()
+    await world.shows("frame", "F", f"{inner}://login.example.com/sign-in", parent="P")
+    await world.answer(key=LAST if first == "early" else None)
+    assert await world.recorded() == ((page,), False)
+    await world.tells("Target.targetInfoChanged", "page", targetInfo={"targetId": "F"})
+    await world.answer(key=own)
+    keys, watched = await world.recorded()
+    assert (set(keys), watched) == (({page, own}, True) if first == "early" else ({page}, False))
+
+
+async def test_an_address_that_cannot_be_written_down_counts_as_missed(world, monkeypatch):
+    await world.page()
+    await world.shows("page", "P", "https://www.example.com/")
+    await world.answer(key="https://www.example.com/")
+    await world.shows("frame", "F", SITE, parent="P")
+    assert records.frames(world.profile, "example.com")[1]
+    monkeypatch.setattr(records, "_write", Mock(side_effect=OSError))
+    await world.answer(key=None)
+    assert await world.recorded() == (("https://www.example.com/",), False)
+    assert records.origins(world.profile, "example.com") == []
 
 
 async def test_a_key_still_too_early_is_asked_for_at_the_next_change(world):

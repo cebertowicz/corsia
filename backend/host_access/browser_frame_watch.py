@@ -8,8 +8,8 @@ Nothing here holds up the browser: an answer is matched by its id when it comes,
 a thread; and an error is logged by type and ends nothing. A frame can report a new address before Chrome has changed
 over to it, and its key is then still the last address's: it is asked for again once Chrome reports the change. A frame
 whose key couldn't be read makes the site's record partly watched, unless every page and frame around it is on the same
-site, where its own address is enough for the clear. Of a frame's address only scheme, host and port are kept, and
-neither those nor a key reach a log.
+site, scheme included, where its own address is enough for the clear. Of a frame's address only scheme, host and port are
+kept, and neither those nor a key reach a log.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _CHANGED = {"Target.targetInfoChanged", "Page.frameStoppedLoading"}  # sent once
 class _Frame(NamedTuple):
     session: str
     parent: str | None  # None for a page's own frame; "" when the frame around it isn't known
-    domain: str | None
+    site: tuple[str, str | None]
 
 
 class _Asked(NamedTuple):
@@ -69,6 +69,11 @@ class _Away(NamedTuple):
     inside: str | None  # the frame it is in, when it is not the page's own
     domain: str | None  # the site it showed, when known
     shown: bool  # it had reported its address, so nothing is missed if it leaves
+
+
+def _site(origin: str) -> tuple[str, str | None]:
+    """Scheme and registrable domain: a frame counts as inside its own site only when both match."""
+    return origin.partition(":")[0], url_domain(origin)
 
 
 def _walk(tree: dict) -> Iterator[dict]:
@@ -221,13 +226,14 @@ class FrameWatch:
             origin = records.site_origin(frame.get("url"))
         except ValueError:  # about:blank, data: and the like: it uses the data of whoever opened it, or none
             origin = ""
-        domain = url_domain(origin)
+        site = _site(origin)
+        domain = site[1]
         parent = frame.get("parentId") or ("" if self._sessions.get(session, _Attached()).frame else None)
         self._left(frame["id"])  # one that was away is now shown by the page around it
-        self._frames[frame["id"]] = _Frame(session, parent, domain)
+        self._frames[frame["id"]] = _Frame(session, parent, site)
         self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
         if domain is not None and domain in self._domains:
-            await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, domain)))
+            await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site)))
 
     async def _ask(self, asked: _Asked) -> None:
         if self._cdp is not None:
@@ -246,10 +252,10 @@ class FrameWatch:
             self._early.discard(asked)
             self._missed((asked.domain,))
 
-    def _within(self, parent: str | None, domain: str) -> bool:
+    def _within(self, parent: str | None, site: tuple[str, str | None]) -> bool:
         while parent is not None:
             around = self._frames.get(parent)
-            if around is None or around.domain != domain:
+            if around is None or around.site != site:
                 return False
             parent = around.parent
         return True

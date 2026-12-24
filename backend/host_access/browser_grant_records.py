@@ -126,7 +126,7 @@ def _state(key: Key) -> SiteState:
 
 
 def observe(profile: str, url: object) -> None:
-    """Record a new matching origin without interrupting the navigation on failure."""
+    """Record a new matching origin. A failure doesn't interrupt the navigation; the site then counts as partly watched."""
     from host_access.browser_site_clear import _origin
     if not isinstance(url, str):
         return
@@ -142,6 +142,7 @@ def observe(profile: str, url: object) -> None:
             if _state((profile, domain)) is SiteState.PENDING:
                 _generation[(profile, domain)] = _generation.get((profile, domain), 0) + 1
     except Exception as exc:
+        frame_missed(profile, domain)
         log.warning("could not record origin for %s (%s)", domain, type(exc).__name__)
 
 
