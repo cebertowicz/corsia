@@ -62,6 +62,21 @@ def test_a_block_filed_under_another_key_fails_loudly_and_is_not_read() -> None:
     assert KEY not in result.metadata
 
 
+def test_a_file_still_using_the_retired_key_fails_validation_loudly() -> None:
+    """A skill file written before the rename: validation names the block to move, so an
+    install that skipped the converting release sees the error, never a silent drop."""
+    result = validate_skill_text(_broken_handler("maestro"))
+
+    assert result.ok is False
+    assert result.errors == [
+        "maestro.handler is CORSIA metadata, which no reader reads under maestro; "
+        "move it to corsia.yaml beside SKILL.md",
+        "maestro.workflow is CORSIA metadata, which no reader reads under maestro; "
+        "move it to corsia.yaml beside SKILL.md",
+    ]
+    assert "maestro" not in result.metadata
+
+
 def test_another_tools_metadata_is_left_alone_even_under_the_same_field_names() -> None:
     text = (
         "---\nname: other\ndescription: Another tool's metadata\nmetadata:\n  handler: owner\n"
