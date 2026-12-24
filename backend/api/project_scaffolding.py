@@ -83,6 +83,11 @@ def _slugify(name: str) -> str:
     return slug
 
 
+def project_folder(name: str) -> Path:
+    """The folder a new project of this name gets. Raises ``ValueError`` for a name that picks none."""
+    return config.WORKSPACE / "projects" / _slugify(name)
+
+
 def _scaffold_project_workspace(
     name: str,
     description: str,
@@ -90,7 +95,7 @@ def _scaffold_project_workspace(
     with_ownership: bool = False,
 ) -> Path | tuple[Path, ScaffoldOwnership]:
     """Create ``<workspace>/projects/<slug>/`` with the canonical layout."""
-    workspace_dir = config.WORKSPACE / "projects" / _slugify(name)
+    workspace_dir = project_folder(name)
     return scaffold_project(
         workspace_dir,
         name=name,
