@@ -31,6 +31,7 @@ def _make_mock_app_session(thread_id: str = "app_thread_123"):
     s = MagicMock()
     s.codex_thread_id = thread_id
     s.returncode = None
+    s.closing = False
     s.transport_generation_id = str(uuid4())
     s.start = AsyncMock(return_value=True)
     s.start_turn = AsyncMock(return_value=True)

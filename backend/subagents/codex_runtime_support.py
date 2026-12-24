@@ -324,7 +324,8 @@ async def retire_stale_login_session(thread_id: str) -> None:
     if session is None or not await run_in_db(session_login_stale, session, db=None):
         return
     # Stop can abandon the caller's lock during the check, and a newer turn store its own session.
-    if _APP_SESSIONS.get(thread_id) is session:
+    # One already being stopped is left alone: its exit can hang or fail, and must not hold up this turn.
+    if _APP_SESSIONS.get(thread_id) is session and not getattr(session, "closing", False):
         await terminate_app_session(thread_id)
 
 

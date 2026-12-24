@@ -83,12 +83,14 @@ def checkpoint_replay_id(prepared_context) -> str | None:
 
 
 async def reusable_app_session(thread_id: str):
-    """The stored app-server a Turn may reuse: not one that exited, nor one admitted on a login that is no longer current."""
+    """The stored app-server a Turn may reuse: not one that exited or is being stopped, nor one admitted on a login that is no longer current."""
     await retire_stale_login_session(thread_id)
     session = _APP_SESSIONS.get(thread_id)
     if session is not None and getattr(session, "returncode", None) is not None:
         _APP_SESSIONS.pop(thread_id, None)
         return None
+    if getattr(session, "closing", False):
+        return None  # Left stored for whatever is stopping it to remove.
     return session
 
 

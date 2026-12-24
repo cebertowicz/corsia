@@ -1,8 +1,9 @@
-"""Which stored Codex app-server a retirement stops, with its lock held and after Stop abandons it.
+"""Which stored Codex app-server a retirement stops, and which one the next turn may reuse meanwhile.
 
 Under its lock, a retirement stops whatever app-server the thread has stored. Once Stop has abandoned the
 lock, a newer turn may have stored its own and finished, leaving it warm for the turn after it. The
-retirement then stops only the app-server that it owned when it began.
+retirement then stops only the app-server that it owned when it began. A turn that starts while that
+app-server is still being stopped gets a new one.
 """
 
 from __future__ import annotations
@@ -230,3 +231,80 @@ async def test_retirement_under_its_lock_is_refused_when_the_stored_session_chan
 
     assert codex_runtime._APP_SESSIONS[THREAD].codex_thread_id == "provider-other"
     assert _active_registrations() == {"provider-old"}
+
+
+def _hold_terminate(session):
+    """Begin stopping the session as its real class does, then wait to be told that its process exited."""
+    stopping, exited = asyncio.Event(), asyncio.Event()
+
+    async def terminate():
+        session.closing = True
+        stopping.set()
+        await exited.wait()
+
+    session.terminate = AsyncMock(side_effect=terminate)
+    return stopping, exited
+
+
+@pytest.mark.parametrize("stopped_by", ["retire", "compacted_context", "stale_login"])
+async def test_turn_starting_while_the_stored_session_is_stopping_gets_a_new_one(isolated_db, monkeypatch, stopped_by):
+    from subagents import codex_runtime, codex_turn_transitions, vendor_write_admission
+
+    await asyncio.to_thread(_seed)
+    old = _store_idle("provider-old")
+    stopping, exited = _hold_terminate(old)
+    if stopped_by == "retire":
+        stop = codex_runtime.retire(THREAD)
+    elif stopped_by == "compacted_context":
+        codex_runtime._PROVIDER_CONTEXT_UNTRUSTED.add(THREAD)
+        stop = codex_runtime._retire_compacted_provider_context(
+            THREAD, codex_runtime._LIVE.lock(THREAD), db=None, broadcast=AsyncMock(),
+        )
+    else:
+        monkeypatch.setattr(vendor_write_admission, "session_login_stale", lambda session, *, db: session is old)
+        stop = _session_the_next_turn_reuses()
+    stopped = asyncio.create_task(stop)
+    try:
+        async with asyncio.timeout(_HANG_LIMIT_SECONDS):
+            await stopping.wait()
+            codex_turn_transitions.abandon_stalled_stop(THREAD, OLD_TURN)
+            assert await _session_the_next_turn_reuses() is None
+        assert codex_runtime._APP_SESSIONS[THREAD] is old
+        newer = _store_idle("provider-newer")  # As the turn does once its own app-server has started.
+    finally:
+        exited.set()
+        await asyncio.gather(stopped, return_exceptions=True)
+
+    old.terminate.assert_awaited_once()
+    newer.terminate.assert_not_awaited()
+    assert await _session_the_next_turn_reuses() is newer
+
+
+@pytest.mark.parametrize("login_stale", [False, True])
+@pytest.mark.parametrize("failure", [RuntimeError, TimeoutError])
+async def test_session_whose_stop_failed_stays_stored_and_is_not_reused(isolated_db, monkeypatch, failure, login_stale):
+    from subagents import codex_runtime, vendor_write_admission
+
+    await asyncio.to_thread(_seed)
+    old = _store_idle("provider-old")
+    monkeypatch.setattr(vendor_write_admission, "session_login_stale", lambda _session, *, db: login_stale)
+
+    async def terminate():
+        old.closing = True
+        raise failure("the process did not exit")
+
+    old.terminate = AsyncMock(side_effect=terminate)
+    with pytest.raises(failure):
+        await codex_runtime.retire(THREAD)
+
+    assert await _session_the_next_turn_reuses() is None
+    assert codex_runtime._APP_SESSIONS[THREAD] is old
+    old.terminate.assert_awaited_once()
+
+
+async def test_stored_session_that_is_not_stopping_is_reused(isolated_db):
+    await asyncio.to_thread(_seed)
+    old = _store_idle("provider-old")
+
+    assert await _session_the_next_turn_reuses() is old
+    old.terminate.assert_not_awaited()
