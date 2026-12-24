@@ -4,9 +4,10 @@ One owner records the passive context notice for every supported save surface:
 the agent file tools wrap a string result here, and the document-editor API
 attaches the same failure text to its JSON receipt.
 
-A completed save also gives an agent's own instruction file its owner
-(:func:`own_owner`), so the step that loads it is handed the file the agent just
-wrote instead of waiting for the next start-up pass.
+A completed save also says what the file it wrote is (``own_owner`` and
+``_saved_file``): whose it is when it is the agent's own, and what its name means for the
+workflow it is named after, so a standards file that no workflow uses is not mistaken for one
+that is in force.
 """
 
 from __future__ import annotations
@@ -81,37 +82,88 @@ def complete_file_write(
     failure = record_context_source_change(
         path, thread_id=thread_id, workspace=workspace
     )
-    own_owner(path, thread_id=thread_id, workspace=workspace)
+    if thread_id:
+        result = _saved_file(path, result, thread_id=thread_id, workspace=workspace)
     if failure is None:
         return result
     return _with_line(result, "context_notice_error", _NOTICE_FAILURE)
 
 
-def own_owner(path: Path, *, thread_id: str | None, workspace: Path) -> None:
-    """Give the agent's own instruction file its owner, at the save that landed on it.
+def _saved_file(path: Path, result: str, *, thread_id: str, workspace: Path) -> str:
+    """Say what the file an agent just saved is: whose it is, and what its name means for a workflow.
 
-    Such a file reaches an agent's step only with a recorded owner, which the start-up pass
-    (``registry.instruction_owners.assign_missing_owners``) supplies at the next start. This is that
-    same call made sooner, and only for a file the saving thread owns by where it sits. A failure
-    leaves the save as it was: the next start still supplies the owner.
+    The file is classified once and both reads take it. Neither changes the save: a failure is
+    logged and the result stands, so the reply is always the write's own, at most with a line added.
     """
-    if not thread_id:
-        return
     from infra.database import get_db
-    from registry.instruction_owners import classify, ensure_owner
+    from registry.instruction_owners import classify
 
     db = get_db()
     try:
         file = classify(path, workspace=workspace, db=db)
-        if file is None or file.scope != "agent" or file.scope_id != thread_id:
-            return
+        if file is None:
+            return result
+        repaired = own_owner(path, file=file, thread_id=thread_id, workspace=workspace, db=db)
+        if file.workflow_ref is None:  # an instruction file, not a standards file: no line
+            return result
+        line = _standards_line(file, thread_id=thread_id, db=db, repaired=repaired)
+        return _with_line(result, "standards_check", line)
+    except Exception:
+        _log.warning("standards check failed for saved file %s", path, exc_info=True)
+        return result
+    finally:
+        db.close()
+
+
+def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
+    """The line for a standards file: the question a step start asks, answered at the save.
+
+    ``names`` is every workflow the file's scope lead can run, read as the step start reads it. A
+    repair that failed, or a read that raised, leaves the names unknown, and the line then says
+    CORSIA could not check rather than naming an owner that may not be there.
+    """
+    from core.placement_proposal import is_local_only
+    from registry.instruction_owners import is_allowed_owner, recorded_owner, scope_lead
+    from tools.standards_save_line import standards_save_line
+    from tools.workflow_owners import thread_workflow_owners
+
+    if not repaired:
+        return standards_save_line(file.workflow_ref, file.scope, None)
+    try:
+        lead = scope_lead(file, db=db)
+        names = None if lead is None else list(thread_workflow_owners(lead, db))
+        owner_ok = is_allowed_owner(recorded_owner(file.path, db=db), file, db=db)
+        local_only = is_local_only(db, thread_id)
+    except Exception:
+        _log.warning("workflows could not be read for saved file %s", file.path, exc_info=True)
+        return standards_save_line(file.workflow_ref, file.scope, None)
+    return standards_save_line(
+        file.workflow_ref, file.scope, names, owner_ok=owner_ok, local_only=local_only
+    )
+
+
+def own_owner(path: Path, *, file, thread_id: str, workspace: Path, db) -> bool:
+    """Give the agent's own instruction file its owner, at the save that landed on it.
+
+    Such a file reaches an agent's step only with a recorded owner, which the start-up pass
+    (``registry.instruction_owners.assign_missing_owners``) supplies at the next start. This is that
+    same call made sooner, and only for a file the saving thread owns by where it sits.
+
+    Returns whether the save can say what the file means: False when recording the owner raised, so
+    the caller says it could not check. The next start supplies the owner either way.
+    """
+    if file.scope != "agent" or file.scope_id != thread_id:
+        return True
+    from registry.instruction_owners import ensure_owner
+
+    try:
         # A file that already has an owner is left alone. ensure_owner reads workflow files from
         # disk and opens its own write transaction, so no caller holds one here.
         ensure_owner(path, workspace=workspace, db=db)
     except Exception:
         _log.warning("own instruction file owner failed for saved file %s", path, exc_info=True)
-    finally:
-        db.close()
+        return False
+    return True
 
 
 def _with_line(result: str, key: str, line: str) -> str:

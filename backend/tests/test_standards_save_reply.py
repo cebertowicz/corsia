@@ -1,0 +1,295 @@
+"""The line a save of a standards file adds to the agent's reply, in each of its four forms.
+
+Saves go through the real file tools with nothing mocked between the tool and the registry: the
+workspace, the agent's workflows, the registry's owner and the locality read are all the product's.
+Only the path gate is opened, as the composed standards probe does.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from infra.database import get_db
+from registry import service as registry_service
+from tests.event_routing_helpers import mk_thread
+from tests.project_ref_helpers import select_workspace
+from tests.skill_sidecar_helpers import POINTER
+from tests.test_alignment_backdoor_routes import world  # noqa: F401  (fixture)
+from tests.test_shared_document_ownership import ownership_scope  # noqa: F401  (fixture)
+from tools.filesystem_edit import EditFileTool, MultiEditTool
+from tools.filesystem_rw import WriteFileTool
+
+pytestmark = pytest.mark.asyncio
+
+REASON = "A correction about care"
+
+
+@pytest.fixture(autouse=True)
+def _open_paths(monkeypatch):
+    from tools import filesystem_edit, filesystem_rw, host_access_gate
+    from tools.filesystem_gate import AuthorizedPath
+
+    async def allow_file_action(**_kwargs):
+        return host_access_gate.HostActionAuthorization()
+
+    async def allow_file_path(*, params, **_kwargs):
+        return AuthorizedPath(Path(params["path"]), reviewed=False)
+
+    monkeypatch.setattr(host_access_gate, "authorize_host_action", allow_file_action)
+    monkeypatch.setattr(filesystem_rw, "_resolve_path_for_action", allow_file_path)
+    monkeypatch.setattr(filesystem_edit, "_resolve_path_for_action", allow_file_path)
+
+
+def _workspace(tmp_path, monkeypatch, *workflows) -> Path:
+    """A fresh workspace holding these workflow skills, as an install's own workspace would."""
+    workspace = (tmp_path / "workspace").resolve()
+    workspace.mkdir(parents=True)
+    for name in workflows:
+        _skill(workspace, name)
+    _commit(workspace)
+    select_workspace(monkeypatch, workspace)
+    monkeypatch.setattr(registry_service, "get_allowed_dirs_rw", lambda **_kwargs: [workspace])
+    return workspace
+
+
+def _skill(workspace: Path, name: str) -> None:
+    """One workflow skill in a workspace, valid enough to be among its agents' workflows."""
+    folder = workspace / "skills" / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Workflow {name}\n{POINTER}---\n# {name}\n\n## Only\nDo it.\n",
+        encoding="utf-8")
+    (folder / "corsia.yaml").write_text(
+        "handler: {kind: instruction}\nworkflow:\n  steps:\n"
+        "    - {id: only, title: Only it, required: true, check: It is done, instruction: '## Only',"
+        " difficulty: {default: standard}}\n", encoding="utf-8")
+
+
+def _register(owner: str, path: Path) -> None:
+    """Record ``path`` to ``owner``, the way the registry does when a thread creates a file."""
+    db = get_db()
+    try:
+        registry_service.register_write_strict(owner, str(path), db=db)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _standards_folder(root: Path) -> Path:
+    """A scope root's shared standards folder, indexed, so the registry takes the category."""
+    folder = root / "shared" / "standards"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "INDEX.md").write_text("# Standards\n", encoding="utf-8")
+    return folder
+
+
+def _commit(workspace: Path) -> None:
+    """Put the workspace under Git, the way an install's workspace is: skills are read from it."""
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    subprocess.run(["git", "add", "."], cwd=workspace, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "skills"],
+        cwd=workspace, check=True,
+    )
+
+
+def _own_standards(workspace, agent, name):
+    """The standards folder of ``agent``'s own scope, with ``name.md`` in it."""
+    folder = workspace / ".threads" / agent / "shared" / "standards"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{name}.md"
+
+
+def _line(result: str) -> str | None:
+    """The standards line a reply carries: the key of a receipt, the last block of a plain reply."""
+    if result.startswith("{"):
+        return json.loads(result).get("standards_check")
+    return result.split("\n\n")[-1] if "\n\n" in result else None
+
+
+async def _save(workspace, path, text, agent, **extra):
+    return await WriteFileTool(workspace=workspace).execute(
+        str(path), text, _thread_id=agent, reason=REASON, **extra)
+
+
+@pytest.fixture
+def own(isolated_db, tmp_path, monkeypatch):
+    """``(workspace, agent)``: a workspace holding ``ship`` and ``tidy``, and one agent in it."""
+    workspace = _workspace(tmp_path, monkeypatch, "ship", "tidy")
+    return workspace, mk_thread("own-agent")
+
+
+async def test_a_file_named_for_a_workflow_it_can_run_says_so(own):
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+
+    first = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(first) == 'This file is a standard of your workflow "ship".'
+    again = await _save(workspace, path, "Be even more careful.\n", agent)
+    assert _line(again) == 'This file is a standard of your workflow "ship".'
+
+
+async def test_a_name_no_workflow_uses_lists_every_one(own):
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "shipp")
+
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(saved) == (
+        'Nothing uses this name yet: none of your workflows is named "shipp", so no agent is handed '
+        "this file. Your workflows: apply-feedback, decision-brief, general-work, instruction-review, "
+        "ship, tidy. If you meant one of those, add your line to that workflow's standard."
+    )
+
+
+async def test_a_local_only_chat_is_told_the_names_without_the_offer(own):
+    workspace, agent = own
+    db = get_db()
+    try:
+        db.execute("UPDATE threads SET local_only=1 WHERE id=?", (agent,))
+        db.commit()
+    finally:
+        db.close()
+    path = _own_standards(workspace, agent, "shipp")
+
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(saved) == (
+        'Nothing uses this name yet: none of your workflows is named "shipp", so no agent is handed '
+        "this file. Your workflows: apply-feedback, decision-brief, general-work, instruction-review, "
+        "ship, tidy."
+    )
+
+
+async def test_a_workflow_list_that_cannot_be_read_says_so(own, monkeypatch):
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("the workflows cannot be read")
+
+    monkeypatch.setattr("tools.workflow_owners.thread_workflow_owners", refuse)
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(saved) == (
+        'CORSIA could not check whether a workflow uses the name "ship", '
+        "so it can't tell whether agents are handed this file."
+    )
+    assert path.read_text() == "Be careful.\n"
+
+
+async def test_an_edit_and_several_edits_each_carry_it(own):
+    workspace, agent = own
+    edited = _own_standards(workspace, agent, "ship")
+    edited.write_text("Be careful.\n")
+    several = _own_standards(workspace, agent, "tidy")
+    several.write_text("Read it twice.\n")
+
+    first = await EditFileTool(workspace=workspace).execute(
+        str(edited), "careful.", "careful indeed.", _thread_id=agent, reason=REASON)
+    second = await MultiEditTool(workspace=workspace).execute(
+        str(several),
+        edits=[{"old_string": "Read it", "new_string": "Read it well"},
+               {"old_string": "twice.", "new_string": "twice over."}],
+        _thread_id=agent, reason=REASON)
+
+    assert _line(first) == 'This file is a standard of your workflow "ship".'
+    assert _line(second) == 'This file is a standard of your workflow "tidy".'
+
+
+SHARED_ARGS = dict(description="Standards for shipping", update_trigger="When a correction lands")
+
+
+async def test_nothing_else_is_told(own):
+    """A file that is not a standards file, and a save that was refused, carry no line."""
+    workspace, agent = own
+    plain = workspace / ".threads" / agent / "notes" / "draft.md"
+
+    saved = await WriteFileTool(workspace=workspace).execute(
+        str(plain), "Nothing yet.\n", _thread_id=agent)
+    refused = await WriteFileTool(workspace=workspace).execute(
+        str(workspace / "notes" / "draft.md"), "Nothing yet.\n", _thread_id=agent)
+
+    assert saved.startswith("Successfully wrote ") and _line(saved) is None
+    assert refused.startswith("Error") and _line(refused) is None
+
+
+async def test_a_save_through_the_open_document_carries_no_line(
+    ownership_scope, tmp_path, monkeypatch):
+    """A standards file the person has open is saved by the document's own route, which adds no line."""
+    from doceditor.live_runtime import LiveDocuments
+    from tools.filesystem_rw import ReadFileTool, WriteFileTool
+
+    workspace = ownership_scope["workspace"].resolve()
+    path = _standards_folder(ownership_scope["root"]) / "ship.md"
+    path.write_text("Be careful.\n", encoding="utf-8")
+    _register(ownership_scope["owner"], path)
+    db = get_db()
+    try:
+        artifact = db.execute("SELECT id FROM artifact_identities WHERE path=?", (str(path),)).fetchone()[0]
+        state = Path(db.execute("PRAGMA database_list").fetchone()[2])
+    finally:
+        db.close()
+
+    manager = LiveDocuments(tmp_path / "live", workspace=workspace, db_path=state)
+    monkeypatch.setattr("doceditor.live_runtime._manager", manager)
+    entry = await manager.open(artifact, path)
+    context = {"_thread_id": ownership_scope["owner"], "_thread_project_id": "project-alpha"}
+    try:
+        await ReadFileTool(workspace=workspace).execute(str(path), **context)
+        result = await WriteFileTool(workspace=workspace).execute(
+            str(path), "Be careful indeed.\n", **context)
+
+        assert not result.startswith("Error"), result
+        assert json.loads(result)["live_document"] is True, result
+        assert "standards_check" not in result
+    finally:
+        await manager.close()
+
+
+async def test_a_file_owned_by_another_thread_is_not_a_standard(world):
+    """Form B, where the conductor may still edit: the file's owner is not one the workflow takes."""
+    _skill(world, "ship")
+    path = _standards_folder(world) / "ship.md"
+    path.write_text("Be careful.\n")
+    _register("agent-a", path)
+
+    saved = await _save(world, path, "Be even more careful.\n", "lead", **SHARED_ARGS)
+
+    assert json.loads(saved)["standards_check"] == (
+        "This workspace's workflow \"ship\" exists, but this file is not one of its standards as it "
+        "stands: its registered owner is not that workflow's owner. No agent is handed it."
+    )
+
+
+async def test_the_workspaces_own_file_uses_the_workspaces_words(world):
+    _skill(world, "ship")
+    path = _standards_folder(world) / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert json.loads(saved)["standards_check"] == (
+        "This file is a standard of this workspace's workflow \"ship\"."
+    )
+
+
+async def test_a_projects_file_uses_the_projects_words(world):
+    _skill(world, "ship")
+    folder = _standards_folder(world / "projects" / "alpha")
+    matching = await _save(
+        world, folder / "ship.md", "Be careful.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+    unmatched = await _save(
+        world, folder / "client-letters.md", "Write it twice.\n", "cond",
+        _thread_project_id="alpha", **SHARED_ARGS)
+
+    assert json.loads(matching)["standards_check"] == (
+        "This file is a standard of this project's workflow \"ship\"."
+    )
+    assert json.loads(unmatched)["standards_check"] == (
+        "Nothing uses this name yet: no workflow this project uses is named \"client-letters\", so no "
+        "agent is handed this file. Workflows this project uses: apply-feedback, decision-brief, "
+        "general-work, instruction-review, ship. If you meant one of those, add your line to that "
+        "workflow's standard."
+    )
