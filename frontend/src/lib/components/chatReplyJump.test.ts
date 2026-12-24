@@ -137,6 +137,76 @@ describe('reply navigation while the pager settles', () => {
 		expect(loadRun).not.toHaveBeenCalled();
 	});
 
+	const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+	const landedOn = (id: string) => element.querySelector(`[data-message-id="${id}"] [data-comment-ids]`)?.classList.contains('chat-reply-mark-landed');
+
+	it('ends a jump whose older page failed once a re-read of the newest page replaces the pager', async () => {
+		// The re-read clears the failure and its Retry with no word from the person, who may have gone back to reading.
+		let pager = createPager({ hasMore: true, oldestId: 'old' });
+		const loadOlder = vi.fn(async () => { pager.error = true; });
+		const jumper = createChatReplyJumper({
+			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+		});
+		jumper.jump(destination('a'));
+		await settled();
+		pager = refreshPager(pager);
+		messages.set([row('a')]);
+		jumper.resume();
+		await settled();
+		expect(landedOn('a')).toBe(false);
+		expect(loadOlder).toHaveBeenCalledTimes(1);
+	});
+
+	it('still lands when the person retried and a re-read replaces the pager during that read', async () => {
+		let pager = createPager({ hasMore: true, oldestId: 'old' });
+		const loadOlder = vi.fn(async () => { pager.error = true; });
+		const jumper = createChatReplyJumper({
+			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+		});
+		jumper.jump(destination('a'));
+		await settled();
+		pager.error = false;
+		pager.loading = true; // the person's Retry
+		jumper.resume();
+		pager = refreshPager(pager);
+		messages.set([row('a')]);
+		jumper.resume();
+		await vi.waitFor(() => expect(landedOn('a')).toBe(true));
+	});
+
+	it('asks once more, not without end, when a re-read moves a Focus run\'s newest end and its reads fail', async () => {
+		let runs = [stub];
+		let loads: Record<string, RunLoad> = {};
+		const loadRun = vi.fn(async (run: RunStub) => {
+			if (loadRun.mock.calls.length > 20) throw new Error('unbounded');
+			runs = [{ ...stub, lastSeq: 12, lastId: 'newer' }];
+			loads = { ...loads, [run.lastId]: load({ error: true }) };
+		});
+		const pager = createPager({ hasMore: true, oldestId: 'old' });
+		const jumper = createChatReplyJumper({
+			pager: () => pager, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
+		});
+		jumper.jump(destination('a'));
+		await settled();
+		expect(loadRun.mock.calls.map(([run]) => run.lastId)).toEqual(['last', 'newer']);
+	});
+
+	it('ends a jump whose Focus run read failed once a re-read moves that run\'s newest end', async () => {
+		let runs = [stub];
+		let loads: Record<string, RunLoad> = {};
+		const loadRun = vi.fn(async (run: RunStub) => { loads = { ...loads, [run.lastId]: load({ error: true }) }; });
+		const pager = createPager({ hasMore: true, oldestId: 'old' });
+		const jumper = createChatReplyJumper({
+			pager: () => pager, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
+		});
+		jumper.jump(destination('a'));
+		await settled();
+		runs = [{ ...stub, lastSeq: 12, lastId: 'newer' }];
+		jumper.resume();
+		await settled();
+		expect(loadRun).toHaveBeenCalledTimes(1);
+	});
+
 	it('keeps the click through a failed Focus run read until its retry succeeds', async () => {
 		let loads: Record<string, RunLoad> = {};
 		const { jumper, loadRun } = setup({ runs: [stub], loads: () => loads, loadRun: async () => { loads = { last: load({ error: true }) }; } });
