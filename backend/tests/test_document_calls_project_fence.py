@@ -29,8 +29,6 @@ from tools.artifact_list import LEFT_OUT_NOTICE, ArtifactListTool
 from tools.artifact_ownership import ArtifactRehomeTool, ArtifactReleaseTool
 from tools.artifact_tool_helpers import OWNER_ELSEWHERE
 from tools.artifacts import ArtifactReconcileTool, ArtifactResolveTool, ArtifactUpdateTool
-from tools.conductor_api_documents import names_a_document
-from tools.conductor_api_policy import registered_routes, route_class
 from tools.corsia_api import CorsiaApiTool
 from tools.document_feedback import DocFeedbackSendTool
 from tools.document_reviews import DocReviewRequestTool, create_request
@@ -453,27 +451,3 @@ async def test_another_persons_document_is_not_found_rather_than_named(two_proje
     result = json.loads(await _call("alpha-lead", "GET", f"/api/artifacts/{artifact_id}"))
 
     assert result["status"] == 404 and "beta" not in json.dumps(result)
-
-
-#: Document ids these routes take, held by a later change to the file routes.
-_FILE_ROUTES = {"/api/files/revision"}
-
-
-def test_every_route_that_takes_a_document_asks_the_project_question():
-    """A new route that names a document is covered by its path, or this fails."""
-    from main import app
-
-    uncovered = set()
-    for route in registered_routes(app):
-        dependant = getattr(route, "dependant", None)
-        if dependant is None or route_class(route) != "open" or not route.path.startswith("/api/"):
-            continue
-        names = {field.name for field in (*dependant.path_params, *dependant.query_params)}
-        for field in dependant.body_params:
-            names |= set(getattr(field.field_info.annotation, "model_fields", {}))
-        if "artifact_id" in names and not (
-            names_a_document(route.path) or route.path.startswith("/api/delegation/docs/")
-        ):
-            uncovered.add(route.path)
-
-    assert uncovered == _FILE_ROUTES

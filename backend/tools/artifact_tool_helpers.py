@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,11 @@ def artifact_file(row: Mapping[str, Any]) -> str | None:
     return path or (external_id if str(external_id).startswith("/") else None)
 
 
+def names_local_file(path: str) -> bool:
+    """Whether a recorded path is a file here, not a web address. One that climbs with ``..`` can reach a file."""
+    return not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", path) or ".." in Path(path).parts
+
+
 def other_project_refusal(
     thread_id: str, *paths: str | None, db, names: Mapping[str | None, str] | None = None,
 ) -> str | None:
@@ -57,7 +63,7 @@ def other_project_refusal(
     """
     from tools.project_fence import fence_for_thread
 
-    local = [path for path in paths if path and "://" not in path]
+    local = [path for path in paths if path and names_local_file(path)]
     if not local:
         return None
     fence = fence_for_thread(thread_id, db=db)
