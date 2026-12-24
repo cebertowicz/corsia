@@ -205,7 +205,7 @@ describe('ChatPanel new chat', () => {
 		});
 		const row = { id: 'new', thread_id: 'thread-b', role: 'assistant', content: 'newer', created_at: 't', seq: 2, metadata: { for_user: true }, chat_comments: [{
 			id: 'new-comment', cid: 'c2', user_message_id: 'sender', quote: 'newer', note: '', from_off: 1, to_off: 6, created_at: 't',
-			answers: [{ author_kind: 'agent', user_message_id: 'sender', answered_at: 't', content: 'answer', assistant_message_id: 'a', unread: true }] }] };
+			answers: [{ author_kind: 'agent', user_message_id: 'sender', cid: 'c2', assistant_message_id: 'a', text: 'the new answer', created_at: 't', unread: true }] }] };
 		globalThis.fetch = withEmptyAttentionQueue(vi.fn(async (input: RequestInfo | URL) => ({
 			ok: true, status: 200,
 			json: async () => String(input).includes('/messages?') ? { messages: [row], has_more: false, oldest_id: 'new' } : { thread_kind: 'chat' },
@@ -219,6 +219,7 @@ describe('ChatPanel new chat', () => {
 		control()!.click();
 		await (component as Record<string, any>).fetchThreadMessages('thread-b');
 		await vi.waitFor(() => expect(landed.mock.contexts.some(el => (el as Element).hasAttribute('data-comment-ids'))).toBe(true));
+		await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('the new answer'));
 		Element.prototype.scrollIntoView = originalScroll;
 	});
 	it('does not commit a first-run opener after the websocket import yields to thread-to-null intent', async () => {

@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { activeThreadId, messages } from '$lib/stores/threads';
-import { createPager } from '$lib/messagePager';
+import { createPager, refreshPager } from '$lib/messagePager';
 import { createChatReplyJumper } from './chatReplyJump';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
 
@@ -59,6 +59,29 @@ describe('reply navigation while the pager settles', () => {
 		jumper.resume();
 		await vi.waitFor(() => expect(element.querySelector('[data-message-id="b"] [data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
 		expect(element.querySelector('[data-message-id="a"] [data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(false);
+	});
+
+	it('keeps loading older pages when a re-read of the newest page cuts one off', async () => {
+		// A re-read swaps in a fresh pager and drops the older page in flight, so that read ends without moving the cursor.
+		let pager = createPager({ hasMore: true, oldestId: 'old' });
+		const loadOlder = vi.fn(async () => {
+			if (loadOlder.mock.calls.length === 1) { pager = refreshPager(pager); return; }
+			messages.set([row('a')]); pager.oldestId = 'a';
+		});
+		const jumper = createChatReplyJumper({
+			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+		});
+		jumper.jump(destination('a'));
+		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
+		expect(loadOlder).toHaveBeenCalledTimes(2);
+	});
+
+	it('stops when an older page brings nothing further back', async () => {
+		const { jumper, loadOlder } = setup();
+		loadOlder.mockImplementation(async () => {});
+		jumper.jump(destination('a'));
+		await new Promise(resolve => setTimeout(resolve, 20));
+		expect(loadOlder).toHaveBeenCalledTimes(1);
 	});
 
 	it('discards a queued click when the thread generation changes', async () => {

@@ -41,9 +41,10 @@ export function createChatReplyJumper(port: JumpPort) {
 		const loaded = () => loadedFor(item);
 		const stub = () => stubFor(item);
 		while (!loaded() && !stub() && port.pager().hasMore && !port.pager().error && !port.pager().loading && current(item)) {
-			const before = port.pager().oldestId;
+			const pager = port.pager(), before = pager.oldestId;
 			await port.loadOlder();
-			if (port.pager().oldestId === before) break;
+			// A re-read of the newest page swaps the pager and drops this read: ask again. The same pager, not moved, has no more to give.
+			if (port.pager() === pager && pager.oldestId === before) break;
 		}
 		if (!current(item)) return false;
 		if (waiting(item)) return true;
