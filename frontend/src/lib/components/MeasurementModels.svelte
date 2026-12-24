@@ -94,7 +94,7 @@
 	{:else}
 		<div class="body">
 			<div class="table-wrap">
-				<table>
+				<table class:five={sizeColumns.length === 5} class:six={sizeColumns.length === 6}>
 					<thead>
 						{#if sizeColumns.length}
 							<tr>
@@ -190,8 +190,9 @@
 </section>
 
 <style>
-	/* No card of its own: the Cost card around it supplies the surface. */
+	/* No card of its own: the Cost card around it supplies the surface. Its layout follows its own width, which the side navigation changes. */
 	.models {
+		container: models / inline-size;
 		display: grid;
 		gap: 10px;
 		min-width: 0;
@@ -226,6 +227,9 @@
 	td.tasks { width: 8%; }
 	tbody th { font-weight: 700; }
 	.size span { white-space: nowrap; }
+	/* Five or six size columns need this much width to keep each figure on one line; below it the figures wrap instead of leaving the card. */
+	@container models (max-width: 649px) { .five .size span { white-space: normal; } }
+	@container models (max-width: 729px) { .six .size span { white-space: normal; } }
 	/* Wide: the rate, then its first-try share on its own line, so the table fits beside the pie. */
 	.first-try { display: block; color: var(--text-secondary); }
 	.first-try .sep { display: none; }
@@ -235,7 +239,7 @@
 	.qualifier { display: block; font-size: var(--text-footnote); font-weight: 400; color: var(--text-secondary); }
 	.share { min-width: 0; align-self: start; }
 	/* The approved chart-heading style, as the other Measurement charts. */
-	.share h4 { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
+	.share h4 { margin: 0 0 var(--space-2); color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
 	.pie-row { display: grid; gap: 14px; align-items: center; min-width: 0; }
 	.pie {
 		width: min(300px, 100%);
@@ -251,7 +255,7 @@
 		font-size: 13px;
 		color: var(--text-primary);
 	}
-	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; padding: 4px 0; border-top: 1px solid var(--border-subtle); }
+	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-2); padding: var(--space-1) 0; border-top: 1px solid var(--border-subtle); }
 	.legend span { overflow-wrap: anywhere; }
 	.legend i { width: 12px; height: 12px; }
 	.legend b { font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -267,12 +271,15 @@
 	.note,
 	.refreshing { font-size: var(--text-footnote); }
 	@keyframes pulse { to { opacity: 0.55; } }
+	/* Beside the pie the legend needs about 200px, or its names break inside a word. */
 	@media (min-width: 760px) {
-		.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
-		.pie { margin: 0; }
+		@container models (min-width: 530px) {
+			.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
+			.pie { margin: 0; }
+		}
 	}
-	/* Narrow: each model is a block, its name and task count on one line, then one short line per size class. */
-	@media (max-width: 600px) {
+	/* Narrow (this section's width in a 600px window): each model is a block, its name and task count on one line, then one short line per size class. */
+	@container models (max-width: 542px) {
 		table,
 		tbody { display: block; }
 		thead {
