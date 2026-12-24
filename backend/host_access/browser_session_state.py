@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import time
-from typing import Literal
+from typing import Literal, Sequence
 
 from host_access import browser_cli, browser_identity as identity
 from host_access.browser_chrome import ChromeProcess
@@ -30,6 +30,8 @@ class BrowserSessionRecord:
     profile: str | None = field(default=None, repr=False)
     # The thread whose open session holds that profile; this session starts from a copy of its sign-in.
     copy_of: str | None = field(default=None, repr=False)
+    # This throwaway browser stands in for the saved profile's, whose Chrome failed its signature check.
+    stand_in: bool = field(default=False, repr=False)
     # The saved profile whose sign-in this session holds, in it or in a copy; a site clear there fences it.
     site_profile: str | None = field(default=None, repr=False)
     profile_notice: str | None = field(default=None, repr=False)
@@ -38,6 +40,11 @@ class BrowserSessionRecord:
     def pid(self) -> int | None:
         """Read the daemon PID from its canonical immutable binding."""
         return self.binding.pid if self.binding is not None else None
+
+    @property
+    def saved_sign_in(self) -> bool:
+        """Whether agents work under a saved sign-in's limits: on the profile, a copy of it, or its stand-in."""
+        return bool(self.profile or self.copy_of or self.stand_in)
 
 
 @dataclass(slots=True)
@@ -103,3 +110,10 @@ class BrowserSessionCleanupError(BrowserSessionError):
         return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
                 "Run the browser command again; a fresh browser starts once nothing is left holding its profile, "
                 "and you may need to sign in again.")
+
+
+def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
+    unresolved = [failure for failure in failures if failure is not None]
+    if unresolved:
+        pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]

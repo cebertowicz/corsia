@@ -285,6 +285,7 @@
 	});
 
 	export function getInputText() { return inputText; }
+	export const hasUnsentDraft = () => currentComposerDraft() !== null;
 	export function getDrafts() { return drafts.threadDrafts; }
 	export function setAndSend(text: string, preserveDraft = false): Promise<SendOutcome> {
 		const draft = preserveDraft ? { content: inputText, attachments: [...pendingAttachments] } : null;

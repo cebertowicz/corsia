@@ -316,7 +316,7 @@
 		border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
 		border-radius: var(--radius-sm);
 		background: color-mix(in srgb, var(--red) 8%, transparent);
-		color: var(--red);
+		color: var(--red-text);
 		font-size: var(--text-footnote);
 		padding: var(--space-2);
 	}

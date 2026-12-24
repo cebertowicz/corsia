@@ -979,6 +979,41 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(selectThread).not.toHaveBeenCalled();
 	});
 
+	it('keeps the choice on the next decision when the answer before it lands late', async () => {
+		const first = served[1];
+		const second = { ...first, key: 'decision:second', external_id: 'decision-second', title: 'Second decision',
+			detail: { ...decisionOf(first)!, id: 'decision-second', title: 'Second decision' } };
+		served = [first, second, ...served.filter((item) => item !== first)];
+		let land: (value: Response) => void = () => {};
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => new Promise((resolve) => { land = resolve; }));
+		const rowOf = (title: string) => rows().find((row) => row.textContent?.includes(title))!;
+		const choice = () => pane().querySelector<HTMLInputElement>('input[value="ship"]')!;
+		render();
+		await settle();
+		rowOf(first.title).click();
+		await settle();
+		choice().click();
+		await settle();
+		buttonNamed('Answer')!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		choice().click();
+		await settle();
+		const reads = queueReads;
+		dropServed(first.key);
+		land(respond(200, { status: 'success', decision: {} }));
+		await vi.waitFor(() => expect(queueReads).toBeGreaterThan(reads));
+		await settle();
+		rows().at(-1)!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		expect(choice().checked).toBe(true);
+	});
+
 	it('keeps the stale decision in place when the server refuses an answer after a failed re-read', async () => {
 		let failRead = false;
 		const base = vi.mocked(fetch).getMockImplementation()!;
@@ -1167,7 +1202,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(alert()).toBe('This task is already finished.');
 		expect(buttonNamed('Try again')).toBeUndefined();
-		expect(emit).toHaveBeenCalledWith('activity', 'acted', { kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
+		expect(emit).toHaveBeenCalledWith('activity', 'acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
 	});
 
 	it('shows a failed Send’s reference and retries the same message', async () => {
@@ -1609,8 +1644,8 @@ describe('product events', () => {
 		expect(events()).toEqual([
 			['activity.opened', { scope: 'project' }],
 			['activity.row_opened', { kind: 'task' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'failed' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'succeeded' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'failed' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'succeeded' }],
 		]);
 	});
 
@@ -1644,7 +1679,7 @@ describe('product events', () => {
 		await settle();
 		buttonNamed('Send')!.click();
 		await settle();
-		expect(events()).toContainEqual(['activity.acted', { kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
+		expect(events()).toContainEqual(['activity.acted', { surface: 'activity', kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
 	});
 });
 

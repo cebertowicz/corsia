@@ -555,8 +555,10 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		expect(revokeBoxAtRest!.y + revokeBoxAtRest!.height).toBeLessThanOrEqual(viewport!.height);
 		// Revoke ends where a request sheet's Approve ends: the content's right edge.
 		expect(Math.abs(revokeBoxAtRest!.x + revokeBoxAtRest!.width - (activeBodyBox!.x + activeBodyBox!.width))).toBeLessThanOrEqual(1);
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('padding-bottom', '12px');
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('border-bottom-width', '1px');
+		// The drawer's own head carries the kind (as every sheet uses), and the agent heads the body.
+		await expect(activeDialog.locator('.drawer-head h2')).toHaveText('Temporary host access');
+		await expect(activeDialog.locator('.decision-head')).toHaveCount(0);
+		await expect(activeDialog.locator('.active-drawer-body > .lease-heading .lease-owner')).toBeVisible();
 		await expect(activeDialog.locator('.active-drawer-actions')).toHaveCSS('border-top-width', '1px');
 		await footerSitsOnScrollerEdge(activeDialog, '.active-drawer-actions');
 
@@ -715,9 +717,9 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 	}
 
 	/**
-	 * What the saved-login card must hold at any width, stale or not: "Review →" and the stale badge wholly inside
-	 * the card and the screen, the site ending in its whole registrable domain, nothing scrolled or clipped, and
-	 * the agent's name never an empty column.
+	 * What the saved-login card must hold at any width, stale or not: "Review →" wholly inside the card and
+	 * the screen, the site ending in its whole registrable domain, nothing scrolled or clipped, and the agent's
+	 * name never an empty column.
 	 */
 	async function expectEntryHolds(page: Page, tail: string) {
 		const shown = page.locator('.pending-request-trigger .pending-site');
@@ -761,6 +763,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		const threadId = await createThread(request, title);
 		const fill = fillRequest(threadId, 1, overrides);
 		let reads = 0;
+		let failedReads = 0;
 		await page.route('**/api/host-access/leases**', async (route) => {
 			if (route.request().method() === 'POST') {
 				await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'lease revision is stale' }) });
@@ -768,6 +771,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 			}
 			const root = new URL(route.request().url()).searchParams.get('root_thread_id');
 			if (root === threadId && stale && reads++ > 0) {
+				failedReads++;
 				await route.abort('failed');
 				return;
 			}
@@ -782,16 +786,19 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		if (!stale) return;
 		// A Reject the server refuses as changed makes the control read the list again; that read fails, so the request is out of date.
 		await page.locator('.pending-request-trigger').click();
+		const failedBefore = failedReads;
 		await page.getByRole('dialog').getByRole('button', { name: 'Reject' }).click();
+		// The card says nothing about a failed read, so count the failed read itself: what follows is checked after it.
+		await expect.poll(() => failedReads, { message: 'the refused Reject read the list again, and that read failed' }).toBeGreaterThan(failedBefore);
 		await expect(page.getByRole('dialog').getByRole('button', { name: 'Reject' })).toBeEnabled();
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
-		await expect(page.locator('.pending-request-trigger .pill')).toBeVisible();
+		await expect(page.locator('.pending-request-trigger .pending-site')).toBeVisible();
 	}
 
 	const LONG_AGENT = 'Quarterly supplier reconciliation and accounts payable follow-up for the regional cooperative';
 
-	test('keeps Review and the out-of-date badge inside the card on a phone, with a long agent name', async ({ page, request }, testInfo) => {
+	test('keeps Review inside the card on a phone, with a long agent name', async ({ page, request }, testInfo) => {
 		await page.setViewportSize({ width: 393, height: 852 });
 		await showFill(page, request, `Saved login stale phone ${testInfo.project.name}-${Date.now()}`, { agent: LONG_AGENT }, true);
 		await expectEntryHolds(page, 'example.com');

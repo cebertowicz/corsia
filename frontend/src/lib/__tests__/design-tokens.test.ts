@@ -57,8 +57,10 @@ const RUNTIME_PROVIDED = new Set([
 	'--artifact-header-inset',
 	// HomeShell's `style:--header-right-controls-inset` on main: the measured width of the header's right controls.
 	'--header-right-controls-inset',
-	// HomeShell's `style:--status-banners-height` on main: the height the status banners add to the column's flow.
-	'--status-banners-height',
+	// HomeShell's `style:--status-notices-height` on the app content: the status-notice strip's height under the header.
+	'--status-notices-height',
+	// preserveNoticeScroll owns the reading inset that can remain after an automatic clear.
+	'--status-reading-height',
 	// DocViewerStatus's `style:--panel-max` on the Details panel: the height left below its top edge.
 	'--panel-max',
 	// DocTouchCommentBar measures its own height and writes it on the document column, so the end room can clear the bar.
@@ -75,12 +77,11 @@ const RUNTIME_PROVIDED = new Set([
  * This list may only shrink. A new entry means a new silently-dropped
  * declaration and should be fixed instead of appended.
  */
-const KNOWN_UNRESOLVED_BASELINE_COUNT = 5;
+const KNOWN_UNRESOLVED_BASELINE_COUNT = 4;
 const KNOWN_UNRESOLVED = new Set([
 	'lib/components/ThreadAgentPanel.svelte:360 → var(--text-quaternary)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:138 → var(--surface-2)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:144 → var(--link)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:151 → var(--err)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:191 → var(--surface-2)',
 ]);
 

@@ -159,4 +159,7 @@ async def _run() -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     sys.exit(asyncio.run(_run()))

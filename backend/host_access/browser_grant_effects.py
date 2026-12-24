@@ -35,13 +35,14 @@ def saved_profile_used() -> bool:
     return browser_session_launch.sys.platform != "linux"
 
 
-async def session_profile(thread_id: str, profile: str | None) -> str | None:
+async def session_profile(thread_id: str, profile: str | None, *, fallback: bool = False) -> str | None:
     """The owner's profile a session's grants are recorded under, for a session launching on ``profile``.
 
     Where browsers launch on the saved profile, that profile. On Linux, where none does, the same owner's profile
-    path, so a grant's end still fences and clears the session's throwaway browser (browser_grant_cleanup).
+    path, so a grant's end still fences and clears the session's throwaway browser (browser_grant_cleanup). The same
+    for a ``fallback`` browser, which never opens the saved profile; that profile's own clear stays owed to its next launch.
     """
-    if profile is not None or saved_profile_used():
+    if profile is not None or (saved_profile_used() and not fallback):
         return profile
     path = await asyncio.to_thread(browser_launch.profile_dir, thread_id)
     return str(path) if path is not None else None

@@ -22,8 +22,10 @@ from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_ow
 _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
 _GUARD_REFUSALS = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP,
-                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
-_DECLINED = (browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
+                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED,
+                   browser_control.PASSWORD_SAVED_LOGIN.partition("{site}")[0])  # its words before the site it names
+# The guard answers that put a task for the page in the person's list. Any other one leaves the next move to the agent.
+_HANDED_OVER = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP)
 
 
 def _result(**value: object) -> str:
@@ -31,7 +33,7 @@ def _result(**value: object) -> str:
 
 
 def _stopped(**value: object) -> ToolResultText:
-    """A run that stopped short: an error, a step it couldn't finish, or a step the person declined."""
+    """A run that stopped short and wasn't handed to the person: an error, or a step not finished or declined."""
     return ToolResultText(_result(ok=False, **value), failed=True)
 
 
@@ -198,10 +200,10 @@ def _command(step: dict[str, Any]) -> list[str]:
 
 
 def _guard_result(identifier: str, says: str, message: str) -> str:
-    """A step that is the person's: handed to them and resumed at ``start_at``, so done unless they declined it."""
-    if message.startswith(_DECLINED):
-        return _stopped(step=identifier, says=says, message=message, start_at=identifier)
-    return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
+    """A step the page guard stopped, resumed at ``start_at``: done only when it was handed to the person."""
+    if message.startswith(_HANDED_OVER):
+        return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
+    return _stopped(step=identifier, says=says, message=message, start_at=identifier)
 
 
 async def _saw(thread_id: str, expected: str, domains: set[str]) -> tuple[dict[str, str], bool, str | None]:

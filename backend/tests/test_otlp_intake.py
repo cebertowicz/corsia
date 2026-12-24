@@ -328,7 +328,9 @@ async def test_deleting_the_thread_deletes_its_measure_keys(world, monkeypatch) 
     async def _quiesce(_thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _credential: {"id": "user-1"})
+    async def _auth_stub(_credential):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce)
     client, measure_key, _ = world
     assert (await send(client, measure_key, request_of({"event.name": "qa.rec", "code": "d1", "n": 1}))).status_code == 200
@@ -438,6 +440,20 @@ async def test_a_bad_subject_is_refused_and_other_corsia_attributes_reach_admiss
     kept = await send(client, measure_key, request_of({"event.name": "qa.rec", "code": "s2", "n": 1, "corsia.extra": "x"}))
     assert rejected(kept) == (0, "") and rows("qa.rec") == 1
     assert any("corsia.extra" in note for note in REGISTRY.refusals[OWNER])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent, shown", [("n" * 500, "n" * 60), ("password=" + "a1B2c3D4" * 5, "[credential]")])
+@pytest.mark.parametrize("bad, reason", [
+    ({"corsia.project_id": "project-b"}, "corsia.project_id does not match the project this key is bound to"),
+    ({"corsia.subject": "no spaces allowed"}, "corsia.subject is not an id"),
+])
+async def test_a_senders_event_name_is_shortened_and_masked_in_a_refusal(world, sent: str, shown: str, bad: dict, reason: str) -> None:
+    client, measure_key, _ = world
+    count, text = rejected(await send(client, measure_key, request_of({"event.name": sent, "code": "c1", **bad})))
+    note = REGISTRY.refusals[OWNER][-1]
+    assert count == 1 and note.startswith(f"{shown}: {reason}")
+    assert sent not in note and sent not in text
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from infra.db_async import run_in_db
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
+from infra.tool_result_errors import ToolResultText
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
@@ -174,7 +175,8 @@ async def _spawn(
         return effort_error
     receipt: dict[str, str] = {}
     if effort is None or rule_start is not None:
-        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+        own = rule_start is not None and requested_model == parent.get("model")  # its chat's, not a choice
+        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, own=own, **scope))
         refusal = refusal and f"Error: {refusal}"
     else:
         model, receipt, refusal = await admit_effort(requested_model, effort, scope)
@@ -391,7 +393,7 @@ async def _spawn_claude_code_child(
             effort=effort, max_turns=max_turns,
         )
     except CCWorkingDirMissing as e:
-        return f"Cannot delegate to Claude Code: {e}"
+        return ToolResultText(f"Cannot delegate to Claude Code: {e}", failed=True)
     except Exception as e:
         return f"Error delegating to Claude Code: {e}"
     return {"ok": True, "thread_id": child_id, "model": target.catalog_id}

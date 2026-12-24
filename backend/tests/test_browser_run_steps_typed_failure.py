@@ -1,9 +1,10 @@
 """browser_run_steps says when a run stopped short, whatever its first word.
 
 Its results are JSON, so the prefix rule read every stop as done (corsia#4149): an
-error, a step it couldn't finish (``step``, ``says``, ``saw``) and a step the person
-declined now report failed themselves. A run that finished, and a step handed to the
-person to complete and resume at ``start_at``, still read done. The JSON is unchanged.
+error, a step it couldn't finish (``step``, ``says``, ``saw``), a sign-in page the agent
+can fill with a saved login and a step the person declined now report failed themselves.
+A run that finished, and a step handed to the person to complete and resume at
+``start_at``, still read done. The JSON is unchanged.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import pytest
 from host_access import browser_control
 from host_access.browser_sessions import BrowserSessionError
 from infra.tool_result_errors import is_error_result, reported_failure
-from tests.test_browser_run_steps import invoke, mock_call, page_at, tool  # noqa: F401
+from tests.test_browser_run_steps import SAVED_LOGIN, invoke, mock_call, page_at, tool  # noqa: F401
 from tools import browser_run_steps, browser_runtime
 
 _HINT = "Analyze the error above"
@@ -48,9 +49,10 @@ async def test_a_finished_run_is_done(tool, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_a_finished_run_that_ends_on_the_persons_page_is_done(tool, monkeypatch):  # noqa: F811
-    result = await _run(tool, monkeypatch, ["ok", f"Error: {browser_control.PERSON_STEP}"], start_at="project-ready")
-    assert json.loads(result) == {"ok": True, "steps": ["project-ready"], "message": browser_control.PERSON_STEP}
+@pytest.mark.parametrize("message", [browser_control.PERSON_STEP, SAVED_LOGIN])
+async def test_a_finished_run_that_ends_on_a_guarded_page_is_done(tool, monkeypatch, message):  # noqa: F811
+    result = await _run(tool, monkeypatch, ["ok", f"Error: {message}"], start_at="project-ready")
+    assert json.loads(result) == {"ok": True, "steps": ["project-ready"], "message": message}
     _done(result)
 
 
@@ -77,6 +79,32 @@ async def test_a_raised_person_step_is_done(tool, monkeypatch):  # noqa: F811
     result = await tool.execute("google-setup/console-project", _thread_id="thread")
     assert json.loads(result)["start_at"] == "project-page"
     _done(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("responses, start_at", [
+    ([f"Error: {SAVED_LOGIN}"], "project-page"),  # the step itself met the page
+    (["ok", f"Error: {SAVED_LOGIN}"], "project-name"),  # the step ran, then the page asked for a password
+    (["Error: missing", f"Error: {SAVED_LOGIN}"], "project-page"),  # met while reading what a failed step left
+])
+async def test_a_sign_in_page_the_agent_can_fill_is_failed(tool, monkeypatch, responses, start_at):  # noqa: F811
+    # No task opens for the person: the agent has to fill the saved login and call again.
+    result = json.loads(text := await _run(tool, monkeypatch, responses))
+    assert (result["ok"], result["message"], result["start_at"]) == (False, SAVED_LOGIN, start_at)
+    _failed(text)
+
+
+@pytest.mark.asyncio
+async def test_a_raised_saved_login_refusal_is_failed(tool, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(*_args, **_kwargs):
+        raise BrowserSessionError(SAVED_LOGIN)
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    result = await tool.execute("google-setup/console-project", _thread_id="thread")
+    assert json.loads(result)["message"] == SAVED_LOGIN
+    _failed(result)
 
 
 @pytest.mark.asyncio

@@ -35,6 +35,11 @@ describe('MeasurementCost', () => {
 		const card = render({ data: data({ coverage: { priced_records: 200, usage_records: 200 }, excluded: [] }) });
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('200 of 200 usage records in Sep 28 to Oct 4 are priced.');
 	});
+	it('marks a period with nothing priced and says that is why, not that too little stands behind it', () => {
+		const card = render({ data: data({ series: [period('2026-09-21', null, 100, 0), second] }) });
+		expect(card.querySelectorAll('.dsk svg path.none')).toHaveLength(1);
+		expect(card.querySelector('.lg i.m')?.parentElement?.textContent).toMatch(/^No priced usage that (day|week)$/);
+	});
 	it('explains the remainder when some usage records are unpriced', () => {
 		const card = render();
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('160 of 200 usage records in Sep 28 to Oct 4 are priced; the rest are local, unlisted or unproven prices and are not in any dollar figure.');
@@ -354,7 +359,7 @@ describe('MeasurementCost', () => {
 		const periods = render({ data: withAverage });
 		expect(periods.querySelectorAll('.cost .mob svg circle.ma')).toHaveLength(1);
 		expect(periods.querySelector('.cost .lg')?.textContent).toContain('4-week moving average');
-		expect([...periods.querySelectorAll('.cost table.sr-only tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
+		expect([...periods.querySelectorAll('.cost .sr-only > table tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
 		unmount(component!); host?.remove();
 		const days = render({ data: { ...withAverage, averagePeriods: 7, period: { ...withAverage.period!, grain: 'days' } } });
 		expect(days.querySelector('.cost .lg')?.textContent).toContain('7-day moving average');
@@ -371,15 +376,14 @@ describe('MeasurementCost', () => {
 		expect(() => decodeMeasurementCost(body('1.5'))).toThrow('cost average shape');
 		expect(() => decodeMeasurementCost(body(Number.NaN))).toThrow('cost average shape');
 	});
-	it('draws a period under the minimum n hollow with its spend over hours and low n, and withholds nothing else', () => {
+	it('draws a period under the minimum n hollow with its spend over hours, and withholds nothing else', () => {
 		const thinPeriod = period('2026-09-21', 5_300, 100, 80, 100, 2120, 12);
 		expect(thinPeriod.per_hour).toBeNull();
 		const markup = render({ data: data({ series: [thinPeriod, period('2026-09-28', 10_600), period('2026-10-05', 9_000)], latest: pooled(period('2026-10-05', 9_000)), previous: pooled(period('2026-09-28', 10_600)) }) });
 		const svg = markup.querySelector('.cost .mob svg')!;
 		expect(svg.querySelectorAll('rect.bar.low')).toHaveLength(1);
 		expect([...svg.querySelectorAll('text.vl')].map((label) => label.textContent)).toEqual(['2.50', '5.00', '4.25']);
-		expect([...svg.querySelectorAll('text.lo')].map((label) => label.textContent)).toEqual(['low n']);
-		expect(markup.querySelector('.cost .lg')?.textContent).not.toContain('too few');
+		expect(markup.querySelector('.cost .lg i.m')).toBeNull();
 		// A period with no priced spend, or no rated hours, stays unknown: no bar, never zero.
 		const unknown = render({ data: data({ series: [period('2026-09-21', null), { ...thinPeriod, period: '2026-09-28', hours: 0 }, period('2026-10-05', 9_000)] }) });
 		expect(unknown.querySelectorAll('.cost .mob svg rect.bar')).toHaveLength(1);

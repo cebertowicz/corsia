@@ -46,4 +46,7 @@ if __name__ == "__main__":
     # Run isolated (-I): the backend and, in an app bundle, its packages by path.
     backend = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(backend), str(backend.parent / "python314t" / "backend-packages")]
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main(sys.argv))

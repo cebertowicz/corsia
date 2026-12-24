@@ -22,8 +22,9 @@ async def read_request(reader):
 class ClaudePeer:
     """One fixture-owned port serves upstream SSE and the real MCP HTTP client."""
 
-    def __init__(self, execute, *, input_tokens=100, calls=1):
+    def __init__(self, execute, *, input_tokens=100, calls=1, first_request_tool=True):
         self.execute, self.input_tokens, self.calls = execute, input_tokens, calls
+        self.first_request_tool = first_request_tool
         self.release = asyncio.Event()
         self.tool_entered = asyncio.Event()
         self.next_request = asyncio.Event()
@@ -33,7 +34,7 @@ class ClaudePeer:
     async def _model_response(self, body, writer):
         self.requests.append(body)
         number = len(self.requests)
-        tool = number == 1
+        tool = self.first_request_tool and number == 1
         if not tool:
             self.next_request.set()
         prefix = sse("message_start", message={

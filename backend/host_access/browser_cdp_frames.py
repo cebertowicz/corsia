@@ -95,7 +95,8 @@ def frame_owner(key: int) -> int:
 
 async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]],
                       visible: Callable[[Session, int], Awaitable[bool]], *,
-                      child_limit: Callable[[], int] | None = None) -> tuple[set[int], Documents]:
+                      child_limit: Callable[[], float] | None = None,
+                      limit: float = FRAME_LIMIT) -> tuple[set[int], Documents]:
     """`find`'s nodes in the page and every frame inside it, keyed, with each document's session."""
     found: set[int] = set()
     documents: Documents = {None: (page, True)}
@@ -110,9 +111,19 @@ async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]]
             key = document_key(node_key(document, element), loader)
             documents[key] = (child, shown and await visible(session, element))
             pending.append(key)
-        if len(documents) > FRAME_LIMIT:
+        if len(documents) > limit:
             raise BrowserSessionError(PAGE_CHECK_FAILED)
     return found, documents
+
+
+def require_every_frame(client: Attaching, read: set[str | None]) -> None:
+    """Fail the page check when a frame attached to this connection isn't among the sessions `read`, or can't be told."""
+    for target in client.attached:
+        info = target.get("targetInfo")
+        if not isinstance(info, dict) or not isinstance(info.get("type"), str):
+            raise BrowserSessionError(PAGE_CHECK_FAILED)
+        if info["type"] == "iframe" and target.get("sessionId") not in read:
+            raise BrowserSessionError(PAGE_CHECK_FAILED)
 
 
 async def shown_keys(documents: Documents, keys: set[int] | frozenset[int],
@@ -149,12 +160,13 @@ async def shown_documents(documents: Documents, keys: frozenset[int],
     return checked
 
 
-async def child_frames(client: Attaching, session: Session, *, limit: int | None = None) -> list[tuple[FrameSession, int, object]]:
+async def child_frames(client: Attaching, session: Session, *, limit: float | None = None) -> list[tuple[FrameSession, int, object]]:
     """Each out-of-process frame directly inside `session`'s document: its session, its frame element's
     backendNodeId and the loader id of the document it shows.
 
     Chrome reports every existing child frame before answering the auto-attach. A frame that appears later is
-    found by the next probe; one whose owner or loader can't be read fails the page check.
+    found by the next probe; one whose owner or loader can't be read fails the page check. Chrome reports each frame
+    once per connection, so a second search needs a connection of its own.
     """
     start = len(client.attached)
     await session.call("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)

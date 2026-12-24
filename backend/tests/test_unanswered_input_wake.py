@@ -364,11 +364,12 @@ async def _exit(kind: str, db, *, error: str, identity):
         return live, await cc_runtime_lifecycle.finish_process_exit(
             _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="codex-thread", session=None, parent_thread_id=None, name="codex")
     live.corsia_turn = identity
-    return live, await codex_runtime._finish_process_exit(
+    return live, await codex_turn_settlement._finish_process_exit(
         _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
 
 
@@ -422,9 +423,10 @@ async def test_a_process_exit_whose_publishing_fails_still_records_the_turn_end(
         monkeypatch.setattr(cc_process_exit, "_publish_process_exit", publish_down_async)
     else:
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
         from subagents.codex_runtime_terminal import CommittedTerminalFailure as Failure
 
-        monkeypatch.setattr(codex_runtime, "_surface_exit_error", publish_down)
+        monkeypatch.setattr(codex_turn_settlement, "_surface_exit_error", publish_down)
     identity = _take_in(db)
 
     with pytest.raises(Failure) as failure:
@@ -507,6 +509,9 @@ async def test_a_turn_a_result_event_recorded_is_not_recorded_again_by_its_exit(
 
 _NATIVE = "native-wake-thread"
 _PERSON = "what is the capital of France?"
+# Only tells "ends" from "never ends": the first Turn in a process also loads the
+# model client libraries, which took over a minute on a very busy machine.
+_HANG_LIMIT_SECONDS = 300
 
 
 def _sse(content, finish=None) -> bytes:
@@ -589,15 +594,14 @@ async def _run_native(refusals: int):
             admit_input, _NATIVE, role="user", content=_PERSON, intent="apply_now",
             message_id="person-1", turn_id="turn-1", boot_epoch="boot-1",
             admitted_at="2026-10-31T00:00:00Z")
-        result = await asyncio.wait_for(drive_claimed_batch(admission.batch), timeout=10)
-        if getattr(result, "turn_task", None) is not None:
-            await asyncio.wait_for(asyncio.gather(result.turn_task, return_exceptions=True), timeout=10)
-        for _ in range(200):
-            running = _rows("SELECT COUNT(*) FROM active_turns WHERE thread_id=? AND status='running'")[0][0]
-            if running == 0:
-                await asyncio.sleep(0.3)
-                break
-            await asyncio.sleep(0.05)
+        async with asyncio.timeout(_HANG_LIMIT_SECONDS):
+            result = await drive_claimed_batch(admission.batch)
+            if getattr(result, "turn_task", None) is not None:
+                await asyncio.gather(result.turn_task, return_exceptions=True)
+            # The refused Turn and the one its wake starts.
+            while _rows("SELECT COUNT(*) FROM active_turns WHERE thread_id=? AND status!='running'")[0][0] < 2:
+                await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)  # Time for a Turn that should not start to show itself.
     finally:
         await server.close()
     return provider, [status for (status,) in _rows(
@@ -614,8 +618,18 @@ def no_retry_delay():
     constants.LLM_RETRY_DELAYS[:] = delays
 
 
+@pytest.fixture
+def endpoint_stays_fresh(monkeypatch):
+    """No health sweep runs here, so nothing else keeps the seeded endpoint usable."""
+    from llm import network_endpoints
+
+    monkeypatch.setattr(network_endpoints, "ENDPOINT_FRESHNESS_SECONDS", _HANG_LIMIT_SECONDS * 2)
+
+
 @pytest.mark.asyncio
-async def test_a_refused_native_turn_is_driven_and_answered_once(isolated_db, no_retry_delay) -> None:
+async def test_a_refused_native_turn_is_driven_and_answered_once(
+    isolated_db, no_retry_delay, endpoint_stays_fresh,
+) -> None:
     provider, statuses = await _run_native(refusals=1)
 
     assert statuses == ["error", "completed"]
@@ -626,7 +640,9 @@ async def test_a_refused_native_turn_is_driven_and_answered_once(isolated_db, no
 
 
 @pytest.mark.asyncio
-async def test_a_woken_native_turn_that_errors_starts_nothing_more(isolated_db, no_retry_delay) -> None:
+async def test_a_woken_native_turn_that_errors_starts_nothing_more(
+    isolated_db, no_retry_delay, endpoint_stays_fresh,
+) -> None:
     provider, statuses = await _run_native(refusals=9)
 
     assert statuses == ["error", "error"]

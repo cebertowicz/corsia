@@ -50,7 +50,7 @@ from core.corrections_recording import (
     decision_answer_subject_key_sql,
     version_key_sql,
 )
-from plans.public import newest_attachment_sql
+from plans.public import newest_attachment_sql, person_sent_back_sql
 
 NOT_IN_WORKFLOW = "not_in_workflow"
 UNATTRIBUTED = "unattributed"
@@ -180,6 +180,7 @@ class AttributedFact:
     counter: str | None
     is_correction: bool
     node_id: str | None
+    sent_back_by_person: bool = False  # a sent-back fact that is the person's, not an agent's own review
 
 
 def _latest_classifications(rows: Iterable[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -232,7 +233,8 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
     """
     only_selected = "" if selected is None else f" AND n.id IN ({_SELECTED_NODES})"
     rows = db.execute(f"""
-        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node
+        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node,
+          CASE WHEN e.event='review_rejected' THEN {person_sent_back_sql('e')} ELSE 0 END AS by_person
         FROM outcome_events f
         LEFT JOIN plan_node_events e ON e.id = CASE
           WHEN f.subject_key LIKE '{SENT_BACK_SUBJECT_PREFIX}%'
@@ -255,7 +257,7 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
         kind = str(attributes.get('source_kind') or '')
         facts.append(AttributedFact(kind, str(attributes.get('source_id') or ''), row['source_at'],
                                     None, attributes.get('label') == LABEL_CORRECTION,
-                                    row['source_node']))
+                                    row['source_node'], bool(row['by_person'])))
     return facts
 
 
@@ -337,6 +339,22 @@ def served_step_sql(node_alias: str) -> str:
     return (f"CASE WHEN {node_alias}.parent_id IS NULL THEN (SELECT {newest_attachment_sql('served_plan')}"
             f" FROM plans served_plan WHERE served_plan.id={node_alias}.plan_id"
             " AND served_plan.owner_kind='thread') END")
+
+
+def served_cte(plan_ids_sql: str) -> str:
+    """``served_step_sql``'s answer for every plan ``plan_ids_sql`` selects, as the CTE ``served(plan_id, step)``.
+
+    The rule depends on the plan alone. A read of whole plans works it out here once per plan and takes it
+    from ``SERVED_STEP``; ``served_step_sql`` would walk the delegating step's events again for every
+    top-level node of the plan. The ``+`` keeps SQLite off the owner index, which would visit every
+    thread's plan to find the few selected, so the plans are looked up by id.
+    """
+    return (f"served(plan_id,step) AS MATERIALIZED (SELECT p.id,{newest_attachment_sql('p')} FROM plans p"
+            f" WHERE +p.owner_kind='thread' AND p.id IN ({plan_ids_sql}))")
+
+
+#: ``served_step`` of node ``n`` in a read that carries ``served_cte``.
+SERVED_STEP = "CASE WHEN n.parent_id IS NULL THEN (SELECT step FROM served WHERE plan_id=n.plan_id) END"
 
 
 def _step_up(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:

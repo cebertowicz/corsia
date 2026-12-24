@@ -78,7 +78,7 @@ def _park(db: sqlite3.Connection) -> None:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 229 and MIGRATIONS[225] is migrate_225_to_226 and 225 in ADDITIVE_STEPS
+    assert SCHEMA_VERSION == 232 and MIGRATIONS[225] is migrate_225_to_226 and 225 in ADDITIVE_STEPS
 
 
 @pytest.mark.parametrize(("fixture", "version"), [("canonical_dev78.sql", 78), ("canonical_dev80_459.sql", 80)])

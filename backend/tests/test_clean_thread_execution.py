@@ -756,6 +756,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_live_fence
     import infra.input_writes as input_writes
     import infra.send_dispatch as send_dispatch
     import infra.thread_execution as execution
@@ -969,7 +970,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
         codex_runtime, "_finish_failed_app_server_spawn", reject_failed_spawn,
     )
     monkeypatch.setattr(
-        codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
+        codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
     monkeypatch.setattr(
         codex_turn_transitions, "drive_turn_settlement", drive_terminal_settlement,

@@ -113,12 +113,8 @@ def test_missing_name_and_stale_coordinator(setup_run, monkeypatch):
             public.start_step_script(conn, settle_name="review", project_id=None, node_id="n", attempt_id="a", stdin=b"")
 
 
-def test_lost_and_paused(setup_run, monkeypatch):
+def test_lost_run_is_ended_as_stopped(setup_run):
     db, _, _, run_id, calls = setup_run
-    monkeypatch.setattr(plans.public, "thread_paused_since", lambda conn, sid: NOW)
-    assert not step_script_runs.claim(NOW, 1, set(), db)
-    assert db.execute("SELECT state FROM step_script_runs").fetchone()[0] == "queued"
-    monkeypatch.setattr(plans.public, "thread_paused_since", lambda conn, sid: None)
     assert step_script_runs.claim(NOW, 1, set(), db)
     assert not step_script_runs.claim(NOW, 0, set(), db)
     assert calls[0]["cause"] == "stopped"

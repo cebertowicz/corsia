@@ -137,6 +137,93 @@ async def test_a_profile_overrides_only_its_keys_and_runs_the_larger_context_var
 
 
 @pytest.mark.asyncio
+async def test_a_chat_on_a_model_a_release_replaced_still_starts_workers(world, spawned):
+    from automation import worker_runner
+    from connections.harness_model_rows import normalize_claude_models
+    from infra.database import get_db
+    from llm.model_status import get_model_status_rows
+    from test_added_account_catalog import _discover
+    from vendor_account_fixtures import signed_in_default
+
+    usage = {"rawMaxTokens": 200_000, "maxTokens": 200_000}
+    _discover(get_db(), "claude-code", signed_in_default("claude-code"), normalize_claude_models({"models": [
+        {"value": name, "resolvedModel": name, "displayName": name, "contextUsage": usage}
+        for name in ("claude-sonnet-5-6", "claude-sonnet-5-5")
+    ]}, harness_version="2.1.354", timestamp="2026-12-22T00:00:00+00:00"))
+    _owner_model("claude-code/claude-sonnet-5-5")
+    assert "claude-code/claude-sonnet-5-5" not in {row["id"] for row in get_model_status_rows()}
+    await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    assert spawned[0]["model"] == "claude-code/claude-sonnet-5-5"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_on_a_model_a_person_switched_off_still_starts_workers(world, spawned):
+    """Switching a model off hides it from new choices; the chat set to it keeps running, and so do its workers."""
+    from automation import worker_runner
+    from llm.catalog import update_model
+    from llm.delegation_model import eligible_delegation_model
+    from llm.model_status import get_model_status_rows
+    from llm.resolution import resolve_execution_target
+
+    _owner_model("claude-code/opus")
+    assert update_model("claude-code/opus", {"enabled": 0})
+    assert "claude-code/opus" not in {row["id"] for row in get_model_status_rows()}
+    assert resolve_execution_target("claude-code/opus").available  # the chat's own turns run
+    await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1, worker_events()
+    assert spawned[0]["model"] == "claude-code/opus"
+    assert "--model" in _argv(world)
+    # A worker that names the model, instead of running on its chat's own, is still refused.
+    selected, refusal = eligible_delegation_model("claude-code/opus")
+    assert selected is None and "hidden" in refusal
+
+
+@pytest.mark.asyncio
+async def test_a_rule_start_naming_another_switched_off_model_is_refused(world):
+    from infra.database import get_db
+    from infra.queries import get_thread
+    from llm.catalog import update_model
+    from tools.delegate_task import _spawn
+
+    assert update_model("claude-code/opus", {"enabled": 0})
+    owner = dict(get_thread(OWNER, db=get_db()))
+    assert owner["model"] == "claude-code/sonnet"
+    record = AsyncMock()
+    said = await _spawn(OWNER, owner, "Review it", {"model": "claude-code/opus"}, rule_start=record)
+    assert isinstance(said, str) and "hidden" in said
+    record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "said"), [
+    ("missing", "refused: this model can't be found. Choose another model for this chat."),
+    ("enabled", "is turned off. Turn it on, or choose another model for this chat."),
+    ("available", "can't run now. Choose a model that is ready for this chat."),
+])
+async def test_an_own_model_the_chat_cannot_run_on_is_refused_with_its_fix(world, spawned, state, said):
+    """No catalog row, or a native model switched off or unavailable: the chat's own turns are refused too."""
+    from automation import worker_runner
+    from infra.database import get_db, write_transaction
+    from llm.catalog import update_model
+
+    model = "claude-code/no-such-model"
+    if state != "missing":
+        model = get_db().execute("SELECT id FROM models WHERE harness='native' AND enabled=1 AND available=1 "
+                                 "LIMIT 1").fetchone()[0]
+        assert update_model(model, {state: 0})
+    with write_transaction(None, scope="rule_worker_own_model") as db:
+        db.execute("UPDATE threads SET model=? WHERE id=?", (model, OWNER))
+    await make_rule()
+    await request()
+    assert await worker_runner.drive() == 0
+    assert spawned == []
+    assert said in owner_wakes()[0]
+
+
+@pytest.mark.asyncio
 async def test_a_window_that_fits_runs_the_model_as_it_is(world, spawned):
     from automation import worker_runner
 

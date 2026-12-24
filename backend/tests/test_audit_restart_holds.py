@@ -242,6 +242,88 @@ def test_entry_survival_counts_the_threads_own_installed_checkpoints(isolated_db
         "count": 0, "median": None, "p90": None, "max": None}
 
 
+def _add_installed_history(db, thread_id: str, size: int) -> None:
+    db.executemany(
+        "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,through_message_id,trigger,mode,"
+        "status,source_harness,source_model,writer_harness,writer_model,continuity_base_revision,"
+        "continuity_base_snapshot_json,started_at,installed_at) "
+        "VALUES (?,?,0,1,'m','idle','warm','installed','h','m','h','m',0,'[]',?,?)",
+        [(f"cp-{thread_id}-{i}", thread_id, STARTED, INSTALLED) for i in range(size)],
+    )
+
+
+def test_entry_survival_cost_does_not_multiply_entries_by_checkpoints(isolated_db):
+    """A long-lived agent's history costs its rows once, not once per entry (#4470).
+
+    120 entries each ride all 120 of one agent's checkpoints. Counting per entry
+    visits 14,400 checkpoint rows, several SQLite steps each; reading each side
+    once visits 240. The window holds no checkpoint, so only history is read.
+    """
+    from api.audit_restart_holds import read_restart_holds
+
+    size = 120
+    steps = 0
+
+    def count_steps() -> int:
+        nonlocal steps
+        steps += 100
+        return 0
+
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        _add_installed_history(db, "agent-1", size)
+        first, last = db.execute("SELECT min(generation_order), max(generation_order) FROM checkpoints").fetchone()
+        db.executemany(
+            "INSERT INTO checkpoint_entry_search (thread_id,history_epoch,entry_id,revision,field,search_text,"
+            "first_generation_order,last_generation_order) VALUES ('agent-1',0,?,1,'facts','x',?,?)",
+            [(i + 1, first, last) for i in range(size)],
+        )
+        db.commit()
+        db.set_progress_handler(count_steps, 100)
+        rows = read_restart_holds(db, "steve", "p1", "2026-12-14T00:00:00", "2026-12-15T00:00:00", 101)
+        db.set_progress_handler(None, 0)
+    agent = next(row for row in rows if row["kind"] == "persistent_agent")
+    assert agent["entry_survival"] == {"count": size, "median": size, "p90": size, "max": size}
+    assert steps < size * size
+
+
+def test_entry_survival_does_not_read_history_of_threads_without_entries(isolated_db):
+    """Checkpoints of a thread with no indexed entry are never visited.
+
+    Visiting one takes at least one SQLite step, so reading them would add 500.
+    """
+    from api.audit_restart_holds import _INSTALLED_ORDERS_SQL
+
+    unrelated = 500
+
+    def orders_and_steps(db) -> tuple[list[tuple], int]:
+        steps = 0
+
+        def count_step() -> int:
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(count_step, 1)
+        rows = [tuple(row) for row in db.execute(_INSTALLED_ORDERS_SQL, ("steve", "p1"))]
+        db.set_progress_handler(None, 0)
+        return rows, steps
+
+    with sqlite3.connect(isolated_db) as db:
+        _seed_threads(db)
+        _add_installed_history(db, "agent-1", 3)
+        db.execute(
+            "INSERT INTO checkpoint_entry_search (thread_id,history_epoch,entry_id,revision,field,search_text,"
+            "first_generation_order,last_generation_order) VALUES ('agent-1',0,1,1,'facts','x',1,3)"
+        )
+        orders, steps_before = orders_and_steps(db)
+        _add_installed_history(db, "chat-1", unrelated)
+        orders_after, steps_after = orders_and_steps(db)
+    assert orders == orders_after == [("agent-1", 1), ("agent-1", 2), ("agent-1", 3)]
+    assert steps_after < steps_before + unrelated
+
+
 def test_entry_survival_stats_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
     """entry_survival's distribution stats and every review-age bucket.
 

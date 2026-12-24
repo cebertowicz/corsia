@@ -114,7 +114,7 @@ def first_work_call(db, thread_id: str, turn_id: str) -> str | None:
 
     The predicate is exactly ``idx_messages_turn_calls``' key and partial
     condition, so the read seeks the Turn's own rows. Left to itself the planner
-    prefers ``idx_messages_session_seq`` to skip the sort and steps every
+    prefers ``idx_messages_thread_seq`` to skip the sort and steps every
     assistant row of the thread, so the index is named. The first call is
     nearly always in the first row, so rows are read one at a time and the
     cursor closed on return: each row fetched is another release and retake of

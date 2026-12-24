@@ -27,7 +27,7 @@ TOOL_ROWS_SQL = f"""
            CASE WHEN {_READABLE} THEN json_extract(metadata, '$.mcp_app') END AS mcp_app,
            CASE WHEN {_READABLE} THEN json_extract(metadata, '$.tool_result_byte_count') END AS recorded_bytes,
            length(CAST(content AS BLOB)) AS content_bytes
-    FROM messages INDEXED BY idx_messages_session
+    FROM messages INDEXED BY idx_messages_thread
     WHERE thread_id=? AND role='tool' AND created_at>=? AND created_at<?
 """
 

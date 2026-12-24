@@ -227,15 +227,6 @@ def _detach(flow: Flow) -> bool:
     return True
 
 
-async def _close(flow: Flow) -> bool:
-    """Forget a flow once, under the app's lock, and wind it down. False when it had already ended."""
-    async with store.grant_lock(flow.app_id):
-        detached = _detach(flow)
-    if detached:
-        await _wind_down(flow)
-    return detached
-
-
 async def _wind_down(flow: Flow) -> None:
     """Stop a forgotten flow's timer and listener, and audit what the listener refused."""
     if flow.timer is not None and flow.timer is not asyncio.current_task():
@@ -246,11 +237,14 @@ async def _wind_down(flow: Flow) -> None:
             await audit(flow.app_id, f"sign_in_refused:{kind}:{count}", ("system", "sign_in_listener"))
 
 
-async def _end(flow: Flow, failure: SignInError | None) -> None:
-    """Close a flow once and record how it ended."""
-    if not await _close(flow) or failure is None:
-        return
-    _results[flow.app_id] = Result(failure.failure_class, failure.words, time.time())
+async def _end(flow: Flow, failure: SignInError) -> None:
+    """End a flow once and record how it ended. The record is made under the app's lock, before the audits below:
+    until they finish the app must not read as one with neither a pending flow nor a result."""
+    async with store.grant_lock(flow.app_id):
+        if not _detach(flow):
+            return
+        _results[flow.app_id] = Result(failure.failure_class, failure.words, time.time())
+    await _wind_down(flow)
     action = "sign_in_expired" if failure.failure_class == "timed_out" else f"sign_in_failed:{failure.failure_class}"
     await audit(flow.app_id, action, ("system", "sign_in"))
 

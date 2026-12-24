@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from api.attention_action_models import ClearBody, DisposeBody
 
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, attach_user_decision_capability
-from infra.auth import authenticate, is_person_session, may_access_artifact, owns_thread, require_user
+from infra.auth import authenticate_async, is_person_session, may_access_artifact, owns_thread, require_user
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
@@ -32,8 +32,8 @@ router.include_router(notifications_router)
 router.include_router(draft_ack_router)
 
 
-def _require_user(token: str) -> dict:
-    user = authenticate(token)
+async def _require_user(token: str) -> dict:
+    user = await authenticate_async(token)
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     return user
@@ -110,11 +110,11 @@ def _summarize(item: dict) -> dict:
     }
 
 
-def _authorized_raised(thread_id: str | None, user_id: str, *, db) -> list[dict]:
+def _authorized_raised(thread_id: str | None, user_id: str, *, db, later_asks: bool = False) -> list[dict]:
     """Raised rows this caller may act on — the single authorization pass."""
     return [
         item
-        for item in attention.list_raised(thread_id=thread_id, db=db)
+        for item in attention.list_raised(thread_id=thread_id, db=db, later_asks=later_asks)
         # Reject ownerless (None) items — may_access_artifact(None) is True by
         # the sentinel convention and would expose them to any caller.
         if item.get("owner_thread") is not None
@@ -195,13 +195,13 @@ def activity_queue(db, user_id: str, *, project_id: str | None = None, view: str
                    draft_subjects: bool = True):
     """Compose and rank one authorized view's tasks; return uncapped rows, ranker and scope.
 
-    Activity's Notifications list is never ranked, so the ranker and its wake see tasks only.
+    The ranker and its note see tasks only, without one its agent set aside: that waits in Later, not for an order.
     """
-    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects)
+    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects, later_asks=False)
     return rows, ranker, scope
 
 
-def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True):
+def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True, later_asks: bool = True):
     """Return (ranked tasks, notifications newest first, ranker, scope), both lists uncapped."""
     from collections import Counter
     from loguru import logger
@@ -212,14 +212,15 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
 
     if project_id:
         public.check_operator_project(project_id, public.PlanActor(None, user_id, None, kind='user'), db=db)
-    annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db), db=db)
+    later = later_asks and view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
+    annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db, later_asks=later), db=db, later_asks=later)
     rows = [shape(row) for row in _queue_for(user_id, db=db, raw=True, annotated=annotated)]
     notifications: list[dict] = []
     if view == 'activity':
         from doceditor.activity_reply_rows import document_rows
         from infra.activity_approval_rows import approval_rows
         from infra.activity_draft_rows import draft_rows, merge_draft_reviews
-        projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated))
+        projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated, later))
         documents = document_rows(db, user_id)
         rows.extend(public.dedupe_activity_comment_tasks(db, user_id, projected, documents))
         rows.extend(approval_rows(db, user_id))
@@ -345,7 +346,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
     An answered ask wakes its asker inside the write; that thread is driven
     once the write has committed, so its Turn starts now.
     """
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     woken: list[str] = []
     try:
@@ -370,7 +371,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
 async def post_dispose(artifact_id: str, body: DisposeBody):
     """A parent disposition (S5b). A blocking review failure halts approve_to_user
     unless an authorized override (authority + reason) is supplied."""
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     # The actor a disposition acts AS (override / reroute) must be a thread the
     # caller can access — so a conductor thread cannot merely be named by id.

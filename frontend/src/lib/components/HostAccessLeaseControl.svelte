@@ -19,7 +19,7 @@
 	import HostAccessPendingRequestDrawer from './HostAccessPendingRequestDrawer.svelte';
 	import HostAccessActiveLeaseChip from './HostAccessActiveLeaseChip.svelte';
 	import HostAccessPendingTrigger from './HostAccessPendingTrigger.svelte';
-	import { decisionBlocked, owner, pendingLabel, text } from '$lib/hostAccess/leaseFormat';
+	import { decisionBlocked, fillKindLabel, owner, pendingLabel, text } from '$lib/hostAccess/leaseFormat';
 	import {
 		decisionTargets, focusRestoreIntentForDecision, refocusAfterFailedDecision,
 		restoreComposerFocusAfterLeaseRemoval,
@@ -338,8 +338,8 @@
 			{#key currentPending.id}
 				<AdaptiveDrawer
 					ariaLabel={pendingLabel(currentPending)} flushBottom opaque
-					headless={currentPending.kind === 'fill'} heading={currentPending.kind === 'fill' ? undefined : currentPending.kind === 'script' ? 'Script approval' : 'Host access approval'}
-					initialFocusSelector={currentPending.kind === 'fill' ? '[data-drawer-autofocus]' : '.drawer-done'}
+					heading={currentPending.kind === 'fill' ? fillKindLabel(currentPending) : currentPending.kind === 'script' ? 'Script approval' : 'Host access approval'}
+					initialFocusSelector=".drawer-done"
 					open={pendingOpen}
 					onClose={closePendingDrawer}
 				>
@@ -351,7 +351,6 @@
 						notice={decisionNotice?.leaseId === currentPending.id ? decisionNotice.message : null}
 						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
 						onReject={(event) => { void decide(currentPending, 'reject', event); }}
-						onClose={closePendingDrawer}
 					/>
 				</AdaptiveDrawer>
 			{/key}

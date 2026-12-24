@@ -135,6 +135,8 @@ async def resolve_claimed_target(
 
     try:
         return await hold_unless_runnable(await resolve(), admission.batch)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
     except BaseException as error:
         await fail_unrun_claim(admission, error)
         raise

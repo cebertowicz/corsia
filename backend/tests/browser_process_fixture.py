@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_chrome, browser_cli, browser_executables, browser_session_launch
+from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_session_launch
 from host_access import browser_identity as identity, browser_sessions as sessions
 
 # Bounds only a child that never starts; a healthy one returns at once. Loaded CI runners took >3 s (#2679).
@@ -186,6 +186,7 @@ def synthetic_browser(monkeypatch):
 
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))
+    monkeypatch.setattr(browser_chrome_choice, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
     monkeypatch.setattr(asyncio, 'open_unix_connection', fake.connect)
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)

@@ -27,7 +27,6 @@ ok() { :; }
 BACKEND_PORT=9999
 CORSIA_TOKEN=test-token
 source scripts/corsia.d/runtime.sh
-acquire_restart_operation() { return 0; }
 """
 
 
@@ -234,100 +233,96 @@ drain_and_wait restart 9999
     assert result.stderr == "WARN: Could not set drain mode\n"
 
 
-def test_drain_uses_preacquired_exact_operation_with_legacy_backend(
+def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
     tmp_path: Path,
 ) -> None:
+    """A newer checkout can't claim in an older server's database, so the server claims."""
+    unusable = tmp_path / "python"
+    unusable.write_text(
+        "#!/bin/bash\n"
+        "echo 'sqlite3.OperationalError: table self_restart_requests has no column named kind' >&2\n"
+        "exit 1\n"
+    )
+    unusable.chmod(unusable.stat().st_mode | stat.S_IXUSR)
     trace = tmp_path / "curl.log"
-    operation = tmp_path / "operation"
     result = _run_bash(
         _RUNTIME_PREAMBLE
         + """
-acquire_restart_operation() {
-    printf '%s' "$1" > "$OPERATION"
-}
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+PYTHON="$UNUSABLE_PYTHON"
 curl() {
     printf '%s\\n' "$*" >> "$CURL_TRACE"
-    current="$(cat "$OPERATION")"
     case " $* " in
         *" -X POST "*"/api/system/drain/ready?"*)
-            printf '{"ok":true,"operation_id":"%s"}\n200' "$current"
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$operation_id"
             ;;
         *" -X POST "*"/api/system/drain?"*)
-            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s","reason":"%s"}\n200' "$current" "$reason"
+            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s"}\n200' "$requested_id"
             ;;
         *)
-            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$current"
+            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$operation_id"
             ;;
     esac
 }
 drain_and_wait restart 9999 || exit
-printf '%s' "$CORSIA_RESTART_OPERATION_ID" > "$OPERATION"
+printf '%s' "$CORSIA_RESTART_OPERATION_ID"
 """,
-        env={"CURL_TRACE": str(trace), "OPERATION": str(operation)},
+        env={"CURL_TRACE": str(trace), "UNUSABLE_PYTHON": str(unusable)},
     )
 
     assert result.returncode == 0, result.stderr
-    assert re.fullmatch(r"[0-9a-f]{32}", operation.read_text())
-    assert "corsia-operation:" in trace.read_text()
+    assert result.stderr == ""
+    operation_id = result.stdout[-32:]
+    assert re.fullmatch(r"[0-9a-f]{32}", operation_id)
+    assert f"corsia-operation:{operation_id}" in trace.read_text()
 
 
-def test_acquire_restart_operation_calls_the_canonical_owner(tmp_path: Path) -> None:
-    fake_python = tmp_path / "python"
-    trace = tmp_path / "owner-args"
-    operation_id = "d" * 32
-    fake_python.write_text(
-        "#!/bin/bash\n"
-        "printf '%s\\n' \"$3\" \"$4\" \"$5\" > \"$OWNER_TRACE\"\n"
-        "printf '%s' \"$4\"\n"
-    )
-    fake_python.chmod(fake_python.stat().st_mode | stat.S_IXUSR)
-
-    result = _run_bash(
-        """
-BACKEND_DIR=/owned/backend
-PYTHON="$FAKE_PYTHON"
-source scripts/corsia.d/runtime.sh
-acquire_restart_operation "$OPERATION_ID" "cli restart marker"
-""",
-        env={
-            "FAKE_PYTHON": str(fake_python),
-            "OPERATION_ID": operation_id,
-            "OWNER_TRACE": str(trace),
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert trace.read_text().splitlines() == [
-        "/owned/backend",
-        operation_id,
-        "cli restart marker",
-    ]
-
-
-def test_drain_refuses_before_post_when_exact_acquisition_loses(
-    tmp_path: Path,
-) -> None:
-    trace = tmp_path / "curl.log"
+def test_drain_says_why_the_server_could_not_be_asked() -> None:
     result = _run_bash(
         _RUNTIME_PREAMBLE
         + """
-acquire_restart_operation() { return 1; }
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
 curl() {
-    printf '%s\\n' "$*" >> "$CURL_TRACE"
+    printf 'curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\\n' >&2
+    printf '\\n000'
+    return 28
+}
+drain_and_wait restart 9999
+""",
+    )
+
+    assert result.returncode != 0
+    assert result.stderr == (
+        "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
+        "WARN: Could not set drain mode\n"
+    )
+
+
+def test_drain_accepts_a_good_reply_that_came_with_a_stray_warning() -> None:
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+curl() {
     case " $* " in
-        *" -X POST "*"/api/system/drain?"*)
-            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"01234567-89a","reason":"%s"}\n200' "$reason"
+        *" -X POST "*"/api/system/drain/ready?"*)
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$operation_id"
             ;;
-        *) return 22 ;;
+        *" -X POST "*"/api/system/drain?"*)
+            printf 'a stray warning\\n' >&2
+            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s"}\n200' "$requested_id"
+            ;;
+        *)
+            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$operation_id"
+            ;;
     esac
 }
 drain_and_wait restart 9999
 """,
-        env={"CURL_TRACE": str(trace)},
     )
 
-    assert result.returncode != 0
-    assert not trace.exists()
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "a stray warning\n"
 
 
 def test_prepared_update_adopts_its_legacy_settings_operation(tmp_path: Path) -> None:
@@ -868,7 +863,6 @@ ok() { :; }
 BACKEND_PORT=9999
 CORSIA_TOKEN=test-token
 source scripts/corsia.d/runtime.sh
-acquire_restart_operation() { return 0; }
 curl() {
     case " $* " in
         *" -X POST "*"/api/system/drain?"*)
@@ -1961,6 +1955,29 @@ def test_backend_status_reports_source_and_frontend_dirty_states() -> None:
     assert "Dirty state: backend dirty, frontend dirty, checkout clean" in result.stdout
 
 
+def test_backend_status_of_an_installed_app_reports_no_checkout() -> None:
+    result = _run_bash(
+        """
+    ok() { :; }
+    fail() { printf 'FAIL: %s\\n' "$*" >&2; }
+    BACKEND_PORT=9999
+    source scripts/corsia.d/runtime.sh
+    is_app_mode() { return 0; }
+    curl() {
+        printf '%s' '{"frontend":{"full_hash":"abc123","dirty":true},"backend":{"full_hash":"abc123","dirty":true}}'
+    }
+    service_managed() { return 1; }
+    backend_pids() { :; }
+    print_backend_status
+    """
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Revision: abc123" in result.stdout
+    assert "Checkout" not in result.stdout
+    assert "Dirty state" not in result.stdout
+
+
 def test_backend_status_rejects_mixed_runtime_revisions() -> None:
     result = _run_bash(
         """
@@ -2542,6 +2559,8 @@ service_restart
     )
 
     assert result.returncode != 0
+    # The forward path exhausts its bound, then the restore waits out the
+    # same temporary exit 5 within the same bound before failing (#4655).
     assert trace.read_text().splitlines() == [
         "bootout gui/501/com.corsia.prod",
         f"bootstrap gui/501 {trace}.plist",
@@ -2549,6 +2568,10 @@ service_restart
         f"bootstrap gui/501 {trace}.plist",
         "sleep 1",
         f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
         f"bootstrap gui/501 {trace}.plist",
     ]
     assert (
@@ -2596,6 +2619,349 @@ service_restart
         f"bootstrap gui/501 {trace}.plist",
         f"bootstrap gui/501 {trace}.plist",
     ]
+
+
+def test_service_restart_restore_retries_transient_bootstrap_status_5(
+    tmp_path: Path,
+) -> None:
+    """The restore waits out a temporary exit 5 the way the forward path does.
+
+    #4655: when launchd is still releasing the old job, a 5 on the restore's
+    bootstrap no longer leaves the backend down after the prior definition
+    was put back; the wait ends with the prior definition loaded and healthy.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    case "$attempts" in
+        1) printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2; return 64 ;;
+        2) printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2; return 5 ;;
+    esac
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert not list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
+
+def test_service_restart_restore_reports_exhausted_bootstrap_status_5(
+    tmp_path: Path,
+) -> None:
+    """A launchd that never frees the job still ends in today's error.
+
+    #4655: the restore's wait is bounded by the same
+    CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS as the forward path; when it runs out
+    on unconfirmed exit 5s, the failure carries launchd's last status and
+    text and the preserved recovery copy stays.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    if [ "$attempts" -eq 1 ]; then
+        printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+        return 64
+    fi
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS=2
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert (
+        "Production unavailable: the replacement failed and the prior "
+        "com.corsia.prod service definition could not be restored "
+        "(exit 5): Bootstrap failed: 5: Input/output error"
+    ) in result.stderr
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+    ]
+    backups = list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "old plist\n"
+
+
+def test_service_restart_restore_does_not_retry_non_5_bootstrap_failure(
+    tmp_path: Path,
+) -> None:
+    """Control for #4655: a status other than 5 fails the restore at once.
+
+    One bootstrap of the prior definition, no wait, and the failure carries
+    launchd's status and text -- exactly as before the restore learned to
+    wait out a temporary exit 5.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+    return 64
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert (
+        "Production unavailable: the replacement failed and the prior "
+        "com.corsia.prod service definition could not be restored "
+        "(exit 64): Bootstrap failed: 64: invalid request"
+    ) in result.stderr
+    traced = trace.read_text().splitlines()
+    assert traced == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+    ]
+    assert not [line for line in traced if line.startswith("sleep")]
+
+
+def test_service_restart_restore_runs_when_called_under_set_e(
+    tmp_path: Path,
+) -> None:
+    """A failed forward bootstrap must not end the script before the restore.
+
+    scripts/corsia sets `set -e`; a bare call to service_restart runs its
+    body under errexit, where `wait; status=$?` would exit on the failed
+    bootstrap. The wait's status is captured with `||`, so the restore still
+    runs.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        "set -e\n"
+        + _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    if [ "$attempts" -eq 1 ]; then
+        printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+        return 64
+    fi
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
+
+def test_service_restart_preserves_state_when_stale_eviction_cannot_confirm_teardown(
+    tmp_path: Path,
+) -> None:
+    """An unconfirmed teardown during the stale eviction ends the restart.
+
+    The shared wait's status 3 (bootout exit 2 while evicting a stale
+    loaded definition): the hold is preserved and the restart stops, the
+    same as the eviction inside the restart loop did before the wait was
+    shared.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_is_loaded() { return 0; }
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -ge 2 ] && return 2
+    return 0
+}
+preserve_unquiesced_service_state() {
+    printf 'preserve %s %s\\n' "$3" "$4" >> "$LAUNCHCTL_TRACE"
+}
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+        "preserve com.corsia.prod true",
+    ]
+
+
+def test_service_restart_restores_prior_when_stale_eviction_bootout_fails(
+    tmp_path: Path,
+) -> None:
+    """A stale eviction that cannot quiesce falls back to the prior definition.
+
+    The shared wait's status 4: the 'could not quiesce the stale launchd
+    generation' warning, then the restore -- the same as the eviction inside
+    the restart loop did before the wait was shared.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    grep -q '^old plist$' "$SERVICE_PLIST" && return 0
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+LOADED_CHECKS=0
+service_is_loaded() {
+    LOADED_CHECKS=$((LOADED_CHECKS + 1))
+    [ "$LOADED_CHECKS" -le 2 ]
+}
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -ge 2 ] && return 1
+    return 0
+}
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert not list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
+
+@pytest.mark.parametrize("bootout_status", [2, 1], ids=["unconfirmed", "failed"])
+def test_service_restart_restore_fails_when_its_stale_eviction_does(
+    tmp_path: Path, bootout_status: int
+) -> None:
+    """A restore that never loaded the prior definition is not a restored service.
+
+    The restore's own mapping of the shared wait's statuses 3 (teardown
+    unconfirmed) and 4 (teardown failed): the restart fails, the health check
+    is never reached, and nothing is bootstrapped after the failed eviction.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    grep -q '^old plist$' "$SERVICE_PLIST" || return 64
+    return 5
+}
+# Loaded when the restart begins, gone when the restore begins, and stale
+# after the restore's exit 5.
+LOADED_CHECKS=0
+service_is_loaded() {
+    LOADED_CHECKS=$((LOADED_CHECKS + 1))
+    [ "$LOADED_CHECKS" -ne 2 ]
+}
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -lt 2 ] || return "$STALE_BOOTOUT_STATUS"
+}
+service_restart
+""",
+        env={
+            "LAUNCHCTL_TRACE": str(trace),
+            "STALE_BOOTOUT_STATUS": str(bootout_status),
+        },
+    )
+
+    assert result.returncode != 0
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+    ]
+    backups = list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    if bootout_status == 2:
+        assert "ingress remains held" in result.stderr
+        assert "Manual recovery: launchctl bootstrap" not in result.stderr
+    else:
+        assert "could not quiesce the failed com.corsia.prod replacement" in result.stderr
+        assert [backup.read_text() for backup in backups] == ["old plist\n"]
+
+
+@pytest.mark.parametrize("bound", ["0", "00", "1x"])
+def test_service_restart_refuses_a_bound_that_allows_no_attempt(
+    tmp_path: Path, bound: str
+) -> None:
+    """A bound that would never try to load the service stops nothing."""
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={
+            "LAUNCHCTL_TRACE": str(trace),
+            "CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS": bound,
+        },
+    )
+
+    assert result.returncode != 0
+    assert "Invalid launchd bootstrap attempt bound" in result.stderr
+    assert not trace.exists()
+
 
 @pytest.mark.parametrize("operation", ["service_stop", "service_restart"])
 def test_service_mutation_failure_cancels_a_completed_drain(

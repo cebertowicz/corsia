@@ -225,12 +225,12 @@ def _seed_tokens(db, thread_id: str, period: str, tokens: int, *, count: int = 1
     )
 
 
-def _seed_hold(db, agent_id: str, period: str, node_index: int = 0) -> None:
+def _seed_hold(db, agent_id: str, period: str, node_index: int = 0, *, kind: str = "blocked") -> None:
     node_id = f"{agent_id}-{period}-{node_index}"
     db.execute(
         "INSERT INTO plan_node_holds (id,node_id,kind,reason_key,reason,owner_kind,provenance,created_at) "
-        "VALUES (?,?,'blocked','ask','User hold','user','test',?)",
-        (f"hold-{node_id}", node_id, f"{period}T14:00:00Z"),
+        "VALUES (?,?,?,'ask','User hold','user','test',?)",
+        (f"hold-{node_id}", node_id, kind, f"{period}T14:00:00Z"),
     )
 
 
@@ -439,6 +439,30 @@ async def test_descendant_threads_attribute_to_the_agent_that_owns_them(isolated
     assert row["metrics"]["fresh_tokens_per_outcome"]["value"] == pytest.approx(1000 / 20)
     assert row["metrics"]["asks_per_outcome"]["value"] == pytest.approx(2 / 20)
     assert result["project_summaries"][0]["project"]["id"] == "p1"
+
+
+@pytest.mark.asyncio
+async def test_a_task_the_person_paused_is_not_an_ask(isolated_db):
+    """A pause is the person's own act; only a decision raised or a task blocked on them asks for their time."""
+    from api.measurement import measurement_series
+
+    periods = _frame()
+
+    def seed(db):
+        _seed_project(db, "p1")
+        _seed_agent(db, "worker", project_id="p1")
+        for period in periods:
+            _seed_period(db, "worker", period, 20)
+            _seed_decision(db, "worker", period, 0)
+            _seed_hold(db, "worker", period)
+            _seed_hold(db, "worker", period, node_index=1, kind="paused")
+
+    result = await _agents(seed)
+    assert result["rows"][0]["metrics"]["asks_per_outcome"]["value"] == pytest.approx(2 / 20)
+    series = await measurement_series(
+        "asks_per_outcome", project="all", agent="none", grain="weeks", timezone_name="UTC", user=USER)
+    assert [row["value"] for row in series["rows"]] == [pytest.approx(2 / 20)] * len(series["rows"])
+    assert series["rows"]
 
 
 @pytest.mark.asyncio

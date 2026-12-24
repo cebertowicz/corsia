@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 CONSENT_OPERATION = "agent_import_consent"
@@ -125,10 +126,12 @@ class AgentImportTool(Tool):
             return context
         thread_id, thread = context
         if not await run_in_db(_allowed, thread_id, thread.get("project_id")):
-            return f"❌ {NOT_HERE}"
+            return ToolResultText(f"❌ {NOT_HERE}", failed=True)
         facts = await run_in_db(_card_facts, thread_id)
         if isinstance(facts, str):
-            return json.dumps({"error": facts})
+            # No tools found is an empty answer, as a read's nothing_found, except to an install, which then
+            # brings nothing over; an unresolved model stops the card.
+            return ToolResultText(json.dumps({"error": facts}), failed=facts == NO_MODEL or kwargs.get("mode") == "install")
         decision_id = str(kwargs.get("consent_decision_id") or "").strip()
         if not decision_id:
             return json.dumps(_consent_fields(facts, kwargs.get("tools"), thread_id=thread_id), sort_keys=True)
@@ -136,11 +139,15 @@ class AgentImportTool(Tool):
 
         try:
             if kwargs.get("mode") == "install":
-                return json.dumps(await _install(thread_id, thread, decision_id, facts,
-                                                 list(kwargs.get("item_ids") or [])), sort_keys=True)
-            return json.dumps(await _read(thread_id, thread, decision_id, facts), sort_keys=True)
+                installed = await _install(thread_id, thread, decision_id, facts, list(kwargs.get("item_ids") or []))
+                # already_here means the name or the content is already taken in this workspace; the call
+                # can't tell which, so it stays done as before. Failed only when no row did either.
+                held = any(row["outcome"] in ("installed", "already_here") for row in installed["results"])
+                return ToolResultText(json.dumps(installed, sort_keys=True), failed=not held)
+            read = await _read(thread_id, thread, decision_id, facts)
+            return ToolResultText(json.dumps(read, sort_keys=True), failed=read["result"] == "read_failed")
         except ConsentRefused as refusal:
-            return f"❌ {refusal}"
+            return ToolResultText(f"❌ {refusal}", failed=True)
 
 
 def _allowed(thread_id: str, project_id: str | None) -> bool:
@@ -279,8 +286,6 @@ def _authorize_install(db, used, item_ids, now):
             "these item_ids were not offered as new by that read: " + ", ".join(missing)
             + "; install only new item_ids from its skills list"
         )
-    if consent.load_receipt(db, used, INSTALL_OPERATION, texts, {"item_ids": sorted(item_ids)}) is not None:
-        raise consent.ConsentRefused("those skills were already installed from that read")
     return read["tools"]
 
 
@@ -303,7 +308,7 @@ async def _install(thread_id, thread, decision_id, card, item_ids) -> dict[str, 
                                consent_decision_id=decision_id)
     await _in_plan(lambda db: consent.record_receipt(db, used, INSTALL_OPERATION, {
         "items": [{key: row[key] for key in ("item_id", "sha256", "outcome", "reason", "detail") if key in row} for row in results],
-    }, {"item_ids": sorted(item_ids)}))
+    }, {"item_ids": sorted(item_ids), "at": now.isoformat()}))
     for row in results:
         _emit_event(thread_id, "install", outcome=str(row["outcome"]), count=1)
     installed = sum(1 for row in results if row["outcome"] == "installed")

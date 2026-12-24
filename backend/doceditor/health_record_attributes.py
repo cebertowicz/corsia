@@ -8,6 +8,7 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "how": enum_attr("clean", "out_of_time", "usage_limit", "failed", "interrupted", "not_started",
                              "withdrawn"),
             "minutes_claimed": numeric_attr(),
+            "wrapped_up": enum_attr("true", "false"),
         },
         "document.comment.received": {
             "comment_id": id_attr(), "task_id": id_attr(), "from": enum_attr("person", "agent"),
@@ -38,6 +39,12 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         },
         "document.save.refused": {
             "artifact_id": id_attr(), "reason": enum_attr("stale_base", "file_gone"),
+        },
+        # An open document's file was removed or renamed by another program while someone had it in view.
+        "document.file.gone_while_open": {"artifact_id": id_attr()},
+        # A draft still waits for the person and a file it needs is gone.
+        "document.waiting_draft.file_missing": {
+            "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
         },
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),

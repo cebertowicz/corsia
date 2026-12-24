@@ -21,6 +21,7 @@ from tools.action_delivery import deliver_claimed
 from tools.action_drafts import DraftError
 from tools.action_gate import Approved, check_action
 from tools.base import Tool
+from tools.messages_tools import NOT_A_MAC
 from tools.reviewed_drafts import DraftStorageRefused, draft_target, open_draft, save_draft
 
 log = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ class MessagesDraftTool(Tool):
 
     async def execute(self, **kwargs: Any) -> str:
         if not messages_db.is_mac():
-            return texts.NOT_A_MAC
+            return NOT_A_MAC
         thread_id = kwargs.get("_thread_id")
         row = await account.usable_for_thread(thread_id)
         if row is None:
@@ -149,7 +150,7 @@ class MessagesSendTool(Tool):
         if not isinstance(draft_id, str) or not draft_id or not isinstance(revision, str) or not revision:
             return "Error: Pass the draft_id and revision messages_draft returned."
         if not messages_db.is_mac():
-            return texts.NOT_A_MAC
+            return NOT_A_MAC
         try:
             prepared = await self._prepare(kwargs.get("_thread_id"), draft_id, revision)
         except Exception:

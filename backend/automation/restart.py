@@ -20,10 +20,6 @@ RESTART_PENDING_MESSAGE = (
 )
 STEER_TIMEOUT_SECONDS = 4.0
 
-# Detached resume tasks are held here only so the event loop cannot garbage
-# collect a task that is still running; each entry removes itself when done.
-_RESUME_TASKS: set[asyncio.Task] = set()
-
 
 def _execution_class(row) -> str:
     from infra.execution_class import execution_class

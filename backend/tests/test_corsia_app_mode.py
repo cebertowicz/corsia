@@ -1025,7 +1025,7 @@ def test_after_the_swap_a_health_failure_rolls_back_and_starts_the_old_app(app):
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert "did not become healthy" in output
-    assert "went back to version 1.0.0+1" in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
     assert (app.launchd / "rollback_reported").read_text() == "True"
     domain = f"gui/{os.getuid()}"
     assert app.launchd_calls() == [
@@ -1045,6 +1045,25 @@ def test_after_the_swap_a_health_failure_rolls_back_and_starts_the_old_app(app):
     assert not app.bundle.with_name("CORSIA.app.previous").exists()
 
 
+def test_a_rollback_with_no_answering_service_does_not_claim_the_failure_is_unrecorded(app):
+    app.load()
+    app.stage("2.0.0", "2")
+    # The new service never answers, so it can't acknowledge the failure. The
+    # restored one records it after it starts.
+    (app.launchd / "health_fail_generation").write_text("2.0.0+2")
+    (app.launchd / "failure_report_exit").touch()
+
+    result = app.run("restart-prepared", CORSIA_RESTART_OPERATION_ID=OPERATION_ID)
+
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert (app.launchd / "rollback_reported").read_text() == "False"
+    assert "could not be recorded" not in output
+    assert "did not become healthy. Trying to restore version 1.0.0+1." in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
+    assert app.generation() == "1.0.0+1"
+
+
 def test_after_the_swap_a_wrong_version_rolls_back_and_starts_the_old_app(app):
     previous = app.bundle.with_name("CORSIA.app.previous")
     shutil.copytree(app.bundle, previous, symlinks=True)
@@ -1057,7 +1076,7 @@ def test_after_the_swap_a_wrong_version_rolls_back_and_starts_the_old_app(app):
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert "is version 1.0.0+1, not 2.0.0+2" in output
-    assert "went back to version 1.0.0+1" in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
     assert (app.launchd / "rollback_reported").read_text() == "True"
     domain = f"gui/{os.getuid()}"
     assert app.launchd_calls() == [

@@ -139,10 +139,9 @@ async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operatio
     async def drive() -> None:
         await harness_task
         if rolled_back_operation is not None:
-            from automation.restart import _RESUME_TASKS
             from automation.update_failure_notice import tell_conductor_detached
 
-            tell_conductor_detached(rolled_back_operation, _RESUME_TASKS)
+            tell_conductor_detached(rolled_back_operation)
         await drive_startup_continuity(recovered, wakes, logger)
 
     phase_started = time.monotonic()

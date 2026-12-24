@@ -41,6 +41,11 @@ def _cleanup_ephemeral_roots(paths: tuple[str, ...]) -> None:
 atexit.register(_cleanup_ephemeral_roots, tuple(_ephemeral_roots))
 os.environ.setdefault("CORSIA_TEST_MODE", "1")
 os.environ.setdefault("CORSIA_ANALYTICS_DISABLE", "1")
+# LiteLLM fetches its price list over the network the first time it is imported,
+# and in tests that first import can happen inside a SQLite write transaction
+# (input admission estimating tokens), holding the writer for the whole download.
+# Tests use the bundled list, as backend/main.py does for its own import.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 # Every SQLite connection a test opens refuses an aggregate-input write to
 # ``plan_nodes`` outside the sanctioned writers (#731); installed before any
@@ -168,10 +173,9 @@ def mock_emit(monkeypatch):
         captured.append((event, thread_id))
         full.append((event, thread_id, dict(properties or {})))
 
-    monkeypatch.setattr(product_events, "emit_product_event", fake_emit)
-
-    # Patch names rebound by ``from infra.product_events import emit_product_event``.
-    for mod_name in (
+    # Patch names rebound by ``from infra.product_events import emit_product_event``. Import them all
+    # before faking the source: a module first imported after that would keep the fake past this test.
+    modules = [importlib.import_module(mod_name) for mod_name in (
         "api.threads",
         "api.thread_mutations",
         "ws.turn",
@@ -180,8 +184,8 @@ def mock_emit(monkeypatch):
         "api.uploads",
         "core.turns_util",
         "main",
-    ):
-        mod = importlib.import_module(mod_name)
+    )]
+    for mod in (product_events, *modules):
         if hasattr(mod, "emit_product_event"):
             monkeypatch.setattr(mod, "emit_product_event", fake_emit)
 
@@ -275,21 +279,26 @@ def _hide_session_app_loop(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _application_loop_per_test(request, monkeypatch):
-    """A test sees the integration app's loop only when it uses that app.
+    """A test sees the integration app's loop and live documents only when it uses that app.
 
     The session's integration app captures its loop once, in a module global.
     Left alone, whether a test finds a live loop depends on which tests ran
     before it: one that calls ``app_loop.clear`` removes it for every later
     test, and a unit test that runs after the app started hands its
-    after-commit broadcasts to a loop it does not own.
+    after-commit broadcasts to a loop it does not own. The app's live documents
+    run on that loop, so a comment written while they are visible without it is
+    refused.
     """
     import infra.app_loop as app_loop
+    from doceditor import live_runtime
 
-    loop = None
+    loop = documents = None
     if "integration_client" in request.fixturenames:
-        loop = request.getfixturevalue("integration_client").application_loop
+        client = request.getfixturevalue("integration_client")
+        loop, documents = client.application_loop, client.live_documents
     monkeypatch.setattr(app_loop, "_LOOP", loop)
     monkeypatch.setattr(app_loop, "_ENDING", None)
+    monkeypatch.setattr(live_runtime, "_manager", documents)
 
 
 @pytest.fixture(autouse=True)
@@ -369,6 +378,7 @@ def integration_client(integration_workspace):
     import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import infra.service_log_writer as service_log_writer
     import plans.public as plans
     from main import app
     from fastapi.testclient import TestClient
@@ -426,16 +436,22 @@ def integration_client(integration_workspace):
         # fixtures repeatedly replace the active isolated database.
         suspended.enter_context(patch.object(usage_rollup, "schedule_refresh", lambda: None))
         suspended.enter_context(patch.object(live_cost_map, "_refresh", _skip_startup_network_refreshes))
+        # One log writer per process: the session app must not queue every later test's log lines.
+        suspended.enter_context(patch.object(service_log_writer, "start", lambda: None))
         for module, loop_name in _BACKGROUND_LOOPS:
             suspended.enter_context(
                 patch.object(module, loop_name, _suspend_forever)
             )
         client.__enter__()
     import infra.app_loop as app_loop
+    from doceditor import live_runtime
 
-    # The loop startup captured; ``_application_loop_per_test`` hands it to each test that uses this app.
+    # What startup captured; ``_application_loop_per_test`` hands both to each test that uses this app.
     client.application_loop = app_loop._LOOP
+    client.live_documents = live_runtime._manager
     try:
         yield client
     finally:
+        # Shutdown closes the documents this global names; the per-test fixture may have left it None.
+        live_runtime._manager = client.live_documents
         client.__exit__(None, None, None)

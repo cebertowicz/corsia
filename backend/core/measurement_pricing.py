@@ -82,7 +82,7 @@ IDLE_HOURS_SQL = idle_hours_sql("u")
 # (``core.fork_cc_io`` through ``core.fork_usage.bind_usage``); the
 # host-access reviewer has copied the CLI's input, cache-creation and cache-read
 # counts field for field since its first row (2026-07-21,
-# ``llm.isolated_structured._capture_claude_telemetry``). Codex rows before the 2026-08-20
+# ``llm.isolated_contract._capture_claude_telemetry``). Codex rows before the 2026-08-20
 # disjoint contract (#1056) may be thread-cumulative or cache-inclusive,
 # which neither a zero cache nor a matching total disproves. A Codex row is
 # priced only when its id is a 24-hex receipt id: ``_receipt_id`` (turn usage,
@@ -247,6 +247,18 @@ def _listing(model: str, listings: Mapping[str, str]) -> str | None:
     return listings.get(harness.removeprefix("external@")) if harness.startswith("external@") else None
 
 
+def is_unpriced(model: str, listings: Mapping[str, str]) -> bool:
+    """Whether the model can never carry a public API price: local, or an External
+    endpoint whose served identity the regional list does not carry.
+
+    The one "has no API price" rule. ``classify_usage_rows`` prices through it,
+    and any read that judges whether a call's dollars could still be unknown
+    (a plan's usage-recording failures and unmeasured turns) asks it too, so a
+    model is never priced one way and judged another.
+    """
+    return is_not_api_priced(model, _listing(model, listings))
+
+
 def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str]) -> list[dict[str, Any]]:
     """Attach dollars, or the reason there are none, to each grouped ledger shape.
 
@@ -256,10 +268,10 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
     classified: list[dict[str, Any]] = []
     for row in rows:
         model = str(row["model"] or "")
-        listing = _listing(model, listings)
-        if is_not_api_priced(model, listing):
+        if is_unpriced(model, listings):
             classified.append({**row, "outcome": "not_api_priced", "dollars": None})
             continue
+        listing = _listing(model, listings)
         reason = "no_list_price" if price_identity(model, listing) is None else (
             None if row["admission"] == "ok" else row["admission"])
         if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing):

@@ -6,6 +6,7 @@
 	import SubagentConversationLeaf from './SubagentConversationLeaf.svelte';
 	import LegacyPlanDiscussionLeaf from './LegacyPlanDiscussionLeaf.svelte';
 	import BrowserLeaf from './BrowserLeaf.svelte';
+	import DecisionLeaf from './DecisionLeaf.svelte';
 	import ArtifactTabStrip from './ArtifactTabStrip.svelte';
 	import DeliveryConfirmation from './attention/DeliveryConfirmation.svelte';
 	import LinkTabLoadState from './LinkTabLoadState.svelte';
@@ -29,9 +30,7 @@
 		tabViewState, tabDocumentImage, recordTabDocumentPlace, recordTabImagePlace, openTabDocumentImage,
 		recordTabDocumentImageCamera, clearTabDocumentImage,
 	} from '$lib/stores/tabViewState';
-	import {
-		abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered,
-	} from '$lib/openTimingRuntime';
+	import { abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered } from '$lib/openTimingRuntime';
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
@@ -259,9 +258,10 @@
 			</div>
 		{/if}
 		{#if notice}{@render notice()}{/if}
-		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
+		<div class="leaf-body" data-notice-scroll class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} class:decision-canvas={activeTab?.kind === 'decision'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
+				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}{#key `${threadId}\u0000${activeTab.instanceId}`}<DecisionLeaf {threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />{/key}
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}
 				<SubagentConversationLeaf threadId={activeTab.threadId} {onOpenLightbox} />
 				{:else if activeTab?.kind === 'legacy-discussion' && activeTab.artifactId}
@@ -327,7 +327,7 @@
 	.rail {
 		width: 36px; height: 100%; flex-shrink: 0; box-sizing: border-box;
 		display: flex; flex-direction: column; align-items: center; gap: 6px;
-		padding: calc(var(--header-bottom) + 12px) 0 12px;
+		padding: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 12px) 0 12px;
 		border: none; border-left: 1px solid var(--border-subtle);
 		background: var(--glass-thin); cursor: pointer;
 	}
@@ -348,18 +348,11 @@
 	.leaf {
 		height: 100%; display: flex; flex: 1; flex-direction: column; min-width: 0;
 		min-height: 0; overflow: hidden; position: relative;
-		box-sizing: border-box; padding-top: var(--header-bottom);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 		border-left: none;
 		background: var(--bg-primary);
 	}
 	.leaf.compact { flex: 1; border-left: none; }
-	/* The tab strip belongs to the header band, which a status banner does not move: the leaf reaches back up
-	   under the banner (the banner paints over it) and its content starts below the banner as before. */
-	.leaf.expanded {
-		margin-top: calc(-1 * var(--status-banners-height, 0px));
-		height: calc(100% + var(--status-banners-height, 0px));
-		padding-top: calc(var(--header-bottom) + var(--status-banners-height, 0px));
-	}
 	/* Expanded tabs occupy the canvas segment of the shared header. They are out of
 	   leaf flow, so the document begins directly below the header with no second band. */
 	.canvas-header-strip {
@@ -380,7 +373,7 @@
 	.doc-host { display: contents; }
 	.doc-host.covered { visibility: hidden; }
 	.leaf-body.image-canvas, .leaf-body.browser-canvas { overflow: hidden; display: flex; flex-direction: column; }
-	.leaf-body.browser-canvas { padding: 0; }
+	.leaf-body.browser-canvas, .leaf-body.decision-canvas { padding: 0; overflow: hidden; } /* Each lays out its own canvas; a decision docks its band to the bottom edge, as in Activity. */
 	/* The same condition as --doc-phone-inset (DocViewer.css): its text inset sits inside this, so a phone keeps a 12px page gutter outside it. */
 	@media (any-pointer: coarse) and (max-width: 600px) { .leaf-body.document-canvas { --canvas-pad-inline: 12px; } }
 

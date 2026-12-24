@@ -161,7 +161,7 @@ function planEnvelope(tpl: any, m: Made, nodes: any[]) {
 	entry.root_count = nodes.length;
 	entry.display = { label_key: 'waiting', tone_key: 'waiting' };
 	entry.progress = {
-		done: 0, total: nodes.length, open: nodes.length, liveness: 'waiting',
+		done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'waiting',
 		distribution: { ...entry.progress.distribution, done: 0, active: 1, pending_ready: nodes.length - 1, waiting: 1 },
 	};
 	env.target = { kind: 'thread', id: m.id, label: m.title };
@@ -472,7 +472,7 @@ test('plan copy: oversize count and resolved decision', async ({ page, request }
 			await shot(page, 'copy-4-1920');
 		}
 		await page.getByRole('button', { name: /1 decision/ }).click();
-		await expect(page.getByText('That decision is closed. Refreshing the plan.')).toBeVisible();
+		await expect(page.getByText('That decision no longer needs you.')).toBeVisible();
 		await shot(page, `copy-5-${width}`);
 	}
 });

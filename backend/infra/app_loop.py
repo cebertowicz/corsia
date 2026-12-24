@@ -1,7 +1,8 @@
 """The one owner of the application event loop for work started off the loop.
 
 ``lifespan`` captures the running loop once at startup and clears it at
-shutdown. ``submit`` hands a coroutine to that loop from any thread, a DB worker
+shutdown; ``begin_shutdown`` marks the stop as begun while the loop still takes
+work. ``submit`` hands a coroutine to that loop from any thread, a DB worker
 included. Before startup or after shutdown it raises ``AppLoopUnavailable``
 rather than queueing onto a closed loop. A submitted task is tracked, and its
 exception is logged at ERROR, never lost in an unread future.
@@ -20,7 +21,7 @@ from loguru import logger
 from infra.background_tasks import track_background_task
 
 _LOOP: asyncio.AbstractEventLoop | None = None
-# The loop ``clear`` let go of. While it is still open, this process is shutting down.
+# The loop of a process that was told to stop. While it is still open, this process is shutting down.
 _ENDING: asyncio.AbstractEventLoop | None = None
 _LOCK = threading.RLock()
 _AWAITED: set[_Handoff] = set()
@@ -42,6 +43,13 @@ def shutting_down() -> bool:
     """Whether the application's shutdown has begun and its loop is still finishing."""
     loop = _ENDING
     return loop is not None and not loop.is_closed()
+
+
+def begin_shutdown() -> None:
+    """Record that this process is stopping; the loop takes work until ``clear`` lets it go."""
+    global _ENDING
+    with _LOCK:
+        _ENDING = _LOOP or _ENDING
 
 
 def clear() -> None:

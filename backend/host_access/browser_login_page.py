@@ -101,7 +101,8 @@ const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && s
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
 const kept = globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
-return {passwords: 1, form: !!form, user: !!user, action: kept.action, method: kept.method};
+return {passwords: 1, form: !!form, user: !!user, action: kept.action, method: kept.method,
+  fresh: /(^|\s)new-password(\s|$)/i.test(field.getAttribute('autocomplete') || '')};
 })()"""
 
 # Types the username, then the password, each only while its field is still what was checked.
@@ -139,13 +140,14 @@ _TOP_FOCUS = "Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement
 @dataclass(frozen=True)
 class SignInForm:
     """Where the checked field is: its frame's isolated world, whether that frame is the top one, the session
-    that reaches the frame (None: the page's own; a frame of another site is reached only through its own), and the
-    frame's id."""
+    that reaches the frame (None: the page's own; a frame of another site is reached only through its own), the
+    frame's id, and whether the field says it takes a new password (autocomplete new-password: a sign-up)."""
 
     context: int
     top: bool
     session: Any = field(default=None, repr=False, compare=False)
     frame_id: str | None = field(default=None, compare=False)
+    new_password: bool = False
 
 
 def frames(tree: dict) -> list[tuple[dict, bool]]:
@@ -186,7 +188,7 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
     # A form that declares GET would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
-    return SignInForm(context, frame.top, frame.session, frame.id)
+    return SignInForm(context, frame.top, frame.session, frame.id, answer.get("fresh") is True)
 
 
 async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Frame, int, dict]]:
