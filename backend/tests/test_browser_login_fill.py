@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 from host_access import (
-    browser_cdp, browser_control, browser_fill_marks, browser_login_fill as fill, browser_login_page as page,
-    browser_login_requests,
+    browser_cdp, browser_control, browser_fill_marks, browser_grant_records as records, browser_login_fill as fill,
+    browser_login_page as page, browser_login_requests,
     browser_saved_fills, browser_session_commands, browser_step_lifecycle,
 )
 from host_access.browser_session_state import BrowserSessionError
@@ -176,6 +176,35 @@ def _results(monkeypatch) -> list[str]:
             return _real(*a)
         monkeypatch.setattr(saved_login_results, name, recording)
     return called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "recorded"), [
+    ({"storageKey": f"{SITE}/^0https://outer.org"}, ((f"{SITE}/^0https://outer.org",), True)),
+    ({"storageKey": "https://outer.org/"}, ((), False)),
+    ({}, ((), False)),
+    (BrowserSessionError("https://outer.org"), ((), False)),
+])
+async def test_a_frames_storage_key_is_recorded_before_typing_and_never_stops_the_fill(
+        world, tmp_path, caplog, answer, recorded):
+    profile = str(tmp_path / "profile")
+    world.owner.runtime.record.site_profile = profile
+    for rows in (records._states, records._grants, records._generation, records._fences):
+        rows.clear()
+    records.arm(profile, SITE)
+
+    async def call(method, **params):
+        world.steps.append((method, params))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    world.form = page.SignInForm(7, False, SimpleNamespace(call=call), "F1")
+    await fill.fill_saved_login(THREAD, world.login_id)
+    asked = world.steps.index(("Storage.getStorageKeyForFrame", {"frameId": "F1"}))
+    assert asked < world.steps.index("type") and world.steps[-1] == "submit"
+    assert records.frames(profile, "example.com") == recorded
+    assert "outer.org" not in caplog.text
 
 
 @pytest.mark.asyncio
