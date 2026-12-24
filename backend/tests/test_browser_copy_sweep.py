@@ -35,7 +35,7 @@ def test_sweep_preserves_live_saved_and_symlink(tmp_path, monkeypatch):
 
 
 def _hold_launch_lock(root, connection):
-    fd = browser_copy_sweep.lock_profile_root(root, exclusive=False)
+    fd = browser_copy_sweep.lock_folder(root, exclusive=False)
     try:
         connection.send(True)
         if connection.poll(10):
@@ -50,7 +50,7 @@ def test_launch_lock_prevents_sweep_until_record_can_be_written(tmp_path):
     root.mkdir()
     candidate = root / "session-starting"
     candidate.mkdir()
-    fd = browser_copy_sweep.lock_profile_root(root, exclusive=False)
+    fd = browser_copy_sweep.lock_folder(root, exclusive=False)
     try:
         assert browser_copy_sweep.sweep(profile_root=root, socket_root=tmp_path / "sockets") == 0
         assert candidate.is_dir()
@@ -205,7 +205,7 @@ def test_unreadable_record_holds_sweep(tmp_path):
 def test_busy_lock_logs_a_skipped_sweep(tmp_path, caplog):
     root = tmp_path / "profiles"
     root.mkdir()
-    fd = browser_copy_sweep.lock_profile_root(root, exclusive=False)
+    fd = browser_copy_sweep.lock_folder(root, exclusive=False)
     try:
         with caplog.at_level("INFO", logger=browser_copy_sweep.__name__):
             assert browser_copy_sweep.sweep(profile_root=root, socket_root=tmp_path / "sockets") == 0

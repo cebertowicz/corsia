@@ -4,10 +4,8 @@ SQLite has one write lock, so a read inside a write transaction delays every
 other writer for as long as it runs. Each index here bounds one such read by
 what it asks for rather than by a thread's whole history.
 
-One definition serves both the fresh schema and the v83 -> v84 migration, so
-fresh and migrated databases carry identical indexes. Production databases
-never run ANALYZE, so each index is shaped to win the planner's default
-estimates; the v84 tests pin that.
+Production databases never run ANALYZE, so each index is shaped to win the
+planner's default estimates; ``tests/test_schema_migration_v84.py`` pins that.
 """
 
 from __future__ import annotations

@@ -157,6 +157,12 @@ _PINNED_BODIES = {
             db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_1h_tokens INTEGER")
     ''',
     231: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "dead_letter_events" in tables:
+            db.execute(CREATE_INDEX)
+    ''',
+    233: '''
     def step(conn):
         conn.execute("DROP INDEX IF EXISTS idx_learning_loop_triage_subject")
         conn.execute("DROP INDEX IF EXISTS idx_learning_loop_outcome_subject")
@@ -169,9 +175,8 @@ _PINNED_BODIES = {
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
 #: additive, and 208 is the lowest step ever listed. Steps below it take the full
-#: check whatever their author wrote. The whole ladder is squashed into one clean
-#: schema before release, so this floor moves with the squash -- when leading
-#: steps leave MIGRATIONS, raise it to the lowest one that survives.
+#: check whatever their author wrote. If the leading steps that leave MIGRATIONS
+#: ever reach past it, raise it to the lowest one that survives.
 _CLASSIFICATION_FLOOR = 208
 
 #: Steps at or above the floor whose author chose the whole-database
@@ -180,7 +185,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION, 232})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -397,12 +402,18 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "CREATE INDEX IF NOT EXISTS idx_llm_usage_thread\n"
         "        ON llm_usage(thread_id, created_at)"
     )
-    from infra.migration_231_to_232_correction_points import CREATE_NOTE_INDEX
+    from infra.migration_233_to_234_correction_points import CREATE_NOTE_INDEX
     assert ' '.join(CREATE_NOTE_INDEX.split()) == (
         "CREATE INDEX IF NOT EXISTS idx_context_changes_correction_note ON context_change_journal("
         "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.correction_subject') END, "
         "created_at) WHERE CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.kind') "
         "END='correction_note'"
+    )
+
+    from infra.migration_231_to_232_parked_event_index import CREATE_INDEX as PARKED_EVENT_INDEX
+    assert ' '.join(PARKED_EVENT_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_dead_letter_event "
+        "ON dead_letter_events(internal_event, external_id)"
     )
 
 
@@ -438,7 +449,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 ON artifact_reconcile_receipts(thread_id, created_at DESC);
             CREATE TABLE context_change_journal (details_json TEXT, created_at TEXT);
             CREATE TABLE outcome_events (subject_key TEXT, event_name TEXT);
-            -- The unique indexes step 231 drops.
+            -- The unique indexes step 233 drops.
             CREATE UNIQUE INDEX idx_learning_loop_triage_subject ON outcome_events(subject_key)
                 WHERE event_name='learning_loop.correction_triage';
             CREATE UNIQUE INDEX idx_learning_loop_outcome_subject ON outcome_events(subject_key)
@@ -504,7 +515,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 version == 230 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'llm_usage')
             ) or (
                 # Dropping an index writes no table row: the two drops and their schema-row deletes.
-                version == 231 and (event[:3] in {
+                version == 233 and (event[:3] in {
                     (sqlite3.SQLITE_DROP_INDEX, 'idx_learning_loop_triage_subject', 'outcome_events'),
                     (sqlite3.SQLITE_DROP_INDEX, 'idx_learning_loop_outcome_subject', 'outcome_events'),
                 } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))

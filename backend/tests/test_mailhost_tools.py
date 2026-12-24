@@ -146,6 +146,29 @@ async def test_zoho_says_to_turn_imap_on_before_the_password(conductor) -> None:
     assert "IMAP" in result["first_turn_on_imap"] and "IMAP" in result["next"]
 
 
+async def test_a_host_with_no_app_password_page_is_never_told_to_post_one(conductor, servers) -> None:
+    built = servers()
+    first = await _connect(conductor, address=ADDRESS, **_typed(built))
+    again = await _connect(conductor, address=ADDRESS)
+    for result in (first, again):
+        assert result["app_password_url"] is None and result["click_path"] is None
+        assert "Post the app-password page" not in result["next"] and "click_path" not in result["next"]
+        assert "make an app password in their account settings on that host" in result["next"]
+        assert "the account's own password if the host has no app passwords" in result["next"]
+        assert "press Set key" in result["next"] and "goes to: 127.0.0.1." in result["next"]
+
+
+async def test_a_host_with_an_app_password_page_is_told_to_post_it(conductor) -> None:
+    result = await _connect(conductor, address="pat@icloud.com")
+    assert result["app_password_url"] and result["click_path"]
+    assert result["next"] == (
+        "Post the app-password page with post_update as a chat link the person opens in their own browser (its click "
+        "path is in click_path); never open it yourself and never ask for, read or repeat the password. Then tell them: "
+        "on the account's row in Settings › Connected apps, press Set key and paste the app password. CORSIA checks it "
+        "and the account shows Connected in Connected apps."
+    )
+
+
 async def test_gmail_microsoft_and_unknown_hosts_are_refused_without_adding_a_row(conductor) -> None:
     assert "google_connect" in await _connect(conductor, address="pat@gmail.com")
     assert "microsoft_connect" in await _connect(conductor, address="pat@Outlook.com")

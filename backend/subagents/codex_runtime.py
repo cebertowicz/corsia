@@ -83,6 +83,7 @@ from subagents.codex_runtime_support import (
     is_stale_stop_live as _is_stale_stop_live,  # noqa: F401 — seam: codex_turn_transitions reads runtime._is_stale_stop_live at call time
     request_exact_stop as _request_exact_stop,  # noqa: F401 — seam: codex_turn_transitions reads runtime._request_exact_stop at call time
     restore_thread_id as _restore_thread_id,
+    set_aside_closing_session as _set_aside_closing_session,
     working_dir_for_reconstruction as _working_dir_for_reconstruction,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
@@ -94,7 +95,7 @@ from subagents.codex_turn_settlement import (
 from subagents.codex_live_fence import _fence_exact_live, _release_exact_live
 from subagents.codex_runtime_retire import (
     _mark_dead_locked, _retire_locked, _retire_missing_rollout,
-    _shutdown_idle_app_owner, _shutdown_live_owner,
+    _shutdown_idle_app_owner, _shutdown_live_owner, _shutdown_set_aside_sessions,
 )
 
 if TYPE_CHECKING:
@@ -342,7 +343,7 @@ async def _finish_failed_app_server_spawn(
             terminal = await _end_owned_turn(
                 thread_id, live, live.corsia_turn, outcome,
                 error=detail, bcast=bcast, source="codex-app-server:input-rejected",
-                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True,
+                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True, failed_start=True,
             )
         except CommittedTerminalFailure:
             if not live.input_delivery_unproven:
@@ -769,6 +770,7 @@ async def _retire_compacted_provider_context(
             "the local process and resuming its provider thread",
             thread_id,
         )
+        _set_aside_closing_session(thread_id)  # Its stop has begun: a second one can hang or fail this turn.
         await _retire_locked(
             thread_id, held_lock=lock, db=db, broadcast=broadcast,
             keep_resume_handle=True,
@@ -915,9 +917,10 @@ async def _prepare_dispatch_context(
             "Codex still owns the previous Turn; the input remains in the message FIFO"
         )
     has_resume_handle = thread_id in _APP_SESSIONS or thread_id in _CODEX_THREADS
+    set_aside = _set_aside_closing_session(thread_id)
     if has_resume_handle and not await _retire_locked(
         thread_id, held_lock=held_lock, db=db, broadcast=broadcast,
-    ):
+    ) and not set_aside:
         raise CodexPreparedContextStale(
             "Codex could not retire the prior handle for its admitted cold payload"
         )
@@ -1174,9 +1177,7 @@ async def shutdown_all() -> None:
     pending_cancel: asyncio.CancelledError | None = None
     failures: list[str] = []
     bcast = _default_broadcast
-    live_snapshot = tuple(
-        (thread_id, _LIVE.get(thread_id)) for thread_id in _LIVE.ids()
-    )
+    live_snapshot = tuple((thread_id, _LIVE.get(thread_id)) for thread_id in _LIVE.ids())
     for thread_id, live in live_snapshot:
         if live is None or _LIVE.get(thread_id) is not live:
             continue
@@ -1217,12 +1218,11 @@ async def shutdown_all() -> None:
                 thread_id,
                 exc,
             )
+    pending_cancel = await _shutdown_set_aside_sessions(failures, pending_cancel)
     remaining_live = _LIVE.ids()
     remaining_app = tuple(_APP_SESSIONS)
     if remaining_live or remaining_app:
-        failures.append(
-            f"surviving owners: live={remaining_live!r}, app_sessions={remaining_app!r}"
-        )
+        failures.append(f"surviving owners: live={remaining_live!r}, app_sessions={remaining_app!r}")
     if pending_cancel is not None:
         raise pending_cancel
     if failures:
