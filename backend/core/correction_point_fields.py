@@ -22,7 +22,7 @@ def read_said(
 
 
 def _went_wrong(tier: str, value: object) -> str | None:
-    """The sentence on what went wrong: owed for a note, miss or serious, optional for an instruction."""
+    """The sentence on what went wrong: owed for a note, miss or serious, kept if an instruction sends one."""
     if value is not None and not isinstance(value, str):
         raise ValueError("went_wrong must be one sentence of text")
     sentence = (value or "").strip()

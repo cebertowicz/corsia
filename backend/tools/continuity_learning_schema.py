@@ -40,9 +40,9 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
     "went_wrong": {
         "type": "string", "minLength": 1,
         "description": (
-            "Required for a note, miss or serious; optional for instruction; omit for not_correction. The call "
-            "you made that went wrong, in one sentence, naming no person or organization. If you can't tell "
-            "which call, say what came out wrong and that you can't tell."
+            "Required for a note, miss or serious; omit for instruction or not_correction. The call you made "
+            "that went wrong, in one sentence, naming no person or organization. If you can't tell which call, "
+            "say what came out wrong and that you can't tell."
         ),
     },
     "about": {
@@ -53,7 +53,8 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
         },
         "description": (
             "The tasks this point is about, each by `task_id`, with `step_id` for the step where the wrong call "
-            "was made when the task ran in steps. Several tasks are fine. Leave it out when you can't tell which task."
+            "was made when the task ran in steps and you can tell which. Several tasks are fine. Leave it out when "
+            "you can't tell which task."
         ),
     },
     "cause": {
