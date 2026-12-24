@@ -25,7 +25,7 @@ _DELETING: set[str] = set()
 
 def launch_file_present(path: str | None) -> bool:
     """Whether a launch's private file exists and no close has asked for its delete."""
-    return bool(path) and path not in _DELETING and os.path.isfile(path)
+    return path is not None and path not in _DELETING and os.path.isfile(path)
 
 
 def _unlink(path: str) -> None:
