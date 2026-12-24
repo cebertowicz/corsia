@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
 from infra.database import get_db
 from infra.thread_confinement import ConfinementRecordDamaged, read_dirs
@@ -37,6 +38,7 @@ CONFIG = (
     "features.send_message_to_user_async=false",
     "features.tool_suggest=false",
     "features.tool_search=false",
+    "notify=[]",
 )
 
 
@@ -132,35 +134,56 @@ def features_off() -> frozenset[str]:
     })
 
 
-async def assert_captured_features(session) -> None:
-    """Refuse a confined start unless Codex runs with the features the capture checked.
+async def assert_captured_launch(session) -> None:
+    """Refuse a confined start unless Codex runs with the features and settings the capture checked.
 
-    That is each version's own defaults, minus everything CORSIA turns off. Asks
-    Codex what it resolved, not what CORSIA passed. Turning a default feature off
-    is fine. A switched-off feature missing from the reply, or a reply that is
-    partial or unreadable, refuses too.
+    Asks Codex what it resolved, not what CORSIA passed. A partial or unreadable
+    reply refuses too.
     """
     from subagents.codex_app_server_errors import CodexAppServerError
 
     if not session.confined:
         return
     try:
-        # Above the number of features any listed version has, so one page holds all.
-        reply = await session._request("experimentalFeature/list", {"limit": 1000})
-        rows = {row["name"]: (row["enabled"], row["defaultEnabled"]) for row in reply["data"]}
-        if reply.get("nextCursor"):
-            raise ValueError("the list is longer than one page")
-    except (CodexAppServerError, KeyError, TypeError, ValueError) as exc:
-        log.warning("Read-only Codex agent refused: feature settings unreadable: %s", exc)
-        raise ConfinementRefused(_NOT_LIMITED_TO_READING) from exc
+        changed = await _changed_features(session) or await _changed_settings(session)
+    except (CodexAppServerError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        # The error can quote the settings themselves, so only its kind is kept.
+        log.warning("Read-only Codex agent refused: Codex settings unreadable: %s", type(exc).__name__)
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING) from None
+    if changed:
+        log.warning("Read-only Codex agent refused: not as checked: %s", ", ".join(sorted(changed)))
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+
+
+async def _changed_features(session) -> set[str]:
+    """Features that differ from the version's own defaults minus what CORSIA turns off.
+
+    Turning a default feature off is fine. A switched-off feature missing from the reply is not.
+    """
+    # Above the number of features any listed version has, so one page holds all.
+    reply = await session._request("experimentalFeature/list", {"limit": 1000})
+    rows = {row["name"]: (row["enabled"], row["defaultEnabled"]) for row in reply["data"]}
+    if reply.get("nextCursor"):
+        raise ValueError("the list is longer than one page")
     off = features_off()
-    uncaptured = (off - rows.keys()) | {
+    return (off - rows.keys()) | {
         name for name, (on, default) in rows.items()
         if on is not False and (name in off or default is not True)
     }
-    if uncaptured:
-        log.warning("Read-only Codex agent refused: features not as checked: %s", ", ".join(sorted(uncaptured)))
-        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+
+
+async def _changed_settings(session) -> set[str]:
+    """Settings whose resolved value differs from the one the capture ran with."""
+    from subagents.codex_env import governed_codex_model_catalog_path
+
+    home = Path(session.codex_home) if session.codex_home else None
+    captured = {
+        "mcp_servers": {},
+        "notify": [],
+        "model_catalog_json": str(governed_codex_model_catalog_path(home, confined=True)),
+    }
+    reply = await session._request("config/read", {"includeLayers": False, "cwd": session.working_dir})
+    return {name for name, value in captured.items() if reply["config"][name] != value}
 
 
 def tool_surface(working_dir: str, session, confined: bool = False):

@@ -184,8 +184,9 @@ including hosted entries, on cold start and process resume for each admitted
 version. An uncaptured Codex version refuses confined launches until CORSIA
 updates and repeats that proof (`backend/subagents/codex_versions.py`). Before
 it opens or resumes a thread, a confined launch also asks the app-server which
-features are on. It refuses unless they are that version's defaults or fewer,
-with everything CORSIA turns off still off
+features are on and which settings it resolved. It refuses unless the features
+are that version's defaults or fewer, with everything CORSIA turns off still
+off, and the settings it compares are the captured ones
 (`backend/subagents/codex_confinement.py`).
 
 ### Foreground shell invocation identity

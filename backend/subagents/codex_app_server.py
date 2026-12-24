@@ -220,7 +220,7 @@ class CodexAppServerSession:
         if self._closing:
             raise RuntimeError("Codex app-server terminated before process spawn")
         from infra.db_async import run_in_db
-        from subagents.codex_confinement import assert_captured_features, prepare_launch, verify_version
+        from subagents.codex_confinement import assert_captured_launch, prepare_launch, verify_version
 
         await run_in_db(prepare_launch, self)
         if self.confined:
@@ -249,7 +249,7 @@ class CodexAppServerSession:
         await self._initialize()
         if self.control_only:
             return True
-        await assert_captured_features(self)
+        await assert_captured_launch(self)
         await self._start_or_resume_thread()
         if self.task is not None:
             return await self.start_turn(

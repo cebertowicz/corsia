@@ -64,6 +64,12 @@ def seed_home(tmp_path):
     return source
 
 
+def as_started(session, client):
+    """What the start check reads of a session, answered by this client's Codex."""
+    return SimpleNamespace(confined=True, working_dir=session.working_dir, codex_home=session.codex_home,
+                           _request=client.rpc)
+
+
 def definitions():
     return tuple({"type": "function", "function": {
         "name": name, "description": "Read reviewed inputs",
@@ -133,7 +139,7 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
             account = await client.rpc("account/read", {"refreshToken": False})
             assert account["account"]["type"] == "chatgpt"
             # The start check must pass on the setup this capture proves.
-            await confinement.assert_captured_features(SimpleNamespace(confined=True, _request=client.rpc))
+            await confinement.assert_captured_launch(as_started(cold, client))
             started = await client.rpc("thread/start", {
                 **params, "environments": [], "dynamicTools": to_dynamic_tool_specs(definitions()),
             })
@@ -141,8 +147,9 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
             await client.complete_turn(provider_id)
         # Entire process is gone. Resume must restore persisted definitions only;
         # do not send dynamicTools, and keep native environment tools unavailable.
-        async with AppServerClient(session(provider_id)) as client:
-            await confinement.assert_captured_features(SimpleNamespace(confined=True, _request=client.rpc))
+        resumed = session(provider_id)
+        async with AppServerClient(resumed) as client:
+            await confinement.assert_captured_launch(as_started(resumed, client))
             await client.rpc("thread/resume", {**params, "threadId": provider_id, "excludeTurns": True})
             await client.complete_turn(provider_id)
 

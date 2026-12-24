@@ -1,8 +1,9 @@
-"""A confined Codex agent starts only with the features its version was checked with."""
+"""A confined Codex agent starts only with the features and settings its version was checked with."""
 from __future__ import annotations
 
 import json
 import sys
+import traceback
 
 import pytest
 
@@ -18,7 +19,7 @@ REFUSED = (
 )
 # Answers the app-server protocol and records every method it was sent.
 FAKE = """#!{python}
-import json, sys
+import json, os, sys
 if "--version" in sys.argv:
     print({version!r})
     raise SystemExit
@@ -28,7 +29,10 @@ for line in sys.stdin:
         handle.write(message["method"] + "\\n")
     if "id" not in message:
         continue
+    if message["method"] == "config/read":
+        assert message["params"]["cwd"] == os.getcwd()
     replies = {{"experimentalFeature/list": json.loads({features!r}),
+               "config/read": json.loads({settings!r}),
                "thread/start": {{"result": {{"thread": {{"id": "provider-thread"}}}}}},
                "thread/resume": {{"result": {{"thread": {{"id": "provider-thread"}}}}}}}}
     reply = replies.get(message["method"], {{"result": {{}}}})
@@ -48,20 +52,29 @@ def rows(cursor=None, **changed):
     ]}}
 
 
-async def start(tmp_path, monkeypatch, features, provider_thread, confined=True):
+def settings(tmp_path, **changed):
+    """Codex's reply on a launch nobody else changed; None leaves a setting out."""
+    own_list = tmp_path.resolve() / "home" / "corsia-confined-model-catalog.json"
+    read = {"model_provider": "openai", "mcp_servers": {}, "notify": [], "model_catalog_json": str(own_list), **changed}
+    return {"result": {"origins": {}, "config": {name: value for name, value in read.items() if value is not None}}}
+
+
+async def start(tmp_path, monkeypatch, features, provider_thread, confined=True, config_read=None):
     """Run the real start against the fake."""
     from infra import config
 
     log = tmp_path / "methods"
     binary = tmp_path / "fake-codex"
     binary.write_text(FAKE.format(python=sys.executable, log=str(log), features=json.dumps(features),
+                                  settings=json.dumps(config_read or settings(tmp_path)),
                                   version=sorted(confinement.CAPTURED_CODEX_VERSIONS)[-1]))
     binary.chmod(0o700)
     monkeypatch.setattr(config, "RUNTIME_DIR", tmp_path / "runtime")
     monkeypatch.setattr(confinement, "confined_dirs", lambda *_args: ("/review",) if confined else None)
     monkeypatch.setattr(vendor_write_admission, "prepare_session_launch", lambda *_args: None)
     session = CodexAppServerSession(binary=str(binary), task=None, corsia_thread_id="worker",
-                                    codex_thread_id=provider_thread, dynamic_tools=definitions())
+                                    codex_thread_id=provider_thread, dynamic_tools=definitions(),
+                                    codex_home=str(tmp_path / "home"))
     monkeypatch.setattr(session, "build_env", lambda: {"PATH": "/usr/bin:/bin"})
     monkeypatch.setattr("subagents.codex_launch_policy.build_cmd", lambda _session: [str(binary)])
     try:
@@ -85,7 +98,7 @@ def provider_thread(request):
 async def test_starts_with_the_checked_features(tmp_path, monkeypatch, provider_thread, features):
     await start(tmp_path, monkeypatch, features, provider_thread)
     opened = "thread/resume" if provider_thread else "thread/start"
-    assert sent(tmp_path) == ["initialize", "initialized", "experimentalFeature/list", opened]
+    assert sent(tmp_path) == ["initialize", "initialized", "experimentalFeature/list", "config/read", opened]
 
 
 @pytest.mark.parametrize("features", [
@@ -114,7 +127,42 @@ async def test_refuses_before_any_thread_opens(tmp_path, monkeypatch, provider_t
 async def test_log_names_the_features_that_stopped_it(tmp_path, monkeypatch, caplog):
     with pytest.raises(ConfinementRefused):
         await start(tmp_path, monkeypatch, rows(shell_tool=True, memories=None, new_tool=True), None)
-    assert "features not as checked: memories, new_tool, shell_tool" in caplog.text
+    assert "not as checked: memories, new_tool, shell_tool" in caplog.text
+
+
+SERVER = {"org": {"command": "/private/ORG-VALUE"}}
+
+
+@pytest.mark.parametrize("changed, logged", [
+    ({"mcp_servers": SERVER}, "not as checked: mcp_servers"),
+    ({"notify": ["/private/ORG-VALUE"]}, "not as checked: notify"),
+    ({"model_catalog_json": "/private/ORG-VALUE"}, "not as checked: model_catalog_json"),
+    ({"mcp_servers": SERVER, "notify": ["/private/ORG-VALUE"]}, "not as checked: mcp_servers, notify"),
+    ({"mcp_servers": None}, "unreadable: KeyError"),
+    ({"notify": None}, "unreadable: KeyError"),
+    ({"model_catalog_json": None}, "unreadable: KeyError"),
+], ids=["tool-server", "command", "model-list", "two", "no-servers", "no-command", "no-model-list"])
+@pytest.mark.asyncio
+async def test_refuses_a_setting_that_differs(tmp_path, monkeypatch, caplog, provider_thread, changed, logged):
+    with pytest.raises(ConfinementRefused) as error:
+        await start(tmp_path, monkeypatch, rows(), provider_thread, config_read=settings(tmp_path, **changed))
+    assert str(error.value) == REFUSED
+    assert sent(tmp_path) == ["initialize", "initialized", "experimentalFeature/list", "config/read"]
+    assert logged in caplog.text
+
+
+@pytest.mark.parametrize("reply", [
+    {"error": {"code": -32603, "message": "bad value ORG-VALUE", "data": "ORG-VALUE"}},
+    {"result": None}, {"result": {}}, {"result": {"config": None}}, {"result": {"config": ["ORG-VALUE"]}},
+], ids=["error", "null", "no-config", "null-config", "odd-config"])
+@pytest.mark.asyncio
+async def test_refuses_when_settings_cannot_be_read(tmp_path, monkeypatch, caplog, provider_thread, reply):
+    with pytest.raises(ConfinementRefused) as error:
+        await start(tmp_path, monkeypatch, rows(), provider_thread, config_read=reply)
+    assert str(error.value) == REFUSED
+    assert sent(tmp_path)[-1] == "config/read"
+    # An organization's own settings stay out of the log and out of any printed error.
+    assert "ORG-VALUE" not in caplog.text + "".join(traceback.format_exception(error.value))
 
 
 @pytest.mark.asyncio
