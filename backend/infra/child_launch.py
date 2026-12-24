@@ -81,7 +81,7 @@ def _wait_for_exit(popen: subprocess.Popen) -> None:
         popen.wait()
         return
     try:
-        while os.waitid(os.P_PID, popen.pid, os.WEXITED | os.WNOWAIT).si_code == os.CLD_STOPPED:
+        while (seen := os.waitid(os.P_PID, popen.pid, os.WEXITED | os.WNOWAIT)) and seen.si_code == os.CLD_STOPPED:
             # macOS also reports a stopped child here; take that notice and keep waiting for the exit.
             os.waitid(os.P_PID, popen.pid, os.WSTOPPED | os.WNOHANG)
     except ChildProcessError:
