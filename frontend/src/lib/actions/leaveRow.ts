@@ -3,8 +3,8 @@ import { ms } from '$lib/popoverMotion';
 /**
  * Eases a list row out before its owner removes it: the row's height, padding, rule and the list's gap collapse to nothing while it fades,
  * so the rows below close up instead of jumping, and the panel holding the list (settleHeight) follows frame by frame.
- * With `reduced` nothing slides: the row only fades, over `--dur-tight`, and the removal that follows is a cut. (Where a panel
- * that settles its own height holds the list, the owner skips the leave under reduced motion: that crossfade carries the change.)
+ * With `reduced` nothing slides: the row only fades, over `--dur-tight`, and the removal that follows is a cut. (In a sheet
+ * under reduced motion the owner skips the leave: the sheet cuts to its new height, and the row goes in that same cut.)
  * The owner removes the row once `duration` has passed (`leaveDuration`); this action never removes anything itself.
  */
 export function leaveDuration(reduced: boolean): number {

@@ -1,16 +1,14 @@
-import { ms } from '$lib/popoverMotion';
 /**
  * Eases a bottom-anchored panel from its old height to its new one when its content changes the height
  * (a filter that leaves fewer rows, a footer appearing), instead of snapping in a single frame.
  *
  * Only a change nothing else is easing is eased: a detent move already transitions `max-height`, content that
  * grows through its own height animation (a slide, a textarea) carries the panel with it frame by frame, and a drag
- * is the user's own motion. With `enabled` false (a drag) the change is a cut. With `reduced` the size change cuts
- * and what is new in the panel fades in over `--dur-tight` instead: reduced motion crossfades, nothing slides.
+ * is the user's own motion. With `enabled` false (a drag, or reduced motion) the change is a cut: there is no copy of
+ * the old content to crossfade from, so fading the new content in would blink the whole panel.
  */
-export function settleHeight(node: HTMLElement, options: { enabled: boolean; reduced?: boolean }) {
+export function settleHeight(node: HTMLElement, options: { enabled: boolean }) {
 	let enabled = options.enabled;
-	let reduced = options.reduced ?? false;
 	let last = node.getBoundingClientRect().height;
 	let animation: Animation | null = null;
 	let destroyed = false;
@@ -22,13 +20,6 @@ export function settleHeight(node: HTMLElement, options: { enabled: boolean; red
 	/** Content that animates its own height already carries the panel with it, frame by frame. */
 	const contentEases = () => typeof node.getAnimations === 'function' && node.getAnimations({ subtree: true }).some((item) =>
 		item !== animation && item.playState === 'running' && (item.effect as KeyframeEffect | null)?.getKeyframes?.().some((frame) => 'height' in frame));
-	const fadeIn = () => {
-		const style = getComputedStyle(node);
-		const duration = ms('--dur-tight') || 120;
-		for (const child of Array.from(node.children)) {
-			if (child instanceof HTMLElement && !child.classList.contains('drawer-chrome')) child.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: style.getPropertyValue('--ease-snap') || 'ease-out' });
-		}
-	};
 	const run = (from: number, to: number) => {
 		// The panel's own animation changes its size; observe it again once that animation settles.
 		observer?.unobserve(node);
@@ -61,8 +52,7 @@ export function settleHeight(node: HTMLElement, options: { enabled: boolean; red
 		// Growing around an open thread must not clip its discussion and reply field during the resize.
 		if (now > from && node.querySelector('[data-comment-card] textarea')) return;
 		if (contentEases()) return;
-		if (reduced) fadeIn();
-		else run(from, now);
+		run(from, now);
 	});
 	const moveStart = (event: TransitionEvent) => { if (event.target === node && event.propertyName === 'max-height') detentMoves++; };
 	const moveEnd = (event: TransitionEvent) => {
@@ -75,7 +65,7 @@ export function settleHeight(node: HTMLElement, options: { enabled: boolean; red
 	node.addEventListener('transitioncancel', moveEnd);
 	observer?.observe(node);
 	return {
-		update(next: { enabled: boolean; reduced?: boolean }) { enabled = next.enabled; reduced = next.reduced ?? false; },
+		update(next: { enabled: boolean }) { enabled = next.enabled; },
 		destroy() {
 			destroyed = true;
 			observer?.disconnect();

@@ -189,7 +189,7 @@
 			aria-label={ariaLabel}
 			tabindex="-1"
 			use:focusTrap={{ onEscape: onClose, autoFocus: false }}
-			use:settleHeight={{ enabled: open && !drag.dragging, reduced: $prefersReducedMotion }}
+			use:settleHeight={{ enabled: open && !drag.dragging && !$prefersReducedMotion }}
 			onpointerdown={drag.press}
 			onpointermove={drag.move}
 			onpointerup={drag.finish}
