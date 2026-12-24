@@ -87,6 +87,15 @@ describe('versioned live failures', () => {
 		expect(session.fileError).not.toContain('private fixture');
 	});
 
+	it('shows a save refused because the document was deleted as one sentence, without a second "not saved"', async () => {
+		const { session, sent, send } = owner();
+		const saving = session.flush();
+		const deleted = 'Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.';
+		send({ type: 'doc_error', request_id: sent.at(-1)!.request_id, kind: 'no_such_file', message: deleted, blocking: false });
+		await expect(saving).rejects.toThrow(deleted);
+		expect(session.failureLines).toEqual([deleted]);
+	});
+
 	it('shows a file gone outside CORSIA on the bar, keeps the text, and clears it once the file is back', () => {
 		const { session, send } = owner();
 		admit(session, 'manager', [{ kind: 'file_gone', clears_through: 0 }]);

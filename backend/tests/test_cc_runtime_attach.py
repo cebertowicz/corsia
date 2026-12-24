@@ -185,6 +185,14 @@ class TestSpawn:
 
         monkeypatch.setattr(event_steps, "load_assistant_step_display", record_display)
         monkeypatch.setattr(settlement, "load_assistant_step_display", record_display)
+        owner_threads: list[int] = []
+        read_owner = event_steps.read_bound_tool_result
+
+        def record_owner(**kwargs):
+            owner_threads.append(threading.get_ident())
+            return read_owner(**kwargs)
+
+        monkeypatch.setattr(event_steps, "read_bound_tool_result", record_owner)
         on_event = _make_on_event(live, thread_id, lambda *_args: None, None)
         _LIVE.put(thread_id, live)
         try:
@@ -198,6 +206,13 @@ class TestSpawn:
                 live=live, child_id=thread_id, identity=live.corsia_turn,
                 bcast=lambda *_args: None, db=None,
             )
+            # A later step is the newest one, so call-1's owner is found by its stored result.
+            await on_event({
+                "kind": "assistant_step", "text": "", "reasoning": "",
+                "tool_uses": [{
+                    "id": "call-2", "name": "mcp__corsia__read_file", "input": {},
+                }],
+            })
             await on_event({
                 "kind": "tool_result", "tool_use_id": "call-1",
                 "content": "delayed provider echo",
@@ -207,6 +222,7 @@ class TestSpawn:
 
         assert seen_threads
         assert all(thread != threading.get_ident() for thread in seen_threads)
+        assert owner_threads and threading.get_ident() not in owner_threads
 
 class TestArtifactRegistration:
 
