@@ -11,7 +11,6 @@ import pytest
 from core.turn_core import TurnIdentity
 from external_harness_usage_helpers import persist_turn
 from llm.resolution import ExecutionTarget
-import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 # A hang guard, not a latency budget: the relaunch waits span real database work and

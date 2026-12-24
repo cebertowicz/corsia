@@ -492,10 +492,16 @@ def _imported_bindings_bound_before_any_patch():
 
     Tests replace these source-module attributes. A lazy first import inside a
     replacement would retain that fake for the rest of the worker after the patch
-    restores, so every such consumer is bound here once against the normal getter.
+    restores, so every such consumer is bound here once against the real function.
     """
+    import api.thread_runtime  # noqa: F401
+    import core.context_preview  # noqa: F401
+    import doceditor.feedback_delivery  # noqa: F401
     import infra.checkpoint_install_preflight  # noqa: F401
     import infra.checkpoint_queries  # noqa: F401
+    import infra.execution_class  # noqa: F401
+    import infra.runtime_truth  # noqa: F401
+    import infra.send_service  # noqa: F401
     import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401

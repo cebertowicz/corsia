@@ -9,8 +9,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
-
 
 def _admitted_input():
     from infra.database import get_db

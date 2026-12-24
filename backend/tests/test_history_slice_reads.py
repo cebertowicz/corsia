@@ -17,8 +17,6 @@ import pytest
 from core.checkpoint_resume import CheckpointWaitScope
 from core.turn_core import TurnIdentity
 from llm.resolution import ExecutionTarget
-import doceditor.feedback_delivery  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
-import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
 
 SMALL, LARGE = "slice-small", "slice-large"
 _PREFIX_TURNS = {SMALL: 3, LARGE: 60}
