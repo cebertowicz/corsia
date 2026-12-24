@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { createClaudeThread } from '../support/heldComments';
 
 // The model picker groups /api/models rows by account. The catalog and the vendor accounts are
 // mocked (a disposable backend has no Claude/Codex account to limit); auth, threads and the
@@ -203,9 +204,7 @@ test.describe('model picker grouped by account', () => {
 
 	test('limited, thread bound to the account: its model stays current and disabled', async ({ page, request }, testInfo) => {
 		const title = `picker bound ${Date.now()}`;
-		const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
-		expect(created.ok()).toBeTruthy();
-		const threadId = (await created.json()).thread_id as string;
+		const threadId = await createClaudeThread(request, title);
 		await serve(page, [...claudeLimited(), ...codex(), ...local()], [ccLockedOut, cxAcct]);
 		await openThreadPicker(page, title);
 		const limited = page.locator('section[data-state="limited"]');
