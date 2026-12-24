@@ -280,12 +280,16 @@ def attribute_unbound_turn_usage(
 
     Called once, right after a mid-Turn binding is written (selection or review
     verification), so the bound attempt carries the whole Turn's cost.
+
+    It runs while the write lock is held, so it must read one Turn's calls. The
+    ``+`` keeps SQLite off the ``thread_id`` index, which it otherwise prefers
+    and which reads every call the thread ever made.
     """
     db.execute(
         """UPDATE llm_usage
            SET plan_id=?,plan_node_id=?,plan_attempt_id=?,
                plan_commitment_id=?,plan_usage_role=?
-           WHERE turn_id=? AND thread_id=? AND plan_id IS NULL""",
+           WHERE turn_id=? AND +thread_id=? AND plan_id IS NULL""",
         (*(binding[field] for field in PLAN_FIELDS), turn_id, thread_id),
     )
     row = db.execute(
