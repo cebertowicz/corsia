@@ -14,6 +14,7 @@ from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_K
 from infra.chat_comment_answers import message_answer_fields
 from infra.chat_comment_index import comment_only
 from infra.database import get_db
+from infra.message_link_keep import LINK_VISIBILITY
 from infra.message_update_schema import not_replaced_sql
 from infra.message_update_state import projection_fields
 from infra.db_async import run_in_db
@@ -22,6 +23,7 @@ from infra.turn_errors import apply_error_next_steps, last_turn_error_id
 
 _PRIVATE_METADATA_KEYS = (
     "runtime_context",
+    LINK_VISIBILITY,
     "_corsia_send_delivery_state",
     "_corsia_queued_accepted_effects",
     "_corsia_queued_runtime_context",
