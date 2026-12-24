@@ -107,9 +107,20 @@ def _work(db, owner: str) -> dict[str, str]:
     phase = add("phase")
     task = add("task", phase)
     run = add("phase", phase, workflow_ref="letter", workflow_version="v1")
-    step = add("task", run, workflow_step="draft", difficulty="routine")
+    # A run's steps carry its workflow_ref too, as ``plans.workflow_fields.build_run`` writes them.
+    step = add("task", run, workflow_ref="letter", workflow_version="v1", workflow_step="draft", difficulty="routine")
+    piece = add("task", step)
+    nested = add(
+        "phase", run, workflow_ref="proof", workflow_version="v1", workflow_step="proof", difficulty="routine",
+    )
+    nested_step = add(
+        "task", nested, workflow_ref="proof", workflow_version="v1", workflow_step="read", difficulty="routine",
+    )
     db.commit()
-    return {"phase": phase, "task": task, "run": run, "step": step}
+    return {
+        "phase": phase, "task": task, "run": run, "step": step,
+        "piece": piece, "nested": nested, "nested_step": nested_step,
+    }
 
 
 @pytest.mark.parametrize("dispatched", [False, True], ids=["by-name", "tool_call"])
@@ -149,7 +160,8 @@ def test_a_point_that_is_no_correction_records_only_its_tier_and_point(db):
 def test_a_point_names_tasks_and_runs_with_the_step_at_any_depth(db):
     mine, theirs = _work(db, AGENT), _work(db, "peer")
     about = [
-        {"task_id": mine["task"]}, {"task_id": mine["run"], "step_id": mine["step"]}, {"task_id": theirs["step"]},
+        {"task_id": mine["task"]}, {"task_id": mine["run"]}, {"task_id": theirs["run"]},
+        *({"task_id": mine["run"], "step_id": mine[part]} for part in ("step", "piece", "nested", "nested_step")),
     ]
     assert not _call({**SORTED, "about": about}).startswith("Error")
     assert _stored(db, TRIAGE_EVENT)["about"] == about
@@ -166,12 +178,27 @@ def test_work_an_agent_cannot_read_an_unknown_id_and_a_plain_phase_get_one_refus
     assert _none_stored(db)
 
 
-def test_a_step_must_be_under_the_task_it_is_named_with(db):
+def test_part_of_a_run_named_as_the_task_is_answered_with_the_run_to_name(db):
     mine = _work(db, AGENT)
-    for step in (mine["step"], mine["task"], "no-such-step"):
-        assert _refusal({**SORTED, "about": [{"task_id": mine["task"], "step_id": step}]}) == (
-            f"about names step {step}, which is not under {mine['task']}; nothing was recorded. Leave that step_id "
-            "out, or name the task or workflow run the step is under, and call again."
+    for part in ("step", "piece", "nested", "nested_step"):
+        for named in ({"task_id": mine[part]}, {"task_id": mine[part], "step_id": "draft"}):
+            assert _refusal({**SORTED, "about": [named]}) == (
+                f"about names {mine[part]} as a task, but it is part of the workflow run {mine['run']}; nothing was "
+                f"recorded. Give task_id {mine['run']}, add step_id {mine[part]} only if you can tell the wrong call "
+                "was made there, and call again."
+            )
+    assert _none_stored(db)
+
+
+def test_a_step_must_be_part_of_the_work_it_is_named_with_and_given_by_its_own_id(db):
+    mine = _work(db, AGENT)
+    for task, step in (
+        (mine["task"], mine["step"]), (mine["task"], mine["task"]), (mine["run"], "draft"), (mine["run"], "no-such-step"),
+    ):
+        assert _refusal({**SORTED, "about": [{"task_id": task, "step_id": step}]}) == (
+            f"about names step {step}, which is not part of {task}; nothing was recorded. step_id is the step's own "
+            "id in the plan, not its name, and only a workflow run has steps. Check both ids, or leave step_id out "
+            "if you can't tell which step, and call again."
         )
     assert _none_stored(db)
 

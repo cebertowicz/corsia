@@ -52,9 +52,9 @@ LEARNING_FIELD_SCHEMAS: dict[str, dict[str, object]] = {
             "properties": {"task_id": {"type": "string"}, "step_id": {"type": "string"}},
         },
         "description": (
-            "The tasks this point is about, each by `task_id`, with `step_id` for the step where the wrong call "
-            "was made when the task ran in steps and you can tell which. Several tasks are fine. Leave it out when "
-            "you can't tell which task."
+            "The tasks this point is about, each by `task_id`. For work that ran as a workflow run, give the run's "
+            "id, and add `step_id`, the step's own id in the plan, only when you can tell which step the wrong call "
+            "was made in. Several tasks are fine. Leave `about` out when you can't tell which task."
         ),
     },
     "cause": {

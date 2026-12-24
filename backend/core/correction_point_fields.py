@@ -49,10 +49,18 @@ def _about(db: sqlite3.Connection, thread_id: str, value: object) -> list[dict[s
                 f"about names {task_id}, which is not a task or a workflow run in a plan you can read; nothing "
                 "was recorded. Check the id and call again. If you can't tell which task, leave it out."
             )
+        run_id = _run_above(db, task_id)
+        if run_id is not None:
+            raise ValueError(
+                f"about names {task_id} as a task, but it is part of the workflow run {run_id}; nothing was "
+                f"recorded. Give task_id {run_id}, add step_id {task_id} only if you can tell the wrong call was "
+                "made there, and call again."
+            )
         if step_id is not None and not _is_under(db, step_id, task_id):
             raise ValueError(
-                f"about names step {step_id}, which is not under {task_id}; nothing was recorded. "
-                "Leave that step_id out, or name the task or workflow run the step is under, and call again."
+                f"about names step {step_id}, which is not part of {task_id}; nothing was recorded. step_id is the "
+                "step's own id in the plan, not its name, and only a workflow run has steps. Check both ids, or "
+                "leave step_id out if you can't tell which step, and call again."
             )
     return value
 
@@ -83,8 +91,27 @@ def _readable_work(db: sqlite3.Connection, thread_id: str, node_id: str) -> bool
     return node["kind"] == "task" or node["workflow_ref"] is not None
 
 
+def _run_above(db: sqlite3.Connection, node_id: str) -> str | None:
+    """The workflow run a node is part of; None for a run itself and for work outside runs.
+
+    A nested run is part of its outer run, as in ``plans.workflow_fields.reader_titles``. Refusing a part
+    named as the task keeps one form for a run's work, and keeps a step from being recorded by an agent
+    that never said it could tell which.
+    """
+    row = db.execute(
+        "WITH RECURSIVE up(id,parent_id,is_run) AS ("
+        " SELECT id,parent_id,kind='phase' AND workflow_ref IS NOT NULL AND workflow_step IS NULL"
+        "  FROM plan_nodes WHERE id=?"
+        " UNION SELECT n.id,n.parent_id,n.kind='phase' AND n.workflow_ref IS NOT NULL AND n.workflow_step IS NULL"
+        "  FROM plan_nodes n JOIN up ON n.id=up.parent_id WHERE NOT up.is_run"
+        ") SELECT id FROM up WHERE is_run AND id<>?",
+        (node_id, node_id),
+    ).fetchone()
+    return None if row is None else str(row["id"])
+
+
 def _is_under(db: sqlite3.Connection, step_id: str, task_id: str) -> bool:
-    """Whether a step sits below a task or run, at any depth, archived work included."""
+    """Whether a step sits below a run, at any depth, archived work included."""
     return db.execute(
         "WITH RECURSIVE up(id) AS ("
         " SELECT parent_id FROM plan_nodes WHERE id=?"
