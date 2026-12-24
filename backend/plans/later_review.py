@@ -31,10 +31,9 @@ surfaces.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.workspace_layout import ABSENT_ERRNOS
 from infra import config, write_effects
 from infra.database import TransactionOwnershipError, write_transaction
 from infra.packed_rows import fetch_all
@@ -71,10 +70,14 @@ def _week_out(instant: str) -> str:
     like rather than parsing a row each sweep; a value that does not parse is a
     defect in the caller, not input.
     """
+    return (_moment(instant) + timedelta(days=REVIEW_DAYS)).isoformat()
+
+
+def _moment(instant: str) -> datetime:
     parsed = status_time.parse(instant)
     if parsed is None:
         raise PlanError(f"not a timestamp: {instant!r}")
-    return (parsed + timedelta(days=REVIEW_DAYS)).isoformat()
+    return parsed
 
 
 def arm(connection, plan_id: str) -> None:
@@ -175,28 +178,11 @@ def _changed_since_review(db, plan_id: str) -> bool:
         return True
     if db.execute(_NEW_BELOW_CUT_SQL, (plan_id, reviewed, later_fields.EVENT, reviewed)).fetchone():
         return True
-    return _priorities_written_after(db, str(plan["owner_id"]), str(reviewed))
+    from registry.priorities_ownership import priorities_written_after
 
-
-def _priorities_written_after(db, thread_id: str, instant: str) -> bool:
-    """Whether a priorities file ranking this thread's work was written after ``instant``."""
-    from registry.priorities_ownership import agent_priorities_files
-
-    parsed = status_time.parse(instant)
-    if parsed is None:
-        raise PlanError(f"not a timestamp: {instant!r}")
-    for path in agent_priorities_files(thread_id, workspace=Path(config.WORKSPACE), db=db):
-        try:
-            if path.stat().st_mtime > parsed.timestamp():
-                return True
-        except OSError as error:
-            if error.errno not in ABSENT_ERRNOS:
-                logger.warning(
-                    "priorities file %s could not be read (%s); counted as unchanged, "
-                    "the weekly Later review stays armed", path, type(error).__name__,
-                )
-            continue
-    return False
+    return priorities_written_after(
+        str(plan["owner_id"]), _moment(str(reviewed)), workspace=Path(config.WORKSPACE), db=db,
+    )
 
 
 def due(db, now: str) -> list:

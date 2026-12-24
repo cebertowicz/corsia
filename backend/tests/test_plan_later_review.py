@@ -17,6 +17,7 @@ from plans import later_review, lifecycle, service, status, status_cursor, wake_
 from plans.errors import PlanError
 from plans.plan_wake import LATER_REVIEW
 from prompts.later_review import LATER_REVIEW_MOVES
+from registry.priorities_ownership import priorities_written_after
 from tests.plan_close_next_helpers import (
     OWNER, owner_plan, plan_update, revision, row, task,
 )
@@ -187,12 +188,12 @@ def test_project_priorities_written_after_review_count_as_changed(db, tmp_path, 
     priorities = root / "context" / "PRIORITIES.md"
     priorities.parent.mkdir(parents=True)
     priorities.write_text("1. Ship the release\n")
-    reviewed = service._now()
-    at = datetime.fromisoformat(reviewed).timestamp()
+    reviewed = datetime.fromisoformat(service._now())
+    at = reviewed.timestamp()
     os.utime(priorities, (at - 3600, at - 3600))
-    assert later_review._priorities_written_after(db, "owner", reviewed) is False
+    assert priorities_written_after("owner", reviewed, workspace=workspace, db=db) is False
     os.utime(priorities, (at + 60, at + 60))
-    assert later_review._priorities_written_after(db, "owner", reviewed) is True
+    assert priorities_written_after("owner", reviewed, workspace=workspace, db=db) is True
 
 
 def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypatch, caplog):
@@ -212,13 +213,14 @@ def test_unreadable_priorities_file_is_logged_not_dropped(db, tmp_path, monkeypa
         return real_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", denied)
-    with caplog.at_level("WARNING", logger="plans.later_review"):
-        assert later_review._priorities_written_after(db, "owner", service._now()) is False
+    now = datetime.fromisoformat(service._now())
+    with caplog.at_level("WARNING", logger="registry.priorities_ownership"):
+        assert priorities_written_after("owner", now, workspace=tmp_path, db=db) is False
     assert any("PRIORITIES.md" in r.getMessage() for r in caplog.records)
     caplog.clear()
-    with caplog.at_level("WARNING", logger="plans.later_review"):
+    with caplog.at_level("WARNING", logger="registry.priorities_ownership"):
         monkeypatch.setattr(Path, "stat", real_stat)
-        assert later_review._priorities_written_after(db, "owner", service._now()) is False
+        assert priorities_written_after("owner", now, workspace=tmp_path, db=db) is False
     assert caplog.records == []
 
 
