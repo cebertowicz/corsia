@@ -25,8 +25,6 @@ _NOTICE_FAILURE = (
     "may still use earlier instructions."
 )
 _log = logging.getLogger(__name__)
-#: The outcomes of a governed receipt that say its write has not landed.
-_UNSETTLED = ("pending", "not_started")
 _GUIDANCE_ONLY = "For skills, bootloaders and context files only: "
 GUIDANCE_PARAMETERS = {
     "reason": {"type": "string", "description": _GUIDANCE_ONLY + "one line on why, naming the decision that changes (not the incident)."},
@@ -75,47 +73,18 @@ def complete_file_write(
     thread_id: str | None,
     workspace: Path,
 ) -> str:
-    """Attach the notice outcome to an agent file tool's string result."""
+    """Attach the notice outcome to an agent file tool's string result.
+
+    Its one caller, ``managed_write``, calls it after the bytes are saved: a refused write raises
+    before this, and a write still settling in an open document's lane never comes here.
+    """
     failure = record_context_source_change(
         path, thread_id=thread_id, workspace=workspace
     )
-    if not settling(result):
-        own_owner(path, thread_id=thread_id, workspace=workspace)
+    own_owner(path, thread_id=thread_id, workspace=workspace)
     if failure is None:
         return result
     return _with_line(result, "context_notice_error", _NOTICE_FAILURE)
-
-
-def _receipt(result: str) -> dict | None:
-    """The result as a JSON object, or None when it is not one."""
-    try:
-        parsed = json.loads(result)
-    except (TypeError, ValueError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def landed(result: str) -> bool:
-    """Whether a tool's reply says its save landed: a committed governed write, or a native success receipt.
-
-    A refused write is not. Every outcome a file tool attaches to a landed save reads the reply
-    here, so the rule is stated once.
-    """
-    receipt = _receipt(result)
-    if receipt is not None:
-        return receipt.get("registry_managed") is True and receipt.get("outcome") not in _UNSETTLED
-    return write_success_path(result) is not None
-
-
-def settling(result: str) -> bool:
-    """Whether a governed receipt says its write is still settling or never started.
-
-    Any other result has landed by the time a file tool completes its save, whatever shape its
-    receipt has: the write, edit and multi-edit tools each report their own. A refusal never reaches
-    a completed save, because a tool answers one before it writes.
-    """
-    receipt = _receipt(result)
-    return receipt is not None and receipt.get("registry_managed") is True and receipt.get("outcome") in _UNSETTLED
 
 
 def own_owner(path: Path, *, thread_id: str | None, workspace: Path) -> None:
@@ -159,7 +128,15 @@ def _with_line(result: str, key: str, line: str) -> str:
 
 def note_dropped_banner(result: str) -> str:
     """Say line 1 was left out, on the receipt of a write that landed; any other result is returned as is."""
-    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed(result) else result
+    try:
+        receipt = json.loads(result)
+    except (TypeError, ValueError):
+        receipt = None
+    if isinstance(receipt, dict):
+        landed = receipt.get("registry_managed") is True and receipt.get("outcome") not in ("pending", "not_started")
+    else:
+        landed = write_success_path(result) is not None
+    return _with_line(result, "note", BANNER_DROPPED_NOTE) if landed else result
 
 
 def managed_write(
