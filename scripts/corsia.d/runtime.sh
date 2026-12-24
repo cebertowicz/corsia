@@ -463,13 +463,13 @@ drain_and_wait() {
         requested_id="$operation_id"
         reason="$reason [corsia-operation:$requested_id]"
         # The running server makes the claim. It knows its own data; these files may be newer than it.
+        # curl's errors go straight to the caller's stderr: mixed into the reply, they would break parsing it.
         if ! start_output=$(loopback_curl -sS --max-time 5 \
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" 2>&1); then
-            start_refusal="$(printf '%s\n' "$start_output" | sed -n 's/^curl: //p')"
-            warn "Could not set drain mode${start_refusal:+: $start_refusal}"
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}"); then
+            warn "Could not set drain mode"
             cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
             return 1
         fi

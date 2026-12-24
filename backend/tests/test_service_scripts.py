@@ -293,9 +293,36 @@ drain_and_wait restart 9999
 
     assert result.returncode != 0
     assert result.stderr == (
-        "WARN: Could not set drain mode: "
-        "(28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
+        "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
+        "WARN: Could not set drain mode\n"
     )
+
+
+def test_drain_accepts_a_good_reply_that_came_with_a_stray_warning() -> None:
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+curl() {
+    case " $* " in
+        *" -X POST "*"/api/system/drain/ready?"*)
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$operation_id"
+            ;;
+        *" -X POST "*"/api/system/drain?"*)
+            printf 'a stray warning\\n' >&2
+            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s"}\n200' "$requested_id"
+            ;;
+        *)
+            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$operation_id"
+            ;;
+    esac
+}
+drain_and_wait restart 9999
+""",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "a stray warning\n"
 
 
 def test_prepared_update_adopts_its_legacy_settings_operation(tmp_path: Path) -> None:
