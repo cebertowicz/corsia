@@ -98,14 +98,9 @@ class ChromeProcess:
         try:
             browser_launch.inherited_args()  # Reject unsafe switches before creating private state.
             if profile is None:
-                from host_access.browser_copy_sweep import lock_profile_root
+                from host_access.browser_copy_sweep import share_folder
                 root = browser_launch.profile_root()
-                locking = asyncio.create_task(asyncio.to_thread(lock_profile_root, root, exclusive=False))
-                try:
-                    copy_lock = await asyncio.shield(locking)
-                except asyncio.CancelledError:
-                    os.close(await locking)
-                    raise
+                copy_lock = await share_folder(root)
                 temporary = Path(tempfile.mkdtemp(prefix="session-", dir=root))
             target = Path(profile) if profile else temporary
             assert target is not None
