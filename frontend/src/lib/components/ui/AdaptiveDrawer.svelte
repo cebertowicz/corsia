@@ -8,6 +8,7 @@
 	import { trackColumnBox, type ColumnBox } from '$lib/actions/trackColumnBox';
 	import { pushBackLayer } from '$lib/historyBackLayer';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
+	import { ms } from '$lib/popoverMotion';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { createSheetDrag } from '$lib/sheetDrag.svelte';
 	import { liftSheetCap, sheetCapped } from '$lib/sheetClearance';
@@ -108,7 +109,7 @@
 	// Reduced motion crossfades over --dur-tight instead of sliding: the sheet is never cut in or out.
 	// The token is read once on mount, never inside the derivation.
 	let tightMs = $state(120);
-	onMount(() => { tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120; });
+	onMount(() => { tightMs = ms('--dur-tight') || 120; });
 	const fadeParams = $derived({ duration: $prefersReducedMotion ? tightMs : 160 });
 	// The sheet's outro ends in onClosed, so under reduced motion it holds still for the crossfade instead of ending at once.
 	const flyParams = $derived(sheetFly($prefersReducedMotion, tightMs));

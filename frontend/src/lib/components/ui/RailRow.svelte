@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { ms } from '$lib/popoverMotion';
 	import { fade, fly } from 'svelte/transition';
 
 	/**
@@ -37,18 +38,18 @@
 	const hasDetails = $derived(Boolean(meta || progress !== undefined));
 
 	function tokenFade(node: Element) {
-		return fade(node, { duration: Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0 });
+		return fade(node, { duration: ms('--dur-tight') });
 	}
 
 	function leadMotion(node: Element, _params: undefined, { direction }: { direction: 'in' | 'out' | 'both' }) {
-		const tight = Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0;
+		const tight = ms('--dur-tight');
 		return fade(node, { duration: direction === 'out' ? tight * 0.5 : tight });
 	}
 
 	function railMotion(node: Element) {
-		const duration = Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-standard')) || 0;
+		const duration = ms('--dur-standard');
 		return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-			? fade(node, { duration: Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0 })
+			? fade(node, { duration: ms('--dur-tight') })
 			: fly(node, { y: 4, duration });
 	}
 </script>

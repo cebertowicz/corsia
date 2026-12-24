@@ -1,3 +1,5 @@
+import { ms } from '$lib/popoverMotion';
+
 /**
  * Eases a list row out before its owner removes it: the row's height, padding and rule collapse to nothing while it fades,
  * so the rows below close up instead of jumping, and the panel holding the list (settleHeight) follows frame by frame.
@@ -6,8 +8,7 @@
  * The owner removes the row once `duration` has passed (`leaveDuration`); this action never removes anything itself.
  */
 export function leaveDuration(reduced: boolean): number {
-	const token = (name: string) => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
-	return reduced ? token('--dur-tight') || 120 : token('--dur-standard') || 220;
+	return reduced ? ms('--dur-tight') || 120 : ms('--dur-standard') || 220;
 }
 
 export function leaveRow(node: HTMLElement, options: { leaving: boolean; reduced?: boolean }) {

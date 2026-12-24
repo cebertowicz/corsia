@@ -1,3 +1,4 @@
+import { ms } from '$lib/popoverMotion';
 /**
  * Eases a bottom-anchored panel from its old height to its new one when its content changes the height
  * (a filter that leaves fewer rows, a footer appearing), instead of snapping in a single frame.
@@ -23,7 +24,7 @@ export function settleHeight(node: HTMLElement, options: { enabled: boolean; red
 		item !== animation && item.playState === 'running' && (item.effect as KeyframeEffect | null)?.getKeyframes?.().some((frame) => 'height' in frame));
 	const fadeIn = () => {
 		const style = getComputedStyle(node);
-		const duration = Number.parseFloat(style.getPropertyValue('--dur-tight')) || 120;
+		const duration = ms('--dur-tight') || 120;
 		for (const child of Array.from(node.children)) {
 			if (child instanceof HTMLElement && !child.classList.contains('drawer-chrome')) child.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: style.getPropertyValue('--ease-snap') || 'ease-out' });
 		}
