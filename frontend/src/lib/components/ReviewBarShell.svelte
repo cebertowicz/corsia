@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-	import { getContext, tick, type Snippet } from 'svelte';
+	import { getContext, tick, untrack, type Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { cubicIn } from 'svelte/easing';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
@@ -26,7 +26,7 @@
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, detailsLabel = 'details', placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
+		status = '', suppressed = false, docked = false, grows = true, detailsLabel = 'details', placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
 		/** Docked only: longer text the question line collapses and opens above the bar (hidden until pressed; Escape closes it). */
 		details?: Snippet;
@@ -36,6 +36,7 @@
 		/** The ask answers from a card docked to the document canvas's bottom edge: at rest the question on one line above the answers; a tap opens it to the asker and the full question. The caller docks only on a phone or a short touch screen; elsewhere the ask keeps its row. */
 		docked?: boolean;
 		emailReview?: boolean;
+		/** False when nothing under the bar is being read yet: it takes its room at once. Read as it is drawn. */ grows?: boolean;
 		view: 'ask' | 'receipt' | 'stale';
 		who?: { name: string; id: string };
 		/** How many others also asked. */
@@ -58,6 +59,7 @@
 	} = $props();
 
 	const detailsId = $props.id();
+	const placed = untrack(() => !grows);
 	const askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
 	const expandable = $derived(ask !== '');
 	let expanded = $state(false);
@@ -145,7 +147,7 @@
 </div>
 {:else}
 <!-- The slot outlives the phase: it grows once when the first ask arrives, and an answer or a replaced notice swaps inside it at the same height. -->
-<div class="rb-slot" bind:this={slotEl}>
+<div class="rb-slot" class:placed bind:this={slotEl}>
 {#if view === 'receipt' && receipt}
 	<section class="review-bar receipt" class:changes={receipt.icon === 'changes'} aria-label={receipt.label} in:swap={{ leaving: false }} out:swap={{ leaving: true }}>
 		<svg class="rb-icon" aria-hidden="true" viewBox="0 0 16 16">
@@ -258,6 +260,7 @@
 	/* `--rb-fade` rests at 1; the swap transition's tick overrides it inline on this same element while the ask's text crossfades. */
 	.rb-slot > .review-bar { grid-area: 1 / 1; min-height: 0; --rb-fade: 1; }
 	.rb-head, .rb-row2 { opacity: var(--rb-fade); }
+	.rb-slot.placed { animation: none; }
 	@keyframes rb-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
 	@keyframes rb-grow-solid { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); } }
 	@keyframes rb-clip { from, to { overflow: hidden; } }

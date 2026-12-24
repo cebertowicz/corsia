@@ -5,6 +5,7 @@
 	import { on } from '$lib/ws';
 	import PersonStepReviewBar from './PersonStepReviewBar.svelte';
 	import ReviewBarShell from './ReviewBarShell.svelte';
+	import { forgetReviewRead } from '$lib/keptReviewRead';
 	import { createReviewBarState, DRAFT_OPEN, REVIEW_ANSWERED, REVIEW_REPLIES, type ReviewBarState } from '$lib/reviewBarState.svelte';
 	import { answerSubmissionFailed, answerSubmitted } from '$lib/stores/cardAnswers';
 	import { ACTIVITY_EMAIL_REVIEW, type ActivityEmailReview } from '$lib/activityEmailReview';
@@ -13,8 +14,10 @@
 	 * The in-view review bar (DCOL-FR12.4): when an agent has asked for a review of this artifact, the
 	 * answer is one click from the reading. `draftOpen` is the comment composer's unsaved text.
 	 */
-	let { artifactId, bar = createReviewBarState(), draftOpen = false, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll }: {
+	let { artifactId, bar = createReviewBarState(), draftOpen = false, reading = true, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll }: {
 		artifactId: string | null; bar?: ReviewBarState; draftOpen?: boolean; suppressed?: boolean; emailReview?: boolean;
+		/** The document itself is on screen. A bar that comes before it takes its room at once, so the document is drawn in its place. */
+		reading?: boolean;
 		/** Answered from the card docked to the document canvas's bottom edge. The caller docks only on a phone or a short touch screen; without it the ask keeps its row in the header (also an image's). */
 		docked?: boolean;
 		/** Open suggestions the bar's own accept applies before it approves; with `onAcceptAll`, the approve button says so. */
@@ -27,9 +30,10 @@
 	} = $props();
 
 	const emailActions = getContext<ActivityEmailReview | undefined>(ACTIVITY_EMAIL_REVIEW);
-	const activityAnswered = getContext<(() => void) | undefined>(REVIEW_ANSWERED);
-	const activityReplies = getContext<(() => string) | undefined>(REVIEW_REPLIES);
-	function answered() { onAnswered?.(); activityAnswered?.(); }
+	const activityAnswered = getContext<((artifactId: string | null) => void) | undefined>(REVIEW_ANSWERED);
+	const activityReplies = getContext<((artifactId: string | null) => string) | undefined>(REVIEW_REPLIES);
+	const grows = $derived(reading && !bar.kept);
+	function answered() { if (artifactId) forgetReviewRead(artifactId); onAnswered?.(); activityAnswered?.(artifactId); }
 
 	const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
 	let noteInput = $state<HTMLTextAreaElement>();
@@ -43,7 +47,7 @@
 
 	const read = $derived(bar.read);
 	const asker = $derived(read?.asker?.name ?? 'An agent');
-	const ask = $derived([read?.ask_reason ?? '', activityReplies?.() ?? ''].filter(Boolean).join(' · '));
+	const ask = $derived([read?.ask_reason ?? '', activityReplies?.(artifactId) ?? ''].filter(Boolean).join(' · '));
 	const holdIds = $derived(read?.hold_ids ?? []);
 	const others = $derived(read?.other_askers ?? []);
 	const round = $derived(read?.round_feedback_count ?? 0);
@@ -178,10 +182,10 @@
 </script>
 
 {#if personStep || personReceipt}
-	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
+	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} {grows} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
 {:else if !commentTaskAlone && bar.visible}
 	<ReviewBarShell
-		{view} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
+		{view} {grows} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
 		others={read?.other_asks ?? []} askLabel="Review request" {noting} {busy} status={busy ? 'Sending your review…' : bar.failure}
 		{suppressed} {docked} {emailReview} bind:capsuleClearance
 		receipt={{ icon: bar.receipt?.verdict === 'changes_requested' ? 'changes' : 'check', label: 'Review answered', segments: receiptText }}

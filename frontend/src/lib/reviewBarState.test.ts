@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createReviewBarState, documentAskOf } from './reviewBarState.svelte';
 import { answerSubmitted, submittedAnswers } from './stores/cardAnswers';
+import { token } from './stores/sessionToken';
 import { ReviewRefusal, type ReviewBarRead } from './api/reviewBar';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
@@ -26,6 +27,64 @@ beforeEach(() => {
 	api.fetchReviewBar.mockReset();
 	api.answerReview.mockReset();
 	submittedAnswers.set({});
+	// A store tells its readers only about a change, so signing out needs someone signed in first.
+	token.set('signed-in');
+	token.set(null);
+});
+
+describe('a document opened again while its ask is open', () => {
+	/** A viewer that opened the document and heard what `answered` says, then went away. */
+	async function visited(answered: ReviewBarRead) {
+		api.fetchReviewBar.mockResolvedValue(answered);
+		const state = createReviewBarState();
+		state.setTarget('doc-1');
+		await state.load();
+		return state;
+	}
+	/** The next viewer, before its own read has answered. */
+	function opened(id = 'doc-1') {
+		const state = createReviewBarState();
+		state.setTarget(id);
+		return state;
+	}
+
+	it('has its bar before the read answers, and the read replaces it', async () => {
+		await visited(read);
+		const state = opened();
+		expect(state.visible).toBe(true);
+		expect(state.kept).toBe(true);
+		expect(state.read?.hold_ids).toEqual(['h1']);
+
+		api.fetchReviewBar.mockResolvedValue({ ...read, ask_raised: false, hold_ids: [] });
+		await state.load();
+		expect(state.visible).toBe(false);
+		expect(state.kept).toBe(false);
+		expect(opened().visible, 'the ask has ended, so nothing is kept').toBe(false);
+	});
+
+	it('keeps nothing for another document, an answered ask or the next person signed in', async () => {
+		await visited(read);
+		expect(opened('doc-2').visible).toBe(false);
+
+		api.answerReview.mockResolvedValue({ verdict: 'approved', note: null, feedback_counts: read.round_feedback_counts });
+		const answering = opened();
+		expect(await answering.answer('approved')).toBe('sent');
+		expect(opened().visible).toBe(false);
+
+		await visited(read);
+		token.set('someone-else');
+		expect(opened().visible).toBe(false);
+	});
+
+	it('leaves the server to refuse an answer to an ask that ended meanwhile', async () => {
+		await visited(read);
+		const state = opened();
+		api.answerReview.mockRejectedValue(new ReviewRefusal('ask_stale', 'Replaced'));
+		api.fetchReviewBar.mockResolvedValue({ ...read, ask_raised: false, hold_ids: [] });
+		expect(await state.answer('approved')).toBe('failed');
+		expect(api.answerReview).toHaveBeenCalledWith('doc-1', 'approved', '', ['h1']);
+		expect(state.phase).toBe('stale');
+	});
 });
 
 describe('review-bar submission outcomes', () => {

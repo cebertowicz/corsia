@@ -5,6 +5,7 @@ import {
 import type { DocumentAsk } from '$lib/stores/documentBar';
 import { personStepAsk } from '$lib/components/comments/commentTask';
 import { createReviewBarRetry } from '$lib/reviewBarRetry';
+import { forgetReviewRead, keepReviewRead, keptReviewRead } from '$lib/keptReviewRead';
 
 export const REVIEW_ANSWERED = Symbol('review-answered');
 /** Context key: Activity's place in a review's unread replies ("1 of 3 replies"), shown after the ask; empty when none. */
@@ -32,6 +33,8 @@ export function createReviewBarState() {
 	/** The raise time of the ask the receipt or the replaced notice belongs to. */
 	let settledAsk: string | null = null;
 	let read = $state<ReviewBarRead | null>(null);
+	/** `read` is what the document's last bar heard; this one's own read has not answered yet. */
+	let kept = $state(false);
 	let phase = $state<ReviewBarPhase>('ask');
 	/** The layout a send came from: the sending bar keeps it, so nothing remounts under the user's hands. */
 	let sendingFrom = $state<'ask' | 'noting'>('ask');
@@ -50,7 +53,7 @@ export function createReviewBarState() {
 		if (id === artifactId) return false;
 		retry.reset();
 		artifactId = id; generation += 1; loadSequence += 1; settledAsk = null;
-		read = null; phase = 'ask'; note = ''; failure = ''; receipt = null; noteDemanded = false;
+		read = id ? keptReviewRead(id) : null; kept = read !== null; phase = 'ask'; note = ''; failure = ''; receipt = null; noteDemanded = false;
 		return true;
 	}
 	async function load(isRetry = false) {
@@ -61,7 +64,8 @@ export function createReviewBarState() {
 			const next = await fetchReviewBar(id);
 			if (!current(id, stamp) || sequence !== loadSequence) return;
 			retry.reset();
-			read = next;
+			read = next; kept = false;
+			keepReviewRead(id, next);
 			if ((phase === 'answered' || phase === 'stale') && next.ask_raised && next.ask_raised_at !== settledAsk) {
 				phase = 'ask'; receipt = null; failure = ''; note = ''; settledAsk = null; noteDemanded = false;
 			} else if (phase === 'noting' && !next.ask_raised) {
@@ -92,6 +96,7 @@ export function createReviewBarState() {
 			const sent = await answerReview(id, verdict, verdict !== 'approved' ? note : '', read?.hold_ids ?? []);
 			// The hold-keyed card overlay must receive the canonical server response even if this bar moved on.
 			onSendConfirmed?.(sent);
+			forgetReviewRead(id);
 			if (!current(id, stamp)) return 'sent';
 			const counts = sent.feedback_counts;
 			settledAsk = read?.ask_raised_at ?? null;
@@ -113,7 +118,7 @@ export function createReviewBarState() {
 		}
 	}
 	return {
-		get read() { return read; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
+		get read() { return read; }, get kept() { return kept; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
 		get note() { return note; }, set note(value: string) { note = value; },
 		get accepting() { return accepting; }, set accepting(value: boolean) { accepting = value; },
 		get failure() { return failure; }, set failure(value: string) { failure = value; },

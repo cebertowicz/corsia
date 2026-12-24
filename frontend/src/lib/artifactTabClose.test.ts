@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
 	closeArtifactTab: vi.fn(),
 	setActiveSurface: vi.fn(),
 	closeTabWithSaveGate: vi.fn(),
+	flushDraft: vi.fn(),
 	returnToPlanNode: vi.fn(),
 	show: vi.fn(),
 }));
@@ -19,12 +20,12 @@ vi.mock('$lib/stores/artifactWorkspace', () => ({
 	closeArtifactTab: mocks.closeArtifactTab,
 	setActiveSurface: mocks.setActiveSurface,
 }));
-vi.mock('$lib/stores/docSaveQueue', () => ({ closeTabWithSaveGate: mocks.closeTabWithSaveGate }));
+vi.mock('$lib/stores/docSaveQueue', () => ({ closeTabWithSaveGate: mocks.closeTabWithSaveGate, flushDraft: mocks.flushDraft }));
 vi.mock('$lib/planLeafReturn', () => ({ returnToPlanNode: mocks.returnToPlanNode }));
 vi.mock('$lib/stores/toast', () => ({ toasts: { show: mocks.show } }));
 
 import { DocFeedbackError } from '$lib/api/docFeedback';
-import { requestArtifactTabClose } from './artifactTabClose';
+import { requestArtifactTabClose, sendCommentsOnLeaving } from './artifactTabClose';
 import type { ArtifactTab } from '$lib/artifactTabTypes';
 
 const doc = { kind: 'document', instanceId: 'tab-1', artifactId: 'art-1', path: '/a.md', title: 'a.md' } as unknown as ArtifactTab;
@@ -32,7 +33,39 @@ const doc = { kind: 'document', instanceId: 'tab-1', artifactId: 'art-1', path: 
 beforeEach(() => {
 	for (const mock of Object.values(mocks)) mock.mockReset();
 	mocks.closeTabWithSaveGate.mockResolvedValue({ closed: true });
+	mocks.flushDraft.mockResolvedValue(true);
 	mocks.sendDocFeedback.mockResolvedValue({ woken: [], undelivered_batches: [], open_count: 0, document_held_count: 0, image_held_count: 0 });
+});
+
+describe('sendCommentsOnLeaving', () => {
+	it('saves first, then sends, and keeps the tab', async () => {
+		const order: string[] = [];
+		mocks.flushDraft.mockImplementation(async () => { order.push('saved'); return true; });
+		mocks.sendDocFeedback.mockImplementation(async () => { order.push('sent'); });
+		await sendCommentsOnLeaving(doc);
+		expect(order).toEqual(['saved', 'sent']);
+		expect(mocks.flushDraft).toHaveBeenCalledWith({ instanceId: 'tab-1' });
+		expect(mocks.sendDocFeedback).toHaveBeenCalledWith('art-1');
+		expect(mocks.closeArtifactTab).not.toHaveBeenCalled();
+	});
+
+	it('sends nothing when the save fails, for a file with no id, or for another kind of tab', async () => {
+		mocks.flushDraft.mockResolvedValue(false);
+		await sendCommentsOnLeaving(doc);
+		mocks.flushDraft.mockResolvedValue(true);
+		await sendCommentsOnLeaving({ ...doc, artifactId: null } as ArtifactTab);
+		await sendCommentsOnLeaving({ ...doc, kind: 'browser' } as ArtifactTab);
+		expect(mocks.sendDocFeedback).not.toHaveBeenCalled();
+	});
+
+	it('says how to send them when the send fails, and nothing when the file is gone', async () => {
+		mocks.sendDocFeedback.mockRejectedValueOnce(new DocFeedbackError(404));
+		await sendCommentsOnLeaving(doc);
+		expect(mocks.show).not.toHaveBeenCalled();
+		mocks.sendDocFeedback.mockRejectedValueOnce(new DocFeedbackError(500));
+		await sendCommentsOnLeaving(doc);
+		expect(mocks.show).toHaveBeenCalledWith("Couldn’t send your comments. Reopen the document to send them.", 'error');
+	});
 });
 
 describe('requestArtifactTabClose', () => {

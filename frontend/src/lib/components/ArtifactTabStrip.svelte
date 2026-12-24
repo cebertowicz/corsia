@@ -16,6 +16,9 @@
 		return known.image ? 'image' : 'document';
 	}
 
+	/** The ending a cut name keeps: its extension, and never fewer than four characters. */
+	export const extensionOf = (name: string) => name.slice(-Math.max(4, /\.[A-Za-z0-9]{1,5}$/.exec(name)?.[0].length ?? 0));
+
 	export { tabIcon };
 </script>
 
@@ -52,10 +55,6 @@
 
 	let stripEl = $state<HTMLElement | undefined>(undefined);
 	let tabFloor = $state(0);
-	const extensionOf = (name: string) => {
-		const extension = /\.[A-Za-z0-9]{1,5}$/.exec(name)?.[0] ?? '';
-		return name.slice(-Math.max(4, extension.length));
-	};
 	$effect(() => {
 		const active = tabs.find((tab) => tab.instanceId === activeKey);
 		const name = active ? emailTabTitle(active.artifactId ? $emailDraftHeaders[active.artifactId] : undefined, active.title) : undefined;
@@ -75,6 +74,8 @@
 	});
 	let startHidden = $state(false);
 	let endHidden = $state(false);
+	/** The row's width. A cut name holds its tab at the cut's width, so it is told when the row changes and fits again. */
+	let room = $state(0);
 
 	function refreshScrollEdges() {
 		const el = stripEl;
@@ -87,28 +88,50 @@
 		return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
-	function revealTab(instanceId: string) {
+	/** The tab last brought into view, until the person scrolls the strip themselves. */
+	let revealed: string | null = null;
+
+	/** The strip is drawn, and laid out again, with the open tab already in view; only a later pick or focus is scrolled to. */
+	let placed = false;
+	/** How the last reveal moved, so a correction to it moves the same way. */
+	let glided = false;
+
+	function revealTab(instanceId: string, move = true) {
+		const smooth = move && placed && !reducedMotion();
+		placed = true;
+		glided = smooth;
+		revealed = instanceId;
 		const tab = Array.from(stripEl?.querySelectorAll<HTMLElement>('.tab') ?? [])
 			.find((element) => element.dataset.tabId === instanceId);
-		tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+		// The whole pill, so its close comes into view with its name.
+		tab?.closest('.tab-wrap')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: smooth ? 'smooth' : 'auto' });
 		requestAnimationFrame(refreshScrollEdges);
 	}
 
 	function onWheel(event: WheelEvent) {
+		revealed = null;
 		const el = stripEl;
 		if (!el || event.deltaY === 0) return;
 		event.preventDefault();
 		el.scrollBy?.({ left: event.deltaY, behavior: 'auto' });
 	}
 
+	let observer: ResizeObserver | undefined;
 	$effect(() => {
 		const el = stripEl;
 		if (!el) return;
 		refreshScrollEdges();
 		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(refreshScrollEdges);
-		observer.observe(el);
-		return () => observer.disconnect();
+		// The strip or a tab changing size moves the open tab from where the last scroll was aimed. A name is cut or widened
+		// after the strip has its size, so the tabs are watched too.
+		const sizes = new ResizeObserver((entries) => {
+			room = el.clientWidth;
+			refreshScrollEdges();
+			if (revealed) revealTab(revealed, glided && !entries.some((entry) => entry.target === el));
+		});
+		sizes.observe(el);
+		observer = sizes;
+		return () => { sizes.disconnect(); observer = undefined; };
 	});
 
 	// Saves and load signals replace `tabs` in place; only an opened or closed tab
@@ -119,6 +142,7 @@
 		void tabIds;
 		const active = activeKey;
 		void tick().then(() => {
+			for (const tab of stripEl?.children ?? []) observer?.observe(tab);
 			if (active) revealTab(active);
 			else refreshScrollEdges();
 		});
@@ -137,6 +161,8 @@
 </script>
 
 <div class="strip" data-document-bar-row style:--tab-floor={`${tabFloor}px`}>
+	<!-- The tabs inside own the keyboard; the row only notes that the person pressed or scrolled it. -->
+	<!-- svelte-ignore a11y_interactive_supports_focus -->
 	<div
 		class="tabs"
 		class:start-hidden={startHidden}
@@ -146,6 +172,7 @@
 		bind:this={stripEl}
 		onscroll={refreshScrollEdges}
 		onwheel={onWheel}
+		onpointerdown={() => { revealed = null; }}
 	>
 		{#each tabs as t, i (t.instanceId)}
 			{@const key = t.instanceId}
@@ -165,7 +192,7 @@
 					onkeydown={(e) => onKeydown(e, i)}
 				>
 					{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: imageTabIds.has(key) }), 13, 1.8, 'tab-ico')}
-					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} /></span>
+					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} refit={room} /></span>
 					{#if t.status === 'error'}
 						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}
@@ -210,20 +237,22 @@
 	.tabs {
 		display: flex; align-items: stretch; flex: 1; min-width: min(var(--tab-floor), 100%);
 		overflow-x: auto; scrollbar-width: none;
+		--edge: var(--space-4);
+		scroll-padding-inline: var(--edge); /* a revealed tab stops clear of the edge fades below */
 		gap: 2px;
 	}
 	.tabs::-webkit-scrollbar { display: none; }
 	/* Hidden tabs leave a soft edge instead of an extra overflow control. */
-	.tabs.start-hidden { -webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--space-4)); mask-image: linear-gradient(to right, transparent, currentColor var(--space-4)); }
-	.tabs.end-hidden { -webkit-mask-image: linear-gradient(to left, transparent, currentColor var(--space-4)); mask-image: linear-gradient(to left, transparent, currentColor var(--space-4)); }
+	.tabs.start-hidden { -webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--edge)); mask-image: linear-gradient(to right, transparent, currentColor var(--edge)); }
+	.tabs.end-hidden { -webkit-mask-image: linear-gradient(to left, transparent, currentColor var(--edge)); mask-image: linear-gradient(to left, transparent, currentColor var(--edge)); }
 	.tabs.start-hidden.end-hidden {
-		-webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--space-4), currentColor calc(100% - var(--space-4)), transparent);
-		mask-image: linear-gradient(to right, transparent, currentColor var(--space-4), currentColor calc(100% - var(--space-4)), transparent);
+		-webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--edge), currentColor calc(100% - var(--edge)), transparent);
+		mask-image: linear-gradient(to right, transparent, currentColor var(--edge), currentColor calc(100% - var(--edge)), transparent);
 	}
 	/* A tab is a pill in the transcript's pill geometry (32 px, fully round); wide enough for a typical file name. */
 	.tab-wrap {
 		display: flex; align-items: center; flex-shrink: 0;
-		max-width: min(260px, 100%); height: 32px; margin: auto 0; border-radius: var(--radius-pill);
+		max-width: min(260px, var(--tab-room, 100%)); height: 32px; margin: auto 0; border-radius: var(--radius-pill);
 		color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-medium);
 	}
 	/* Hover eases in; the active mark moves in the same frame as the content it labels, never fading behind it. */
@@ -269,6 +298,13 @@
 		/* 3. Only when the bar has nothing left to give does the tab shorten, by its own truncation, and it keeps a whole
 		 * close inside the row: a tab drawn past the row's clip is painted but not clickable, and no inset gives that back. */
 		.tab-wrap { flex-shrink: 1; min-width: 6rem; }
+		/* The open document's own name stays readable: the other tabs give their room first, then scroll. Beside others it
+		 * leaves 3rem of the row, so part of the next tab still shows. A row under 10.5rem can't hold that and the 7.5rem a
+		 * readable name needs, so the open tab may fill it: a thinner slice of the next tab would be only its close. The
+		 * edges fade only over a tab's own side padding, never its icon or its close. */
+		.tab-wrap.active { flex-shrink: 0; }
+		.tab-wrap.active:not(:only-child) { --tab-room: min(100%, max(100% - 3rem, (10.5rem - 100%) * 999)); }
+		.tabs { --edge: var(--space-2); scroll-padding-inline: 0; }
 	}
 	.collapse-btn {
 		display: flex; align-items: center; justify-content: center; flex-shrink: 0;

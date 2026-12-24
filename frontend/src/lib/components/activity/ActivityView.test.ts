@@ -41,7 +41,6 @@ import listSource from './ActivityList.svelte?raw';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 import { activityOpenRequest, openActivity } from '$lib/stores/activityOpen';
-import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
 import { closeArtifactTab, consumeTabLanding, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
 import { token, user } from '$lib/stores/auth';
@@ -95,6 +94,7 @@ beforeEach(() => {
 	mobile.store?.set(false);
 	connectionState.set('connected');
 	activityPhoneItem.set(null);
+	threadWorkspaces.set({});
 	mutate.mockReset();
 	emit.mockReset();
 	closeTab.mockClear();
@@ -130,7 +130,7 @@ describe('Activity browser steps', () => {
 		served = [ordinary, browser];
 		render();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		expect(get(threadWorkspaces)[key]?.tabs.some((tab) => tab.kind === 'browser')).not.toBe(true);
 		rows()[1].click();
 		await settle();
@@ -148,7 +148,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
 		// Nothing of the task sits above the browser: the leaf's notice slot is empty, and the bar docks under it.
 		const leaf = pane().querySelector<HTMLElement>('.leaf')!;
@@ -397,7 +397,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		expect(get(threadWorkspaces)[key]?.tabs.some((tab) => tab.kind === 'browser' && tab.threadId === 'browser-owner')).toBe(true);
 		expect(pane().textContent).toContain('Type an address above');
 		expect(pane().textContent).toContain('Enter your password.');
@@ -416,7 +416,7 @@ describe('Activity browser steps', () => {
 		await settle();
 		rows()[0].click();
 		await settle();
-		const key = activityWorkspaceKey('project-1');
+		const key = 'thread-packaging'; // the chat the step came from
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
 		get(activityPhoneItem)!.artifact!.onTabs();
 		await settle();
@@ -1745,8 +1745,8 @@ describe('item bodies', () => {
 });
 
 describe('a document row in Notifications', () => {
-	const activityTab = () => {
-		const ws = get(threadWorkspaces)[activityWorkspaceKey('project-1')];
+	const activityTab = (thread = 'thread-plans') => {
+		const ws = get(threadWorkspaces)[thread];
 		return ws?.tabs.find((tab) => tab.instanceId === ws.activeTabId);
 	};
 	let reads: unknown[] = [];
@@ -1892,7 +1892,7 @@ describe('a document row in Notifications', () => {
 	it('switching tabs changes only the list; the open item stays', async () => {
 		await openNotifications(false);
 		expect(openRow()).toBeNull();
-		expect(activityTab()?.artifactId).toBe(served[0].open?.artifact_id);
+		expect(activityTab('thread-governance')?.artifactId).toBe(served[0].open?.artifact_id);
 		tabNamed('tasks').click();
 		await settle();
 		expect(openRow()).toBe(rows()[0]);

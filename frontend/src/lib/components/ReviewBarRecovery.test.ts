@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ReviewBar from './ReviewBar.svelte';
 import type { ReviewBarRead } from '$lib/api/reviewBar';
 import { createReviewBarState } from '$lib/reviewBarState.svelte';
+import { forgetReviewRead } from '$lib/keptReviewRead';
 
 const api = vi.hoisted(() => ({ fetchReviewBar: vi.fn(), answerReview: vi.fn() }));
 const ws = vi.hoisted(() => ({ listeners: new Map<string, () => void>(), on: vi.fn((event: string, handler: () => void) => { ws.listeners.set(event, handler); return () => ws.listeners.delete(event); }) }));
@@ -17,15 +18,32 @@ let visibility: 'visible' | 'hidden';
 const show = () => host.textContent?.includes('Approve');
 async function settle() { await Promise.resolve(); await tick(); flushSync(); }
 function visible(state: 'visible' | 'hidden') { visibility = state; document.dispatchEvent(new Event('visibilitychange')); }
-function render() { component = mount(ReviewBar, { target: host, props: { artifactId: 'doc' } }); flushSync(); }
+function render(props: { reading?: boolean } = {}) { component = mount(ReviewBar, { target: host, props: { artifactId: 'doc', ...props } }); flushSync(); }
 
 beforeEach(() => {
  vi.useFakeTimers(); visibility = 'visible';
  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
  host = document.createElement('div'); document.body.appendChild(host); component = null;
- api.fetchReviewBar.mockReset(); ws.listeners.clear(); ws.on.mockClear();
+ api.fetchReviewBar.mockReset(); ws.listeners.clear(); ws.on.mockClear(); forgetReviewRead('doc');
 });
 afterEach(() => { if (component) unmount(component); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+describe('the bar and the text under it', () => {
+ const placed = () => host.querySelector('.rb-slot')?.classList.contains('placed');
+ it('grows for an ask that arrives while the document is being read', async () => {
+  api.fetchReviewBar.mockResolvedValue(ask);
+  render(); await settle(); expect(show()).toBeTruthy(); expect(placed()).toBe(false);
+ });
+ it('takes its room at once when it arrives before the text', async () => {
+  api.fetchReviewBar.mockResolvedValue(ask);
+  render({ reading: false }); await settle(); expect(show()).toBeTruthy(); expect(placed()).toBe(true);
+ });
+ it('is there at its full height, before its read answers, when the document is opened again', async () => {
+  api.fetchReviewBar.mockResolvedValueOnce(ask).mockReturnValue(new Promise(() => {}));
+  render(); await settle(); unmount(component!); component = null;
+  render(); expect(show()).toBeTruthy(); expect(placed()).toBe(true);
+ });
+});
 
 describe('review bar recovery', () => {
  it('reloads a raised ask after authenticated reconnect', async () => {

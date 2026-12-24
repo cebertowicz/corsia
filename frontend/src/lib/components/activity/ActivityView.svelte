@@ -7,15 +7,14 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveSurface, setActiveTab } from '$lib/stores/artifactWorkspace';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
-	import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, paneThread, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
 	import { isLater } from './activityPlace';
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
@@ -31,11 +30,14 @@
 		projectId = null,
 		onSelectThread,
 		onHeaderInset = () => {},
+		onOpenLightbox,
 	}: {
 		projectId?: string | null;
 		onSelectThread: (threadId: string) => void | Promise<void>;
 		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
 		onHeaderInset?: (width: number | null) => void;
+		/** Shows an attachment pressed in one of the chat's agent tabs. */
+		onOpenLightbox?: (url: string) => void;
 	} = $props();
 
 	let paneWidth = $state(0);
@@ -45,12 +47,14 @@
 	});
 
 	const store = createActivityQueue(() => projectId);
-	const workspaceKey = $derived(activityWorkspaceKey(projectId));
 	/** The item open in the pane; on a phone, the item marked in the list until it is tapped open. */
 	let openKey = $state<string | null>(null);
 	/** Phone only: the item is on screen instead of the list. */
 	let phoneOpen = $state(false);
 	let phoneTabsOpen = $state(false);
+	let itemPane = $state<ActivityItemPane | undefined>(undefined);
+	/** The open item's pane is showing its chat's tabs, not a panel of its own. */
+	const leafShown = $derived(itemPane?.showsLeaf() ?? false);
 	/** The tab showing; the open item may belong to the other one. */
 	let tab = $state<ActivityTab>('tasks');
 	/** Each list's order as the person last saw it, so an item that leaves is followed by what came after it. */
@@ -100,7 +104,9 @@
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
 	const openItem = $derived([...tasks, ...notifications].find((item) => item.key === openKey) ?? null);
-	const workspace = $derived($threadWorkspaces[workspaceKey] ?? emptyWorkspace());
+	/** The chat the open item came from; its tabs are the ones the pane shows. */
+	const chat = $derived(openItem ? paneThread(openItem) : null);
+	const workspace = $derived((chat ? $threadWorkspaces[chat] : null) ?? emptyWorkspace());
 	const activeTab = $derived(getActiveTab(workspace));
 	// The phone's tab sheet only makes sense over open tabs, as in a thread: closing the last one closes it.
 	$effect(() => { if (workspace.tabs.length === 0) phoneTabsOpen = false; });
@@ -178,14 +184,14 @@
 		if (!active || active === document.body) list?.focusOpen();
 	}
 
-	/** Opening another row is moving on: a kept item is let go. */
+	/** Opening another row is moving on: a kept item is let go. Pressing the open one brings its own tab back in front. */
 	function moveTo(key: string) {
 		if (key !== openKey) {
 			advancing = null; holdOpen = false;
 			refusedKeep = false;
 			kept = null;
 			paneInstance += 1;
-		}
+		} else itemPane?.show();
 		openKey = key;
 	}
 
@@ -251,6 +257,7 @@
 	}
 
 	function openChat(threadId: string) {
+		setActiveSurface(threadId, 'chat');
 		void onSelectThread(threadId);
 	}
 
@@ -260,10 +267,7 @@
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
 		const showing = $isMobile && phoneOpen && openItem !== null;
-		const document = showing && openItem && documentOf(openItem);
-		const browserThread = openItem?.kind === 'task' && 'browser_thread_id' in openItem.detail ? openItem.detail.browser_thread_id : null;
-		const tabForItem = document && activeTab?.kind === 'document' && activeTab.artifactId === document.artifactId
-			? activeTab : browserThread && activeTab?.kind === 'browser' && activeTab.threadId === browserThread ? activeTab : null;
+		const front = leafShown ? activeTab : null;
 		activityPhoneItem.set(showing
 			? {
 				backLabel: tab === 'notifications' ? 'Notifications' : 'Your tasks',
@@ -273,8 +277,8 @@
 					phoneOpen = false;
 					void tick().then(() => { if (listScroll) listScroll.scrollTop = scrolls[tab]; });
 				},
-				...(tabForItem ? { artifact: {
-					title: emailTabTitle(tabForItem.artifactId ? $emailDraftHeaders[tabForItem.artifactId] : undefined, tabForItem.title), tabCount: workspace.tabs.length,
+				...(front ? { artifact: {
+					title: emailTabTitle(front.artifactId ? $emailDraftHeaders[front.artifactId] : undefined, front.title), tabCount: workspace.tabs.length,
 					anyChanged: hasChangedTab(workspace), onTabs: () => { phoneTabsOpen = !phoneTabsOpen; },
 				} } : {}),
 			}
@@ -288,9 +292,6 @@
 
 	onDestroy(() => {
 		activityPhoneItem.set(null);
-		// Activity's pane closes with it; each document is closed the ordinary way, so a pending edit saves.
-		const key = untrack(() => workspaceKey);
-		for (const tab of get(threadWorkspaces)[key]?.tabs ?? []) void requestArtifactTabClose(key, tab, () => {});
 	});
 </script>
 
@@ -330,7 +331,7 @@
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane bind:this={itemPane} item={openItem} phone={$isMobile} shown={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} {onOpenLightbox} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
@@ -338,10 +339,10 @@
 	</section>
 </div>
 
-{#if $isMobile && phoneOpen && phoneTabsOpen}
+{#if $isMobile && phoneOpen && phoneTabsOpen && chat}
 	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
-		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onSelect={(id) => setActiveTab(chat, id)}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(chat, tab, () => { phoneTabsOpen = false; }); }}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 

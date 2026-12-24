@@ -2,10 +2,8 @@ import type { Snippet } from 'svelte';
 
 /** What a host passes to `ArtifactLeaf.svelte`, the pane that shows a workspace's open documents. */
 export interface ArtifactLeafProps {
-	/** The workspace whose tabs this leaf shows: a chat's id, or Activity's own key. */
+	/** The chat whose tabs this leaf shows. */
 	threadId: string | null;
-	/** The chat a document is read for (comments, history) when it differs from the workspace key: Activity's items. */
-	targetThreadId?: string | null;
 	/** A host's status line below the tab strip. */
 	notice?: Snippet;
 	/** A host's bar below the pane's body (Activity's task bar under its browser). It takes its own height; the body keeps the rest. */

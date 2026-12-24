@@ -13,6 +13,7 @@ import { liveDocumentBindings, startLiveDocuments } from '$lib/stores/liveDocume
 import { clearDraft, existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 import { commentDraft, discardCommentDraft } from '$lib/stores/commentDraft';
 import { selectionRange } from '$lib/stores/commentSelection';
+import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
 
 const api = vi.hoisted(() => ({ fetchContent: vi.fn(), fetchRevision: vi.fn(), fetchComments: vi.fn() }));
 vi.mock('$lib/api/docs', async original => ({ ...await original<typeof import('$lib/api/docs')>(), ...api }));
@@ -56,14 +57,14 @@ afterEach(async () => {
 	vi.restoreAllMocks(); vi.unstubAllGlobals();
 	for (const fn of Object.values(api)) fn.mockReset();
 });
-async function open() {
+async function open(text = DOC) {
 	const props = $state({ target, offScreen: false, covered: false });
 	host = document.body.appendChild(document.createElement('div'));
 	component = mount(DocViewer, { target: host, props });
 	bar = mount(DocumentBarTestHost, { target: host }); flushSync();
 	await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
 	const request = wire.frames.findLast(frame => frame.type === 'doc_open')!;
-	server = new Y.Doc(); server.getText('text').insert(0, DOC);
+	server = new Y.Doc(); server.getText('text').insert(0, text);
 	emit('doc_opened', { type: 'doc_opened', live: true, writable: true, artifact_id: 'artifact', store_id: 'store',
 		request_id: request.request_id, update: encodeUpdate(Y.encodeStateAsUpdate(server)), vector: encodeUpdate(Y.encodeStateVector(server)), pending: false, held: null });
 	await vi.waitFor(() => expect(host.querySelector('.cm-content')?.textContent).toContain('intro'));
@@ -94,6 +95,19 @@ function remoteAppend(text: string) {
 	emit('doc_update', { type: 'doc_update', artifact_id: 'artifact', store_id: 'store', update: encodeUpdate(Y.encodeStateAsUpdate(server, vector)), vector: encodeUpdate(Y.encodeStateVector(server)) });
 	flushSync();
 }
+it('opens a link in the document in the pane that shows it, with no chat active', async () => {
+	threadWorkspaces.set({});
+	await open('intro\n\n[Next](next.md)\n');
+	const link = await vi.waitFor(() => {
+		const found = host.querySelector<HTMLElement>('.cm-content a, .cm-content .cm-md-link');
+		expect(found).not.toBeNull();
+		return found!;
+	});
+	for (const type of ['mousedown', 'click']) link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+	await vi.waitFor(() => expect(get(threadWorkspaces)[target.threadId]?.tabs.map((tab) => tab.link?.href)).toEqual(['/documents/next.md']));
+	threadWorkspaces.set({});
+});
+
 describe('actual touch mode producer and document/cell consumers', () => {
 	it.each(['loading', 'error', 'readonly'] as const)('keeps existing %s feedback and disables Edit', async state => {
 		if (state === 'loading') api.fetchContent.mockImplementation(() => new Promise(() => {}));

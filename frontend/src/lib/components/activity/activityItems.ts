@@ -7,7 +7,6 @@ import type {
 	ActivityTaskDetail,
 } from '$lib/api/activityQueue';
 import { isPickAny, OTHER_OPTION_ID, type DecisionDetail, type HeldReplyDetail } from '$lib/api/attentionQueue';
-export { findDocument } from '$lib/findDocument';
 import { parseWsTimestamp } from '$lib/time';
 
 export const KIND_LABEL: Record<ActivityKind, string> = {
@@ -126,6 +125,9 @@ export function documentOf(item: ActivityQueueItem): { artifactId: string | null
 	return { artifactId: item.open.artifact_id, commentId: item.open.comment_id };
 }
 
+/** The chat an open item's pane shows: the one it came from, or the browser's own when a browser step names none. */
+export const paneThread = (item: ActivityQueueItem): string | null =>
+	item.source.thread_id ?? taskOf(item)?.browser_thread_id ?? null;
 
 /** Find a rekeyed row for the same open document and reply. */
 export function matchingDocumentRows(lastOpen: ActivityQueueItem, current: readonly ActivityQueueItem[]): ActivityQueueItem[] {
@@ -192,6 +194,3 @@ export function taskSteps(text: string): TaskSteps {
 	if (lines.length && bulleted.every(Boolean)) return { kind: 'bulleted', items: bulleted.map((match) => match![1]) };
 	return { kind: 'text', text };
 }
-
-
-export type { DocumentLookup } from '$lib/findDocument';
