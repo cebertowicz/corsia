@@ -123,6 +123,26 @@ test('keeps the same reply and focus when the margin list stops fitting', async 
 	await expect(reply).toBeFocused();
 });
 
+test('centres a toast on the part of the file that shows beside the panel over it', async ({ page, request }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await seedDocument(page, request, false);
+	const pane = page.locator('.pane');
+	if (await pane.evaluate((el) => el.classList.contains('collapsed'))) await page.getByRole('button', { name: 'Toggle panel', exact: true }).click();
+	await expect(page.locator('aside.pane.overlay')).toBeVisible();
+	await page.evaluate(async () => {
+		const { toasts } = await import('/src/lib/stores/toast.ts');
+		toasts.pin('overlay-check', { message: 'Saved to this chat', type: 'error' }); // An error stays until it is dismissed.
+	});
+	await expect(page.locator('.toast')).toBeVisible();
+	const offCentre = () => page.evaluate(() => {
+		const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+		const toast = box('.toast-container');
+		const shows = { left: box('main.main').left, right: box('aside.pane.overlay').left };
+		return Math.round(Math.abs((toast.left + toast.right) / 2 - (shows.left + shows.right) / 2));
+	});
+	await expect.poll(offCentre).toBeLessThanOrEqual(1);
+});
+
 /** Where writing focus sits, and the comment surface that holds it: a thread's card, the list, or the new-comment composer. */
 const activeField = (page: Page) => page.evaluate(() => {
 	const el = document.activeElement;

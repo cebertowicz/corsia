@@ -77,6 +77,7 @@
 	const MSG_PAGE_SIZE = 50;
 	let pager = $state(createPager());
 	let pagerGeneration = 0;
+	let transcriptGeneration = 0; // counts replaced transcripts only: a re-read of the newest page keeps the rows a reply jump is going to
 	let firstLoadFailed = $state(false);
 	// Keep first-page in-flight truth visible to the transcript.
 	let firstLoadPending = $state(false);
@@ -92,7 +93,7 @@
 
 	/** Drop the shown thread's pages, load state, summaries and run stubs: an open replaces them, and a new chat has none. */
 	function clearThreadTranscript(): void {
-		pagerGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
+		pagerGeneration++; transcriptGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
 		turnSummaries = {}; focusRuns = []; runLoads = {};
 	}
 	$effect(() => { if ($activeThreadId === null) untrack(clearThreadTranscript); });
@@ -199,7 +200,7 @@
 	const jumpToChatReply = useChatReplyJumper({
 		pager: () => pager, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => pagerGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
+		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {

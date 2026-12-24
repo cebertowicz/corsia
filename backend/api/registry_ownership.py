@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from infra import config
 from infra.auth import authenticate_async, may_access_artifact, require_human_user
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.document_ownership_change import (
@@ -142,7 +142,7 @@ async def rehome_artifact(token: str, body: RehomeBody):
     if status == "refused":
         raise HTTPException(409, result)
     assert result is not None
-    service.notify_changed(result["artifact"])
+    await run_read(service.notify_changed, result["artifact"])
     return result
 
 
@@ -210,7 +210,7 @@ async def release_artifact(token: str, body: ReleaseBody):
     if status == "forbidden":
         raise HTTPException(403, result or "Release authority denied")
     assert result is not None
-    service.notify_changed(body.model_dump())
+    await run_read(service.notify_changed, body.model_dump())
     return result
 
 
@@ -269,6 +269,6 @@ async def change_document_ownership(artifact_id: str, body: OwnershipBody, user:
         raise HTTPException(status, detail)
     assert result is not None
     changed, view, events = result
-    service.notify_changed(changed)
+    await run_read(service.notify_changed, changed)
     await asyncio.to_thread(emit_ownership_events, events, user["id"])
     return {"ownership": view}

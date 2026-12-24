@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +62,12 @@ def seed_home(tmp_path):
     )
     (source / "AGENTS.md").write_text("PERSON_INSTRUCTION_MUST_NOT_LOAD")
     return source
+
+
+def as_started(session, client):
+    """What the start check reads of a session, answered by this client's Codex."""
+    return SimpleNamespace(confined=True, working_dir=session.working_dir, codex_home=session.codex_home,
+                           _request=client.rpc)
 
 
 def definitions():
@@ -129,8 +136,14 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
         async with AppServerClient(cold) as client:
             effective_config = await client.rpc("config/read", {"includeLayers": False})
             assert "hostile" not in json.dumps(effective_config)
+            # A setting Codex starts to report must join the start check.
+            for name in confinement.UNREPORTED_SETTINGS:
+                with pytest.raises((KeyError, TypeError)):
+                    confinement._reported(effective_config["config"], name)
             account = await client.rpc("account/read", {"refreshToken": False})
             assert account["account"]["type"] == "chatgpt"
+            # The start check must pass on the setup this capture proves.
+            await confinement.assert_captured_launch(as_started(cold, client))
             started = await client.rpc("thread/start", {
                 **params, "environments": [], "dynamicTools": to_dynamic_tool_specs(definitions()),
             })
@@ -138,7 +151,9 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
             await client.complete_turn(provider_id)
         # Entire process is gone. Resume must restore persisted definitions only;
         # do not send dynamicTools, and keep native environment tools unavailable.
-        async with AppServerClient(session(provider_id)) as client:
+        resumed = session(provider_id)
+        async with AppServerClient(resumed) as client:
+            await confinement.assert_captured_launch(as_started(resumed, client))
             await client.rpc("thread/resume", {**params, "threadId": provider_id, "excludeTurns": True})
             await client.complete_turn(provider_id)
 

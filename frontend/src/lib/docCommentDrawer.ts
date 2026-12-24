@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
+import { ms } from '$lib/popoverMotion';
 import type { DocComment } from '$lib/stores/docCommentProjection';
 import { pendingSuggestion } from '$lib/docCanvasComments';
 import { sheetHeld, TRANSCRIPT_MOVED } from '$lib/sheetClearance';
@@ -18,10 +19,9 @@ export const byCommentNumber = (a: DocComment, b: DocComment) => (a.regionNumber
 /** An image drawer follows the viewer's grid track; a document drawer appears at once. */
 export function imageDrawerMotion(_node: Element, { leaving }: { leaving: boolean }, isImage: boolean) {
 	if (!isImage) return { duration: 0 };
-	const token = (name: string) => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 	const pace = leaving ? 0.7 : 1;
-	if (get(prefersReducedMotion)) return { duration: token('--dur-tight') * pace, css: (t: number) => `opacity: ${t}` };
-	return { duration: leaving ? token('--dur-drawer') * pace : 0 };
+	if (get(prefersReducedMotion)) return { duration: ms('--dur-tight') * pace, css: (t: number) => `opacity: ${t}` };
+	return { duration: leaving ? ms('--dur-drawer') * pace : 0 };
 }
 
 /** Group eligible suggestions when at least two can be accepted together. */

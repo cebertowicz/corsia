@@ -334,5 +334,8 @@ async def replace_if_required(
         # Claude refused this session before any input, so this input's own
         # target restarts from CORSIA history, never the missing session.
         await transition.retire_rejected_session(live)
+    if reason == "rejected" or transition.refreshed:
+        # A context already refreshed for this input launched the handle being
+        # replaced, which registered its own session: that context is spent.
         await transition.refresh_current_context()
     return await transition.resume()

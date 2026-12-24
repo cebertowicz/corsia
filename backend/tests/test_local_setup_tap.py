@@ -35,7 +35,9 @@ def test_source_install_verifies_the_shared_wheel_before_install(monkeypatch, tm
     local_setup_executable.ensure_omlx(lambda _stage: None)
     assert f"/v{OMLX_VERSION}/omlx-{OMLX_VERSION}-" in commands[0][-3]
     assert commands[2][1:4] == ["-m", "pip", "install"]
-    assert (environment / ".installed").read_text() == OMLX_VERSION
+    constraint = Path(commands[2][commands[2].index("--constraint") + 1])
+    assert f"omlx=={OMLX_VERSION}" in constraint.read_text().splitlines()
+    assert (environment / ".installed").read_text() == managed_omlx_binary.source_omlx_pin()
 
 
 def test_hash_mismatch_never_runs_install(monkeypatch, tmp_path):
@@ -167,7 +169,7 @@ def _source_runtime(monkeypatch, tmp_path, marker):
     monkeypatch.setattr(managed_omlx_binary, "OMLX_VERSION", "2.0")
 
 
-@pytest.mark.parametrize("marker", ["1.0", ""])
+@pytest.mark.parametrize("marker", ["1.0", "2.0", ""])
 def test_source_runtime_from_another_pin_is_reinstalled(monkeypatch, tmp_path, marker):
     _source_runtime(monkeypatch, tmp_path, marker)
     installs, stages = [], []
@@ -177,10 +179,19 @@ def test_source_runtime_from_another_pin_is_reinstalled(monkeypatch, tmp_path, m
     assert stages == ["Updating oMLX"]
 
 
-def test_source_runtime_on_the_current_pin_is_kept(monkeypatch, tmp_path):
-    _source_runtime(monkeypatch, tmp_path, "2.0")
-    monkeypatch.setattr(local_setup_executable, "install_omlx", lambda: pytest.fail("current runtime was reinstalled"))
+def test_source_runtime_is_kept_until_its_package_list_changes(monkeypatch, tmp_path):
+    packages = tmp_path / "omlx_requirements.lock"
+    packages.write_text("omlx==2.0\nregex==1\n", encoding="utf-8")
+    monkeypatch.setattr(managed_omlx_binary, "OMLX_REQUIREMENTS", packages)
+    _source_runtime(monkeypatch, tmp_path, "")
+    (tmp_path / "runtime" / ".installed").write_text(managed_omlx_binary.source_omlx_pin())
+    installs = []
+    monkeypatch.setattr(local_setup_executable, "install_omlx", lambda: installs.append(True))
     local_setup_executable.ensure_omlx(lambda _stage: None)
+    assert installs == []
+    packages.write_text("omlx==2.0\nregex==2\n", encoding="utf-8")
+    local_setup_executable.ensure_omlx(lambda _stage: None)
+    assert installs == [True]
 
 
 def test_failed_reinstall_leaves_no_complete_marker(monkeypatch, tmp_path):

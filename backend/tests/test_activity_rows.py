@@ -93,11 +93,12 @@ def test_activity_rows_name_the_browser_of_a_shared_browser_step(isolated_db):
         db.close()
 
 
-def _task_keys(db):
-    return [r['detail']['node_id'] for r in projection.rows(db, 'owner-token', []) if r['kind'] == 'task']
+def _task_keys(db, later_asks=False):
+    return [r['detail']['node_id'] for r in projection.rows(db, 'owner-token', [], later_asks) if r['kind'] == 'task']
 
 
-def test_later_person_task_has_no_row(isolated_db):
+def test_a_person_task_its_agent_set_aside_keeps_its_row_for_the_person_only(isolated_db):
+    """The person's list places it in Later (test_agent_later_asks); a paused plan still drops it."""
     db = get_db()
     try:
         seed_thread(db, 'owner')
@@ -108,12 +109,16 @@ def test_later_person_task_has_no_row(isolated_db):
         assert _task_keys(db) == [node.id]
         with write_transaction(db, scope='later_task_set') as conn:
             conn.execute("UPDATE plan_nodes SET later=1 WHERE id=?", (node.id,))
+        assert _task_keys(db, later_asks=True) == [node.id]
         assert _task_keys(db) == []
+        with write_transaction(db, scope='later_task_paused') as conn:
+            conn.execute("UPDATE plans SET state='paused' WHERE id=?", (plan.id,))
+        assert _task_keys(db, later_asks=True) == []
     finally:
         db.close()
 
 
-def test_ask_from_later_node_has_no_review_row(isolated_db):
+def test_ask_from_later_node_keeps_its_review_row_in_activity_only(isolated_db):
     db = get_db()
     try:
         seed_thread(db, 'owner')
@@ -122,13 +127,15 @@ def test_ask_from_later_node_has_no_review_row(isolated_db):
             node = _ask_node(conn, 'owner')
             _raise(conn, node.id, doc, 'owner')
 
-        def reviews():
-            annotated = public.annotate_attention(_authorized_raised(None, 'owner-token', db=db), db=db)
-            return [r for r in projection.rows(db, 'owner-token', annotated) if r['kind'] == 'review']
-        assert len(reviews()) == 1
+        def reviews(later_asks):
+            raised = _authorized_raised(None, 'owner-token', db=db, later_asks=later_asks)
+            annotated = public.annotate_attention(raised, db=db, later_asks=later_asks)
+            return [r for r in projection.rows(db, 'owner-token', annotated, later_asks) if r['kind'] == 'review']
+        assert len(reviews(False)) == 1
         with write_transaction(db, scope='later_ask_set') as conn:
             conn.execute("UPDATE plan_nodes SET later=1 WHERE id=?", (node.id,))
-        assert reviews() == []
+        assert reviews(False) == []
+        assert len(reviews(True)) == 1
     finally:
         db.close()
 

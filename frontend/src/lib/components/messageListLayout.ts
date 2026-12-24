@@ -1,13 +1,13 @@
 /**
- * Re-pin the live edge when the composer's floater or the attention rail grows
- * under a transcript the user was pinned to. Returns the observer's cleanup.
+ * Keep the live edge when the composer's floater or the attention rail changes
+ * height under a transcript the user was pinned to. Returns the observer's cleanup.
+ * A shrink counts too: a sent draft collapses the composer, the browser moves the
+ * view up to fit, and rows landing before that scroll event read as the reader leaving (#1973).
  */
-export function observeLayoutGrowth(
+export function observeLayoutHeight(
 	container: HTMLElement | null | undefined,
 	wasPinned: () => boolean,
-	followBottom: () => void,
-	/** Goes up each time the reader moves; a move after the growth wins over the re-pin that growth asked for. */
-	userScrollEpoch: () => number,
+	followNextFrame: () => void,
 ): (() => void) | undefined {
 	if (typeof ResizeObserver === 'undefined' || !container) return;
 	// This transcript's own reserved band: `container` is the panel holding its composer.
@@ -19,30 +19,21 @@ export function observeLayoutGrowth(
 	if (layoutOwners.length === 0) return;
 	const heights = new Map(layoutOwners.map((element) => [element, element.getBoundingClientRect().height]));
 	// The attention slot publishes its reservation from its own ResizeObserver,
-	// which may run after this one; following now would pin to the old bottom
-	// and leave the last row under the band. Follow once that frame has laid out.
-	let pendingFollow: number | null = null;
+	// which may run after this one; writing now would pin to the old bottom
+	// and leave the last row under the band. The follow writes once that frame has laid out.
 	const observer = new ResizeObserver((entries) => {
-		let grew = false;
+		let changed = false;
 		for (const { target } of entries) {
 			const element = target as HTMLElement;
 			const height = element.getBoundingClientRect().height;
 			const previous = heights.get(element) ?? height;
 			heights.set(element, height);
-			grew ||= height > previous;
+			changed ||= height !== previous;
 		}
-		if (!grew || !wasPinned() || pendingFollow !== null) return;
-		const epoch = userScrollEpoch();
-		pendingFollow = requestAnimationFrame(() => {
-			pendingFollow = null;
-			if (epoch === userScrollEpoch()) followBottom();
-		});
+		if (changed && wasPinned()) followNextFrame();
 	});
 	for (const owner of layoutOwners) observer.observe(owner);
-	return () => {
-		observer.disconnect();
-		if (pendingFollow !== null) cancelAnimationFrame(pendingFollow);
-	};
+	return () => observer.disconnect();
 }
 
 /** F7: what an open lands on, just under the header: the visit divider, else the block carrying `new`. */

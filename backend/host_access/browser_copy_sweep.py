@@ -5,6 +5,7 @@ so the sweep's exclusive lock sees every copy either recorded or finished.
 """
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import logging
@@ -18,17 +19,27 @@ from host_access import browser_identity, browser_launch
 log = logging.getLogger(__name__)
 
 
-def lock_profile_root(root: Path, *, exclusive: bool, nonblocking: bool = False) -> int:
-    """Coordinate copy creation and sweep across backend processes."""
-    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+def lock_folder(folder: Path, *, exclusive: bool, nonblocking: bool = False) -> int:
+    """Lock a private folder: shared by whoever writes in it, exclusive for the sweep that clears it."""
+    fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         info = os.fstat(fd)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError("invalid browser copy lock")
+            raise ValueError("invalid folder lock")
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (fcntl.LOCK_NB if nonblocking else 0))
         return fd
     except BaseException:
         os.close(fd)
+        raise
+
+
+async def share_folder(folder: Path) -> int:
+    """Take the shared lock without stopping the event loop while a sweep holds the folder."""
+    locking = asyncio.create_task(asyncio.to_thread(lock_folder, folder, exclusive=False))
+    try:
+        return await asyncio.shield(locking)
+    except asyncio.CancelledError:
+        os.close(await locking)
         raise
 
 
@@ -64,7 +75,7 @@ def sweep(*, profile_root: Path | None = None, socket_root: Path | None = None) 
     try:
         if not stat.S_ISDIR(root.lstat().st_mode) or not shutil.rmtree.avoids_symlink_attacks:
             return 0
-        fd = lock_profile_root(root, exclusive=True, nonblocking=True)
+        fd = lock_folder(root, exclusive=True, nonblocking=True)
     except BlockingIOError:
         log.info("temporary browser profile sweep skipped: a launch holds the profile root")
         return 0

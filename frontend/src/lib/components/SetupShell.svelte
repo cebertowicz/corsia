@@ -3,7 +3,7 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { Button, RailRow, RailSection } from '$lib/components/ui';
-	import { peerFade } from '$lib/popoverMotion';
+	import { ms, peerFade } from '$lib/popoverMotion';
 	import { scrollCue } from '$lib/actions/scrollCue';
 	import { isSetupWide } from '$lib/stores/viewport';
 	import LivingMark from './LivingMark.svelte';
@@ -68,7 +68,7 @@
 	}
 
 	function readPrimaryLabelDuration(node: HTMLElement | undefined) {
-		return node ? Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0 : 0;
+		return node ? ms('--dur-tight') : 0;
 	}
 
 	function clearWidthTransitionListener() {
@@ -144,10 +144,9 @@
 	});
 
 	function jobHeightMotion(node: Element, _params: undefined, { direction }: { direction: 'in' | 'out' | 'both' }) {
-		const style = getComputedStyle(node);
-		const tight = Number.parseFloat(style.getPropertyValue('--dur-tight')) || 0;
+		const tight = ms('--dur-tight');
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return fade(node, { duration: tight });
-		const standard = Number.parseFloat(style.getPropertyValue('--dur-standard')) || 0;
+		const standard = ms('--dur-standard');
 		return {
 			duration: direction === 'out' ? standard * 0.7 : standard,
 			css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${t}`,
@@ -155,10 +154,9 @@
 	}
 
 	function jobRegionMotion(node: Element, _params: undefined, { direction }: { direction: 'in' | 'out' | 'both' }) {
-		const style = getComputedStyle(node);
-		const tight = Number.parseFloat(style.getPropertyValue('--dur-tight')) || 0;
+		const tight = ms('--dur-tight');
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return fade(node, { duration: tight });
-		const standard = Number.parseFloat(style.getPropertyValue('--dur-standard')) || 0;
+		const standard = ms('--dur-standard');
 		const height = node.getBoundingClientRect().height;
 		return {
 			duration: direction === 'out' ? standard * 0.7 : standard,
@@ -168,7 +166,7 @@
 
 	function sceneMotion(node: HTMLElement, params: undefined, options: { direction: 'in' | 'out' | 'both' }) {
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-			const tight = Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 0;
+			const tight = ms('--dur-tight');
 			return fade(node, { duration: tight });
 		}
 		return peerFade(node, params, options);
