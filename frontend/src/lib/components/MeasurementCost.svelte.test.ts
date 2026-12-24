@@ -433,11 +433,11 @@ describe('MeasurementCost', () => {
 		const stat = text(render({ data: data({ notCompared: null }) }).querySelector('.stat') as HTMLElement);
 		expect(stat).toContain('+100% vs Sep 21 to Sep 27 (n 25)');
 	});
-	it('draws a served mark on the Cost chart with its legend key, reason line and screen-reader row', () => {
+	it('draws a served mark on the Cost chart with its reason in the legend key, dated as the headline dates it, and in the screen-reader row', () => {
 		const markup = render({ data: data({ marks: [{ period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' }] }) });
 		expect(markup.querySelectorAll('line.cmp-break')).toHaveLength(2);
-		expect(text(markup)).toContain("Dotted line: weeks on each side don't compare");
-		expect(markup.querySelector('.break-list')!.textContent).toContain('Dec 23: calculation changed');
-		expect([...markup.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed on Dec 23']);
+		expect(text(markup)).toContain('Dotted line: calculation changed, week of Sep 28; weeks on each side don’t compare');
+		expect(text(markup)).not.toContain('Dec 23');
+		expect([...markup.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed, week of Sep 28']);
 	});
 });

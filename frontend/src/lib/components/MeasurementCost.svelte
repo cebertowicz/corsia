@@ -3,7 +3,7 @@
 	import { coverageText, type CostState, type CostPeriod, type ExcludedRecords, type WorkspaceSubscriptionContext } from '$lib/stores/measurementCost';
 	import MeasurementBarChart from './MeasurementBarChart.svelte';
 	import Button from './ui/Button.svelte';
-	import { costBarPoints, costView } from './measurementCostRate';
+	import { costBarPoints, costView, markText } from './measurementCostRate';
 	import { grainChart } from './measurementSize';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { requestSettingsSection } from '$lib/stores/settingsNavigation';
@@ -38,7 +38,7 @@
 	const chart = $derived(grainChart(costState.data?.period ?? undefined, points, costState.data?.averagePeriods));
 	const unit = $derived(chart.unit);
 	/** Counted-differently marks the server served, named by the bar the line stands before. */
-	const breaks = $derived((costState.data?.marks ?? []).map((mark) => ({ before: mark.period, date: mark.date, reason: mark.reason })));
+	const breaks = $derived((costState.data?.marks ?? []).map((mark) => ({ before: mark.period, text: markText(mark, unit === 'day' ? 'days' : 'weeks') })));
 	/** The window the Actual figures cover is the latest comparison window, named by its dates like the title. */
 	const periodText = $derived(costState.data?.period ? periodName(costState.data.period.latest) : 'this window');
 	/** The sentence is true only when the first served period falls after the window's own first day: the lead-in before the window is read for the averages, so a series that opens on the window's first day may have begun earlier. */

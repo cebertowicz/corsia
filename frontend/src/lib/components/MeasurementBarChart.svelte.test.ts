@@ -245,7 +245,7 @@ describe('MeasurementBarChart', () => {
 	});
 
 	it('draws a dotted comparison line in the gap before its bar, on the phone and the desktop chart', () => {
-		const chart = renderWith({ breaks: [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+		const chart = renderWith({ breaks: [{ before: period(2), text: 'calculation changed, Aug 24' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
 		for (const [layout, top] of [['.mob svg', '52'], ['.dsk svg', '28']] as const) {
 			const svg = chart.querySelector(layout)!;
 			const bars = [...svg.querySelectorAll('rect.bar')];
@@ -262,34 +262,31 @@ describe('MeasurementBarChart', () => {
 		}
 	});
 
-	it('names the dotted line in the legend after the other keys and lists each drawn mark under it, on weeks and on days', () => {
+	it('gives the reason in the key of the dotted line, on weeks and on days', () => {
 		const points = [point(0, 8, 100, 8), point(1, 12, 100, 12), point(2, 10, 100, 10)];
-		const breaks = [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }];
+		const breaks = [{ before: period(2), text: 'calculation changed, Aug 24' }];
 		const weeks = renderWith({ breaks }, points);
 		const keys = [...weeks.querySelectorAll('.lg > span')].map((span) => span.textContent ?? '');
-		expect(keys.find((key) => key.includes('Dotted line'))).toBe("Dotted line: weeks on each side don't compare");
+		expect(keys.filter((key) => key.includes('Dotted line'))).toEqual(['Dotted line: calculation changed, Aug 24; weeks on each side don’t compare']);
 		expect(keys.indexOf(keys.find((key) => key.includes('Dotted line'))!)).toBeLessThan(keys.indexOf(keys.find((key) => key.includes('moving average'))!));
-		expect([...weeks.querySelectorAll('.break-list .break-name')].map((name) => name.textContent)).toEqual(['Aug 24: calculation changed']);
 		const days = renderWith({ unit: 'day', breaks }, points);
-		expect(days.querySelector('.lg')!.textContent).toContain("Dotted line: days on each side don't compare");
-		// With no marks, neither the key nor the list shows.
+		expect(days.querySelector('.lg')!.textContent).toContain('Dotted line: calculation changed, Aug 24; days on each side don’t compare');
+		// With no marks, there is no key.
 		const plain = render(points);
 		expect(plain.querySelector('.lg')!.textContent).not.toContain('Dotted line');
-		expect(plain.querySelector('.break-list')).toBeNull();
 		expect(plain.querySelector('line.cmp-break')).toBeNull();
 	});
 
-	it('draws no line, key or list for a mark on the first drawn bar or one outside the drawn periods', () => {
-		const chart = renderWith({ breaks: [{ before: period(0), date: '2026-08-10', reason: 'calculation changed' }, { before: '1999-01-04', date: '1999-01-06', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+	it('draws no line or key for a mark on the first drawn bar or one outside the drawn periods', () => {
+		const chart = renderWith({ breaks: [{ before: period(0), text: 'calculation changed, Aug 10' }, { before: '1999-01-04', text: 'calculation changed, Jan 6' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
 		for (const layout of ['.mob svg', '.dsk svg']) expect(chart.querySelector(`${layout} line.cmp-break`)).toBeNull();
 		expect(chart.querySelector('.lg')!.textContent).not.toContain('Dotted line');
-		expect(chart.querySelector('.break-list')).toBeNull();
 	});
 
 	it('adds the reason to the screen-reader row of the marked period only', () => {
-		const chart = renderWith({ breaks: [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+		const chart = renderWith({ breaks: [{ before: period(2), text: 'calculation changed, Aug 24' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
 		const headers = [...chart.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent);
-		expect(headers).toEqual([period(0), period(1), `${period(2)}, calculation changed on Aug 24`]);
+		expect(headers).toEqual([period(0), period(1), `${period(2)}, calculation changed, Aug 24`]);
 	});
 
 	it('renders the same geometry and markup with no breaks as with an empty breaks list', () => {

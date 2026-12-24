@@ -18,8 +18,8 @@ export interface BarPoint {
 	empty?: boolean;
 }
 
-/** A counted-differently boundary the server serves: values on either side do not compare. `before` is the period whose bar the line stands ahead of. */
-export interface ChartBreak { before: string; date: string; reason: string }
+/** A counted-differently boundary the server serves: values on either side do not compare. `before` is the period whose bar the line stands ahead of, `text` what changed and when. */
+export interface ChartBreak { before: string; text: string }
 
 /** The breaks whose line has a gap to stand in: its period must be a drawn point, and not the first one, where there is no bar before it. */
 export function drawnBreaks(points: BarPoint[], breaks: ChartBreak[]): ChartBreak[] {

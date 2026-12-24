@@ -15,12 +15,14 @@ export function costBarPoints(series: CostPeriod[]): BarPoint[] {
 	return series.map((w) => ({ start: w.period, value: drawnPerHour(w), n: w.sized, ma: w.average }));
 }
 
-/**
- * The one wording for cost windows that are not compared, in the headline and in Biggest changes. Weeks names the period the
- * mark falls in, Days the day it happened; the server decides, the browser never works it out.
- */
+/** What changed and when, in one wording for every place that names a mark: Weeks names the period it falls in, Days the day it happened. */
+export function markText(mark: CostMark, grain: MeasurementPeriod['grain']): string {
+	return `${mark.reason}, ${grain === 'days' ? shortDate(mark.date) : `week of ${shortDate(mark.period)}`}`;
+}
+
+/** Cost windows that are not compared, in the headline and in Biggest changes; the server decides, the browser never works it out. */
 export function notComparedText(mark: CostMark, grain: MeasurementPeriod['grain']): string {
-	return `not compared: ${mark.reason}, ${grain === 'days' ? shortDate(mark.date) : `week of ${shortDate(mark.period)}`}`;
+	return `not compared: ${markText(mark, grain)}`;
 }
 
 export interface CostView { current: CostWindow; previous: CostWindow | null; nowText: string; prevText: string; change: string }

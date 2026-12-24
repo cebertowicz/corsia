@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { NO_VALUE_HEIGHT, desktopGeometry, drawnBreaks, hasClippedBar, isLow, isWithheld, phoneGeometry, startParts, type BarPoint, type ChartBreak, type ChartGeometry, type ChartItem } from './measurementBarChart';
+	import { NO_VALUE_HEIGHT, desktopGeometry, drawnBreaks, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartBreak, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
 	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText, breaks = [] }: {
 		points: BarPoint[];
@@ -23,7 +23,7 @@
 		/** Why this chart has no bar where the mark stands; without it the legend claims no reason. */
 		missingText?: string;
 		marks?: { index: number; label: string }[];
-		/** Counted-differently boundaries: a dotted line before each drawn bar they name, keyed in the legend and listed under it. */
+		/** Counted-differently boundaries: a dotted line before each drawn bar they name, with its reason in the legend. */
 		breaks?: ChartBreak[];
 	} = $props();
 
@@ -52,7 +52,6 @@
 	// Only a break whose line is actually drawn is named: a legend must never claim a line the chart does not show.
 	const chartBreaks = $derived(drawnBreaks(points, breaks));
 	const breakFor = (start: string) => chartBreaks.find((mark) => mark.before === start);
-	const shortDay = (iso: string) => { const { day, monthName } = startParts(iso); return `${monthName} ${day}`; };
 	const chartLabel = $derived(visibleMarks.length
 		? `${ariaLabel}. Chart marks: ${visibleMarks.map((mark) => `${mark.label}, week starting ${points[mark.index].start}`).join('; ')}.`
 		: ariaLabel);
@@ -100,14 +99,9 @@
 		{#if anyPartial}<span><i class="p"></i>Today so far: the day is still running</span>{/if}
 		{#if anyLow}<span><i class="h"></i>Hollow bar: {minNText} (low n){anyClip ? '; a bar taller than the axis is cut at the top and keeps its value' : ''}</span>{/if}
 		{#if anyWithheld}<span><i class="m"></i>{missingText ?? `No value for that ${unit}`}</span>{/if}
-		{#if chartBreaks.length}<span><svg class="d" viewBox="0 0 16 2" aria-hidden="true"><line x1="0.5" x2="15.5" y1="1" y2="1" /></svg>Dotted line: {unit === 'day' ? 'days' : 'weeks'} on each side don't compare</span>{/if}
+		{#each chartBreaks as mark}<span><svg class="d" viewBox="0 0 16 2" aria-hidden="true"><line x1="0.5" x2="15.5" y1="1" y2="1" /></svg>Dotted line: {mark.text}; {unit === 'day' ? 'days' : 'weeks'} on each side don’t compare</span>{/each}
 		{#if hasAverage}<span><i class="l"></i>{averageName}</span>{/if}
 	</div>
-	{#if chartBreaks.length}
-		<div class="break-list">
-			{#each chartBreaks as mark}<div class="break-name">{`${shortDay(mark.date)}: ${mark.reason}`}</div>{/each}
-		</div>
-	{/if}
 	<div class="mob">{@render svg(phone)}</div>
 	<div class="dsk" use:watchWidth>{@render svg(desktop)}</div>
 	<table class="sr-only">
@@ -116,7 +110,7 @@
 		<tbody>
 			{#each points.filter((p) => !p.empty) as point}
 				{@const marked = breakFor(point.start)}
-				<tr><th scope="row">{point.start}{marked ? `, ${marked.reason} on ${shortDay(marked.date)}` : ''}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
+				<tr><th scope="row">{point.start}{marked ? `, ${marked.text}` : ''}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
 			{/each}
 		</tbody>
 	</table>
@@ -138,8 +132,6 @@
 	.chart svg { display: block; width: 100%; height: auto; }
 	.dsk { display: none; }
 	.lg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--mbc-muted); margin: 0 0 4px; }
-	.break-list { display: grid; gap: 2px; margin: 0 0 4px; color: var(--mbc-muted); font-size: 11px; }
-	.break-name { min-width: 0; overflow-wrap: anywhere; }
 	.lg i { display: inline-block; vertical-align: -1px; margin-right: 5px; }
 	.lg .b, .lg .c, .lg .p, .lg .h, .lg .m { width: 10px; height: 10px; }
 	.lg .b { background: var(--mbc-bar); }
