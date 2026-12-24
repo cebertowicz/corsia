@@ -25,7 +25,7 @@ export function loadCurrentViewer(context: {
 	context.begin(artifactId, opened);
 	signal(opened.signal);
 	void loadViewerContent({ target, isCurrent: context.isCurrent, onReady: context.ready,
-		onSnapshot: context.snapshot, onUnavailable: () => signal({ status: 'unavailable' }) })
+		onSnapshot: context.snapshot })
 		.catch((error) => {
 			if (!context.isCurrent()) return;
 			handleViewerFailure(error, opened, { signal, reloadAttention: context.reloadAttention, fail: context.failure });

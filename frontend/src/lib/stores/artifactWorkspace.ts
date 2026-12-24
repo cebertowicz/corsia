@@ -10,7 +10,7 @@ import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$li
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
 import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
-import { closeLiveDocument } from '$lib/stores/liveDocuments';
+import { closeLiveDocument, liveDocumentBindings } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
 import { clearTabViewState } from '$lib/stores/tabViewState';
 import { isActivityWorkspace } from '$lib/stores/activityWorkspace';
@@ -254,7 +254,14 @@ export function applyTabLoadSignal(threadId: string, signal: TabLoadSignal): voi
 	mutateWithDraftAwareMerge(threadId, (ws) => applyLoadSignal(ws, signal, canMergeDuplicateTabs));
 }
 
+/** Text the person was told stays until they close the tab: unsaved or refused typing, and any open live document. */
+function tabKeepsText(instanceId: string): boolean {
+	return draftBlocksMerge(instanceId) || !!get(liveDocumentBindings)[instanceId];
+}
+
 export function applyTabRevisionCheck(threadId: string, instanceId: string, check: RevisionCheck): void {
+	// The save's refusal or the live notice says the file is gone, beside the text.
+	if (!check.exists && tabKeepsText(instanceId)) return;
 	mutateWithDraftAwareMerge(threadId, (ws) => applyRevisionCheck(ws, instanceId, check, canMergeDuplicateTabs));
 }
 
