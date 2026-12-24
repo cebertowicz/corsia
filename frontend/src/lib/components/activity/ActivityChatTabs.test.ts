@@ -271,6 +271,24 @@ describe('Activity opens a document where its chat keeps it', () => {
 		expect(inFront()?.instanceId).toBe(mine);
 	});
 
+	it('never loads the chat’s own document as the item’s pane finishes leaving', async () => {
+		const reads = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes('art-mine'));
+		threads.set([{ id: CHAT, project_id: 'project-1' }, { id: 'thread-2', project_id: 'project-1' }] as never);
+		unread = ['art-first'];
+		served = [review('art-first'), { ...review('art-second'), source: activitySource('Governance', 'thread-2') }];
+		openInChat('art-mine');
+		const leaving = holdAnimations();
+		await render();
+		await vi.waitFor(() => expect(pane().querySelector('[data-doc-jump]')).not.toBeNull());
+		rows()[1].click();
+		await vi.waitFor(() => expect(inFront('thread-2')?.artifactId).toBe('art-second'));
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-mine']));
+		expect(pane().querySelector('[data-doc-jump]'), 'the pane before it is still leaving').not.toBeNull();
+		await leaving.finish();
+		expect(pane().querySelector('[data-doc-jump]')).toBeNull();
+		expect(reads().filter((url) => !url.includes('/revision'))).toEqual([]);
+	});
+
 	it('keeps a tab an agent opened meanwhile, in front when it took the view', async () => {
 		openInChat('art-mine');
 		await render();

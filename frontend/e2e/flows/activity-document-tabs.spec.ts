@@ -21,7 +21,7 @@ const handedTo = (artifactId: string): Array<{ recipient: string; state: string;
 	'print(json.dumps([{"recipient": r[0], "state": r[1], "task": r[2] is not None} for r in rows]))',
 ], artifactId));
 
-/** A document opened from Activity is a tab of the chat it came from: its links, comments and tabs are that chat's. */
+/** A document opened from Activity is a tab of the chat it came from, for as long as the person is on it there. */
 test('a document opened from Activity uses its chat’s tabs', async ({ page, request }, info) => {
 	test.setTimeout(180_000);
 	page.setDefaultTimeout(15_000);
@@ -91,9 +91,9 @@ test('a document opened from Activity uses its chat’s tabs', async ({ page, re
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	}
 	await sidebarThread(page, title).click();
-	if (phone) await expect(openFilesButton(page, 2)).toBeVisible();
-	else await expect(page.getByRole('tablist', { name: 'Open side panel items' }).getByRole('tab')).toHaveCount(2);
-	await expect(page.locator('.cm-content')).toContainText(PASSAGE);
+	await expect(page.getByRole('textbox', { name: /^Message/ })).toBeVisible();
+	await expect(page.locator('.cm-content'), 'what was opened in Activity closed with it').toHaveCount(0);
+	await expect(page.getByRole('tablist', { name: 'Open side panel items' })).toHaveCount(0);
 	await frame('4-in-the-chat');
 });
 
