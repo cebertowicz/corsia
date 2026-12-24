@@ -16,8 +16,6 @@ from typing import Callable
 from llm import managed_omlx_binary as managed
 from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
-# Shared with the macOS bundle; scripts/update_omlx_lock.py rewrites it for each oMLX release.
-OMLX_REQUIREMENTS = Path(__file__).with_name("omlx_requirements.lock")
 _BROKEN_RETURN_CODES = (126, 127)
 _broken_cache: dict[tuple, bool] = {}
 _broken_cache_lock = threading.Lock()
@@ -131,7 +129,7 @@ def install_omlx() -> None:
             ("download", ["curl", "--fail", "--location", "--silent", "--show-error", url, "--output", str(wheel)]),
             ("prepare", [sys.executable, "-m", "venv", str(environment)]),
             ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
-                         "--constraint", str(OMLX_REQUIREMENTS), str(wheel)]),
+                         "--constraint", str(managed.OMLX_REQUIREMENTS), str(wheel)]),
         ]
         for index, (action, command) in enumerate(steps):
             try:
@@ -143,7 +141,7 @@ def install_omlx() -> None:
                 run_command(command)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise RuntimeError(installer_failure_message(action, exc)) from exc
-        (environment / ".installed").write_text(OMLX_VERSION)
+        (environment / ".installed").write_text(managed.source_omlx_pin())
 
 
 def ensure_omlx(progress: Callable[[str], None], *, needs_repair: bool = False) -> None:

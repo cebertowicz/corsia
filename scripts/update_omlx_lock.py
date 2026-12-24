@@ -5,6 +5,10 @@ Run it in the change that moves OMLX_VERSION, on an Apple silicon Mac, with Pyth
 (the wheel installs on no other version):
 
     python3.11 scripts/update_omlx_lock.py
+
+With --check <folder> it changes nothing: it fails when that folder holds a package from the
+package index that the list doesn't pin. pip installs such a package at its newest version
+without an error. The app build runs this on the oMLX packages it just installed.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import re
 import runpy
 import subprocess
 import sys
+from importlib.metadata import distributions
 from pathlib import Path
 
 LLM = Path(__file__).resolve().parents[1] / "backend" / "llm"
@@ -25,17 +30,33 @@ HEADER = """\
 """
 
 
+def _pin(name: str, version: str) -> str:
+    return f"{re.sub(r'[-_.]+', '-', name).lower()}=={version}"
+
+
 def lock_text(version: str, report: dict) -> str:
     """Pin everything pip resolved from the package index, plus the oMLX release itself."""
     pins = {f"omlx=={version}"}
     for item in report["install"]:
         if not item["is_direct"]:
-            name = re.sub(r"[-_.]+", "-", item["metadata"]["name"]).lower()
-            pins.add(f"{name}=={item['metadata']['version']}")
+            pins.add(_pin(item["metadata"]["name"], item["metadata"]["version"]))
     return HEADER + "\n".join(sorted(pins)) + "\n"
 
 
+def unpinned(folder: Path) -> list[str]:
+    """Installed index packages that the list doesn't pin; pip marks the wheel and Git installs."""
+    installed = {_pin(dist.name, dist.version) for dist in distributions(path=[str(folder)])
+                 if dist.read_text("direct_url.json") is None}
+    if not installed:
+        raise SystemExit(f"No packages found in {folder}")
+    return sorted(installed - set(LOCK.read_text().splitlines()))
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--check"]:
+        if extra := unpinned(Path(sys.argv[2])):
+            raise SystemExit(f"Not pinned in {LOCK.name}: {', '.join(extra)}")
+        return
     release = runpy.run_path(str(LLM / "omlx_release.py"))
     version = release["OMLX_VERSION"]
     wheel = (f"https://github.com/jundot/omlx/releases/download/v{version}/"
