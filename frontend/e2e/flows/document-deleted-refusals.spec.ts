@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { createThread } from '../support/corsia';
 import { chooseThread, openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
 import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
+import { openFilesButton } from '../support/documentBar';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
 
 const original = '# Proof\n\nThe original sentence is here.\n';
@@ -147,4 +148,76 @@ test('an open live document stays on screen after a check finds its file gone, a
 	await expect(editor).toContainText('The original sentence is here.');
 	await expect(notice).toBeVisible({ timeout: 20_000 });
 	await page.screenshot({ path: info.outputPath('live-after-return.png') });
+});
+
+/** Where the person closes a document: its tab's own button, or on a phone the list of open files. */
+async function closeButton(page: Page, fileName: string) {
+	if (!onPhone(page)) return page.getByRole('button', { name: `Close ${fileName}` });
+	await openFilesButton(page).click();
+	return page.getByRole('dialog', { name: 'Open side panel items' }).getByRole('button', { name: `Close ${fileName}` });
+}
+
+/** The refusal is up: give the person time to read it, then close, as it says they can. */
+async function closesOnceRead(page: Page, fileName: string, refusal: Locator) {
+	const editor = page.locator('.cm-content');
+	await page.waitForTimeout(1_200);
+	await (await closeButton(page, fileName)).click();
+	if (onPhone(page)) {
+		// The list covers the document, so the first press there brings the document and its refusal back into view.
+		await expect(page.getByRole('dialog', { name: 'Open side panel items' })).toHaveCount(0);
+		await expect(editor).toContainText('Unsaved writing.');
+		await expect(refusal).toBeVisible();
+		await page.waitForTimeout(1_200);
+		await (await closeButton(page, fileName)).click();
+	}
+	await expect(editor).toHaveCount(0);
+	await expect(page.getByText('Unsaved writing.')).toHaveCount(0);
+}
+
+test('a document whose file was deleted closes once its refusal has been read, and not on a double press', async ({ page, request }, info) => {
+	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	const fileName = path.basename(doc.docPath);
+	const refusal = page.locator('.save-error[role="alert"]');
+	fs.unlinkSync(doc.docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	// Pressed before the save has said anything: the text stays, and so does the reason.
+	if (onPhone(page)) await (await closeButton(page, fileName)).click();
+	else await (await closeButton(page, fileName)).dblclick();
+	await expect(refusal).toContainText('Your text stays here until you close it');
+	await expect(doc.editor).toContainText('Unsaved writing.');
+	await page.screenshot({ path: info.outputPath('held-close.png') });
+	await page.waitForTimeout(1_200);
+	await (await closeButton(page, fileName)).click();
+	await expect(doc.editor).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath('closed.png') });
+});
+
+test('a document whose deletion was already on screen closes from its tab', async ({ page, request }) => {
+	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	const refusal = page.locator('.save-error[role="alert"]');
+	fs.unlinkSync(doc.docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	await expect(refusal).toContainText('Your text stays here until you close it');
+	await closesOnceRead(page, path.basename(doc.docPath), refusal);
+});
+
+test('a live document whose file was deleted closes once its refusal has been read', async ({ page, request }) => {
+	const document = await seedLiveDocument(request, 'gone-close', original);
+	await openLiveDocument(page, document);
+	fs.unlinkSync(document.docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	const refusal = page.locator('.live-line, .live-block').filter({ hasText: 'Couldn’t save because this document was deleted.' });
+	await expect(refusal).toBeVisible();
+	await closesOnceRead(page, document.fileName, refusal);
+});
+
+test('a deleted document whose file is back saves and closes', async ({ page, request }) => {
+	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	fs.unlinkSync(doc.docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	await expect(page.locator('.save-error[role="alert"]')).toContainText('Your text stays here until you close it');
+	fs.writeFileSync(doc.docPath, original);
+	await (await closeButton(page, path.basename(doc.docPath))).click();
+	await expect(doc.editor).toHaveCount(0);
+	expect(fs.readFileSync(doc.docPath, 'utf8')).toContain('Unsaved writing.');
 });
