@@ -45,10 +45,22 @@ async function toSection(page: Page) {
 		last = next;
 	}
 }
-/** Every element in the section drawn wider than its box, which would be cut or would scroll sideways. */
-const tooWide = (page: Page) => section(page).evaluate((el) => [...el.querySelectorAll<HTMLElement>('*')]
-	.filter((item) => !item.closest('.sr-only, .refreshing') && getComputedStyle(item).display !== 'inline' && item.scrollWidth > item.clientWidth + 1)
-	.map((item) => `${item.tagName}.${item.className}`));
+/** Every run of text drawn past the section's edges, which would be cut or would scroll sideways, and every label that wraps. Text is
+ * measured, not boxes: a short link's tap area is wider than its words on purpose. */
+const tooWide = (page: Page) => section(page).evaluate((el) => {
+	const edge = el.getBoundingClientRect();
+	const found: string[] = [];
+	const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (!node.textContent?.trim() || node.parentElement?.closest('.sr-only, .refreshing')) continue;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+		if (lines.some((rect) => rect.right > edge.right + 1 || rect.left < edge.left - 1)) found.push(`past the edge: ${node.textContent.trim()}`);
+		if (node.parentElement?.tagName === 'DT' && new Set(lines.map((rect) => Math.round(rect.top))).size > 1) found.push(`label wraps: ${node.textContent.trim()}`);
+	}
+	return found;
+});
 
 if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['light', 'dark'] as const) {
 	test(`frames ${size.width} ${scheme}`, async ({ browser, request }) => {

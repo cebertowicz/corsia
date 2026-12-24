@@ -440,7 +440,7 @@
  ul{list-style:none;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-5);padding-block:var(--space-2) var(--space-3)}
  .point{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1);max-width:46rem}
  .made{color:var(--text-secondary);font-size:var(--text-footnote)} p.muted{color:var(--text-secondary)} .error-text{color:var(--red-text);font-size:var(--text-footnote)}
- /* Labels are one column and values the next, so a value that wraps hangs under itself. */
- dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--space-1) var(--space-3);font-size:var(--text-footnote)} dl > div{display:contents} dt{color:var(--text-secondary)} dd{color:var(--text-primary)}
+ /* Labels are one column and values the next, so a value that wraps hangs under itself. The label column holds the longest label, so values line up from row to row. */
+ dl{display:grid;grid-template-columns:10em minmax(0,1fr);gap:var(--space-1) var(--space-3);font-size:var(--text-footnote)} dl > div{display:contents} dt{color:var(--text-secondary)} dd{color:var(--text-primary)}
  @container corrected (max-width:30rem){ .under{padding-inline-start:var(--space-3)} }
 </style>
