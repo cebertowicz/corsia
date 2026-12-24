@@ -106,15 +106,24 @@ async def finish_tool_failure(
 
     A database job cannot be interrupted, so a cancelled call may outlast any
     close budget (#2559). The wait is unbounded only here: no lock is held and
-    neither the reader nor Stop joins this driver.
+    neither the reader nor Stop joins this driver. A wait past one more close
+    budget is logged once, with the calls it is for.
     """
     from core.turn_core import drive_turn_settlement
     from subagents.cc_handle_close import _close_and_finalize
     from subagents.cc_process_exit import _CommittedTerminalFailure
     from subagents.cc_runtime_helpers import _default_broadcast
 
+    budget: float | None = _CLOSE_LIVE_TIMEOUT_S
     while pending := {task for task in live.admitted_tool_tasks if not task.done()}:
-        await asyncio.wait(pending)
+        ended, _ = await asyncio.wait(pending, timeout=budget)
+        if not ended:
+            budget = None
+            log.error(
+                "cc_runtime: %s turn %s cannot end until %d tool call(s) do; unsettled: %s",
+                child_thread_id, identity.turn_id, len(pending),
+                sorted(live.claimed_tool_calls & live.tool_step_ids.keys()),
+            )
     settlement = None
     try:
         async with _LIVE.lock(child_thread_id):

@@ -250,8 +250,10 @@ async def _retire_idle_exit(
 
 async def _settle_active_exit(
     child_thread_id: str, live: _Live, identity: TurnIdentity | None,
-    code: int | None, stderr: str, broadcast: Broadcast, db, finish_callback,
+    code: int | None, stderr: str | BaseException, broadcast: Broadcast, db, finish_callback,
 ) -> tuple[bool, TerminalSettlement | None]:
+    if pending := live.pending_process_exit:  # a call that ended meanwhile may have added its result
+        code, stderr = pending.code, pending.stderr
     terminal = await finish_callback(
         child_thread_id, live, code, stderr, broadcast, db, defer_drive=db is None,
     )

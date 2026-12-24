@@ -7,11 +7,12 @@ retry rather than any Claude Code-specific one.
 
 import asyncio
 import sqlite3
+import threading
 
 import pytest
 
 from test_cc_tool_failure_fence import _live_with_result_step
-from test_cc_tool_result_echo_binding import _seed_thread
+from test_cc_tool_result_echo_binding import _seed_thread, _tool_use
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -132,16 +133,17 @@ async def test_lock_held_through_retries_then_clears_starts_the_queued_input(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["process_exit", "tool_failure", "person_stop"])
 async def test_tool_call_outlasting_the_close_budget_still_ends_the_turn(
-    harness, monkeypatch, route,
+    harness, monkeypatch, caplog, route,
 ):
     """#2559: a call stuck behind a database lock delays the Turn's end, never loses it.
 
-    A person's Stop does not wait for that call, and the call's end adds no second terminal.
+    The log says what the Turn waits for. A person's Stop does not wait for that call,
+    and the call's end adds no second terminal.
     """
     from core.turn_core import BOOT_EPOCH
     from infra import thread_execution
     from infra.thread_driver import admit_input
-    from subagents import cc_handle_close, cc_process_exit, live_registry
+    from subagents import cc_handle_close, cc_process_exit, cc_runtime_quiescence, live_registry
     from subagents.cc_runtime_quiescence import fence_tool_failure, finish_tool_failure
     from subagents.cc_stream_control import retain_terminal_driver
     from ws.stop_control import do_stop
@@ -160,7 +162,7 @@ async def test_tool_call_outlasting_the_close_budget_still_ends_the_turn(
                 continue
 
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", capture)
-    for owner in (cc_process_exit, cc_handle_close):
+    for owner in (cc_process_exit, cc_handle_close, cc_runtime_quiescence):
         monkeypatch.setattr(owner, "_CLOSE_LIVE_TIMEOUT_S", 0.3)
     monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.5)
     admit_input(
@@ -171,6 +173,8 @@ async def test_tool_call_outlasting_the_close_budget_still_ends_the_turn(
     call = asyncio.create_task(uninterruptible_call())
     live.admitted_tool_tasks.add(call)
     call.add_done_callback(live.admitted_tool_tasks.discard)
+    live.claimed_tool_calls.add("stuck-call")
+    live.tool_step_ids["stuck-call"] = "step"
     await asyncio.sleep(0)
     try:
         if route != "tool_failure":
@@ -180,8 +184,11 @@ async def test_tool_call_outlasting_the_close_budget_still_ends_the_turn(
             retain_terminal_driver(
                 live.session, finish_tool_failure("thread-1", live, harness.identity),
             )
-        await asyncio.sleep(1)  # well past the close budget
+        async with asyncio.timeout(10):  # logged only once the close budget has run out
+            while "cannot end until 1 tool call(s) do; unsettled: ['stuck-call']" not in caplog.text:
+                await asyncio.sleep(0.01)
         assert harness.status() == "running" and not driven
+        live.tool_step_ids.clear()
         ended = "error"
         if route == "person_stop":
             async def owns_thread(_user, _thread_id):
@@ -206,6 +213,65 @@ async def test_tool_call_outlasting_the_close_budget_still_ends_the_turn(
     finally:
         release.set()
         await call
+
+
+@pytest.mark.asyncio
+async def test_exit_while_a_tool_result_is_being_saved_ends_the_turn(harness, monkeypatch):
+    """#2559: the save ends inside the close budget and adds its result to the kept exit."""
+    from api import cc_attach
+    from core.turn_core import BOOT_EPOCH
+    from infra import thread_execution
+    from infra.thread_driver import admit_input
+    from subagents import harness_tool_bridge
+    from tools.recorded_call import CompletedToolFailure
+
+    harness.locked = False
+    live, driven = harness.live, []
+    saving, release = threading.Event(), threading.Event()
+    save = harness_tool_bridge._persist_delivery
+
+    async def capture(settlement):
+        driven.append(settlement)
+
+    def slow_save(**delivery):
+        saving.set()
+        release.wait(10)
+        return save(**delivery)
+
+    monkeypatch.setattr(thread_execution, "drive_terminal_settlement", capture)
+    monkeypatch.setattr(harness_tool_bridge, "_persist_delivery", slow_save)
+    await live.session._on_event(_tool_use("call", "file.txt"))
+    harness.db.commit()
+    admit_input(
+        "thread-1", role="user", content="next", intent="apply_now",
+        message_id="queued-input", turn_id="turn-2", boot_epoch=BOOT_EPOCH,
+        admitted_at="t", db=harness.db,
+    )
+    call = asyncio.create_task(cc_attach._execute_admitted_tool(live, "thread-1", {
+        "name": "read_file", "arguments": {"path": "file.txt"},
+        "invocation_id": "invocation", "provider_tool_call_id": "call",
+    }))
+    try:
+        assert await asyncio.to_thread(saving.wait, 5)
+        live.session._proc.kill()
+        async with asyncio.timeout(5):
+            while not call.cancelling():
+                await asyncio.sleep(0.01)
+        release.set()
+        with pytest.raises(CompletedToolFailure):
+            await call
+        assert await harness.until_terminal(5) == "error"
+        async with asyncio.timeout(5):
+            while not driven:
+                await asyncio.sleep(0.01)
+        assert len(driven) == 1 and driven[0].successor is not None
+        results = harness.db.execute(
+            "SELECT content FROM messages WHERE thread_id='thread-1' AND role='tool'",
+        ).fetchall()
+        assert [row["content"] for row in results] == ["canonical completed result"]
+    finally:
+        release.set()
+        await asyncio.wait({call})
 
 
 @pytest.mark.asyncio
