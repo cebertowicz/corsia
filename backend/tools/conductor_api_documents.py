@@ -120,8 +120,10 @@ class _Check:
         for key in ("path", "target_path"):
             if (path := _text(values, key)) and (refusal := self.path(path)):
                 return refusal
-        triplet = [_text(values, key) for key in ("integration", "type", "external_id")]
-        return self.identity(*triplet, handover=handover) if all(triplet) else None
+        integration, type_, external_id = (_text(values, key) for key in ("integration", "type", "external_id"))
+        if integration and type_ and external_id:
+            return self.identity(integration, type_, external_id, handover=handover)
+        return None
 
     def opened(self, values: dict[str, Any]) -> str | None:
         """The file, and the document, chat and project it is opened through, that one place names."""
