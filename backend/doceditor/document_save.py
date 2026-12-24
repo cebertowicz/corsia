@@ -24,7 +24,7 @@ from doceditor.document_scope import (
 from infra import config
 from infra.auth import owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 from infra.guidance_git import save_with_history
 from infra.guidance_targets import HistoryTarget, guidance_target, history_target
 from infra.guidance_messages import saver_author
@@ -382,7 +382,7 @@ async def _save_legacy_document(
     )
     notification = result.pop("_notification")
     if notification is not None:
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result
 
 
