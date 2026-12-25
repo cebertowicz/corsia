@@ -3,7 +3,6 @@ import { fetchRevision, fetchRoots } from '$lib/api/docs';
 import { referenceFrom } from '$lib/api/errorReference';
 import { apiFetch } from '$lib/api/request';
 import { findDocument } from '$lib/findDocument';
-import { isScopeRefusal } from '$lib/linkedFile';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { openArtifactTab, openDecisionTab, setActiveSurface, setLeafVisible } from '$lib/stores/artifactWorkspace';
 import { chatMessageJump } from '$lib/stores/chatReplyJump';
@@ -15,8 +14,8 @@ import type { Opens, Point } from './correctedPoints';
 
 /** `chat` and `document`: what it was made on is gone, and the server stops listing it once it knows. */
 export type Gone = 'chat' | 'document';
-/** `task`: the chat whose plan held it is gone. `file`, `outside`: the file is gone, or this agent's chat may not show it. */
-export type Failure = 'unreachable' | Gone | 'task' | 'file' | 'outside';
+/** `task`: the chat whose plan held it is gone. `file`: the file is gone. */
+export type Failure = 'unreachable' | Gone | 'task' | 'file';
 export const isGone = (why: Failure): why is Gone => why === 'chat' || why === 'document';
 /** Said once its row has left the list. */
 export const LEFT: Record<Gone, string> = {
@@ -30,7 +29,6 @@ export const FAILED: Record<Failure, string> = {
 	document: 'That document’s file is missing. If it stays missing, its corrections leave this list.',
 	task: 'The chat that task was in was deleted.',
 	file: 'That file was moved or deleted.',
-	outside: 'That file can’t be opened from this agent’s chat.',
 };
 
 const threadOf = (item: Point) => item.source?.thread_id ?? item.agent_id;
@@ -46,13 +44,8 @@ async function findFile(path: string, thread: string): Promise<Found> {
 	const workspace = path.startsWith('/') ? null : (await fetchRoots(null)).find((root) => root.kind === 'workspace');
 	if (workspace === undefined) return { why: 'unreachable' };
 	const full = workspace ? `${workspace.path}/${path}` : path;
-	try {
-		const found = await fetchRevision(full, projectOf(thread));
-		return found.exists ? { why: null, document: { path: found.path ?? full, title: null, artifactId: found.artifact_id } } : { why: 'file' };
-	} catch (problem) {
-		if (isScopeRefusal(problem)) return { why: 'outside' };
-		throw problem;
-	}
+	const found = await fetchRevision(full, projectOf(thread));
+	return found.exists ? { why: null, document: { path: found.path ?? full, title: null, artifactId: found.artifact_id } } : { why: 'file' };
 }
 
 /** The app's open path lands somewhere else when it cannot open, so this asks first and the list stays put. `opens`: a name under the point; without it, where the point was made. */

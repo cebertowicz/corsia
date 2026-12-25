@@ -21,8 +21,8 @@ export type Source = {
 };
 export type About = {
 	task_id: string; title: string | null; step_id: string | null; step_title: string | null; private?: boolean;
-	/** The chat whose plan shows it, its row there, and the step a subagent's plan hangs under. Null when nothing can be opened. */
-	plan_target?: { thread_id: string; node_id: string; step_id: string | null } | null;
+	/** The chat whose plan shows it, its row there, and the step a subagent's plan hangs under, which is what that plan shows. Null when nothing can be opened. */
+	plan_target?: { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null } | null;
 };
 /** What a name under a point opens. */
 export type Opens = { kind: 'task'; thread: string; node: string; step: string | null } | { kind: 'file'; path: string };
@@ -46,8 +46,8 @@ export type Point = {
 	went_wrong?: string | null;
 	/** Empty: the agent could not tell. Null: sorted before CORSIA recorded it. */
 	about?: About[] | null;
-	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. */
-	instruction_file?: { path: string | null; name: string | null; private?: boolean } | null;
+	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. `outside_project`: its agent's chat may not show it. */
+	instruction_file?: { path: string | null; name: string | null; private?: boolean; outside_project?: boolean } | null;
 	outcome?: Ended | null;
 	/** Why the agent dropped it. */
 	outcome_reason?: string | null;
@@ -112,8 +112,10 @@ function aboutLines(about: About[]): Line[] {
 	const shown = about.filter((task) => !task.private).map((task): Line => {
 		const title = task.title ?? 'a task with no name';
 		const at = task.plan_target;
+		// A subagent's task opens as the step it was done under, so the line names the step too.
+		const under = at?.step_title ? `, under “${at.step_title}”` : '';
 		return {
-			text: named(task.step_title ? `${title} (${task.step_title})` : title),
+			text: named(`${task.step_title ? `${title} (${task.step_title})` : title}${under}`),
 			...(at ? { opens: { kind: 'task', thread: at.thread_id, node: at.node_id, step: at.step_id } } : {}),
 		};
 	});
@@ -122,12 +124,18 @@ function aboutLines(about: About[]): Line[] {
 	return shown;
 }
 
+/** A file its agent's chat may not show is no link: the line says why. */
+function fileLine(file: NonNullable<Point['instruction_file']>): Line {
+	if (!file.path) return { text: 'a file in Local only work' };
+	return file.outside_project ? { text: `${named(file.path)}, outside this agent’s project` } : { text: named(file.path), opens: { kind: 'file', path: file.path } };
+}
+
 /** The labelled lines under a sorted point. */
 export function factsOf(item: Point): { label: string; lines: Line[] }[] {
 	const file = item.instruction_file;
 	return [
 		...(item.about ? [{ label: 'About', lines: aboutLines(item.about) }] : []),
-		...(file ? [{ label: 'Instruction written in', lines: [file.path ? { text: named(file.path), opens: { kind: 'file' as const, path: file.path } } : { text: 'a file in Local only work' }] }] : []),
+		...(file ? [{ label: 'Instruction written in', lines: [fileLine(file)] }] : []),
 		{ label: 'How it ended', lines: [{ text: endedText(item) }] },
 	];
 }

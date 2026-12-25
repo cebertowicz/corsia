@@ -1,16 +1,18 @@
-"""Where each task a listed point names opens (``api.measurement_corrected_mistakes``)."""
+"""Where each task and instruction file a listed point names opens (``api.measurement_corrected_mistakes``)."""
 from __future__ import annotations
 
 import json
 
 import pytest
 
-from api.measurement_corrected_mistakes import list_with_plan_targets
+from api.measurement_corrected_mistakes import list_with_openings
 from core.measurement_scope import validate_scope
+from doceditor.document_scope import scope_bases
 from infra.database import get_db
 from infra.project_fence import record_local_only_cut
 from plans import mutations, service
 from plans.delegation import attach_spawned_thread
+from registry.path_access import ReadRefused, checked_read
 from tests import correction_points_fixtures as seed
 from tests.correction_points_fixtures import PERSON
 
@@ -37,7 +39,7 @@ def _task(db, owner: str, title: str = "Write the letter", **more) -> str:
 
 def _listed(db, *about: dict[str, str], name: str = "sorted") -> dict:
     seed.sort(db, seed.message(db, "m1", "agent"), about=about)
-    return list_with_plan_targets(db, PERSON, validate_scope(db, PERSON, "all", None), name, limit=200, offset=0)
+    return list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), name, limit=200, offset=0)
 
 
 def _targets(db, *about: dict[str, str]) -> list:
@@ -46,7 +48,7 @@ def _targets(db, *about: dict[str, str]) -> list:
 
 
 def _listed_again(db) -> list:
-    (item,) = list_with_plan_targets(
+    (item,) = list_with_openings(
         db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
     return [task["plan_target"] for task in item["about"]]
 
@@ -54,7 +56,7 @@ def _listed_again(db) -> list:
 def test_a_task_opens_in_its_own_agents_plan(db):
     task = _task(db, "owner")
 
-    assert _targets(db, {"task_id": task}) == [{"thread_id": "owner", "node_id": task, "step_id": None}]
+    assert _targets(db, {"task_id": task}) == [{"thread_id": "owner", "node_id": task, "step_id": None, "step_title": None}]
 
 
 def test_a_known_step_is_the_row_to_go_to(db):
@@ -62,8 +64,8 @@ def test_a_known_step_is_the_row_to_go_to(db):
     step = _task(db, "owner", "Draft", parent_id=run, workflow_step="draft", difficulty="routine")
 
     assert _targets(db, {"task_id": run, "step_id": step}, {"task_id": run, "step_id": "deleted-step"}) == [
-        {"thread_id": "owner", "node_id": step, "step_id": None},
-        {"thread_id": "owner", "node_id": run, "step_id": None},
+        {"thread_id": "owner", "node_id": step, "step_id": None, "step_title": None},
+        {"thread_id": "owner", "node_id": run, "step_id": None, "step_title": None},
     ]
 
 
@@ -91,7 +93,7 @@ def test_a_subagents_task_opens_under_the_step_that_holds_its_plan(db):
     assert _targets(db, {"task_id": inner}) == [None], "a plan no step holds cannot be reached"
     step = _handed(db, "owner", "worker")
 
-    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": step}]
+    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": step, "step_title": "Work for worker"}]
 
 
 def test_a_finished_step_still_shows_its_subagents_task_until_a_newer_step_does(db):
@@ -99,10 +101,10 @@ def test_a_finished_step_still_shows_its_subagents_task_until_a_newer_step_does(
     inner = _task(db, "worker")
     first = _handed(db, "owner", "worker")
     _finish(db, first)
-    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": first}]
+    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": first, "step_title": "Work for worker"}]
 
     second = _handed(db, "owner", "worker")
-    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": second}]
+    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": second, "step_title": "Work for worker"}]
 
 
 def test_a_subagents_subagent_opens_in_the_first_chat_that_is_no_subagent(db):
@@ -112,7 +114,7 @@ def test_a_subagents_subagent_opens_in_the_first_chat_that_is_no_subagent(db):
     step = _handed(db, "owner", "worker")
     _handed(db, "worker", "helper")
 
-    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": step}]
+    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": step, "step_title": "Work for worker"}]
 
 
 def test_a_chat_that_left_a_local_only_project_is_not_named_by_its_subagents_task(db):
@@ -139,6 +141,36 @@ def test_a_local_only_tasks_chat_is_never_named(db):
     assert "inside" not in json.dumps(reply) and "Private task title" not in json.dumps(reply)
 
 
+@pytest.mark.parametrize("project, path, outside", [
+    ("home", "projects/home/letters.md", False),
+    ("home", "standards/every-project.md", True),
+    ("home", "projects/other/letters.md", True),
+    ("home", "skills/letters/SKILL.md", False),
+    ("home", "projects/home/../other/letters.md", True),
+    (None, "standards/every-project.md", False),
+])
+def test_a_file_the_agents_chat_may_not_show_is_marked_as_the_document_viewer_would_refuse_it(
+    db, tmp_path, project, path, outside,
+):
+    file = tmp_path / path
+    (tmp_path / "projects" / "home").mkdir(parents=True, exist_ok=True)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("---\nname: letters\ndescription: Letters.\n---\n")
+    seed.add_thread(db, "writer", project=project)
+    subject = seed.message(db, "m1", "writer")
+    seed.sort(db, subject)
+    seed.close(db, subject, outcome="instruction", instruction_file=path)
+
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    assert item["instruction_file"]["outside_project"] is outside
+    refused = False
+    try:
+        checked_read(str(file), scope_bases(project, db), db=db)
+    except ReadRefused as problem:
+        refused = problem.reason == "outside"
+    assert refused is outside
+
+
 def test_rows_that_name_no_task_are_left_as_they_were(db):
     seed.sort(db, seed.message(db, "aside", "agent"), tier="not_correction")
     seed.sort_before_points(db, seed.message(db, "older", "agent"))
@@ -147,4 +179,4 @@ def test_rows_that_name_no_task_are_left_as_they_were(db):
     scope = validate_scope(db, PERSON, "all", None)
 
     for name in ("waiting", "sorted", "set_aside"):
-        assert list_with_plan_targets(db, PERSON, scope, name, limit=200, offset=0) == seed.listed(db, name)
+        assert list_with_openings(db, PERSON, scope, name, limit=200, offset=0) == seed.listed(db, name)

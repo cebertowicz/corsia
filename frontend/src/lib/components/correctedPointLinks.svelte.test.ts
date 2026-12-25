@@ -87,6 +87,16 @@ describe('a name under a corrected point', () => {
 		const text = host.querySelector('li.point')!.textContent;
 		for (const plain of ['Old letters', 'a task with no name', '1 task in Local only work']) expect(text).toContain(plain);
 	});
+	it('names the step a subagent’s task was done under, which is what its plan shows', async () => {
+		await listed([point({ about: [task({ step_title: null, plan_target: { thread_id: 'planner', node_id: 'k1', step_id: 'nest', step_title: 'Check the addresses' } })] })]);
+		link('Welcome letters, under “Check the addresses”').click();
+		await vi.waitFor(() => expect(focusPlanNode).toHaveBeenCalledWith('planner', 'k1', 'nest'));
+	});
+	it('is no link, and says why, for a file the agent’s chat may not show', async () => {
+		await listed([point({ about: [], instruction_file: { path: 'standards/letters.md', name: 'letters.md', private: false, outside_project: true } })]);
+		expect(links()).toEqual([]);
+		expect(host.querySelector('li.point')!.textContent).toContain('standards/letters.md, outside this agent’s project');
+	});
 	it('is no link for a file in Local only work', async () => {
 		await listed([point({ about: [], instruction_file: { path: null, name: null, private: true } })]);
 		expect(links()).toEqual([]);
@@ -127,7 +137,6 @@ describe('a name under a corrected point', () => {
 		['the chat of the task is gone', 'Welcome letters (Draft)', () => { chat = 404; }, 'The chat that task was in was deleted.'],
 		['the server cannot be read', 'Welcome letters (Draft)', () => { chat = 503; }, 'Couldn’t open it. Try again.'],
 		['the file is gone', 'context/letters.md', () => { file = { status: 200, body: { exists: false } }; }, 'That file was moved or deleted.'],
-		['the chat may not show the file', 'context/letters.md', () => { file = { status: 400, body: { detail: 'Path is outside this scope' } }; }, 'That file can’t be opened from this agent’s chat.'],
 	])('says so beside the link, and stays, when %s', async (_, name, given, sentence) => {
 		await listed([point()]);
 		given();

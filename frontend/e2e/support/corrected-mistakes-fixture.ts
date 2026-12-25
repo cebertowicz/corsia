@@ -16,7 +16,7 @@ export const AGENT = 'Research agent';
 export const WRITER = 'Correspondence agent';
 type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
 type Said = { id: string; seq: number };
-type Target = { thread_id: string; node_id: string; step_id: string | null };
+type Target = { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null };
 export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
 /** What the person wrote to the agent: the correction a return from the chat shows. */
 export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';

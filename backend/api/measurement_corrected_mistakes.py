@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, Query
@@ -12,11 +13,14 @@ from api.measurement_scope import validate_scope
 from core.correction_points import correction_counts, correction_list
 from core.correction_points_private import LocalOnly
 from core.measurement_scope import MeasurementScope
+from doceditor.document_scope import ProjectNotFound, scope_bases
+from infra import config
 from infra.auth import require_human_user
 from infra.database import get_db
 from infra.db_async import run_bulk
 from infra.packed_rows import fetch_all
 from plans.public import newest_attachment_sql
+from registry.path_access import path_allowed
 
 # Sizes one reply, never what can be read: ``next_offset`` reaches every row. Each read finds every noted
 # correction first, so a page of 200 takes about as long as one of 6 (37 and 32 ms over 5,000 corrections)
@@ -36,9 +40,10 @@ _SHOWN_IN_SQL = f"""
         CROSS JOIN plan_nodes held ON held.id={newest_attachment_sql('p')} AND held.archived_at IS NULL
       WHERE c.height<8
     )
-    SELECT c.node_id,p.owner_id AS thread_id,c.step_id FROM climb c
-      JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'
-      JOIN threads t ON t.id=p.owner_id AND t.spawned_by IS NULL
+    SELECT c.node_id,p.owner_id AS thread_id,c.step_id,held.title AS step_title FROM climb c
+      CROSS JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'
+      CROSS JOIN threads t ON t.id=p.owner_id AND t.spawned_by IS NULL
+      LEFT JOIN plan_nodes held ON held.id=c.step_id
 """
 
 
@@ -53,14 +58,17 @@ async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page
     return await run_bulk(query)
 
 
-def list_with_plan_targets(
+def list_with_openings(
     db: sqlite3.Connection, user_id: str, scope: MeasurementScope, name: str, *, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """One page of one list, and where each task it names opens.
+    """One page of one list, and where each task and instruction file it names opens.
 
     ``plan_target`` holds the chat whose plan shows the task, the row to go to (its step, when one is known) and,
-    for work in a subagent's plan, the step that plan hangs under. It is null for a deleted task, for a subagent's
-    plan no step holds, and when the task's chat or the chat it would open is Local only: neither is named.
+    for work in a subagent's plan, the step that plan hangs under, with its title, because the chat's plan
+    shows that step and not the task. It is null for a deleted task, for a subagent's plan no step holds, and when
+    the task's chat or the chat it would open is Local only: neither is named.
+    ``outside_project`` says the agent's own chat may not show the instruction file, by the rule the document viewer
+    refuses it with.
     """
     page = correction_list(db, user_id, scope, name, limit=limit, offset=offset)
     tasks = [task for item in page["items"] for task in item.get("about") or ()]
@@ -70,7 +78,29 @@ def list_with_plan_targets(
     targets = {row["node_id"]: dict(row) for row in found if not private.thread(row["thread_id"])}
     for task, row in zip(tasks, rows, strict=True):
         task["plan_target"] = targets.get(row)
+    _mark_files_outside(db, page["items"])
     return page
+
+
+def _mark_files_outside(db: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
+    written = [(item["agent_id"], item["instruction_file"]) for item in items
+               if item.get("instruction_file") and item["instruction_file"]["path"] is not None]
+    projects = {row["id"]: row["project_id"] for row in fetch_all(
+        db, "SELECT id,project_id FROM threads WHERE id IN (SELECT value FROM json_each(:ids))",
+        {"ids": json.dumps(sorted({agent for agent, _file in written}))})}
+    bases: dict[str | None, list[Path]] = {}
+    for project in set(projects.values()):
+        try:
+            bases[project] = scope_bases(project, db)
+        except ProjectNotFound:
+            bases[project] = []
+    outside: dict[tuple[str | None, str], bool] = {}
+    for agent, file in written:
+        asked = (projects[agent], file["path"])
+        if asked not in outside:
+            path = (config.WORKSPACE / file["path"]).resolve()
+            outside[asked] = not path_allowed(path, bases[projects[agent]], db=db)
+        file["outside_project"] = outside[asked]
 
 
 def _plan_row(task: dict[str, Any]) -> str | None:
@@ -97,4 +127,4 @@ def register_corrected_mistakes_routes(router, *, require_user) -> None:
         user: dict = Depends(require_human_user),
     ):
         """Return one page of one list, newest first; ``next_offset`` is null on the last page."""
-        return await _scoped(list_with_plan_targets, project, agent, user, name, limit=limit, offset=offset)
+        return await _scoped(list_with_openings, project, agent, user, name, limit=limit, offset=offset)

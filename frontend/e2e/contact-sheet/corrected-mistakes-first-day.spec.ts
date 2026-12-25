@@ -752,10 +752,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(gaps).toEqual([]);
 		});
 		/** Rows made for one step, around the finished work and the file that are really there. */
-		const serveRow = (page: Page, about: object[], file: string | null) => page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { next_offset: null, items: [{
+		const serveRow = (page: Page, about: object[], file: string | null, outside = false) => page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { next_offset: null, items: [{
 			subject_key: 'made', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: seeded.writerThreadId, agent_name: 'Correspondence agent', private: false,
 			source: { kind: 'message', thread_id: seeded.writerThreadId, message_id: seeded.said[seeded.writerThreadId].id, seq: seeded.said[seeded.writerThreadId].seq },
-			went_wrong: 'I opened with the name on the account.', about, instruction_file: file ? { path: file, name: path.basename(file), private: false } : null, outcome: 'fixed',
+			went_wrong: 'I opened with the name on the account.', about, instruction_file: file ? { path: file, name: path.basename(file), private: false, outside_project: outside } : null, outcome: 'fixed',
 		}] } }));
 		const named = (title: string, target: object | null) => ({ task_id: title, title, step_id: null, step_title: null, private: false, plan_target: target });
 		const planRow = (page: Page, node: string | null) => page.locator(`[id="plan-row-${node}"]`);
@@ -780,7 +780,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		for (const [id, name, key, what] of [
 			['9a', 'Q3 supplier letter', 'Q3 supplier letter', 'a finished task'],
 			['9b', 'Q3 reminder letter (Draft)', 'Q3 reminder letter/Draft', 'a step of a finished run'],
-			['9c', 'Delivery times research', 'Delivery times research', 'a subagent’s finished task'],
+			['9c', 'Delivery times research, under “Check the sources”', 'Delivery times research', 'a subagent’s finished task'],
 		] as const) await step(`${id}. The name of ${what} opens it in its plan, and coming back keeps the place`, 'ideal', async (page, seen) => {
 			const target = seeded.tasks[key];
 			await openList(page, 'sorted');
@@ -829,9 +829,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			for (const [name, file, answer, says] of [
 				['Letter', null, { status: 404, json: { detail: 'gone' } }, 'The chat that task was in was deleted.'],
 				['Letter', null, { status: 500, json: FAILURE }, `Couldn’t open it. Try again.Reference: ${FAILURE.reference}`],
-				// The server's own answers: a file that is not there, and one this project's chats may not show.
+				// The server's own answer for a file that is not there.
 				['not-there.md', path.join(path.dirname(seeded.standard), 'not-there.md'), null, 'That file was moved or deleted.'],
-				['every-project.md', seeded.outside, null, 'That file can’t be opened from this agent’s chat.'],
 			] as const) {
 				await page.unroute('**/corrected-mistakes/list**');
 				await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], file);
@@ -852,6 +851,16 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				if (answer) await page.unroute(status);
 				seen.push(`"${says}" under "${name}", the focus on it`);
 			}
+		});
+		await step('10b. A file this agent’s chat may not show is no link, and its line says why', 'ideal', async (page, seen) => {
+			await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], seeded.outside, true);
+			await openList(page, 'sorted');
+			const line = section(page).locator('.name').filter({ hasText: path.basename(seeded.outside) });
+			await expect(line).toHaveText(`${seeded.outside}, outside this agent’s project`);
+			await expect(line.getByRole('button')).toHaveCount(0);
+			await settle(page);
+			await shot(page, 'file-outside');
+			seen.push(`"${await line.innerText()}", with nothing to press`);
 		});
 		await step('6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
 			const says = 'Couldn’t open it. Try again.';

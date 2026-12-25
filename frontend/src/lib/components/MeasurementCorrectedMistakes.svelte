@@ -359,7 +359,7 @@
        </div>
       </div>
      {/each}
-     <p class="note">This counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. Each one opens the chat, document or decision you made it in.</p>
+     <p class="note">This counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. The link on each point’s first line opens the chat, document or decision you made it in.</p>
     {/if}
    </div>
   {/if}
