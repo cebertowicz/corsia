@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { e2eModel, loginByUrl, TEST_TOKEN } from './corsia';
 import { isolatedDb, setDebugVersionOverlay } from './heldComments';
 import { seedMockResponses } from './mock';
@@ -15,7 +16,8 @@ export const AGENT = 'Research agent';
 export const WRITER = 'Correspondence agent';
 type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
 type Said = { id: string; seq: number };
-export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said> };
+type Target = { thread_id: string; node_id: string; step_id: string | null };
+export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
 /** What the person wrote to the agent: the correction a return from the chat shows. */
 export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';
 /** What the person wrote in the research chat. */
@@ -43,6 +45,25 @@ const LETTER_TEXT = [
 	'Your invoice can follow the delivery. Please quote the order number on it and list each line as it appears in your quote, so that the two can be matched.', '',
 	'With thanks,', 'The purchasing team', '',
 ].join('\n');
+
+const STANDARD_TEXT = [
+	'# Letters to clients and suppliers', '',
+	'## Who the letter greets', '',
+	'Use the name the person signs with. The name on the account is often a different one.', '',
+	'## Prices', '',
+	'Quote the newest offer, and give its date.', '',
+].join('\n');
+
+/** The finished work the points name, and where the server says each opens. */
+function seedTasks(...threads: string[]): Record<string, Target> {
+	const { CORSIA_E2E_BACKEND_PYTHON: python, CORSIA_E2E_WORKSPACE: workspace, CORSIA_E2E_STATE_DIR: state } = process.env;
+	if (!python || !workspace || !state || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Disposable e2e-local state required');
+	const said = execFileSync(python, ['frontend/e2e/support/corrected-mistakes-plans.py', ...threads], {
+		cwd: path.resolve('..'), encoding: 'utf8',
+		env: { ...process.env, PYTHONPATH: 'backend', CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1', CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state },
+	});
+	return JSON.parse(said.trim().split('\n').pop()!);
+}
 
 export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	await setDebugVersionOverlay(request, false);
@@ -79,6 +100,16 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	};
 	const letter = await document('letters/q3-supplier-letter.md', 'Q3 supplier letter', LETTER_TEXT);
 	const quotes = await document('purchasing/quote-comparison.md', 'Quote comparison', '# Quote comparison\n\nThree quotes for the autumn order, with delivery and tax.\n');
+
+	// The instruction file the agent wrote in, named as the server names it: from the workspace's own folder.
+	const everywhere = await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN } })).json();
+	const workspace = (everywhere.roots as typeof roots).find((item) => item.kind === 'workspace')!.path;
+	const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+	const standard = path.relative(workspace, path.join(root, STANDARD.path));
+	write(path.join(workspace, standard), STANDARD_TEXT);
+	// And one this project's chats may not show.
+	const outside = 'standards/every-project.md';
+	write(path.join(workspace, outside), '# Every project\n');
 
 	// The person's comment on the letter, delivered to the agent as it would be.
 	await seedMockResponses(request, [{ content: 'I will open the letter with Sam.' }]);
@@ -117,7 +148,10 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 		await say(writerThreadId, 'user', ask);
 		await say(writerThreadId, 'assistant', answer);
 	}
-	return { project, threadId, writerThreadId, letter, quotes, said };
+	const helper = await request.post('/api/threads', { params: { token: TEST_TOKEN }, data: { title: 'Source checks', project_id: project.id, model: e2eModel() } });
+	expect(helper.ok()).toBeTruthy();
+	const tasks = seedTasks(writerThreadId, threadId, (await helper.json()).thread_id);
+	return { project, threadId, writerThreadId, letter, quotes, said, tasks, standard, outside };
 }
 
 // ---- the section's data ----
@@ -156,7 +190,7 @@ const everyKind = (): Item[] => [
 	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], outcome: 'watch' }),
 	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, outcome: 'instruction' }),
 	{ ...hidden('k-unnamed', 3, WRITER), agent_name: null },
-	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], outcome: 'dropped', outcome_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
+	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list', null, { plan_target: null })], outcome: 'dropped', outcome_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
 ];
 const LONG = 'When you asked for the change to the agreed schedule I wrote back with the new dates but did not say which other visits moved because of it or by how much, and I left out that two of them now fall on a public holiday, so the letter that went to you for checking could not have been sent as it stood without someone ringing every venue first.';
 const longRows = (): Item[] => [
@@ -196,7 +230,13 @@ function placed(item: Item, seeded: Seeded): Point {
 		: file && item.private ? { kind: 'doc_comment', thread_id: thread, artifact_id: file.artifact_id, comment_id: file.comment_id }
 		: file ? { kind: 'doc_comment', thread_id: thread, ...file }
 		: { kind: 'message', thread_id: thread, message_id: seeded.said[thread].id, seq: seeded.said[thread].seq };
-	return { ...point, agent_id: thread, source };
+	if (point.private) return { ...point, agent_id: thread, source };
+	// Work nothing was seeded for still reads as a link; what the walk presses is really there.
+	const about = point.about?.map((named) => named.private || named.plan_target !== undefined ? named : {
+		...named, plan_target: seeded.tasks[named.step_title ? `${named.title}/${named.step_title}` : named.title!] ?? { thread_id: thread, node_id: named.task_id, step_id: null },
+	}) ?? null;
+	const written = point.instruction_file === STANDARD ? { ...STANDARD, path: seeded.standard } : point.instruction_file;
+	return { ...point, agent_id: thread, source, about, instruction_file: written };
 }
 export function countsBody(state: string): Counts {
 	const lists = listsFor(state);
@@ -359,6 +399,11 @@ export async function enterMeasurement(page: Page, state: string) {
 export const countButton = (page: Page, list: ListId) => section(page).locator(`button.count[data-opener="${list}"]`);
 export const listItems = (page: Page, list: ListId) => section(page).locator(`[data-list="${list}"] li.point`);
 
+/** The link to where a point was made, which every row has. */
+export const madeLink = (row: Locator) => row.locator('.made button.link');
+/** The link on a task's or a file's name under a point. */
+export const nameLink = (page: Page, name: string) => section(page).locator('.name button.link').filter({ hasText: name }).first();
+
 /** Presses a count and waits for its list. */
 export async function openList(page: Page, list: ListId) {
 	await countButton(page, list).click();
@@ -374,7 +419,7 @@ export async function showAll(page: Page, list: ListId) {
 export async function openAndReturn(page: Page, list: ListId, index: number) {
 	// Pressed while the list is still opening, a row is scrolled to inside it, and the frame would differ from run to run.
 	await listItems(page, list).first().evaluate((row) => Promise.all(row.closest('.under')!.getAnimations({ subtree: true }).map((item) => item.finished.catch(() => undefined))));
-	await listItems(page, list).nth(index).locator('button.link').click();
+	await madeLink(listItems(page, list).nth(index)).click();
 	await expect(page.locator('.measurement-scroller')).toHaveCount(0);
 	await openSidebarLink(page);
 	await expect(section(page)).toContainText('This counts the corrections CORSIA recognized.');
