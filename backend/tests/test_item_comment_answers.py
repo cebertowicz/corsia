@@ -258,7 +258,7 @@ def test_a_closed_task_reads_with_its_text_and_how_it_ended(db, state, ended):
     node = add_task(db, description="Bring your passport.")
     close_task(db, node, state)
     item = read(f"task:{node}")
-    assert (item["key"], item["kind"], item["title"], item["ended"]) == (f"task:{node}", "task", "Sign the lease", ended)
+    assert (item["key"], item["kind"], item["title"], item["closed_as"]) == (f"task:{node}", "task", "Sign the lease", ended)
     assert item["detail"]["description"] == "Bring your passport."
     assert item["source"]["thread_id"] == THREAD
     assert not ACTABLE & (item.keys() | item["detail"].keys())
@@ -268,7 +268,7 @@ def test_an_answered_decision_reads_with_the_answer(db):
     decision = add_decision(db)
     _answer_decision(db, decision)
     item = read(f"decision:{decision['id']}")
-    assert (item["ended"], item["title"], item["detail"]["answer"]["option_id"]) == ("answered", CONTENT["title"], "B")
+    assert (item["closed_as"], item["title"], item["detail"]["answer"]["option_id"]) == ("answered", CONTENT["title"], "B")
     assert [option["label"] for option in item["detail"]["options"]] == ["Keep the joint account", "Open a new one"]
     assert not ACTABLE & (item.keys() | item["detail"].keys())
 
@@ -279,11 +279,11 @@ def test_a_withdrawn_decision_still_reads(db):
         decisions.invalidate(decision["id"], expected_revision=decision["revision"], mutation_id="gone", actor=AGENT,
                              provenance="test", db=conn)
     item = read(f"decision:{decision['id']}")
-    assert (item["ended"], item["detail"]["answer"]) == ("withdrawn", None)
+    assert (item["closed_as"], item["detail"]["answer"]) == ("withdrawn", None)
 
 
 def test_an_open_item_reads_as_not_ended(db):
-    assert read(f"task:{add_task(db)}")["ended"] is None
+    assert read(f"task:{add_task(db)}")["closed_as"] is None
 
 
 def test_an_item_the_person_cannot_have_is_not_found(db):

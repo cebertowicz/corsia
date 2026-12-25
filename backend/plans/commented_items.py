@@ -84,12 +84,12 @@ def commented_item(key: str, thread_id: str, *, db) -> CommentedItem | None:
 def read_item(key: str, *, db) -> dict | None:
     """The item in the shape of its Activity row, open or closed, with nothing to act on it with.
 
-    ``ended`` says how it closed, or None. An archived task is gone, as it is from its plan.
+    ``closed_as`` says how it closed, or None. An archived task is gone, as it is from its plan.
     """
     kind, _, item_id = key.partition(":")
     if kind == "task" and (row := _task(db, item_id)) is not None and row["archived_at"] is None:
-        ended = _TASK_ENDINGS.get(row["state"]) or (None if row["in_work"] else _CLOSED)
-        return _item(db, key, row["thread_id"], row["title"], row["created_at"], ended, {
+        closed_as = _TASK_ENDINGS.get(row["state"]) or (None if row["in_work"] else _CLOSED)
+        return _item(db, key, row["thread_id"], row["title"], row["created_at"], closed_as, {
             "plan_id": row["plan_id"], "node_id": row["id"], "description": row["description"],
         })
     if kind == "decision" and (found := _decision(db, item_id)) is not None:
@@ -99,7 +99,7 @@ def read_item(key: str, *, db) -> dict | None:
     return None
 
 
-def _item(db, key: str, thread_id: str, title: str, raised_at: str, ended: str | None, detail: dict) -> dict | None:
+def _item(db, key: str, thread_id: str, title: str, raised_at: str, closed_as: str | None, detail: dict) -> dict | None:
     source = attention_detail._sources(db, {thread_id}).get(thread_id)
     if source is None:
         return None
@@ -107,4 +107,4 @@ def _item(db, key: str, thread_id: str, title: str, raised_at: str, ended: str |
     if kind == "decision":
         detail = {**detail, "source": source}
     return {"key": key, "external_id": item_id, "renderer": kind, "kind": kind, "title": title, "source": source,
-            "raised_at": raised_at, "open": None, "ended": ended, "detail": detail}
+            "raised_at": raised_at, "open": None, "closed_as": closed_as, "detail": detail}
