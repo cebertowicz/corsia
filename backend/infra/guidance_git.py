@@ -25,7 +25,7 @@ from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
 from infra.guidance_cache_lock import cache_lock
 from infra.guidance_history_paths import digest as digest, file_version as file_version, is_empty_git_dir, write_bytes as _write_bytes
-from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
+from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records, still_behind
 from infra.guidance_messages import (
     SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_NOT_KEPT, SAVE_UNRECORDED, commit_message,
     is_person_author, recorded_reason, unforgeable,
@@ -183,17 +183,6 @@ def _repair(repo: Path, shown: set[str] | None = None, git_dir: Path | None = No
         return [], ["Guidance index repair could not run; the server log has the error."]
 
 
-def _still_unsynced(repo: Path, sha: str, rels: list[str]) -> list[str]:
-    """The ``rels`` whose real-index entry still differs from commit ``sha`` once the repair has run."""
-    try:
-        behind = _git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z", sha, "--",
-                      *(f":(literal){rel}" for rel in rels)).split("\0")
-    except GitFault as exc:  # the commit already landed; report every path rather than hide one
-        logger.warning("guidance index check after commit {} failed: {}", sha, exc)
-        return rels
-    return [rel for rel in rels if rel in behind]
-
-
 def _commit(
     repo: Path, files: dict[str, bytes | None], message: str, author: str, *, repair_unchanged: bool = True,
     known: KnownHead | None = None,
@@ -255,8 +244,7 @@ def _commit(
     if unsynced:
         logger.warning("guidance commit {} landed; index sync failed for {}: {}", sha, unsynced, fault)
     repaired, notes = _repair(repo, set(files), git_dir)
-    if unsynced and repaired:
-        unsynced = _still_unsynced(repo, sha, unsynced)
+    unsynced = still_behind(_git, repo, sha, unsynced)  # the repair, or the lock's holder, may have caught them up
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
 
 
