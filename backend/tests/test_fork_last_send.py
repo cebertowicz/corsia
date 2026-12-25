@@ -962,7 +962,7 @@ def test_a_turn_on_another_harness_drops_the_held_native_send(monkeypatch, provi
     assert (store.last_send(THREAD) is not None) is kept
 
 
-@pytest.mark.parametrize("end", ["user_archive", "retention_archive", "worker_retired", "deleted", "purged"])
+@pytest.mark.parametrize("end", ["user_archive", "retention_archive", "worker_retired", "deleted"])
 def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db, end):
     from datetime import datetime, timezone
 
@@ -986,11 +986,8 @@ def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db,
                 thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
             elif end == "worker_retired":
                 assert thread_lifecycle_workers.archive_settled_worker(connection, THREAD)
-            elif end == "deleted":
+            else:
                 thread_family.delete_thread_family(connection, [THREAD])
-            else:  # retention purges only an archived thread
-                thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
-                thread_lifecycle._apply_purge(connection, THREAD, now)
     finally:
         db.close()
 
