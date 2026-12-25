@@ -375,6 +375,8 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
              days: tuple[date, date] | None = None) -> dict[str, Any]:
     """Compute one KPI in a period and optional version; None selects all versions.
 
+    Only tests call this, as the plain reference the page's read (``agent_kpi_eval.KpiRead``) must equal.
+
     ``thread_costs`` maps a thread id to its priced cost (None: unpriced), for a ``cost_of`` operand.
     ``days`` is the period's local first day and its local end day (exclusive) in the viewer's zone, for
     an operand that names its own day; without it such a KPI is not tracked rather than read as a time bucket.
