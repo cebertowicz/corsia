@@ -68,7 +68,7 @@ def db(isolated_db, workspace):
     # A new database carries its own creation as the rollout date, and activating never moves it earlier.
     connection.execute("DELETE FROM file_cleanup_rollout")
     connection.commit()
-    activate(connection, STARTED - 30 * DAY)
+    activate(connection, STARTED - 30 * DAY, everything=True)
     return connection
 
 

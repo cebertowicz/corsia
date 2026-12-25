@@ -7,6 +7,11 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01:
 - FK7: each removal has one Deleted record, whole folders included.
 - FK9: nothing leaves before the first wait after the start is over.
 - Nothing leaves an agent's folder unless a night at least two nights earlier warned of it.
+- An entry that is itself a link stays, wherever it leads: ``keep_file`` answers for what a link
+  leads to, so nobody could keep the link. One inside a folder goes with the folder.
+- Until the cleanup starts for everything, a night covers finished helpers' own folders alone
+  (project owner's decision 2026-12-25). ``registry.keep_state.first_wait`` says which those are,
+  here and again under the lock that records a removal.
 
 ``core.file_cleanup_judge`` says what may leave and when; ``core.file_cleanup_remove``
 removes one entry. Nothing is removed until the cleanup is activated, and a run
@@ -28,8 +33,9 @@ from core.file_cleanup_state import (
 )
 from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
+from registry.holding import has_holding_prefix
 from registry.keep_areas import WorkAreas
-from registry.keep_state import FirstWait, first_wait
+from registry.keep_state import FirstWait, agent_of, first_wait
 from registry.keep_walk import entry_facts
 
 
@@ -45,15 +51,16 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     if report.stopped is not None:
         return report
     areas = WorkAreas(db)
+    wait = first_wait(db)
     with background_disk_io():
-        entries = list_entries(areas, report) if areas.valid else []
+        listed = list_entries(areas, report, wait) if areas.valid else []
+    entries = [entry for entry in listed if not entry.is_link]
     standing = Standing(db, areas, entries, spelled_index(entries))
     if not areas.valid:
         report.stopped = INVENTORY
         return report
     entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
-    wait = first_wait(db, [entry.path for entry in entries])
     with background_disk_io():
         due = _due(entries, standing, now, wait, report)
     hold_unwarned(db, due, now, report)
@@ -65,6 +72,20 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
             logger.warning("file cleanup could not reach an entry: {}", failure_category(error))
             report.unread.append(entry.path)
     return report
+
+
+def forget_uncovered(db, report: CleanupReport) -> None:
+    """Leave out of ``report.unread`` the work areas a night does not cover; settling looks into every one.
+
+    What is in a holding folder stays in: the cleanup put it there.
+    """
+    try:
+        wait = first_wait(db)
+    except Exception as error:  # Nobody can tell, so everything is told.
+        logger.warning("file cleanup could not read what it covers: {}", failure_category(error))
+        return
+    report.unread = [path for path in report.unread if path.name == ".threads" or has_holding_prefix(path.name)
+                     or wait.covers(agent_of(path))]
 
 
 def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, wait: FirstWait) -> bool:

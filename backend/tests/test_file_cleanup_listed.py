@@ -60,7 +60,7 @@ def test_a_computer_off_across_the_last_two_days_warns_before_it_removes(
     entries = [make_folder(agent / "working" / "draft"), make_file(agent / "scratch" / "notes.md"),
                make_file(agent / "loose.txt")]
     shared = make_file(workspace / "working" / "shared.txt")
-    run.run_once(fresh, started)
+    run.run_once(fresh, started, everything=True)
     for number in range(1, 6):
         assert night(fresh, started, number) == []
     assert notes(fresh, AGENT, LEAVING) == []

@@ -46,14 +46,16 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
         },
-        # The night cleanup started on this install, and what it marked Keep then.
+        # The night cleanup started on this install, for whose files, and what it marked Keep then.
         "document.file_cleanup.started": {
+            "covers": enum_attr("finished_helpers", "everything"),
             "entries": count_attr(), "pointed_to": count_attr(), "documents": count_attr(),
             "unread": count_attr(), "seconds": numeric_attr(),
             "unlisted": count_attr(),  # work areas nobody could list; nothing in them was marked
         },
         # The start was put off: one for each reason of a day, and how many folders of documents couldn't be listed.
         "document.file_cleanup.start_stopped": {
+            "covers": enum_attr("finished_helpers", "everything"),
             "reason": enum_attr("inventory", "documents", "failed", "crashed"), "unlisted": count_attr(),
         },
         # Someone opened a path that cleanup had removed: one per removal and kind of reader.

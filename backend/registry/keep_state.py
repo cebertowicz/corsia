@@ -165,44 +165,58 @@ def rollout_date(db) -> str:
     return row[0]
 
 
-def _agent_of(entry: Path) -> str | None:
-    """The agent whose folder holds this entry: it is at the top of ``.threads/<id>`` or in a folder there."""
-    return next((folder.name for folder in entry.parents[:2] if folder.parent.name == ".threads"), None)
+def agent_of(path: Path) -> str | None:
+    """The agent whose folder this is or holds this path, at its top or in a folder there."""
+    return next((folder.name for folder in (path, *path.parents[:2]) if folder.parent.name == ".threads"), None)
 
 
 class FirstWait(NamedTuple):
-    """How long everything stays after the cleanup's start, whatever its age, as threads are now."""
+    """What the nightly cleanup covers, and how long that stays after its start whatever its age, as threads are now."""
 
-    started: str
+    rollout: datetime
+    helpers: datetime | None  # what finished helpers' files wait from; None before any start
+    everything: bool  # the cleanup has started for every work area
     finished: frozenset[str]  # the finished helpers among the agents asked about
+
+    def covers(self, agent: str | None) -> bool:
+        """Whether the cleanup handles this agent's folder, or with None, the shared working folders."""
+        return self.everything or (self.helpers is not None and agent in self.finished)
 
     def ends(self, entry: Path) -> datetime:
         # FK9 sets 14 days for every entry: a creation time can't show that one is new, because a save
         # can replace a file and an old file can be moved into a new folder. A finished helper's
         # entries wait 7: approved file keep and cleanup design, project owner's decision 2026-12-25.
-        return _date(self.started) + timedelta(days=7 if _agent_of(entry) in self.finished else 14)
+        if self.helpers is not None and agent_of(entry) in self.finished:
+            return self.helpers + timedelta(days=7)
+        return self.rollout + timedelta(days=14)
 
 
-def first_wait(db, entries: Iterable[Path]) -> FirstWait:
-    """The first wait for a batch of entries, reading their agents' threads once.
+def first_wait(db, entries: Iterable[Path] | None = None) -> FirstWait:
+    """The first wait for a batch of entries, or for every finished helper's, reading threads once.
 
-    Never stored: a helper that is started again has the longer wait again, and so does
-    any agent whose thread is missing or can't be read.
+    Never stored: a helper that is started again has the longer wait again and is covered no
+    more, and so is any agent whose thread is missing or can't be read. Raises without a
+    readable rollout date, as ``keep_file`` then refuses.
     """
+    from core.file_cleanup_state import read_starts
     from core.thread_lifecycle_workers import RETIRED_WORKER
 
-    started = rollout_date(db)
-    agents = {agent for entry in entries if (agent := _agent_of(entry)) is not None}
-    if not agents:
-        return FirstWait(started, frozenset())
+    rollout, starts = _date(rollout_date(db)), read_starts(db)
+    helpers = starts.helpers or (rollout if starts.everything else None)
+    asked, agents = "", ()
+    if entries is not None:
+        named = {agent for entry in entries if (agent := agent_of(entry)) is not None}
+        if not named:
+            return FirstWait(rollout, helpers, starts.everything, frozenset())
+        asked, agents = "id IN (SELECT value FROM json_each(?)) AND ", (json.dumps(sorted(named)),)
     try:
-        finished = db.execute(
-            f"SELECT id FROM threads WHERE id IN (SELECT value FROM json_each(?)) AND {RETIRED_WORKER}",
-            (json.dumps(sorted(agents)),)).fetchall()
+        finished = db.execute(f"SELECT id FROM threads WHERE {asked}{RETIRED_WORKER}", agents).fetchall()
     except sqlite3.Error as error:
+        if entries is None:
+            raise  # A night that can't tell whose files it covers has failed.
         log.warning("finished helpers could not be read: %s", type(error).__name__)
         finished = []
-    return FirstWait(started, frozenset(row[0] for row in finished))
+    return FirstWait(rollout, helpers, starts.everything, frozenset(row[0] for row in finished))
 
 
 def leave_date(state: dict, db, now: datetime, *, wait: FirstWait | None = None) -> tuple[datetime, bool]:

@@ -57,6 +57,7 @@ class Entry:
     folder: WorkFolder
     name: str
     own_time: float
+    is_link: bool = False
 
     @property
     def path(self) -> Path:
@@ -94,8 +95,8 @@ def _real_folder(path: Path) -> bool:
         return False
 
 
-def work_folders(areas: WorkAreas, report: CleanupReport) -> Iterator[WorkFolder]:
-    """Every work area on the disk, whether or not its agent still has a row.
+def work_folders(areas: WorkAreas, report: CleanupReport, wait: FirstWait | None = None) -> Iterator[WorkFolder]:
+    """Every work area on the disk, whether or not its agent still has a row, or only those ``wait`` covers.
 
     A work area that is a link is not one: its target is no agent's folder. A
     folder that cannot be listed goes in ``unread``, and the others are still found.
@@ -105,13 +106,14 @@ def work_folders(areas: WorkAreas, report: CleanupReport) -> Iterator[WorkFolder
         threads = scope / ".threads"
         agents: list[str] = []
         try:
-            if _real_folder(shared.path):
+            if (wait is None or wait.covers(None)) and _real_folder(shared.path):
                 yield shared
         except OSError as error:
             _unread(report, shared.path, error)
         try:
             if _real_folder(threads):
-                agents = sorted(item.name for item in threads.iterdir() if _real_folder(item))
+                agents = sorted(item.name for item in threads.iterdir()
+                                if (wait is None or wait.covers(item.name)) and _real_folder(item))
         except OSError as error:
             _unread(report, threads, error)
         for agent in agents:
@@ -144,10 +146,10 @@ def _reserved(fd: int, name: str) -> bool:
     return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
 
 
-def list_entries(areas: WorkAreas, report: CleanupReport) -> list[Entry]:
+def list_entries(areas: WorkAreas, report: CleanupReport, wait: FirstWait | None = None) -> list[Entry]:
     """Every entry in every work area, except the platform's own and holding folders."""
     entries: list[Entry] = []
-    for folder in work_folders(areas, report):
+    for folder in work_folders(areas, report, wait):
         agents_own = len(folder.parts) == 2
         found = []
         try:
@@ -159,7 +161,7 @@ def list_entries(areas: WorkAreas, report: CleanupReport) -> list[Entry]:
                         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     except FileNotFoundError:
                         continue  # Gone since the listing.
-                    found.append(Entry(folder, name, _entry_time(info)))
+                    found.append(Entry(folder, name, _entry_time(info), stat.S_ISLNK(info.st_mode)))
         except OSError as error:
             _unread(report, folder.path, error)
             continue

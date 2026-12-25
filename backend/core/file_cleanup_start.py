@@ -1,8 +1,12 @@
-"""Start the nightly file cleanup on an install, once.
+"""Start the nightly file cleanup on an install, once for each of two extents.
+
+It starts with finished helpers' files only. The start for every work area is the same
+work with ``everything``; made after the first, it leaves the helpers' date as it is and
+gives everything else its own (``registry.keep_state.first_wait``).
 
 FK9: nothing that exists at the start leaves for 14 days, or 7 for the files of a helper that has
-finished (``registry.keep_state.first_wait``), and what a shared document,
-a skill or an agent's instructions points to is marked Keep that day. Documents are
+finished, and what a shared document, a skill or an agent's instructions points to is marked
+Keep that day, in every folder: a helper at work now may finish next week. Documents are
 read and folders listed before the write lock is taken. The Keeps, the start date and
 the health record then commit together, so a stop at any point leaves all of it or
 none, and the next check tries again.
@@ -53,6 +57,8 @@ _SCOPE_DOCUMENTS = ("shared", "context")
 #: A web page is a document someone made to share, whatever type the Files list gives it.
 _WEB_PAGES = (".html", ".htm")
 _CHUNK = 1 << 20
+#: What the nightly job starts: finished helpers' files only, or with True every work area's.
+EVERYTHING = False
 
 
 class CannotStart(Exception):
@@ -73,26 +79,31 @@ class _Reading:
     unlisted: int = 0  # whole folders of documents or instructions; one is enough to put the start off
 
 
-def start(db, now: datetime | None = None) -> bool:
+def start(db, now: datetime | None = None, *, everything: bool = EVERYTHING) -> bool:
     """Mark what is pointed to and start the cleanup; say whether this call started it. Removes nothing."""
-    if is_activated(db):
+    if is_activated(db, everything=everything):
         return False
     began = now or datetime.now().astimezone()
     areas = WorkAreas(db)
     if not areas.valid:
-        _record_stopped(db, began, CannotStart("inventory"), listed=False)
+        _record_stopped(db, began, CannotStart("inventory"), listed=False, everything=everything)
         return False
     try:
-        return _start(db, areas, now)
+        return _start(db, areas, now, everything)
     except CannotStart as stop:
-        _record_stopped(db, began, stop, listed=True)
+        _record_stopped(db, began, stop, listed=True, everything=everything)
         return False
     except Exception:
-        _record_stopped(db, began, CannotStart("failed"), listed=True)
+        _record_stopped(db, began, CannotStart("failed"), listed=True, everything=everything)
         raise
 
 
-def _start(db, areas: WorkAreas, now: datetime | None) -> bool:
+def _covers(everything: bool) -> str:
+    """Which start this is, in the health records."""
+    return "everything" if everything else "finished_helpers"
+
+
+def _start(db, areas: WorkAreas, now: datetime | None, everything: bool) -> bool:
     began, report = monotonic(), CleanupReport()
     with background_disk_io():
         folders = list(work_folders(areas, report))
@@ -111,18 +122,19 @@ def _start(db, areas: WorkAreas, now: datetime | None) -> bool:
     now = now or datetime.now(timezone.utc)
     at = now.astimezone(timezone.utc).isoformat()
     with write_transaction(db, scope="file_cleanup_start") as connection:
-        if is_activated(connection):
+        if is_activated(connection, everything=everything):
             return False
         # Read before the new Keeps are written: one on the same path replaces the date needed here.
         promised = _scratch_promises(connection, folders)
         write_entry_keeps(sorted(map(str, reading.pointed)), at=at, db=connection)
         for folder, (kept_at, by_id) in promised.items():
             write_resolved_keep(str(folder), kind="agent", by_id=by_id, source="manual", db=connection, at=kept_at)
-        activate(connection, now)
+        activate(connection, now, everything=everything)
         record_outcome_event(
-            connection, dedupe_key=_STARTED, event_name=_STARTED, source="corsia", provenance="instrumented", ts=at,
-            attributes={"entries": len(entries), "pointed_to": len(reading.pointed), "documents": reading.documents,
-                        "unread": reading.unread, "unlisted": len(unlisted),
+            connection, dedupe_key=f"{_STARTED}:{_covers(everything)}", event_name=_STARTED, source="corsia",
+            provenance="instrumented", ts=at,
+            attributes={"covers": _covers(everything), "entries": len(entries), "pointed_to": len(reading.pointed),
+                        "documents": reading.documents, "unread": reading.unread, "unlisted": len(unlisted),
                         "seconds": round(monotonic() - began, 3)})
     return True
 
@@ -134,13 +146,13 @@ def waits_for_tomorrow(db, now: datetime) -> bool:
                       (f"{day}:", f"{day};")).fetchone() is not None
 
 
-def record_crash(db, began: datetime) -> None:
+def record_crash(db, began: datetime, *, everything: bool = EVERYTHING) -> None:
     """Record that the process making an attempt died. How far it got is unknown, so it counts as far."""
-    if not is_activated(db):
-        _record_stopped(db, began, CannotStart("crashed"), listed=True)
+    if not is_activated(db, everything=everything):
+        _record_stopped(db, began, CannotStart("crashed"), listed=True, everything=everything)
 
 
-def _record_stopped(db, began: datetime, stop: CannotStart, *, listed: bool) -> None:
+def _record_stopped(db, began: datetime, stop: CannotStart, *, listed: bool, everything: bool) -> None:
     """Say in the health record that the start is put off, once for each reason on the local day the attempt began."""
     logger.warning("file cleanup did not start, {} tries again: {}",
                    "the next day" if listed else "the next check", stop.reason)
@@ -151,7 +163,7 @@ def _record_stopped(db, began: datetime, stop: CannotStart, *, listed: bool) -> 
     with write_transaction(db, scope="file_cleanup_start") as connection:
         record_outcome_event(
             connection, dedupe_key=key, event_name=_STOPPED, source="corsia", provenance="instrumented",
-            ts=began.isoformat(), attributes={"reason": stop.reason, **counted})
+            ts=began.isoformat(), attributes={"covers": _covers(everything), "reason": stop.reason, **counted})
 
 
 def _scratch_promises(db, folders: list[WorkFolder]) -> dict[Path, tuple[str, str | None]]:

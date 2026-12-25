@@ -7,7 +7,7 @@ import json
 from datetime import date, datetime, time, timedelta
 
 from automation.update_schedule import possible_trigger
-from core.file_cleanup_state import NIGHT_PREFIX, load_state, night_key as record_key
+from core.file_cleanup_state import NIGHT_PREFIX, first_start, load_state, night_key as record_key
 from infra.database import write_transaction
 from infra.settings import get_update_schedule
 
@@ -43,7 +43,7 @@ def eligible(record, today: str) -> bool:
 def claim(db, now: datetime) -> dict | None:
     """Claim a due attempt atomically. The caller holds the cross-process run lock."""
     with write_transaction(db, scope="claim_file_cleanup") as connection:
-        activated = load_state(connection).get("activated_at")
+        activated = first_start(load_state(connection))
         if not activated or not is_due(connection, now, activated):
             return None
         key = record_key(now.date())

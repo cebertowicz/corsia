@@ -1,15 +1,16 @@
 """What earlier nights warned of: nothing leaves an agent's folder before its warning had time to be read.
 
 Each night's record keeps the entries it listed as leaving, and when. A listing counts when
-that night's notes were written, none of its warnings was withdrawn unread, and the entry is
-still to leave at the very same instant: any change or Keep since moves that instant.
+that night's notes were written, one of them told an agent of the entry, none of its warnings was
+withdrawn unread, and the entry is still to leave at the very same instant: any change or Keep
+since moves that instant. An entry nobody could be told of stays, and is listed again each night.
 
-Approved file keep and cleanup design, project owner's decision 2026-12-01.
+Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-25.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 import json
@@ -30,6 +31,15 @@ WARNING_OUTCOME = ("warned", "warned_kept", "warned_repositories", "warned_repos
 _WITHDRAWN = "withdrawn_nights"
 
 
+def _told(result: dict) -> Iterator[tuple[str, tuple]]:
+    """The entries a night listed and told an agent of, each with what its record keeps about it."""
+    folders = result.get("readers", {}).keys()  # each agent's folder whose entries someone was told of
+    for items in result.get("leaving", {}).values():
+        for path, item in items.items():
+            if not folders.isdisjoint(map(str, Path(path).parents)):
+                yield path, item
+
+
 def first_listings(db, leaving: Mapping[Path, datetime], today: date) -> dict[Path, date]:
     """The first night before ``today`` whose listing of each entry counts; an entry without one is left out."""
     waiting = {str(path): leaves for path, leaves in leaving.items()}
@@ -46,18 +56,17 @@ def first_listings(db, leaving: Mapping[Path, datetime], today: date) -> dict[Pa
             night, result = key.removeprefix(NIGHT_PREFIX), json.loads(stored or "{}")
             if night in withdrawn or not result.get("notes_written"):
                 continue
-            for items in result.get("leaving", {}).values():
-                for path, (leaves, *_) in items.items():
-                    if path in waiting and waiting[path] == datetime.fromisoformat(leaves):
-                        first[Path(path)] = date.fromisoformat(night)
-                        del waiting[path]
+            for path, (leaves, *_) in _told(result):
+                if path in waiting and waiting[path] == datetime.fromisoformat(leaves):
+                    first[Path(path)] = date.fromisoformat(night)
+                    del waiting[path]
             if not waiting:
                 break
     return first
 
 
 def hold_unwarned(db, due: dict[Entry, Due], now: datetime, report: CleanupReport) -> None:
-    """Take out of ``due`` what no night listed at least two nights ago, and list it tonight.
+    """Take out of ``due`` what no agent was told of at least two nights ago, and list it tonight.
 
     Shared working folders have no agent to warn (FK6), so their entries are left in.
     """
@@ -100,17 +109,13 @@ def warning_outcome(db, today: date) -> dict[str, int]:
         "SELECT path FROM file_keeps WHERE julianday(kept_at)>julianday(?)", (row[2],))}
     # A Keep holds the entry it is on, the one it is inside, and every one below it.
     around = keeps.union(*(map(str, Path(kept).parents) for kept in keeps))
-    told = result.get("readers", {}).keys()
-    for items in result.get("leaving", {}).values():
-        for name, (_leaves, repository, *_) in items.items():
-            if told.isdisjoint(map(str, Path(name).parents)):
-                continue  # Nobody could be warned of it.
-            key = containment_key(Path(name))
-            kept = key in around or not keeps.isdisjoint(map(str, Path(key).parents))
-            counts["warned"] += 1
-            counts["warned_kept"] += kept
-            counts["warned_repositories"] += repository
-            counts["warned_repositories_kept"] += kept and repository
+    for name, (_leaves, repository, *_) in _told(result):
+        key = containment_key(Path(name))
+        kept = key in around or not keeps.isdisjoint(map(str, Path(key).parents))
+        counts["warned"] += 1
+        counts["warned_kept"] += kept
+        counts["warned_repositories"] += repository
+        counts["warned_repositories_kept"] += kept and repository
     return counts
 
 

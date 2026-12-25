@@ -219,7 +219,7 @@ def test_a_finished_helpers_files_leave_on_day_7_after_its_starter_was_told_twic
     theirs = make_file(workspace / ".threads" / HELPER / "scratch" / "old.md")
     own = make_file(workspace / ".threads" / STARTER / "scratch" / "own.md")
     begun = _midday()
-    run.run_once(fresh, begun)
+    run.run_once(fresh, begun, everything=True)
     began = datetime.fromisoformat(rollout_date(fresh))
 
     told, left = nights(fresh, begun, 1, 15)
@@ -237,7 +237,7 @@ def test_the_files_list_and_the_night_give_the_same_day(fresh, workspace):
     settled(fresh)
     entry = make_file(workspace / ".threads" / HELPER / "scratch" / "old.md")
     begun = _midday()
-    run.run_once(fresh, begun)
+    run.run_once(fresh, begun, everything=True)
     nights(fresh, begun, 1, 5)
     listed = state(fresh, begun + 5 * DAY)[1]["leaving"][HELPER][str(entry)]
     assert shown(fresh, entry, begun + 5 * DAY) == datetime.fromisoformat(listed[0])
@@ -249,7 +249,7 @@ def test_a_helper_that_finishes_on_day_10_still_gets_its_two_nights(fresh, works
     add(fresh)
     entry = make_file(workspace / ".threads" / HELPER / "scratch" / "old.md")
     begun = _midday()
-    run.run_once(fresh, begun)
+    run.run_once(fresh, begun, everything=True)
 
     def finish():
         assert archive_settled_worker(fresh, HELPER)
@@ -267,7 +267,7 @@ def test_a_helper_started_again_after_its_warning_is_back_at_14_days(fresh, work
     settled(fresh)
     entry = make_file(workspace / ".threads" / HELPER / "scratch" / "old.md")
     begun = _midday()
-    run.run_once(fresh, begun)
+    run.run_once(fresh, begun, everything=True)
 
     def start_again():
         assert reactivate_retired_worker(fresh, HELPER)

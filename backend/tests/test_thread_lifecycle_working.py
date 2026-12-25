@@ -14,7 +14,8 @@ import pytest
 
 from core import thread_lifecycle_trims as trims
 from core.file_cleanup_state import STATE_KEY, activate
-from core.thread_lifecycle import LifecycleConfig, RetentionReport
+from core.thread_lifecycle import LifecycleConfig, RetentionReport, reactivate_retired_worker
+from core.thread_lifecycle_workers import archive_settled_worker
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, DAY, SECOND, agent, db, make_file, make_folder, register, state_of, workspace,
 )
@@ -42,7 +43,7 @@ def sweep(db, workspace: Path, now: datetime) -> RetentionReport:  # noqa: F811
 
 def start(db) -> datetime:  # noqa: F811
     now = datetime.now(timezone.utc)
-    activate(db, now)
+    activate(db, now, everything=True)
     db.commit()
     return now
 
@@ -83,7 +84,7 @@ def test_it_ends_14_days_after_the_start(db, workspace, lane, after, swept):  # 
 
 def test_a_clock_set_back_before_the_start_takes_nothing(db, workspace, lane):  # noqa: F811
     file = make_file(lane / "old.txt")
-    activate(db, datetime.now(timezone.utc) + 30 * DAY)
+    activate(db, datetime.now(timezone.utc) + 30 * DAY, everything=True)
     assert sweep(db, workspace, datetime.now(timezone.utc) + 10 * DAY).working_files_trimmed == 0 and file.exists()
 
 
@@ -98,6 +99,67 @@ def test_records_of_files_an_agent_deleted_are_closed_before_and_after_it_ends(
     sweep(db, workspace, begun + after)
     assert state_of(db, closed) == "tombstone"
     assert state_of(db, active) == ("active" if there.exists() else "tombstone")
+
+
+@pytest.fixture
+def helpers(db, workspace, lane):  # noqa: F811
+    """The ``working`` folder of a helper that has finished, beside the lane's own."""
+    thread(db, "helper")
+    db.execute("UPDATE threads SET spawned_by=? WHERE id='helper'", (AGENT,))
+    assert archive_settled_worker(db, "helper")
+    db.commit()
+    return workspace / ".threads" / "helper" / "working"
+
+
+@pytest.mark.parametrize("after", [8 * DAY, 60 * DAY])
+def test_the_start_for_finished_helpers_ends_it_for_their_folders_alone(
+        db, workspace, lane, helpers, after):  # noqa: F811
+    own, theirs = make_file(lane / "old.txt"), make_file(helpers / "old.txt")
+    begun = datetime.now(timezone.utc)
+    activate(db, begun)
+    since = make_file(lane / "new.txt")
+
+    report = sweep(db, workspace, begun + after)
+
+    assert report.working_files_trimmed == 2 and report.working_trim_errors == 0
+    assert theirs.exists() and not own.exists() and not since.exists()
+
+
+def test_it_goes_on_for_a_helper_started_again(db, workspace, lane, helpers):  # noqa: F811
+    theirs = make_file(helpers / "old.txt")
+    begun = datetime.now(timezone.utc)
+    activate(db, begun)
+    assert reactivate_retired_worker(db, "helper")
+    db.commit()
+    assert sweep(db, workspace, begun + 60 * DAY).working_files_trimmed == 1 and not theirs.exists()
+
+
+def test_before_any_start_it_sweeps_a_finished_helpers_folder(db, workspace, lane, helpers):  # noqa: F811
+    theirs = make_file(helpers / "old.txt")
+    now = datetime.now(timezone.utc)
+    assert sweep(db, workspace, now + 60 * DAY).working_files_trimmed == 1 and not theirs.exists()
+
+
+def test_a_later_start_for_everything_ends_it_14_days_after_that(db, workspace, lane, helpers):  # noqa: F811
+    own, theirs = make_file(lane / "old.txt"), make_file(helpers / "old.txt")
+    begun = datetime.now(timezone.utc)
+    activate(db, begun - 20 * DAY)
+    activate(db, begun, everything=True)
+    assert sweep(db, workspace, begun + 15 * DAY).working_files_trimmed == 0
+    assert sweep(db, workspace, begun + 10 * DAY).working_files_trimmed == 1
+    assert theirs.exists() and not own.exists()
+
+
+@pytest.mark.parametrize("after", [10 * DAY, 100 * DAY])
+def test_records_of_files_a_finished_helper_deleted_are_still_closed(
+        db, workspace, lane, helpers, after):  # noqa: F811
+    gone = make_file(helpers / "gone.md")
+    closed = register(db, gone, "helper")
+    begun = datetime.now(timezone.utc)
+    activate(db, begun)
+    gone.unlink()
+    sweep(db, workspace, begun + after)
+    assert state_of(db, closed) == "tombstone"
 
 
 @pytest.mark.parametrize("stored", ["{", "[]", '{"activated_at": 7}', '{"activated_at": "soon"}'])

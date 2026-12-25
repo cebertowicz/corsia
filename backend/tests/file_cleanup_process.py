@@ -134,7 +134,8 @@ def _night(request: dict) -> dict:
             return original(*args)
 
         run._attempt = wait_before_attempt
-    run.run_once(get_db(), datetime.fromisoformat(request["now"]), recovery_only=request.get("recover", False))
+    run.run_once(get_db(), datetime.fromisoformat(request["now"]), recovery_only=request.get("recover", False),
+                 everything=request.get("everything", False))
     return {}
 
 

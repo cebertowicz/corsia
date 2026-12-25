@@ -1,11 +1,12 @@
 """What the nightly file cleanup stores and reports: its settings row, its results, its failure categories.
 
-``STATE_KEY`` is one small settings row; ``activated_at`` in it is what allows a
-removal at all. The rollout date lives in ``file_cleanup_rollout`` (FK9). Every
-failure the cleanup logs is a category from here, never an error's own text,
-which can carry a path or a file's name.
+``STATE_KEY`` is one small settings row. A start in it is what allows a removal at all:
+``helpers_activated_at`` for finished helpers' files, ``activated_at`` for every work
+area's. Each has its own date: the first is in that row, the second is the rollout date
+in ``file_cleanup_rollout`` (FK9). Every failure the cleanup logs is a category from
+here, never an error's own text, which can carry a path or a file's name.
 
-Approved file keep and cleanup design, project owner's decision 2026-12-01.
+Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-25.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from infra.database import write_transaction
 from registry.keep_walk import EntryFacts
 
 STATE_KEY = "file_cleanup"
+#: In that row, when the cleanup started for finished helpers' files.
+HELPERS_ACTIVATED = "helpers_activated_at"
 #: Each local day's cleanup has one row in ``fact_extraction_runs``, under this and its date.
 NIGHT_PREFIX = "file-cleanup:"
 
@@ -112,23 +115,59 @@ def save_state(connection, state: dict) -> None:
         (STATE_KEY, json.dumps(state, sort_keys=True), datetime.now(timezone.utc).isoformat()))
 
 
-def is_activated(db) -> bool:
-    """Whether the cleanup may remove anything; a row that cannot be read is a no."""
+class Starts(NamedTuple):
+    """The starts there have been on this install."""
+
+    helpers: datetime | None  # the start for finished helpers' files alone
+    everything: bool
+
+
+def read_starts(db) -> Starts:
+    """The starts as the settings row has them now; none when it cannot be read."""
     try:
-        return bool(load_state(db).get("activated_at"))
-    except (ValueError, AttributeError):
-        return False
+        state = load_state(db)
+        helpers = state.get(HELPERS_ACTIVATED)
+        return Starts(parse_instant(helpers) if helpers else None, bool(state.get("activated_at")))
+    except (ValueError, AttributeError, TypeError):
+        return Starts(None, False)
 
 
-def activate(db, now: datetime | None = None) -> str:
-    """Stamp the rollout date once, when this cleanup first runs on an install.
+def is_activated(db, *, everything: bool = False) -> bool:
+    """Whether the cleanup may remove anything, or with ``everything``, from any work area."""
+    starts = read_starts(db)
+    return starts.everything or (starts.helpers is not None and not everything)
+
+
+def first_start(state: dict) -> str | None:
+    """When the cleanup first started on this install, in whichever way."""
+    return state.get(HELPERS_ACTIVATED) or state.get("activated_at")
+
+
+def activate(db, now: datetime | None = None, *, everything: bool = False) -> str:
+    """Record a start once, and return the date its first wait counts from.
+
+    The start for finished helpers' files writes only its own date, which a later start
+    for everything leaves as it is.
+    """
+    now = now or datetime.now(timezone.utc)
+    if everything:
+        return _activate_everything(db, now)
+    with write_transaction(db, scope="file_cleanup_activate") as connection:
+        state = load_state(connection)
+        if state.get(HELPERS_ACTIVATED) is None:
+            state[HELPERS_ACTIVATED] = now.astimezone(timezone.utc).isoformat()
+            save_state(connection, state)
+        return state[HELPERS_ACTIVATED]
+
+
+def _activate_everything(db, now: datetime) -> str:
+    """Stamp the rollout date once, when the cleanup starts for every work area.
 
     FK9 counts the first wait from when the cleanup starts removing under these rules,
     not from when the Keep tables were created. The stamp and the record that it
     was made share one transaction, so a crash leaves both or neither, and the
     stamp only ever moves later. Return the rollout date in force.
     """
-    now = now or datetime.now(timezone.utc)
     with write_transaction(db, scope="file_cleanup_activate") as connection:
         state = load_state(connection)
         current = connection.execute(

@@ -52,7 +52,7 @@ def test_from_the_start_to_the_first_removals(fresh, workspace, agent):  # noqa:
     record = register(fresh, old / "top.txt")
     started = _midday()
 
-    run.run_once(fresh, started)
+    run.run_once(fresh, started, everything=True)
 
     assert is_activated(fresh) and marked(fresh) == {str(pointed_to)} and removals(fresh) == []
     # Made after the start, then only read and run: that is no change, so it doesn't keep a file.
@@ -68,7 +68,7 @@ def test_from_the_start_to_the_first_removals(fresh, workspace, agent):  # noqa:
             _use(used)
         now = started + night * DAY + timedelta(hours=1)
         said, gone = len(notes(fresh, AGENT, LEAVING)), len(removals(fresh))
-        run.run_once(fresh, now)
+        run.run_once(fresh, now, everything=True)
         assert state(fresh, now)[0] == "ok"
         if new := notes(fresh, AGENT, LEAVING)[said:]:
             told[night] = "\n".join(new)

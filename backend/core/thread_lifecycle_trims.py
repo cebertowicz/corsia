@@ -257,8 +257,8 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     durable identities or open-ask targets in every eligible thread preserve
     units. Removal re-judges entries before unlinking; filesystem
     errors keep and log the unit, while ``working_files_trimmed`` counts whole removals.
-    Once the nightly file cleanup has started, only what was there before goes, and
-    after 14 days nothing (``core.thread_lifecycle_working``).
+    Once the nightly file cleanup has started for a folder, less goes from it and then
+    nothing (``core.thread_lifecycle_working``).
     A unit that is stale goes only if the Keep reader does not hold it
     (``core.thread_lifecycle_keep``); one it cannot answer about is kept and counted.
     """
@@ -291,6 +291,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
         working_roots[sid] = working
         if sid in busy:
             continue
+        before = there_before.finished_helpers if _row_get(r, "retired_worker") else there_before.others
         try:
             working_stat = _lstat_or_none(working)
             if working_stat is None or not stat.S_ISDIR(working_stat.st_mode):
@@ -308,7 +309,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
                         or (_row_get(r, "retired_worker")
                             and resolved_unit in active_identity_dirs)):
                     continue
-                if not (was_there_before(unit, there_before) and _unit_is_stale(unit, cutoff)):
+                if not (was_there_before(unit, before) and _unit_is_stale(unit, cutoff)):
                     continue
             except OSError as exc:
                 _record_trim_error(report, unit, exc)

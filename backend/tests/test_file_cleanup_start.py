@@ -32,6 +32,7 @@ ID = "0a1b2c3d-1111-4222-8333-444455556666"
 NOW = datetime.now(timezone.utc)
 CHECK = timedelta(seconds=NIGHTLY_CHECK_INTERVAL)
 MARKED = ("migrated_marker", "agent", None)
+FULL = {"covers": "everything"}
 
 
 @pytest.fixture
@@ -83,7 +84,7 @@ def not_started(db) -> bool:  # noqa: F811
 # --- what starts ---------------------------------------------------------------
 
 def test_a_brand_new_install_starts_and_its_first_nights_do_nothing(fresh, workspace):  # noqa: F811
-    run.run_once(fresh, local(STARTED))
+    run.run_once(fresh, local(STARTED), everything=True)
 
     assert is_activated(fresh) and keeps(fresh) == {} and state(fresh, STARTED) == (None, {})
     counts = started_record(fresh)
@@ -91,7 +92,7 @@ def test_a_brand_new_install_starts_and_its_first_nights_do_nothing(fresh, works
         "entries": 0, "pointed_to": 0, "documents": 0, "unread": 0, "unlisted": 0}
     assert stopped_records(fresh) == []
     for night in range(1, 20):
-        run.run_once(fresh, local(STARTED + night * DAY))
+        run.run_once(fresh, local(STARTED + night * DAY), everything=True)
         status, result = state(fresh, STARTED + night * DAY)
         assert status == "ok" and result["removed"] == 0
 
@@ -100,19 +101,20 @@ def test_the_run_that_starts_removes_nothing_and_a_second_start_changes_nothing(
     file = make_file(agent / "working" / "old.txt")
     later = local(STARTED + 60 * DAY)
 
-    run.run_once(fresh, later)
+    run.run_once(fresh, later, everything=True)
     before = (load_state(fresh), rollout_date(fresh), keeps(fresh))
 
     assert file.exists() and state(fresh, later) == (None, {}) and removals(fresh) == []
-    assert starter.start(fresh, later + DAY) is False
+    assert starter.start(fresh, later + DAY, everything=True) is False
     assert (load_state(fresh), rollout_date(fresh), keeps(fresh)) == before
     assert datetime.fromisoformat(before[1]) == later
 
 
 def test_only_the_normal_check_starts_it(fresh, agent):  # noqa: F811
     now = local(STARTED)
-    assert run.needs_worker(fresh, now) and not run.needs_worker(fresh, now, recovery_only=True)
-    run.run_once(fresh, now, recovery_only=True)
+    assert run.needs_worker(fresh, now, everything=True)
+    assert not run.needs_worker(fresh, now, recovery_only=True, everything=True)
+    run.run_once(fresh, now, recovery_only=True, everything=True)
     assert not_started(fresh)
 
 
@@ -125,10 +127,10 @@ def test_a_stop_at_any_point_leaves_nothing_and_the_next_check_starts(fresh, wor
     make_file(workspace / "context" / "page.md", f"See .threads/{AGENT}/scratch/named.md")
     before, now = keeps(fresh), local(STARTED)
 
-    joined(child(fresh, workspace, "night", now=now.isoformat(), stop=stop), code=86)
+    joined(child(fresh, workspace, "night", now=now.isoformat(), stop=stop, everything=True), code=86)
     assert not_started(fresh) and keeps(fresh) == before
 
-    joined(child(fresh, workspace, "night", now=now.isoformat()))
+    joined(child(fresh, workspace, "night", now=now.isoformat(), everything=True))
     assert is_activated(fresh) and marked(fresh) == {str(named)}
     assert set(keeps(fresh)) == {str(named), str(promised), str(agent / "scratch")}
 
@@ -155,7 +157,7 @@ def test_listing_and_reading_hold_no_lock_and_no_old_view_of_the_database(
     for name in ("work_folders", "list_entries", "_read"):
         monkeypatch.setattr(starter, name, watched(name, getattr(starter, name)))
     try:
-        assert starter.start(fresh, NOW)
+        assert starter.start(fresh, NOW, everything=True)
     finally:
         other.close()
     assert seen == ["work_folders", "list_entries", "_read"]
@@ -197,13 +199,14 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
     else:
         locked.chmod(0)
     try:
-        assert starter.start(fresh, NOW) is False and not_started(fresh)
-        first = {"reason": "documents", "unlisted": 1} if locked else {"reason": "inventory"}
+        assert starter.start(fresh, NOW, everything=True) is False and not_started(fresh)
+        first = {**FULL, "reason": "documents", "unlisted": 1} if locked else {**FULL, "reason": "inventory"}
         assert stopped_records(fresh) == [first]
-        assert starter.start(fresh, NOW) is False and stopped_records(fresh) == [first]
+        assert starter.start(fresh, NOW, everything=True) is False and stopped_records(fresh) == [first]
         # Only an attempt that went as far as listing and reading waits for the next day.
-        assert run.needs_worker(fresh, NOW) is (locked is None) and run.needs_worker(fresh, NOW + DAY)
-        assert starter.start(fresh, NOW + DAY) is False and stopped_records(fresh) == [first, first]
+        assert run.needs_worker(fresh, NOW, everything=True) is (locked is None)
+        assert run.needs_worker(fresh, NOW + DAY, everything=True)
+        assert starter.start(fresh, NOW + DAY, everything=True) is False and stopped_records(fresh) == [first, first]
     finally:
         if broken == "the project list":
             fresh.execute("ALTER TABLE projects_away RENAME TO projects")
@@ -212,7 +215,7 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
         else:
             locked.chmod(0o755)
         fresh.commit()
-    assert starter.start(fresh, NOW) and marked(fresh) == {str(agent / "scratch" / "a.md")}
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {str(agent / "scratch" / "a.md")}
 
 
 def test_a_start_that_stopped_after_listing_is_tried_again_the_next_day(
@@ -223,40 +226,41 @@ def test_a_start_that_stopped_after_listing_is_tried_again_the_next_day(
     monkeypatch.setattr(starter, "list_entries", lambda *args: listings.append(1) or list_all(*args))
     page.parent.chmod(0)
     try:
-        run.run_once(fresh, noon)
+        run.run_once(fresh, noon, everything=True)
         for check in range(1, 21):
-            assert not run.needs_worker(fresh, noon + check * CHECK)
-            run.run_once(fresh, noon + check * CHECK)
+            assert not run.needs_worker(fresh, noon + check * CHECK, everything=True)
+            run.run_once(fresh, noon + check * CHECK, everything=True)
     finally:
         page.parent.chmod(0o755)
     midnight = local(STARTED + DAY, time(0))
-    assert not run.needs_worker(fresh, midnight - SECOND) and not_started(fresh) and len(listings) == 1
-    run.run_once(fresh, midnight)
+    assert not run.needs_worker(fresh, midnight - SECOND, everything=True) and not_started(fresh) and len(listings) == 1
+    run.run_once(fresh, midnight, everything=True)
     assert is_activated(fresh) and marked(fresh) == {str(entry)} and len(listings) == 2
 
 
 def test_a_start_that_stopped_before_listing_is_tried_at_the_next_check(fresh, workspace, agent):  # noqa: F811
     """And one stopped after listing later that day still waits for the next: each has its own record."""
     make_file(workspace / "shared" / "page.md")
-    noon, early, late = local(STARTED), {"reason": "inventory"}, {"reason": "documents", "unlisted": 1}
+    noon, early, late = local(STARTED), {**FULL, "reason": "inventory"}, {**FULL, "reason": "documents", "unlisted": 1}
     fresh.execute("ALTER TABLE projects RENAME TO projects_away")
     fresh.commit()
     try:
         for check in range(3):
-            run.run_once(fresh, noon + check * CHECK)
-            assert run.needs_worker(fresh, noon + (check + 1) * CHECK) and stopped_records(fresh) == [early]
+            run.run_once(fresh, noon + check * CHECK, everything=True)
+            assert run.needs_worker(fresh, noon + (check + 1) * CHECK, everything=True)
+            assert stopped_records(fresh) == [early]
     finally:
         fresh.execute("ALTER TABLE projects_away RENAME TO projects")
         fresh.commit()
     (workspace / "shared").chmod(0)
     try:
-        run.run_once(fresh, noon + 3 * CHECK)
+        run.run_once(fresh, noon + 3 * CHECK, everything=True)
     finally:
         (workspace / "shared").chmod(0o755)
-    assert stopped_records(fresh) == [early, late] and not run.needs_worker(fresh, noon + 4 * CHECK)
-    run.run_once(fresh, noon + 4 * CHECK)
+    assert stopped_records(fresh) == [early, late] and not run.needs_worker(fresh, noon + 4 * CHECK, everything=True)
+    run.run_once(fresh, noon + 4 * CHECK, everything=True)
     assert not_started(fresh)
-    run.run_once(fresh, noon + DAY)
+    run.run_once(fresh, noon + DAY, everything=True)
     assert is_activated(fresh)
 
 
@@ -266,9 +270,10 @@ def test_an_inventory_lost_after_listing_waits_for_the_next_day(fresh, agent, mo
 
     with monkeypatch.context() as patch:
         patch.setattr(starter, "Standing", lose_it)
-        run.run_once(fresh, local(STARTED))
-    assert stopped_records(fresh) == [{"reason": "inventory"}] and not run.needs_worker(fresh, local(STARTED))
-    run.run_once(fresh, local(STARTED) + DAY)
+        run.run_once(fresh, local(STARTED), everything=True)
+    assert stopped_records(fresh) == [{**FULL, "reason": "inventory"}]
+    assert not run.needs_worker(fresh, local(STARTED), everything=True)
+    run.run_once(fresh, local(STARTED) + DAY, everything=True)
     assert is_activated(fresh)
 
 
@@ -282,7 +287,7 @@ async def test_a_start_whose_process_died_waits_for_the_next_day(fresh, tmp_path
     monkeypatch.setattr(sys, "executable", str(script))
     now = datetime.now().astimezone()
     await job._launch(False)
-    assert stopped_records(fresh) == ([{"reason": "crashed"}] if waits else [])
+    assert stopped_records(fresh) == ([{"covers": "finished_helpers", "reason": "crashed"}] if waits else [])
     assert run.needs_worker(fresh, now) is not waits and run.needs_worker(fresh, now + DAY)
 
 
@@ -292,11 +297,11 @@ def test_every_folder_of_documents_that_cannot_be_listed_is_counted(fresh, works
     for folder in locked:
         folder.chmod(0)
     try:
-        assert starter.start(fresh, NOW) is False
+        assert starter.start(fresh, NOW, everything=True) is False
     finally:
         for folder in locked:
             folder.chmod(0o755)
-    assert stopped_records(fresh) == [{"reason": "documents", "unlisted": 3}]
+    assert stopped_records(fresh) == [{**FULL, "reason": "documents", "unlisted": 3}]
 
 
 def test_a_start_that_fails_is_recorded_and_leaves_nothing_else(fresh, workspace, agent, monkeypatch):  # noqa: F811
@@ -305,9 +310,9 @@ def test_a_start_that_fails_is_recorded_and_leaves_nothing_else(fresh, workspace
     with monkeypatch.context() as patch:
         patch.setattr(starter, "activate", lambda *_: (_ for _ in ()).throw(RuntimeError("no")))
         with pytest.raises(RuntimeError, match="no"):
-            starter.start(fresh, NOW)
-    assert not_started(fresh) and stopped_records(fresh) == [{"reason": "failed"}]
-    assert starter.start(fresh, NOW)
+            starter.start(fresh, NOW, everything=True)
+    assert not_started(fresh) and stopped_records(fresh) == [{**FULL, "reason": "failed"}]
+    assert starter.start(fresh, NOW, everything=True)
 
 
 def test_a_work_area_that_cannot_be_listed_is_counted_and_the_rest_starts(fresh, workspace, agent):  # noqa: F811
@@ -316,7 +321,7 @@ def test_a_work_area_that_cannot_be_listed_is_counted_and_the_rest_starts(fresh,
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md and .threads/{AGENT}/working/b.md")
     (agent / "working").chmod(0)
     try:
-        assert starter.start(fresh, NOW)
+        assert starter.start(fresh, NOW, everything=True)
     finally:
         (agent / "working").chmod(0o755)
     counts = started_record(fresh)
@@ -332,7 +337,7 @@ def test_one_document_that_cannot_be_read_is_counted_and_the_rest_are_followed(f
     locked.chmod(0)
     inner.chmod(0)
     try:
-        assert starter.start(fresh, NOW)
+        assert starter.start(fresh, NOW, everything=True)
     finally:
         locked.chmod(0o644)
         inner.chmod(0o755)
@@ -355,7 +360,7 @@ def test_a_page_that_lists_folders_keeps_each_item_and_never_a_work_folder(fresh
         f"- `.threads/{other}/PLAN.md`", f"- `.threads/{other}/working/drafts`", "",
         "| Folder | Size |", "|---|---|", f"| `.threads/{short}/scratch` | 4.89 GiB |"]))
 
-    assert starter.start(fresh, NOW)
+    assert starter.start(fresh, NOW, everything=True)
 
     assert marked(fresh) == set(map(str, kept)) == set(keeps(fresh))
     assert {row[3] for row in keeps(fresh).values()} == {NOW.isoformat()}
@@ -370,7 +375,7 @@ def test_shared_documents_instructions_and_skills_are_all_read(
     entry = make_folder(garden / ".threads" / ID / "scratch" / "study")
     make_file((workspace if where == "workspace" else garden) / place,
               f"Results: {garden}/.threads/{ID}/scratch/study/sub/result.txt.")
-    assert starter.start(fresh, NOW) and marked(fresh) == {str(entry)}
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {str(entry)}
 
 
 def test_only_documents_and_whole_skills_are_read(fresh, workspace, garden):  # noqa: F811
@@ -391,7 +396,7 @@ def test_only_documents_and_whole_skills_are_read(fresh, workspace, garden):  # 
     linked = make_file(scratch / "chart.png")
     (garden / "shared" / "chart.png").symlink_to(linked)  # A link says where it leads, whatever its type.
 
-    assert starter.start(fresh, NOW) and marked(fresh) == {*read, str(linked)}
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {*read, str(linked)}
 
 
 def test_a_web_page_keeps_what_it_links_to(fresh, garden):
@@ -401,7 +406,7 @@ def test_a_web_page_keeps_what_it_links_to(fresh, garden):
               f'<p><img src="../.threads/{ID}/scratch/chart.png">'
               f"<a href='/files{garden}/.threads/{ID}/scratch/two%20words.csv'>data</a></p>")
     make_file(scratch / "unnamed.md")
-    assert starter.start(fresh, NOW) and marked(fresh) == {str(linked), str(spaced)}
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {str(linked), str(spaced)}
 
 
 def test_an_agents_own_instructions_and_skills_are_read_and_its_captures_are_not(fresh, garden):
@@ -413,7 +418,7 @@ def test_an_agents_own_instructions_and_skills_are_read_and_its_captures_are_not
     make_file(home / "context" / "captures" / "note.md", f"scratch/from-capture.md and {captured}")
     make_file(home / "scratch" / "itself.md", f"{captured}")  # A work file is no instruction.
 
-    assert starter.start(fresh, NOW) and marked(fresh) == set(map(str, kept))
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == set(map(str, kept))
 
 
 def test_a_link_counts_where_it_leads_and_no_link_out_of_a_work_area_is_followed(
@@ -429,7 +434,7 @@ def test_a_link_counts_where_it_leads_and_no_link_out_of_a_work_area_is_followed
     (workspace / "shared" / "folder").symlink_to(folder)
     make_file(workspace / "shared" / "list.md", f".threads/{AGENT}/scratch/link/top.txt, .threads/{AGENT}/scratch/gone")
 
-    assert starter.start(fresh, NOW)
+    assert starter.start(fresh, NOW, everything=True)
     # The link itself is an entry; what it leads to is not.
     assert marked(fresh) == {str(path) for path in (page, second, folder, link)} == set(keeps(fresh))
 
@@ -445,7 +450,7 @@ def test_a_path_across_two_readings_of_a_long_document_is_found_and_no_binary_is
     binary = make_file(workspace / "shared" / "data.bin")
     binary.write_bytes(b"\0" + f".threads/{AGENT}/scratch/{unnamed.name}".encode())
 
-    assert starter.start(fresh, NOW) and marked(fresh) == set(map(str, entries))
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == set(map(str, entries))
 
 
 # --- an old promise ------------------------------------------------------------------
@@ -459,7 +464,7 @@ def test_a_keep_an_agent_made_inside_scratch_holds_its_whole_scratch_until_it_wo
     # Also pointed to: the mark made now replaces the old one, and must not hide its promise.
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/first.md .threads/{AGENT}/scratch/deep")
 
-    assert starter.start(fresh, NOW)
+    assert starter.start(fresh, NOW, everything=True)
 
     rows = keeps(fresh)
     assert rows[str(agent / "scratch")] == ("manual", "agent", AGENT, newer)
@@ -474,7 +479,7 @@ def test_other_keeps_hold_only_what_they_are_on(fresh, agent, kind, source, plac
     path = make_file(agent / place)
     make_file(agent / "scratch" / "other.md")
     write_resolved_keep(str(path), kind=kind, by_id=None, source=source, db=fresh, at=NOW.isoformat())
-    assert starter.start(fresh, NOW) and set(keeps(fresh)) == {str(path)}
+    assert starter.start(fresh, NOW, everything=True) and set(keeps(fresh)) == {str(path)}
 
 
 # --- only its own workspace ------------------------------------------------------------
@@ -501,13 +506,13 @@ def test_a_copied_database_marks_and_removes_nothing_in_the_install_it_came_from
     select_workspace(monkeypatch, second)
     before, rows = _contents(workspace), keeps(fresh)
 
-    started = starter.start(fresh)
+    started = starter.start(fresh, everything=True)
 
     new = {path for path, row in keeps(fresh).items() if rows.get(path) != row}
     assert all(Path(path).is_relative_to(second) for path in new)
     left: dict[str, int] = {}  # Read every night: a removal's record itself ends after 30 days.
     for night in range(1, 100):
-        run.run_once(fresh, local(STARTED + night * DAY))
+        run.run_once(fresh, local(STARTED + night * DAY), everything=True)
         left.update({path: night for path in removals(fresh) if path not in left})
     assert _contents(workspace) == before and holding_folders(workspace) == []
     assert all(Path(path).is_relative_to(second) for path in left)
@@ -529,7 +534,7 @@ def test_a_mark_reaches_answers_already_worked_out(fresh, workspace, agent):  # 
     generation = fresh.execute("SELECT value FROM file_keep_generation").fetchone()[0]
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
 
-    assert starter.start(fresh, NOW)
+    assert starter.start(fresh, NOW, everything=True)
 
     assert dict(fresh.execute("SELECT path, kept FROM file_keep_entry_facts").fetchall()) == {
         str(entry): 1, str(other): 0}
@@ -541,4 +546,4 @@ def test_a_mark_reaches_answers_already_worked_out(fresh, workspace, agent):  # 
 def test_a_pipe_among_the_documents_does_not_hold_the_start_up(fresh, workspace):  # noqa: F811
     (workspace / "shared").mkdir()
     os.mkfifo(workspace / "shared" / "pipe")
-    assert starter.start(fresh, NOW)
+    assert starter.start(fresh, NOW, everything=True)

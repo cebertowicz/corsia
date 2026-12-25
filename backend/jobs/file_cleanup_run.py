@@ -11,13 +11,13 @@ from time import monotonic
 
 from loguru import logger
 
-from core.file_cleanup import run_cleanup, settle_held
+from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_listed import WARNING_OUTCOME, warning_outcome
 from core.file_cleanup_names import counted_only, still_sorted
 from core.file_cleanup_notes import remember_failure, write_night_notes
-from core.file_cleanup_start import start, waits_for_tomorrow
-from core.file_cleanup_state import CleanupReport, failure_category, is_activated, load_state
+from core.file_cleanup_start import EVERYTHING, start, waits_for_tomorrow
+from core.file_cleanup_state import CleanupReport, failure_category, first_start, is_activated, load_state
 from core.file_cleanup_warned import find_warnings
 from core.workspace_top_entries import undeclared_top_entries
 from infra.database import write_transaction
@@ -46,11 +46,17 @@ def _run_lock(db):
             yield True
 
 
-def needs_worker(db, now: datetime, *, recovery_only: bool = False) -> bool:
-    activated = load_state(db).get("activated_at")
+def _start_is_due(db, now: datetime, everything: bool) -> bool:
+    return not is_activated(db, everything=everything) and not waits_for_tomorrow(db, now)
+
+
+def needs_worker(db, now: datetime, *, recovery_only: bool = False, everything: bool = EVERYTHING) -> bool:
+    # The worker starts the cleanup; the check at app start only settles.
+    if not recovery_only and _start_is_due(db, now, everything):
+        return True
+    activated = first_start(load_state(db))
     if not activated:
-        # The worker starts the cleanup; the check at app start only settles.
-        return not recovery_only and not waits_for_tomorrow(db, now)
+        return False
     latest = day.latest(db)
     if latest and (latest[1] == "running" or _needs_notes(latest)):
         return True
@@ -59,22 +65,26 @@ def needs_worker(db, now: datetime, *, recovery_only: bool = False) -> bool:
     return day.eligible(latest, day.record_key(now.date())) and day.is_due(db, now, activated)
 
 
-def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) -> None:
+def run_once(db, now: datetime | None = None, *, recovery_only: bool = False,
+             everything: bool = EVERYTHING) -> None:
     """Recover a stopped predecessor, then run once if the current local day is due.
 
-    On an install where the cleanup has not started, start it and do nothing else.
+    On an install where the cleanup has not started, start it and do nothing else. A start for
+    everything after the one for finished helpers' files holds up no night, made or put off.
     """
     current = now or datetime.now().astimezone()
     zone = now.tzinfo if now is not None else None
-    if not needs_worker(db, current, recovery_only=recovery_only):
+    if not needs_worker(db, current, recovery_only=recovery_only, everything=everything):
         return
     with _run_lock(db) as owns_attempt:
         if not owns_attempt:
             return
         # Retirement uses the plan API. Load it before a cold child acquires any write lock.
         import_module("plans.public")
-        if not is_activated(db):
-            start(db, now)
+        running = is_activated(db)
+        if not recovery_only and _start_is_due(db, current, everything):
+            start(db, now, everything=everything)
+        if not running:
             return
         _recover(db, current)
         _finish_notes(db, current, zone)  # Notes still owed go before a new night.
@@ -98,6 +108,7 @@ def _recover(db, now: datetime) -> None:
         settle_held(db, report, now=now)
     except Exception as error:
         logger.warning("file cleanup restart recovery: {}", failure_category(error))
+    forget_uncovered(db, report)
     _counts(result, report, monotonic() - started)
     result["cleanup_unchecked"] = _CUT_SHORT
     _finish_attempt(db, key, now, result, _CUT_SHORT)
@@ -115,6 +126,7 @@ def _attempt(db, now: datetime, result: dict) -> None:
         cleanup_failure = failure_category(error)
     else:
         cleanup_failure = report.stopped
+    forget_uncovered(db, report)
     _collect_work_areas(result, report, cleanup_failure)
     workspace_failure = _collect_workspace(db, result)
     _counts(result, report, monotonic() - started)
@@ -156,6 +168,8 @@ def _place(path: Path) -> Path:
 
 
 def _collect_workspace(db, result: dict) -> str | None:
+    if not is_activated(db, everything=True):
+        return None  # The top folder's entries are no finished helper's.
     try:
         result["undeclared"] = sorted(undeclared_top_entries(db))
         result["workspace_unchecked"] = None

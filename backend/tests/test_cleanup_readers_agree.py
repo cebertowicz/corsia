@@ -40,7 +40,7 @@ def db(isolated_db, workspace):  # noqa: F811
     connection = get_db()
     connection.execute("DELETE FROM file_cleanup_rollout")
     connection.commit()
-    activate(connection, STARTED - timedelta(days=30))
+    activate(connection, STARTED - timedelta(days=30), everything=True)
     return connection
 
 

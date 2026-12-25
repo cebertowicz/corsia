@@ -110,8 +110,9 @@ class Snapshot:
         """Whether the entry is due, with the live inputs used to check it.
 
         The shared Keep answer must be ``NOT_KEPT``. That also covers the platform's own
-        entries and entries not yet due, so it is needed and never enough. An entry an agent
-        was warned about leaves only on the date the warning was for.
+        entries and entries not yet due, so it is needed and never enough. The cleanup must
+        still cover the entry's folder: its helper may have been started again since the
+        listing. An entry an agent was warned about leaves only on the date the warning was for.
         """
         verdict = self._verdicts[entry.path]
         if verdict == UNKNOWN:
@@ -120,6 +121,8 @@ class Snapshot:
             return False, None
         try:
             holds, wait = live = LiveInputs(live_holds(db), first_wait(db, [entry.path]))
+            if not wait.covers(entry.folder.owner):
+                return False, live
             marks = collect_live_marks(holds, [entry.location], areas=self.areas,
                                        index=spelled_index([entry], held=held))
             leaves = self._standing.leaves(entry, facts, now, wait, live=marks[entry.path])

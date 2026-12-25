@@ -77,7 +77,8 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, report: Cl
                 report.unread.append(entry.path)
             return
         facts = walked_facts(entry.name, found)
-        verdict = _check(db, registry, entry, facts, now)
+        # A link stays; this one took the entry's place since it was listed.
+        verdict = KEPT if stat.S_ISLNK(found[()].st_mode) else _check(db, registry, entry, facts, now)
         if verdict != NOT_KEPT:
             (report.unread if verdict == UNKNOWN else report.kept).append(entry.path)
             return
