@@ -14,7 +14,7 @@ from core.token_estimation import _estimate_tokens
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
 from plans import ask_review, service
 from prompts import ask_review as text
-from tests.test_agent_later_asks import ASKS, _park, _task_ask
+from tests.test_agent_later_asks import ASKS, _decision_ask, _park, _task_ask
 from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_conductor_api_words import scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
@@ -172,6 +172,7 @@ def test_set_waits_for_the_pages_and_place_says_to_go_on(db, sweep, rank):  # no
 def test_each_ask_says_where_it_sits_and_whose_choice_that_is(db, sweep, rank):  # noqa: F811
     default, his_later, his_until, dated = _tasks(db, 4, words=1)
     parked = _task_ask(db)
+    under_parked = _decision_ask(db, item_parked=True)  # no count shows it, so the lead must
     _his(db, his_later, "later")
     _his(db, his_until, "later", until=_day(5))
     _due(db, dated, _day(9))
@@ -184,6 +185,7 @@ def test_each_ask_says_where_it_sits_and_whose_choice_that_is(db, sweep, rank): 
         his_until: f"Later (the person set this aside until {_day(5)}), until {_day(5)}",
         dated: f"Later (waiting for its asker's date, {_day(9)}), due {_day(9)}",
         parked["key"]: "Later (its agent set this work aside and brings it back itself)",
+        under_parked["key"]: "Later (its agent set this work aside and brings it back itself)",
     }
 
 

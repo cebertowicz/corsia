@@ -145,6 +145,27 @@ def test_a_lead_brings_a_dated_ask_forward_and_takes_that_back(db, rank):  # noq
     assert rank("place", key=_shown(rank, key), place="clear").startswith("Cleared:")
 
 
+def test_a_leads_note_is_never_stored_without_its_author(db, rank):  # noqa: F811
+    """Whether a reader on a cloud model may see the note is judged by who wrote it."""
+    key = _task_ask(db)["key"]
+
+    def side():
+        row = db.execute("SELECT lead_reason, lead_id FROM ask_places WHERE ask_key=?", (key,)).fetchone()
+        return tuple(row) if row else (None, None)
+
+    for place in ("later", "today"):
+        rank("place", key=_shown(rank, key), place=place, reason=WHY)
+        assert side() == (WHY, "lead")
+    _due(db, key, _day(12))
+    assert side() == (WHY, "lead")
+    ask_place.person_move(db, "user", key, "later")
+    assert side() == (WHY, "lead")
+    ask_place.person_move(db, "user", key, None)
+    assert side() == (WHY, "lead")
+    rank("place", key=_shown(rank, key), place="clear")
+    assert side() == (None, None)
+
+
 def test_an_ask_its_own_agent_set_aside_stays_there(db, rank, ask):  # noqa: F811
     _due(db, ask["key"], _day(12))
     key = _shown(rank, ask["key"])
