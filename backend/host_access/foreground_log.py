@@ -54,8 +54,9 @@ async def write_then_finish(
     A failed write still runs ``finish``, so the record settles and leftover children are checked
     even when the log could not be written. A failure is returned, not raised, so a cancel that
     arrives meanwhile still ends the command as cancelled. When both the write and ``finish``
-    fail, ``finish``'s error is returned with the write error as its cause: a program that
-    survived cleanup matters more than a lost log.
+    fail, ``finish``'s error is returned with the write error as a note: a program that
+    survived cleanup matters more than a lost log, and keeps its own cause. When only the write
+    failed, its error also says if programs the command left running were stopped.
     """
     write_error: Exception | None = None
     try:
@@ -69,7 +70,13 @@ async def write_then_finish(
         settled = await finish(runtime)
     except Exception as exc:
         if write_error is not None:
-            exc.__cause__ = write_error
-        logger.warning("managed process {} did not settle: {!r}", runtime.record.handle, exc)
+            exc.add_note(f"The command's log write had already failed: {write_error!r}")
+        logger.opt(exception=exc).warning("managed process {} did not settle", runtime.record.handle)
         return exc
+    if write_error is not None and settled:
+        stopped = RuntimeError(
+            f"{write_error}. Undeclared background work remained after the command exited and was stopped."
+        )
+        stopped.__cause__ = write_error
+        return stopped
     return write_error if write_error is not None else settled

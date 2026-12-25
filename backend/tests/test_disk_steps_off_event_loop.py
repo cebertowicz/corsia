@@ -190,7 +190,7 @@ async def test_a_failed_log_write_still_stops_a_child_the_command_left(tmp_path,
     pid_file = tmp_path / "child.pid"
     owner = _owner(tmp_path)
     try:
-        with pytest.raises(OSError):
+        with pytest.raises(RuntimeError, match="No space left on device.*background work.*was stopped"):
             await owner.spawn(
                 [sys.executable, "-c",
                  "import subprocess, sys\n"
@@ -221,7 +221,7 @@ async def test_a_failed_log_write_and_failed_finish_return_finishs_error(tmp_pat
         raise OSError(28, "No space left on device")
 
     async def failed_finish(_self, runtime):
-        raise RuntimeError("cleanup failed")
+        raise RuntimeError("cleanup failed") from PermissionError("process list refused")
 
     monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
     monkeypatch.setattr(processes.ProcessOwner, "_finish_normal_foreground", failed_finish)
@@ -229,7 +229,8 @@ async def test_a_failed_log_write_and_failed_finish_return_finishs_error(tmp_pat
     try:
         with pytest.raises(RuntimeError) as caught:
             await _run(owner)
-        assert isinstance(caught.value.__cause__, OSError)
+        assert isinstance(caught.value.__cause__, PermissionError)
+        assert "No space left on device" in "".join(caught.value.__notes__)
     finally:
         await owner.shutdown()
 
