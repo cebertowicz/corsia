@@ -49,7 +49,7 @@ from registry.keep_areas import WorkAreas
 from registry.keep_removals import (
     TakenIdentities, expire_removals, identity_evidence, is_recorded, record_removal, retirement_candidates,
 )
-from registry.keep_walk import DIRECTORY_FLAGS, item_signature, open_directory, walk_at, walked_facts
+from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, item_signature, open_directory, walk_at, walked_facts
 
 #: A rename the folder or its volume refuses.
 _REFUSED = (OSError, AtomicRenameUnavailableError)
@@ -101,7 +101,7 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
                 _put_back(folder_fd, held_fd, entry.name, entry.path, report)
 
 
-def _check(db, registry: Registry, entry: Entry, facts: tuple, now: datetime, rollout: str) -> str:
+def _check(db, registry: Registry, entry: Entry, facts: EntryFacts, now: datetime, rollout: str) -> str:
     """``NOT_KEPT`` when the entry may leave now, ``UNKNOWN`` when that cannot be read, else ``KEPT``."""
     try:
         due, _ = registry.current().still_due(db, entry, facts, now, rollout)
@@ -150,7 +150,7 @@ def _holding_folder(entry: Entry, folder_fd: int, report: CleanupReport) -> Iter
             os.rmdir(name, dir_fd=folder_fd)
 
 
-def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: tuple,
+def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: EntryFacts,
             now: datetime, rollout: str, report: CleanupReport) -> bool:
     """Write the Deleted record unless something holds the entry now; say whether it was written.
 
@@ -162,13 +162,13 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
     protected: set[str] = set()
     while True:
         snapshot = registry.current(where)
-        due, drafts = snapshot.still_due(db, entry, facts, now, rollout, where)
+        due, holds = snapshot.still_due(db, entry, facts, now, rollout, where)
         if not due:
             return False
         taken = snapshot.taken(entry, held, is_folder=is_folder)
         evidence = retirement_candidates(db, taken)
         with write_transaction(db, scope="file_cleanup_record") as connection:
-            if not snapshot.live_inputs_match(connection, drafts):
+            if not snapshot.live_inputs_match(connection, holds):
                 report.kept.append(entry.path)
                 return False
             current = identity_evidence(connection, evidence)

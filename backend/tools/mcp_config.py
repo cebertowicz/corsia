@@ -10,6 +10,7 @@ import traceback
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import ValidationError
 
 
 class MCPConfigError(ValueError):
@@ -148,6 +149,23 @@ def http_options(config: dict) -> tuple[dict, BearerFileAuth | None]:
     # The SDK follows same-origin redirects itself, whatever follow_redirects says; only a zero limit stops it.
     return {"auth": auth, "headers": headers, "follow_redirects": False, "max_redirects": 0,
             "timeout": httpx.Timeout(10, read=timeout_seconds(config, "tool_timeout", 30))}, auth
+
+
+RESULT_REFUSED = ("the server answered, but its result was not in the expected format; "
+                  "the call may already have taken effect, so check before calling it again")
+
+
+def result_refused(error: BaseException) -> bool:
+    """Whether a tool call failed because the MCP client could not accept the server's answer.
+
+    Ask it only about a tool call: connecting raises the same ``ValidationError``.
+    An answer that breaks the tool's declared format is a plain ``RuntimeError``,
+    so only the client's wording tells it apart.
+    """
+    text = str(error)
+    return isinstance(error, ValidationError) or (isinstance(error, RuntimeError) and (
+        text.startswith(("Invalid structured content returned by tool ", "Invalid schema for tool "))
+        or text.endswith(" has an output schema but did not return structured content")))
 
 
 def safe_error(error: BaseException) -> str:

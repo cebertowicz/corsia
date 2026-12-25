@@ -32,6 +32,7 @@ from infra.schema import (
 from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
 from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
+from infra.continuation_schema import AUTOMATION_SCHEDULES_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
@@ -197,10 +198,11 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
     conn.executescript(STRUCTURED_PLAN_SCHEMA_SQL)
     # The working trim asks the Keep reader before it removes a stale unit, and
-    # the reader reads the registered repositories: with that table missing it
-    # cannot answer and nothing is removed.
+    # the reader reads the registered repositories and scripts: with either table
+    # missing it cannot answer and nothing is removed.
     conn.executescript(KEEP_SCHEMA_SQL)
     conn.executescript(PROJECT_REPO_POLICY_TABLE_SQL)
+    conn.executescript(AUTOMATION_SCHEDULES_SQL)
     # Archive drops the thread's page news; the trims erase what was recorded about corrections.
     conn.executescript(DOCUMENT_SCHEMA_SQL)
     conn.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
