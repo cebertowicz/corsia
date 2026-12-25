@@ -118,6 +118,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When your Claude plan resets one model's weekly limit early, that model is available again on the account as soon as CORSIA next reads its usage. Opening the model picker now starts that read. Before, CORSIA kept showing the model as used up, and kept its work off that account, until the original reset time.
 - When you let CORSIA look for the projects you already work on, the list no longer stops at the 50 most recent folders, and no longer leaves out a folder because you last used it with Codex more than 180 days ago.
 - When you stop an agent on Codex in the moment its program is starting, nothing of that program keeps running. Before, programs it had already started could live on unseen, still holding what they held, like a file lock. An agent on Claude Code stopped at that moment can still leave programs running.
+- When you write to a chat that has been quiet for weeks, CORSIA now reads only the changes that concern that chat. Before, it went through everything that had changed in the meantime, and other chats couldn't save until it finished.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
 
