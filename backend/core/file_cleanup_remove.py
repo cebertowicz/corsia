@@ -62,7 +62,7 @@ def _signatures(found: dict) -> dict:
     return signatures
 
 
-def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: str, report: CleanupReport) -> None:
+def remove_entry(db, registry: Registry, entry: Entry, now: datetime, report: CleanupReport) -> None:
     """Remove one entry that was due when judged; its outcome goes in ``report``.
 
     An entry already gone is no removal: nothing is recorded or reported.
@@ -77,7 +77,7 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
                 report.unread.append(entry.path)
             return
         facts = walked_facts(entry.name, found)
-        verdict = _check(db, registry, entry, facts, now, rollout)
+        verdict = _check(db, registry, entry, facts, now)
         if verdict != NOT_KEPT:
             (report.unread if verdict == UNKNOWN else report.kept).append(entry.path)
             return
@@ -89,7 +89,7 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
             recorded: bool | None
             try:
                 recorded = _unchanged(held_fd, entry.name, found) and _record(
-                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout, report)
+                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, report)
             except Exception as error:
                 recorded = _after_failure(db, entry, at, error, report)
             if recorded is None:
@@ -101,10 +101,10 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
                 _put_back(folder_fd, held_fd, entry.path, held, report)
 
 
-def _check(db, registry: Registry, entry: Entry, facts: EntryFacts, now: datetime, rollout: str) -> str:
+def _check(db, registry: Registry, entry: Entry, facts: EntryFacts, now: datetime) -> str:
     """``NOT_KEPT`` when the entry may leave now, ``UNKNOWN`` when that cannot be read, else ``KEPT``."""
     try:
-        due, _ = registry.current().still_due(db, entry, facts, now, rollout)
+        due, _ = registry.current().still_due(db, entry, facts, now)
         return NOT_KEPT if due else KEPT
     except Unchecked as error:
         _log("could not be checked", error)
@@ -151,7 +151,7 @@ def _holding_folder(entry: Entry, folder_fd: int, report: CleanupReport) -> Iter
 
 
 def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: EntryFacts,
-            now: datetime, rollout: str, report: CleanupReport) -> bool:
+            now: datetime, report: CleanupReport) -> bool:
     """Write the Deleted record unless something holds the entry now; say whether it was written.
 
     The registry is read before the write lock is taken. Under it the reading is only
@@ -165,13 +165,13 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
         readings += 1
         report.record_passes = max(report.record_passes, readings)
         snapshot = registry.current(where)
-        due, holds = snapshot.still_due(db, entry, facts, now, rollout, where)
+        due, live = snapshot.still_due(db, entry, facts, now, where)
         if not due:
             return False
         taken = snapshot.taken(entry, held, is_folder=is_folder)
         evidence = retirement_candidates(db, taken)
         with write_transaction(db, scope="file_cleanup_record") as connection:
-            if not snapshot.live_inputs_match(connection, holds):
+            if not snapshot.live_inputs_match(connection, entry, live):
                 report.kept.append(entry.path)
                 return False
             current = identity_evidence(connection, evidence)

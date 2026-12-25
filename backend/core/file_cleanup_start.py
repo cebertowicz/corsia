@@ -1,6 +1,7 @@
 """Start the nightly file cleanup on an install, once.
 
-FK9: nothing that exists at the start leaves for 14 days, and what a shared document,
+FK9: nothing that exists at the start leaves for 14 days, or 7 for the files of a helper that has
+finished (``registry.keep_state.first_wait``), and what a shared document,
 a skill or an agent's instructions points to is marked Keep that day. Documents are
 read and folders listed before the write lock is taken. The Keeps, the start date and
 the health record then commit together, so a stop at any point leaves all of it or
@@ -11,12 +12,12 @@ listed, puts the start off: starting without it could let something pointed to l
 The health record says so, once a day for each reason. One document that can't be read does not put it
 off, nor does a work area that can't be listed: each is counted, and a night takes
 nothing from an area it can't list. A mention written into a document after it was read
-is missed; the 14 days are there for that.
+is missed; the first wait is there for that.
 
 Listing and reading take minutes on a large install. An attempt that got that far and
 stopped is made again on the next local day; one that stopped before, at the next check.
 
-Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-21.
+Approved file keep and cleanup design, project owner's decisions 2026-12-01, 2026-12-21 and 2026-12-25.
 """
 
 from __future__ import annotations

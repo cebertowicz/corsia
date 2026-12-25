@@ -7,8 +7,8 @@ the lock a removal only compares the stamp: unchanged, the reading is still the
 truth, and it serves the next entry too.
 
 The stamp covers Keeps, registrations, identities and registered repositories.
-Waiting drafts, registered scripts and project rows are compared under the lock after
-their file checks.
+Waiting drafts, registered scripts, project rows and whether the entry's agent is a
+finished helper are compared under the lock after their file checks.
 Git's lists of working copies are read for each entry before its record.
 
 A removal that finds the registry changed reads it again with its entry already moved
@@ -24,13 +24,14 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 import sqlite3
+from typing import NamedTuple
 
 from core.file_cleanup_judge import Entry, Standing, spelled_index
 from core.thread_lifecycle_keep import NOT_KEPT, UNKNOWN, keep_verdicts
 from registry.entry_index import EntryIndex
 from registry.keep_areas import WorkAreas, project_scope_rows
 from registry.keep_removals import active_identities, taken_with
-from registry.keep_state import LiveHolds, collect_live_marks, live_holds
+from registry.keep_state import FirstWait, LiveHolds, collect_live_marks, first_wait, live_holds
 from registry.keep_walk import EntryFacts
 from registry.path_spelling import Respelling
 
@@ -40,6 +41,13 @@ _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
 
 class Unchecked(Exception):
     """A check before the record could not be made; its cause says why. Never "could not be removed"."""
+
+
+class LiveInputs(NamedTuple):
+    """What the stamp does not cover and one entry's date was worked out from."""
+
+    holds: LiveHolds
+    wait: FirstWait
 
 
 def read_stamp(db) -> tuple[int, int | None]:
@@ -89,16 +97,17 @@ class Snapshot:
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def live_inputs_match(self, db, holds: LiveHolds) -> bool:
-        """Check the database inputs to the most recent project, draft and script checks."""
+    def live_inputs_match(self, db, entry: Entry, live: LiveInputs) -> bool:
+        """Check the database inputs to the most recent project, draft, script and first-wait checks."""
         try:
-            return project_scope_rows(db) == self.areas.project_rows and live_holds(db) == holds
+            return (project_scope_rows(db) == self.areas.project_rows
+                    and LiveInputs(live_holds(db), first_wait(db, [entry.path])) == live)
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def still_due(self, db, entry: Entry, facts: EntryFacts, now: datetime, rollout: str,
-                  held: Mapping[Path, Path] | None = None) -> tuple[bool, LiveHolds]:
-        """Whether the entry is due, with the waiting drafts and registered scripts used to check it.
+    def still_due(self, db, entry: Entry, facts: EntryFacts, now: datetime,
+                  held: Mapping[Path, Path] | None = None) -> tuple[bool, LiveInputs | None]:
+        """Whether the entry is due, with the live inputs used to check it.
 
         The shared Keep answer must be ``NOT_KEPT``. That also covers the platform's own
         entries and entries not yet due, so it is needed and never enough. An entry an agent
@@ -108,13 +117,13 @@ class Snapshot:
         if verdict == UNKNOWN:
             raise Unchecked
         if verdict != NOT_KEPT or not self._standing.allows(entry):
-            return False, LiveHolds([], [])
+            return False, None
         try:
-            holds = live_holds(db)
+            holds, wait = live = LiveInputs(live_holds(db), first_wait(db, [entry.path]))
             marks = collect_live_marks(holds, [entry.location], areas=self.areas,
                                        index=spelled_index([entry], held=held))
-            leaves = self._standing.leaves(entry, facts, now, rollout, live=marks[entry.path])
-            return leaves <= now and self._warned.get(entry.path, leaves) == leaves, holds
+            leaves = self._standing.leaves(entry, facts, now, wait, live=marks[entry.path])
+            return leaves <= now and self._warned.get(entry.path, leaves) == leaves, live
         except _UNREADABLE as error:
             raise Unchecked from error
 

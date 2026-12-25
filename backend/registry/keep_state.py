@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
+import sqlite3
+from typing import NamedTuple
 
 from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
@@ -14,6 +17,8 @@ from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
 from registry.script_holds import SCRIPT, registered_scripts, script_marks
 from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
+
+log = logging.getLogger(__name__)
 
 
 def _date(value: str) -> datetime:
@@ -160,19 +165,58 @@ def rollout_date(db) -> str:
     return row[0]
 
 
-def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
-    """Return the entry's leave instant and whether its pane date is visible."""
+def _agent_of(entry: Path) -> str | None:
+    """The agent whose folder holds this entry: it is at the top of ``.threads/<id>`` or in a folder there."""
+    return next((folder.name for folder in entry.parents[:2] if folder.parent.name == ".threads"), None)
+
+
+class FirstWait(NamedTuple):
+    """How long everything stays after the cleanup's start, whatever its age, as threads are now."""
+
+    started: str
+    finished: frozenset[str]  # the finished helpers among the agents asked about
+
+    def ends(self, entry: Path) -> datetime:
+        # FK9 sets 14 days for every entry: a creation time can't show that one is new, because a save
+        # can replace a file and an old file can be moved into a new folder. A finished helper's
+        # entries wait 7: approved file keep and cleanup design, project owner's decision 2026-12-25.
+        return _date(self.started) + timedelta(days=7 if _agent_of(entry) in self.finished else 14)
+
+
+def first_wait(db, entries: Iterable[Path]) -> FirstWait:
+    """The first wait for a batch of entries, reading their agents' threads once.
+
+    Never stored: a helper that is started again has the longer wait again, and so does
+    any agent whose thread is missing or can't be read.
+    """
+    from core.thread_lifecycle_workers import RETIRED_WORKER
+
+    started = rollout_date(db)
+    agents = {agent for entry in entries if (agent := _agent_of(entry)) is not None}
+    if not agents:
+        return FirstWait(started, frozenset())
+    try:
+        finished = db.execute(
+            f"SELECT id FROM threads WHERE id IN (SELECT value FROM json_each(?)) AND {RETIRED_WORKER}",
+            (json.dumps(sorted(agents)),)).fetchall()
+    except sqlite3.Error as error:
+        log.warning("finished helpers could not be read: %s", type(error).__name__)
+        finished = []
+    return FirstWait(started, frozenset(row[0] for row in finished))
+
+
+def leave_date(state: dict, db, now: datetime, *, wait: FirstWait | None = None) -> tuple[datetime, bool]:
+    """Return the entry's leave instant and whether its pane date is visible.
+
+    A caller with many entries reads their ``first_wait`` once and passes it.
+    """
     # Approved file keep and cleanup design, project owner's decision 2026-12-01:
     # FK4 sets 90 days for kept entries; FK1 sets 7 days for unkept entries.
     if state["kept"]:
         leave = max(state["last_change"], state["kept_at"]) + timedelta(days=90)
     else:
         leave = state["last_change"] + timedelta(days=7)
-    if rollout is None:
-        rollout = rollout_date(db)
-    # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
-    # under the same approved design and project owner's decision above.
-    # The floor holds for every entry: a creation time can't show that one is new,
-    # because a save can replace a file and an old file can be moved into a new folder.
-    leave = max(leave, _date(rollout) + timedelta(days=14))
+    wait = wait or first_wait(db, [state["entry"]])
+    leave = max(leave, wait.ends(state["entry"]))
+    # FK5 sets the 14-day display window, under the same approved design and decision.
     return leave, not state["kept"] or leave <= now + timedelta(days=14)

@@ -5,7 +5,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01:
   changed, in active, mid-turn and finished agents alike.
 - FK4: a kept entry leaves 90 days after its last change or last keep.
 - FK7: each removal has one Deleted record, whole folders included.
-- FK9: nothing leaves before the rollout floor.
+- FK9: nothing leaves before the first wait after the start is over.
 - Nothing leaves an agent's folder unless a night at least two nights earlier warned of it.
 
 ``core.file_cleanup_judge`` says what may leave and when; ``core.file_cleanup_remove``
@@ -29,7 +29,7 @@ from core.file_cleanup_state import (
 from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
 from registry.keep_areas import WorkAreas
-from registry.keep_state import rollout_date
+from registry.keep_state import FirstWait, first_wait
 from registry.keep_walk import entry_facts
 
 
@@ -53,29 +53,29 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
         return report
     entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
-    rollout = rollout_date(db)
+    wait = first_wait(db, [entry.path for entry in entries])
     with background_disk_io():
-        due = _due(entries, standing, now, rollout, report)
+        due = _due(entries, standing, now, wait, report)
     hold_unwarned(db, due, now, report)
     registry = Registry(db, {entry: found.facts for entry, found in due.items()}, now, warnings_of(due))
     for entry in due:
         try:
-            remove_entry(db, registry, entry, now, rollout, report)
+            remove_entry(db, registry, entry, now, report)
         except OSError as error:  # Its work area can no longer be opened.
             logger.warning("file cleanup could not reach an entry: {}", failure_category(error))
             report.unread.append(entry.path)
     return report
 
 
-def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, rollout: str) -> bool:
+def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, wait: FirstWait) -> bool:
     """For the night's health record alone, so an entry that can't be read is only left out of the count."""
     try:
-        return standing.only_a_script_holds(entry, now, rollout)
+        return standing.only_a_script_holds(entry, now, wait)
     except OSError:
         return False
 
 
-def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
+def _due(entries: list[Entry], standing: Standing, now: datetime, wait: FirstWait,
          report: CleanupReport) -> dict[Entry, Due]:
     """The entries due by ``now``, each with the facts it was walked with and its date.
 
@@ -85,12 +85,12 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
     horizon = now + LEAVING_WINDOW
     for entry in entries:
         if not standing.may_leave_by(entry, horizon):
-            report.script_held += _held_by_a_script(entry, standing, now, rollout)
+            report.script_held += _held_by_a_script(entry, standing, now, wait)
             continue
         report.walked += 1
         try:
             facts = entry_facts(entry.path)
-            leaves = standing.leaves(entry, facts, now, rollout)
+            leaves = standing.leaves(entry, facts, now, wait)
         except FileNotFoundError:
             continue  # Gone, or changing right now: the next run judges it.
         except OSError as error:

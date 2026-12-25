@@ -20,11 +20,11 @@ from core.correction_erase import erase_gone_documents
 from core.thread_lifecycle import (
     LifecycleConfig,
     RetentionReport,
-    RETIRED_WORKER_REASONS,
     _iso,
     _row_get,
     _thread_dir,
 )
+from core.thread_lifecycle_workers import RETIRED_WORKER
 from core.thread_lifecycle_working import protected_working_dirs, taken_if_there_before, was_there_before
 from infra.database import write_transaction
 from infra.tool_retention_marker import TOOL_TRIM_MARKER, TOOL_TRIM_CONTENT_SQL
@@ -39,11 +39,6 @@ TOOL_TRIM_BATCH_SIZE = 100
 TOOL_TRIM_BATCH_CHARS = 16 * 1024 * 1024
 TOOL_TRIM_BATCH_SECONDS = 0.25
 _clock = time.monotonic
-_RETIRED_WORKER = (
-    "COALESCE(lifecycle_state, 'active') = 'archived' "
-    f"AND archived_reason IN ({', '.join(repr(r) for r in RETIRED_WORKER_REASONS)}) AND spawned_by IS NOT NULL "
-    "AND COALESCE(agent_enabled, 0) = 0"
-)
 
 # Kept as one predicate so the unlocked candidate read and each writer-side
 # recheck cannot drift on which payloads retention may replace, and built from
@@ -273,9 +268,9 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     busy = active_turn_thread_ids(db=db)
     rows = db.execute(
         "SELECT id, project_id, "
-        f"CASE WHEN {_RETIRED_WORKER} THEN 1 ELSE 0 END AS retired_worker "
+        f"CASE WHEN {RETIRED_WORKER} THEN 1 ELSE 0 END AS retired_worker "
         "FROM threads WHERE COALESCE(lifecycle_state, 'active') IN ('active', 'dormant') "
-        f"OR ({_RETIRED_WORKER})",
+        f"OR ({RETIRED_WORKER})",
     ).fetchall()
     active_identity_dirs, always_protected_dirs = protected_working_dirs(db)
     cutoff = (now - timedelta(days=cfg.working_ttl_days)).timestamp()

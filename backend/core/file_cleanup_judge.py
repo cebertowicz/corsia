@@ -24,7 +24,7 @@ from core.file_cleanup_state import CleanupReport, failure_category
 from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.keep_areas import AGENT_WORK_FOLDERS, PLATFORM_ENTRIES, PURGE_ONLY_ENTRIES, WorkAreas
-from registry.keep_state import collect_marks, keep_state, leave_date
+from registry.keep_state import FirstWait, collect_marks, keep_state, leave_date
 from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time, entry_facts
 from registry.path_spelling import Respelling
 from registry.script_holds import SCRIPT
@@ -216,15 +216,15 @@ class Standing:
             return False
         return all(at is not None and at + _KEPT_LIFE <= horizon for at, _source in marks)
 
-    def leaves(self, entry: Entry, facts: EntryFacts, now: datetime, rollout: str,
+    def leaves(self, entry: Entry, facts: EntryFacts, now: datetime, wait: FirstWait,
                live: Iterable[tuple[datetime | None, str]] = ()) -> datetime:
         """The instant a walked entry leaves; ``allows`` must have said yes.
 
         ``live`` adds marks read since this standing was.
         """
-        return self._leaves(entry, [*self._marks[entry.path], *live], facts, now, rollout)
+        return self._leaves(entry, [*self._marks[entry.path], *live], facts, now, wait)
 
-    def only_a_script_holds(self, entry: Entry, now: datetime, rollout: str) -> bool:
+    def only_a_script_holds(self, entry: Entry, now: datetime, wait: FirstWait) -> bool:
         """Whether an entry ``may_leave_by`` ruled out would leave by ``now`` but for a registered script's folder.
 
         Walks the entry, and only when nothing recorded about it already says no.
@@ -232,10 +232,10 @@ class Standing:
         others = [mark for mark in self._marks[entry.path] if mark[1] != SCRIPT]
         if len(others) == len(self._marks[entry.path]) or not self._out_of_time(entry, others, now):
             return False
-        return self._leaves(entry, others, entry_facts(entry.path), now, rollout) <= now
+        return self._leaves(entry, others, entry_facts(entry.path), now, wait) <= now
 
     def _leaves(self, entry: Entry, marks: list[tuple[datetime | None, str]], facts: EntryFacts,
-                now: datetime, rollout: str) -> datetime:
+                now: datetime, wait: FirstWait) -> datetime:
         state = keep_state(str(entry.path), self._db, now, areas=self._areas, location=entry.location,
                            marks={entry.path: marks}, facts={entry.path: facts})
-        return leave_date(state, self._db, now, rollout=rollout)[0]
+        return leave_date(state, self._db, now, wait=wait)[0]

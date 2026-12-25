@@ -123,7 +123,7 @@ def is_activated(db) -> bool:
 def activate(db, now: datetime | None = None) -> str:
     """Stamp the rollout date once, when this cleanup first runs on an install.
 
-    FK9 counts 14 days from when the cleanup starts removing under these rules,
+    FK9 counts the first wait from when the cleanup starts removing under these rules,
     not from when the Keep tables were created. The stamp and the record that it
     was made share one transaction, so a crash leaves both or neither, and the
     stamp only ever moves later. Return the rollout date in force.
