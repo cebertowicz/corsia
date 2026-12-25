@@ -14,7 +14,9 @@ So exactly one rule decides survival:
 * the **source task** closing withdraws it too: a closed task has left the
   work every decision operation authorizes against, so the question could
   otherwise never change again (#2651). An accepted or failed task is still
-  work, and its question stays answerable.
+  work, and its question stays answerable. A task sent back for changes closes
+  too, but its work goes on in its revision, so its open questions move there
+  first (``move_open_to_revision``, #3966).
 
 Withdrawal reuses the existing terminal state (``invalidated``): attention
 cleared, review node closed (a withdrawn question is not a failure, #2589), one
@@ -186,6 +188,26 @@ def withdraw_for_review_node(db, node_id: str, *, actor_id: str, provenance: str
         _withdraw(db, row, reason=USER_DROPPED, actor_id=actor_id, provenance=provenance)
         for row in rows
     )
+
+
+def move_open_to_revision(db, from_node_id: str, to_node_id: str) -> None:
+    """Point the open questions drafted from a sent-back task at its revision.
+
+    Runs before the close that would withdraw them, in the send-back's own
+    write, as ``dependencies.move_dependents`` does for the tasks that waited.
+    The question itself does not change, so its revision stays: a card the
+    person already has open can still be answered.
+    """
+    plan_id = service._node_row(db, from_node_id)["plan_id"]
+    for row in db.execute(
+        _FROM_SOURCE_SQL, (decision_projection.DECISION_TYPE, plan_id, from_node_id),
+    ).fetchall():
+        body = decision_projection._body(row)
+        if body is not None and body["state"] in _OPEN:
+            models.update_metadata(
+                "local", decision_projection.DECISION_TYPE, row["external_id"],
+                {"plan_decision": {**body, "source_node_id": to_node_id}}, db=db,
+            )
 
 
 def withdraw_for_closed_source(

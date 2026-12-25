@@ -63,11 +63,11 @@ def reject_submission(
     feedback, its evidence preserved. A delegated step's verdict also lands on
     what the worker returned -- its steps awaiting the verdict are sent back
     with the same feedback -- and the revision is attached to the same worker, whose own
-    plan is where it revises. Whatever waited on the submission now waits on
-    the revision, whose acceptance is what it needs. Telling whoever now holds
-    the revision is the boundary's (``plan_wake.notify_revision``), after the
-    release and reconciliation that follow. Returns the rejected task, its revision, and
-    whether this was a replay.
+    plan is where it revises. Whatever waited on the submission now waits on the revision,
+    and an open question raised on it moves there too. Telling whoever now holds the
+    revision is the boundary's (``plan_wake.notify_revision``), after the release and
+    reconciliation that follow. Returns the rejected task, its revision, and whether this
+    was a replay.
 
     ``review_done_by`` and ``reason`` are a review's own verdict (``plans.review_settle``;
     see ``_settle_returned``) and the close reason it gives. ``correction`` False records
@@ -88,7 +88,7 @@ def reject_submission(
         _assert_revision(node, expected_revision)
         if node["state"] != "review_requested":
             raise service.PlanError("only review_requested nodes can be rejected")
-        from plans import archival, dependencies
+        from plans import archival, decision_lifecycle, dependencies
 
         # A closed node may hold nothing open beneath it (``node_states.retired``).
         archival._require_no_open_children(connection, node_id)
@@ -104,11 +104,11 @@ def reject_submission(
             inherit_commitment=True, step="rules", actor_id=actor_id, provenance=provenance,
             db=connection,
         )
-        # Before the close drops the submission's edges: what waited on it
-        # waits on its revision.
+        # Before the close drops its edges and withdraws its questions: both go on.
         dependencies.move_dependents(
             connection, node_id, revision.id, actor_id=actor_id, provenance=provenance,
         )
+        decision_lifecycle.move_open_to_revision(connection, node_id, revision.id)
         # The step's worker is not settled: the revision is attached to it below.
         rejected, rejection_event_id = _send_back(
             connection, node_id, feedback, actor_id, provenance, settles_worker=False,
@@ -147,27 +147,24 @@ def _settle_returned(
     author's to weigh before handing it back - so a version is named only on the
     branch that starts a review again.
     """
-    for leaf in returned:
-        if review_done_by is not None:
+    if review_done_by is not None:
+        for leaf in returned:
             service._transition(
                 connection, leaf["id"], "accepted", actor_id=actor_id, provenance=provenance,
                 verification_result="passed", verified_by=review_done_by,
             )
-        else:
-            _send_back(connection, leaf["id"], feedback, actor_id, provenance, settles_worker=True)
-    if review_done_by is not None:
         return None
     return _attach_revision_and_seed_worker(
-        connection, revision, worker=worker, title=title, feedback=feedback,
+        connection, revision, returned, worker=worker, title=title, feedback=feedback,
         actor_id=actor_id, provenance=provenance, version=version,
     )
 
 
 def _attach_revision_and_seed_worker(
-    connection, revision, *, worker: str | None, title: str, feedback: str,
+    connection, revision, returned, *, worker: str | None, title: str, feedback: str,
     actor_id: str | None, provenance: str, version: str | None,
 ) -> str | None:
-    """Attach a delegated revision and create its worker-owned revision step.
+    """Send the worker's returned steps back, on to one revision step of its own, and attach the revision.
 
     The reviewer restarts on the revision, so ``version`` - what its review is of -
     rides the revision's epoch. That it is named when the rejected step's script
@@ -180,11 +177,12 @@ def _attach_revision_and_seed_worker(
     reviewer's step -- it finds this one already open and seeds nothing beside
     it. The guarded seed cannot gate this path: its canonical-intent key is
     wider than one hand-over, and would skip the ``Revise:`` step whenever the
-    worker held any other open step sharing that intent.
+    worker held any other open step sharing that intent. It also comes before
+    the returned steps close, so their open questions can move to it.
     """
     if worker is None:
         return None
-    from plans import delegation, handover_seed
+    from plans import decision_lifecycle, delegation, handover_seed
     from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES, bounded
 
     worker_step = handover_seed.create_worker_step(
@@ -194,6 +192,9 @@ def _attach_revision_and_seed_worker(
         description=bounded(feedback, REVISION_BRIEF_MAX_BYTES),
         actor_id=actor_id, provenance=provenance,
     )
+    for leaf in returned:
+        decision_lifecycle.move_open_to_revision(connection, leaf["id"], worker_step)
+        _send_back(connection, leaf["id"], feedback, actor_id, provenance, settles_worker=True)
     delegation.attach_spawned_thread(
         revision.id, worker, actor_id=actor_id, provenance=provenance, db=connection,
         version=version,
