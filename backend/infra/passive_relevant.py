@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 
 from infra.passive_digest import DETAIL_LIMIT
+
+log = logging.getLogger(__name__)
 
 
 def agent_roster_scope_id(user_id: str, project_id: str | None) -> str:
@@ -27,17 +30,25 @@ def corsia_agent_contact_scope_id(user_id: str) -> str:
 REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
 
 # One journal row per connected-app state change, however many chats it reaches.
-# The seq range holds this read to rows the chat has not seen, and the object
-# filter keeps it out of the other kinds the journal carries. No LIMIT here:
-# which rows concern the chat is decided per row, so a busy app the chat cannot
-# use must not push a note it is owed out of the window before that decision.
-# The rows are one per app change and each distinct reach snapshot is resolved
-# once; what the chat keeps is cut by the digest's own detail limit.
+# ``app`` steps through the distinct app ids in the journal, one index seek each
+# (a removed app has no other record), and each app's missed rows are then a range
+# of idx_context_changes_object. So the read costs what the chat missed about apps:
+# neither the app rows it has read nor the other kinds it missed are visited, and
+# both run to millions. No LIMIT here: which rows concern the chat is decided per
+# row, so a busy app the chat cannot use must not push a note it is owed out of the
+# window before that decision. What the chat keeps is cut by the digest's own
+# detail limit.
 APP_NOTE_READ_SQL = (
-    "SELECT * FROM context_change_journal AS change "
-    "WHERE change.seq>? AND change.seq<=? "
+    "WITH RECURSIVE app(id) AS ("
+    " SELECT MIN(object_id) FROM context_change_journal WHERE object_kind='connected_app'"
+    " UNION ALL"
+    " SELECT (SELECT MIN(object_id) FROM context_change_journal"
+    "  WHERE object_kind='connected_app' AND object_id>app.id)"
+    " FROM app WHERE app.id IS NOT NULL"
+    ") SELECT change.* FROM app CROSS JOIN context_change_journal AS change "
+    "WHERE change.object_kind='connected_app' AND change.object_id=app.id "
+    "AND change.seq>? AND change.seq<=? "
     "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
-    "AND change.object_kind='connected_app' "
     "ORDER BY change.seq DESC"
 )
 
@@ -53,9 +64,9 @@ def _concerns_thread(
 
     Without a ``before`` snapshot the chat is reached by ``after``; with one,
     the chat's reachability differs between the two. An unreadable snapshot
-    fails closed, as the write-side resolver does.
+    raises, so the row concerns nobody whichever of the two it is.
     """
-    from connections.app_reach import AppReachError, _reach_reaches_thread, normalize_reach
+    from connections.app_reach import _reach_reaches_thread, normalize_reach
 
     def snapshot(key: str):
         """One snapshot key's reach, parsed once per distinct value per call."""
@@ -64,10 +75,7 @@ def _concerns_thread(
             return None
         cache_key = (key, json.dumps(raw, sort_keys=True))
         if cache_key not in snapshots:
-            try:
-                snapshots[cache_key] = normalize_reach(raw)
-            except (AppReachError, TypeError):
-                snapshots[cache_key] = None
+            snapshots[cache_key] = normalize_reach(raw)
         return snapshots[cache_key]
 
     def reaches(reach) -> bool:
@@ -93,27 +101,32 @@ def _connected_app_notes(
 
     Rows arrive newest first. An older row can concern a chat when a newer one
     does not (an app removed from its project, then reconnected), so each app
-    keeps scanning until a row concerns the chat or its rows run out. Each
-    winner is handed on looking like a row addressed to the chat, without the
-    reach snapshots, so the note text, event details and collapsing stay as
-    they are for a per-chat row.
+    keeps scanning until a row concerns the chat or its rows run out. A row that
+    can't be read is logged and passed over the same way. Each winner is handed on
+    looking like a row addressed to the chat, without the reach snapshots, so the
+    note text, event details and collapsing stay as they are for a per-chat row.
     """
     snapshots: dict = {}
     decided: set[str] = set()
+    passed_over: set[str] = set()  # details that don't concern this chat; an app repeats the same few
     winners: dict[str, dict] = {}
     distinct = {row["object_id"] for row in rows}
     for row in rows:
         app_id = row["object_id"]
-        if app_id in decided:
+        text = row["details_json"] or "{}"
+        if app_id in decided or text in passed_over:
             continue
         try:
-            details = json.loads(row["details_json"] or "{}")
-        except (TypeError, ValueError):
-            details = None
-        if not isinstance(details, dict):
-            decided.add(app_id)
-            continue
-        if _concerns_thread(db, details, thread_id=thread_id, snapshots=snapshots):
+            details = json.loads(text)
+            if not isinstance(details, dict):
+                raise ValueError("details are not an object")
+            concerns = _concerns_thread(db, details, thread_id=thread_id, snapshots=snapshots)
+        except (TypeError, ValueError) as exc:
+            log.warning("connected-app journal row %s can't be read, so it notifies no chat: %s", row["seq"], exc)
+            concerns = False
+        if not concerns:
+            passed_over.add(text)
+        else:
             winners[app_id] = {
                 "seq": row["seq"],
                 "object_kind": "thread_context",

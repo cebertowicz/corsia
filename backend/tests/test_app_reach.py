@@ -314,6 +314,34 @@ def test_a_busy_app_the_chat_cannot_use_does_not_push_out_a_note_it_is_owed() ->
     assert overflow is False
 
 
+_REACHES_A = {"mode": "selected", "project_ids": ["a"], "outside_projects": False}
+
+
+@pytest.mark.parametrize("damaged", [
+    "not json",
+    "[]",
+    json.dumps({"reach_before": {"mode": "?"}, "reach_after": _REACHES_A}),
+    json.dumps({"reach_before": None, "reach_after": {"mode": "?"}}),
+], ids=["not json", "not an object", "unreadable before", "unreadable after"])
+def test_a_damaged_app_row_is_logged_and_hides_no_older_note(caplog, damaged: str) -> None:
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    app = create_app("GitHub", {}, _REACHES_A, db=db)
+    db.execute("DELETE FROM context_change_journal")
+    append_app_notice(app["id"], "GitHub: working", db=db, state="working")
+    row = db.execute(
+        "INSERT INTO context_change_journal(object_kind,object_id,change_kind,summary,details_json,created_at) "
+        "VALUES ('connected_app',?,'updated','damaged',?,'t')", (app["id"], damaged),
+    )
+    db.commit()
+
+    content, events = _digest_for(db, "a-thread")
+
+    assert len(events) == 1 and "GitHub: working" in content and "damaged" not in content
+    assert f"row {row.lastrowid} can't be read" in caplog.text
+
+
 def test_chats_that_had_a_deleted_app_still_read_removed() -> None:
     from connections.app_lifecycle import delete_app
 
