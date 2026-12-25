@@ -62,6 +62,15 @@ async function readBelow(page: Page, last?: Locator) {
 	expect(before.selected, 'nothing was selected under the section').not.toBe('');
 	return before;
 }
+/** How far up and down from its middle a button takes a tap, and how tall it is drawn. */
+const tapArea = (button: Locator) => button.evaluate((el) => {
+	const at = el.getBoundingClientRect(), x = at.left + at.width / 2, middle = at.top + at.height / 2;
+	const hit = (y: number) => !!document.elementFromPoint(x, y)?.closest('button')?.isSameNode(el);
+	let up = 0, down = 0;
+	while (hit(middle - up - 1)) up += 1;
+	while (hit(middle + down + 1)) down += 1;
+	return { drawn: at.height, up, down, middle };
+});
 /** Every run of text drawn past the section's edges, which would be cut or would scroll sideways, and every label that wraps. Text is
  * measured, not boxes: a short link's tap area is wider than its words on purpose. */
 const tooWide = (page: Page) => section(page).evaluate((el) => {
@@ -147,6 +156,16 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		};
 		const top = async (target: Locator) => Math.round((await target.boundingBox())!.y);
 		const link = (page: Page, index: number) => listItems(page, 'sorted').nth(index).locator('button.link');
+		/** A button that took a failed line's place: all of its height takes a tap, and nothing is drawn past the section's edges. */
+		const takesTap = async (page: Page, button: Locator, seen: string[]) => {
+			await button.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+			await settle(page);
+			const found = await tapArea(button);
+			seen.push(`tap area at ${page.viewportSize()!.width}: ${JSON.stringify(found)}`);
+			expect(Math.min(found.up, found.down), 'half the tap height').toBeGreaterThanOrEqual(found.drawn / 2 - 1);
+			if (narrow(page)) expect(found.up + found.down + 1, 'tap height').toBeGreaterThanOrEqual(43);
+			expect(await tooWide(page), 'wider than its box').toEqual([]);
+		};
 
 		await step('1. A count opens and closes by click, tap and key, and does not move', 'ideal', async (page, seen) => {
 			const count = countButton(page, 'sorted');
@@ -214,6 +233,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await settle(page);
 			expect(await drawn(page), 'its coming back moved something').toEqual(before);
 			await shot(page, 'rest-ready');
+			await takesTap(page, again, seen);
 			await again.click();
 			await expect(listItems(page, 'sorted')).toHaveCount(1000);
 			await expect(says).toHaveCount(0);
@@ -297,6 +317,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('no press was needed; the line stayed steady until everything could be read, and the row did not move');
 		});
 		for (const by of ['button', 'count'] as const) await step(`4${by === 'button' ? 'd' : 'f'}. A failed list between two open ones offers itself with no press, nothing moves, and its ${by} opens it`, 'ideal', async (page, seen) => {
+			// One of the two at the narrowest phone, where the line's text wraps.
+			if (narrow(page) && by === 'count') await page.setViewportSize({ width: 320, height: page.viewportSize()!.height });
 			await openList(page, 'waiting');
 			await page.route('**/corrected-mistakes/list?*list=sorted*', (route) => route.fulfill({ status: 500, json: FAILURE }));
 			await countButton(page, 'sorted').click();
@@ -308,7 +330,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(show).toBeVisible({ timeout: 60_000 });
 			await settle(page);
 			expect(await drawn(page), 'the button moved something').toEqual(before);
-			await shot(page, 'list-ready');
+			await shot(page, `list-ready-${by}`);
+			await takesTap(page, show, seen);
 			await (by === 'button' ? show : countButton(page, 'sorted')).click();
 			await expect(listItems(page, 'sorted').first()).toBeVisible();
 			await expect(show).toHaveCount(0);
@@ -352,6 +375,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await toSection(page);
 			await shot(page, 'latest-ready');
+			await takesTap(page, latest, seen);
 			await latest.click();
 			await expect(countButton(page, 'set_aside')).toContainText(String(body.set_aside + 1));
 			await expect(latest).toHaveCount(0);
@@ -360,14 +384,16 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(listItems(page, 'waiting')).toHaveCount(0);
 			seen.push('"Show latest" took the line\'s place and nothing moved; pressed, the new count showed, and the failed list kept its own line');
 		});
-		await step('4i. A first load that failed offers the corrections with no press, and nothing moves', 'error', async (page, seen) => {
+		for (const width of size.width === 393 ? [393, 320] : [size.width]) await step(`4i. A first load that failed offers the corrections with no press, and nothing moves, at ${width}`, 'error', async (page, seen) => {
+			await page.setViewportSize({ width, height: page.viewportSize()!.height });
 			const before = await readBelow(page);
 			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: countsBody('ideal') }));
 			const show = section(page).getByRole('button', { name: 'Show your corrections' });
 			await expect(show).toBeVisible({ timeout: 60_000 });
 			await settle(page);
 			expect(await drawn(page), 'the button moved something').toEqual(before);
-			await shot(page, 'first-ready');
+			await shot(page, `first-ready-${width}`);
+			await takesTap(page, show, seen);
 			await show.click();
 			await expect(countButton(page, 'sorted')).toBeVisible();
 			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show your corrections');
@@ -388,16 +414,11 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				await expect(retry).toBeVisible();
 				await toSection(page);
 				await settle(page);
-				const found = await retry.evaluate((el) => {
-					const at = el.getBoundingClientRect(), x = at.left + at.width / 2, middle = at.top + at.height / 2;
-					const hit = (y: number) => !!document.elementFromPoint(x, y)?.closest('button')?.isSameNode(el);
-					let up = 0, down = 0;
-					while (hit(middle - up - 1)) up += 1;
-					while (hit(middle + down + 1)) down += 1;
+				const found = { ...await tapArea(retry), ...await retry.evaluate((el) => {
 					const reference = el.closest('.old')!.querySelector('.reference')?.getBoundingClientRect().bottom ?? 0;
 					const nothing = el.closest('section')!.querySelector('.nothing')?.getBoundingClientRect().top;
-					return { drawn: at.height, up, down, middle, clear: nothing === undefined ? null : nothing - reference };
-				});
+					return { clear: nothing === undefined ? null : nothing - reference };
+				}) };
 				seen.push(`${width}: ${JSON.stringify(found)}`);
 				if (narrow(page)) for (const off of [-12, 0, 12]) {
 					const before = reads;
