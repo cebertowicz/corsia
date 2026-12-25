@@ -1071,7 +1071,12 @@ SAVED_CALL = (
     _row(7, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1"),
 )
 SAVED_TEXT = (_row(6, "say", "assistant", "Checking both files.", provider="msg-ap"),)
-CC_SAY = {"say": _rollout_bytes(_cc_assistant("msg-ap", {"type": "text", "text": "Checking both files."}))}
+SAVED_THINKING = (_row(6, "think", "assistant", "", provider="msg-ap"),)
+CC_SAY = {
+    "say": _rollout_bytes(_cc_assistant("msg-ap", {"type": "text", "text": "Checking both files."})),
+    "think": _rollout_bytes(_cc_assistant(
+        "msg-ap", {"type": "thinking", "thinking": "Two files to read.", "signature": "sig"})),
+}
 
 
 @pytest.mark.parametrize(("saved", "written"), [
@@ -1085,6 +1090,10 @@ CC_SAY = {"say": _rollout_bytes(_cc_assistant("msg-ap", {"type": "text", "text":
     # Only the message's text is saved so far, and the file already has its call.
     (SAVED_TEXT, ("say", "sp1")),
     (SAVED_TEXT, ("say", "sp1", "tp1")),
+    # Only the message's thinking is saved so far, whether or not the file already has more of it.
+    (SAVED_THINKING, ("think",)),
+    (SAVED_THINKING, ("think", "say")),
+    (SAVED_THINKING, ("think", "sp1")),
 ])
 def test_a_message_that_goes_on_past_its_saved_rows_is_passed_over(cc, saved, written):
     """The history is read before the file, so a running agent's file can already hold the message's next
@@ -1115,6 +1124,20 @@ def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows, written):
     cc.transcript.write_bytes(parts["u1"] + again + b"".join(parts[part] for part in written))
 
     assert _copy("claude-code") == "group_unproved:tool"
+
+
+def test_a_finished_answer_saved_as_thinking_and_text_is_copied_whole(cc):
+    parts = {**CC, **CC_SAY}
+    cc.history.rows[:] = [
+        U1, _row(2, "think", "assistant", "", provider="msg-ap"),
+        _row(3, "say", "assistant", "Checking both files.", provider="msg-ap")]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", "think", "say")))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == parts["u1"] + parts["think"] + parts["say"]
+    assert source.boundary.message_id == "say"
 
 
 def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):

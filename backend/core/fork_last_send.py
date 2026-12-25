@@ -9,7 +9,8 @@ included, and so is a finished answer.
 The provider's own file is the record of what was sent: Claude Code's transcript and Codex's rollout are
 cut at the newest history row the file proves, so a database row the file doesn't have yet is passed over,
 and a file record the database doesn't have yet ends the copy one send early, still an exact cached prefix.
-That holds inside a message too: one that goes on in the file past its saved rows is left out whole.
+That holds inside a message too: one whose saved rows are only its thinking, or that goes on in the file to a
+call they don't have, is left out whole.
 A Codex session just opened from a memory save proves no row yet, so its copy ends on the send that opened it.
 Native's last send is held by its loop (``core.native_last_send.last_send``) and frozen the way memory saves
 freeze it. No caller passes a cut: this module picks it.
@@ -88,8 +89,8 @@ def _cuts(thread_id: str) -> list:
     """The newest rows a copy may end on, newest first, each as (HistoryBoundary, DurableBoundaryMessage).
 
     A copy may end on a user row, an answer, or the last result of a step whose every call has its result;
-    never on an assistant step with calls, nor at or after a step with a call still unanswered. The rows of
-    one provider message are one step.
+    never on an assistant step with calls, nor at or after a step with a call still unanswered, nor on a row
+    of thinking alone, whose message isn't finished. The rows of one provider message are one step.
     """
     from core.fork_capture import provider_messages, warm_boundary
     from history.projection import render_portable_history
@@ -113,7 +114,7 @@ def _cuts(thread_id: str) -> list:
             break
         if (limit is not None and row.seq >= limit) or row.role not in {"user", "assistant", "tool"}:
             continue
-        if (row.role == "assistant" and _call_ids(row)) or (
+        if (row.role == "assistant" and (_call_ids(row) or not row.content)) or (
                 row.role == "tool" and last_result.get(sent_in.get(row.assistant_step_id)) != row.seq):
             continue
         boundary = HistoryBoundary(thread_id, projection.history_epoch, row.seq, row.message_id)
