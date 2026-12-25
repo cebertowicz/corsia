@@ -7,7 +7,9 @@ save that fails is logged and leaves no row, which the ``restart_holds`` report
 counts as not saved. It is not tried again.
 
 Saves run one at a time. A restart can announce many installs together, and one
-line of work there is enough: nothing waits for these numbers.
+line of work there is enough: nothing waits for these numbers. Shutdown cancels
+that work with the other background tasks (``infra.background_tasks``), and a
+checkpoint still waiting stays without a row.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from core.continuity_render import (
     render_entry_lines,
 )
 from infra.audit_stored_messages import STORED_MESSAGES_UNTIL_SQL
+from infra.background_tasks import track_background_task
 from infra.checkpoint_sizes import (
     AGE_BANDS, NOT_CAPTURED, UNREADABLE, FilesSize, KeptSize, KindSizes, pack, save_sizes,
 )
@@ -67,16 +70,10 @@ def start_save(checkpoint_id: str) -> None:
     """Queue one installed checkpoint; returns at once and never raises for its save."""
     global _task
     _waiting.append(checkpoint_id)
-    if _task is None or _task.done():
-        _task = asyncio.get_running_loop().create_task(_drain(), name="checkpoint-sizes")
-
-
-async def shutdown_saves() -> None:
-    """Stop saving. A checkpoint still waiting stays without a row and reads as not saved."""
-    _waiting.clear()
-    if _task is not None:
-        _task.cancel()
-        await asyncio.gather(_task, return_exceptions=True)
+    loop = asyncio.get_running_loop()
+    if _task is None or _task.done() or _task.get_loop() is not loop:
+        _task = loop.create_task(_drain(), name="checkpoint-sizes")
+        track_background_task(_task)
 
 
 async def _drain() -> None:
@@ -86,6 +83,9 @@ async def _drain() -> None:
             sizes = await run_bulk(_measure, checkpoint_id)
             if sizes is not None:
                 await run_in_db(save_sizes, checkpoint_id, sizes)
+        except asyncio.CancelledError:
+            _waiting.clear()
+            raise
         except Exception:
             logger.exception("checkpoint sizes not saved: {}", checkpoint_id)
 

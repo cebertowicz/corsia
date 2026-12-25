@@ -254,6 +254,8 @@ async def test_a_failed_save_is_logged_and_touches_nothing_else(db, quiet_comple
 async def test_the_install_does_not_wait_and_shutdown_leaves_the_rest_unsaved(db, quiet_completion, monkeypatch):
     import threading
 
+    from infra import background_tasks
+
     began, release = threading.Event(), threading.Event()
     real = checkpoint_sizes.measure_checkpoint
 
@@ -269,9 +271,37 @@ async def test_the_install_does_not_wait_and_shutdown_leaves_the_rest_unsaved(db
     await _announce("cp-2")
     assert quiet_completion.count("placement") == 2  # both announced while the first save is held
     assert await asyncio.to_thread(began.wait, 10)
-    stopping = asyncio.create_task(checkpoint_sizes.shutdown_saves())
+    stopping = asyncio.create_task(background_tasks.drain())
     await asyncio.sleep(0)
     release.set()
     await asyncio.wait_for(stopping, 10)
     assert _saved_ids(db) == []
     assert not checkpoint_sizes._waiting
+
+
+def test_a_save_left_by_an_ended_event_loop_stops_neither_the_next_save_nor_shutdown(db, monkeypatch):
+    from infra import background_tasks
+
+    async def never(*_):
+        await asyncio.Event().wait()
+
+    async def leave_one_running():
+        checkpoint_sizes.start_save("cp-lost")
+        await asyncio.sleep(0)
+
+    ended = asyncio.new_event_loop()
+    with monkeypatch.context() as held:
+        held.setattr(checkpoint_sizes, "run_bulk", never)
+        ended.run_until_complete(leave_one_running())
+    left = checkpoint_sizes._task
+    ended.close()
+    assert left is not None and not left.done()
+
+    async def save_then_stop():
+        checkpoint_sizes.start_save("cp-1")
+        await _settle()
+        await background_tasks.drain()
+
+    _install(db, "cp-1", [_entry(1)])
+    asyncio.run(save_then_stop())
+    assert _saved_ids(db) == ["cp-1"]
