@@ -18,6 +18,7 @@ from typing import Any
 import psutil
 
 from infra.fs_durability import write_atomic
+from infra.process_start import start_time
 from llm.managed_omlx_binary import managed_omlx_executable, managed_omlx_install_error, omlx_command
 
 
@@ -49,25 +50,16 @@ def log_path(runtime_dir: Path, server_id: str) -> Path:
     return runtime_dir / f"omlx-{server_id}.log"
 
 
-def _start_time(proc: Any) -> float:
-    """When the process started, on a scale a system clock change doesn't move, unlike ``create_time()``.
-
-    psutil compares two ``Process`` objects by this value but has no public name for it, and a
-    record read after CORSIA restarts needs the value itself.
-    """
-    return proc._proc.create_time(monotonic=True)
-
-
 def _is_recorded(proc: psutil.Process, record: dict[str, Any]) -> bool:
     if "started" in record:
-        return _start_time(proc) == record["started"]
+        return start_time(proc) == record["started"]
     return proc.create_time() == record["create_time"]  # an older build's record, before its first read here
 
 
 def _add_start_time(path: Path, record: dict[str, Any], proc: psutil.Process) -> None:
     """Give an older build's record "started", so a server that kept running through an update is covered too."""
     try:
-        write_atomic(path, json.dumps({**record, "started": _start_time(proc)}).encode())
+        write_atomic(path, json.dumps({**record, "started": start_time(proc)}).encode())
     except OSError as exc:  # the server is still ours; the next read tries again
         log.warning("oMLX record %s could not be updated: %s", path.name, exc)
 
@@ -110,7 +102,7 @@ def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str 
     """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
     try:
         proc = psutil.Process(pid)
-        created, started = proc.create_time(), _start_time(proc)
+        created, started = proc.create_time(), start_time(proc)
     except psutil.Error:
         clear_pid(runtime_dir, server_id)
         return

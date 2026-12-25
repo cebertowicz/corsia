@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import logging
 from pathlib import Path
@@ -501,7 +502,7 @@ def write_text(
     origin: registration_writer.RegistrationOrigin | None = None,
     notify: bool = True,
     expected_sha256: str | None = None,
-    suppress_feedback: bool = False,
+    suppress_feedback: bool = False, workflows: Callable | None = None,
 ) -> dict | WriteAuthority | None:
     """Publish governed shared text; for any other write, return the ownership decision to report.
 
@@ -524,8 +525,7 @@ def write_text(
             direct_user=direct_user,
             db=db,
             proposed_content=encoded,
-            owner=owner,
-            update_trigger=update_trigger,
+            owner=owner, update_trigger=update_trigger, workflows=workflows,
         )
         if shared is None:
             return write_authority_unless_promoted(
