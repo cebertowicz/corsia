@@ -96,7 +96,7 @@ async def test_first_use_without_any_chrome_installs_it_once_and_a_failure_retri
     fake = synthetic_browser
     installs = []
     outcomes = [sessions.CommandResult(1, "", "offline"), sessions.CommandResult(0, "", "")]
-    async def invoke(argv, *, timeout, socket_dir, config_path, home):
+    async def invoke(argv, *, timeout, socket_dir, config_path, home, pass_fds):
         assert argv[-1] == "install"
         installs.append((tuple(argv), timeout))
         result = outcomes.pop(0)

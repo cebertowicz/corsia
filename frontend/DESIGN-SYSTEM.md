@@ -808,6 +808,10 @@ icon tile: its title says what happens.
 panel does the glass; the backdrop just de-emphasizes content. Liquid
 Glass principle: the surface IS the focus, not a black scrim over it.
 
+**Every dialog has a name** for screen readers. `title` is the name unless
+`ariaLabel` or `ariaLabelledBy` is passed, and the props require one of the
+three. A dialog that draws its own `head` passes the text of its heading.
+
 **Do:** Use this for any dialog. Pass `head` only if you need to render a
 custom header (icons, multi-line, status). Otherwise pass `title`.
 

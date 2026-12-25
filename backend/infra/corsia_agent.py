@@ -28,9 +28,9 @@ def corsia_agent_thread_id(row) -> str | None:
         value = json.loads(row["value"])
     except (json.JSONDecodeError, TypeError, UnicodeDecodeError) as error:
         raise CorsiaAgentSettingError("CORSIA agent setting is corrupt") from error
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or ("session_id" in value and "thread_id" not in value):
         raise CorsiaAgentSettingError("CORSIA agent setting is corrupt")
-    thread_id = value.get("session_id")
+    thread_id = value.get("thread_id")
     if thread_id is not None and (
         not isinstance(thread_id, str) or not thread_id.strip()
     ):
@@ -99,7 +99,7 @@ def set_corsia_agent(thread_id: str | None, db=None) -> bool:
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET "
             "value=excluded.value, updated_at=excluded.updated_at",
-            (SETTINGS_KEY, json.dumps({"session_id": thread_id}), now),
+            (SETTINGS_KEY, json.dumps({"thread_id": thread_id}), now),
         )
         withdraw_corsia_notes(_db, previous)
         invalidated = bump_context_epochs(_db, (previous, thread_id), now)

@@ -292,7 +292,8 @@ def _read_output(stream: IO[bytes]) -> str:
 
 async def invoke(argv: Sequence[str], *, socket_dir: Path, timeout: float,
                  stream_port: int | None = None, config_path: Path | None = None,
-                 home: Path | None = None, linux_chrome: str | None = None) -> CommandResult:
+                 home: Path | None = None, linux_chrome: str | None = None,
+                 pass_fds: Sequence[int] = ()) -> CommandResult:
     """Settle the actual subprocess; unknown effects are never a no-launch claim."""
     from host_access.browser_environment import client_environment
     env = client_environment(os.environ, socket_dir, stream_port)
@@ -314,7 +315,7 @@ async def invoke(argv: Sequence[str], *, socket_dir: Path, timeout: float,
         errors.close()
 
     spawn = _retain(asyncio.create_task(asyncio.create_subprocess_exec(
-        *tuple(argv), stdout=output, stderr=errors, env=env,
+        *tuple(argv), stdout=output, stderr=errors, env=env, pass_fds=tuple(pass_fds),
     )))
     try:
         process = await asyncio.wait_for(asyncio.shield(spawn), timeout)

@@ -18,7 +18,7 @@ def _columns(db) -> set[str]:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 232
+    assert SCHEMA_VERSION == 233
 
 
 def test_an_upgrade_keeps_every_plan_view_with_one_mark(tmp_path):

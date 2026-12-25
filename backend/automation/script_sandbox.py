@@ -161,7 +161,7 @@ async def run_script(
         return await _run(thread_id, project_id, script, run_id, timeout_seconds, Path(name), trace,
                           rule_id, github_repo, authenticated, saved_items)
     finally:
-        Path(name).unlink(missing_ok=True)
+        await run_off_db(Path(name).unlink, missing_ok=True)
 
 
 async def _run(
@@ -328,7 +328,7 @@ async def _run_with_channel(
         )
     finally:
         if profile_path is not None:
-            profile_path.unlink(missing_ok=True)
+            await run_off_db(profile_path.unlink, missing_ok=True)
     if not isinstance(owned, ForegroundProcessResult):
         raise ScriptSandboxError("process owner returned an invalid result")
     await shell_sandbox.recheck_after(owned)

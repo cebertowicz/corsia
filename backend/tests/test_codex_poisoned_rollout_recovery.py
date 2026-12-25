@@ -36,7 +36,7 @@ async def test_transport_exit_preserves_durable_resume_identity(
     codex_runtime._APP_SESSIONS[thread_id] = session
     codex_runtime._CODEX_THREADS[thread_id] = "provider-thread"
     try:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id,
             live,
             session,
@@ -70,7 +70,7 @@ async def test_transport_exit_retires_live_after_committed_publication_failure(
     )
     try:
         with pytest.raises(RuntimeError, match="publication failed after commit"):
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 
@@ -87,6 +87,7 @@ async def test_transport_exit_retires_after_commit_without_durability_probe(
     """A committed publication failure retires without re-reading terminal state."""
     from subagents import codex_runtime
     from subagents import codex_turn_settlement
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = "codex-transport-exit-no-durability-probe"
@@ -99,14 +100,20 @@ async def test_transport_exit_retires_after_commit_without_durability_probe(
         AsyncMock(side_effect=publication_error),
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
+        "run_in_db",
+        AsyncMock(side_effect=AssertionError("durability probe must not run")),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        codex_turn_settlement,
         "run_in_db",
         AsyncMock(side_effect=AssertionError("durability probe must not run")),
         raising=False,
     )
     try:
         with pytest.raises(RuntimeError) as raised:
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 
@@ -126,6 +133,7 @@ async def test_transport_exit_retires_before_driving_committed_successor(
     from infra.thread_driver import admit_input
     from infra.time import utc_now_iso
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-transport-exit-drives-after-retirement"
@@ -153,7 +161,7 @@ async def test_transport_exit_retires_before_driving_committed_successor(
         codex_runtime.turn_core, "drive_turn_settlement", record_drive,
     )
     try:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, 1, "provider exited", lambda *_args: None,
         )
 
@@ -174,6 +182,7 @@ async def test_transport_exit_retires_before_raising_successor_drive(
     from infra.thread_driver import admit_input
     from infra.time import utc_now_iso
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.codex_runtime_errors import CodexLiveTurnBusy
 
     _reset_runtime()
@@ -202,7 +211,7 @@ async def test_transport_exit_retires_before_raising_successor_drive(
     )
     try:
         with pytest.raises(CodexLiveTurnBusy, match="successor dispatch attempted"):
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 

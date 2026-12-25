@@ -87,9 +87,8 @@ def register_write(
     """Register a confirmed file write to its thread (L5). Best-effort; never
     raises. Returns an artifact identity reference when registration succeeds.
 
-    ``notify=False`` defers the WS nudge to the caller: the broadcast layer
-    schedules onto the running event loop, so off-loop callers (the observer
-    inside the DB worker) must fire it from their loop-side seam instead.
+    ``notify=False`` leaves the WS nudge to the caller, for example until its own
+    transaction has committed. The nudge reads the database, so it belongs on a worker.
     """
     if not thread_id:
         return None

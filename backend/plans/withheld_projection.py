@@ -6,7 +6,10 @@ from datetime import datetime
 import json
 from typing import Any
 
-from infra.project_fence import ALL, WITHHELD_LOCAL_ONLY, fenced_project_ids, read_caller
+from infra.local_only import reads_on_cloud
+from infra.project_fence import (
+    ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
+)
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
 
@@ -47,24 +50,39 @@ def _timestamp(key: str, value: str) -> bool:
     return True
 
 
-def project(value: Any, key: str = "") -> Any:
-    """Keep structural facts; unknown string fields are withheld by default."""
+def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> Any:
+    """Keep structural facts; unknown string fields are withheld by default, ``words`` in their place."""
     if isinstance(value, dict):
-        return {k: project(v, k) for k, v in value.items()}
+        return {k: project(v, k, words=words) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [project(item, key) for item in value]
+        return [project(item, key, words=words) for item in value]
     if isinstance(value, str):
         if (key == "id" or key.endswith(("_id", "_ids")) or key in _PAGING_KEYS
                 or value in _ENUM_VALUES.get(key, ()) or _timestamp(key, value)):
             return value
-        return WITHHELD_LOCAL_ONLY
+        return words
     return value
 
 
-def fences_thread(db, recipient: str | None, owner: str | None, *, fenced=None) -> bool:
+def withheld_projects(recipient: str | None, *, db) -> frozenset[str]:
+    """The Local only projects whose text is withheld from recipient."""
+    return _outside(recipient, frozenset(cloud_off_project_ids(db=db)), db=db)
+
+
+def _outside(recipient: str | None, local_only: frozenset[str], *, db) -> frozenset[str]:
+    """Those of these Local only projects that recipient is fenced from."""
+    if not local_only:
+        return local_only
+    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
+    return local_only if fenced is ALL else local_only & fenced
+
+
+def fences_thread(
+    db, recipient: str | None, owner: str | None, *, withheld: frozenset[str] | None = None,
+) -> bool:
     """Whether the text's current project is Local only and fenced from recipient.
 
-    A caller checking many owners for one recipient passes its ``fenced`` set. A
+    A caller checking many owners for one recipient passes its ``withheld_projects``. A
     thread's own plan text is never across its fence, so that case reads nothing.
     """
     if owner is None or owner == recipient:
@@ -73,11 +91,9 @@ def fences_thread(db, recipient: str | None, owner: str | None, *, fenced=None) 
     if row is None or row["project_id"] is None:
         return False
     project_id = str(row["project_id"])
-    if project_id not in cloud_off_project_ids(db=db):
-        return False
-    if fenced is None:
-        fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
-    return fenced is ALL or (isinstance(fenced, frozenset) and project_id in fenced)
+    if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
+        withheld = _outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
+    return project_id in withheld
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -85,17 +101,68 @@ def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> A
     return project(value) if fences_thread(db, recipient, owner) else value
 
 
+def for_activity(rows: list[dict], *, recipient: str | None, db) -> list[dict]:
+    """Activity rows as recipient may read them, in the same order.
+
+    A row is withheld when the project of the chat that asked is, or when that chat is itself
+    marked Local only. It keeps its key, kind, age and position, so its reader can still order it.
+    """
+    projects = withheld_projects(recipient, db=db)
+    marked = _marked_rows(rows, recipient, db=db)
+    if not projects and not marked:
+        return rows
+    out = []
+    for row in rows:
+        source = row["source"]
+        if source["project_id"] in projects and source["thread_id"] != recipient:
+            row = _withheld_row(row, WITHHELD_LOCAL_ONLY)
+        elif row["key"] in marked:
+            row = _withheld_row(row, WITHHELD_LOCAL_ONLY_CHAT)
+        out.append(row)
+    return out
+
+
+def _marked_rows(rows: list[dict], recipient: str | None, *, db) -> frozenset[str]:
+    """The keys of rows whose words come from a chat marked Local only and may not reach recipient.
+
+    A message from such a chat waits for the person when its reader is on a cloud model
+    (``send_needs_hold``); its ask's words are withheld from one too. A held message is its sender's,
+    which may be a worker under the chat the row names.
+    """
+    keys = {row["key"]: row["source"]["thread_id"] for row in rows}
+    found = db.execute(
+        """SELECT ask.key FROM json_each(?) ask
+             LEFT JOIN held_replies held
+               ON held.id = CASE WHEN ask.key GLOB 'held-reply:*' THEN substr(ask.key, 12) END
+             JOIN threads t ON t.id = COALESCE(held.sender_thread_id, ask.value)
+            WHERE t.local_only = 1 AND t.id IS NOT ?""",
+        (json.dumps(keys), recipient),
+    ).fetchall()
+    if not found:
+        return frozenset()
+    reader = db.execute("SELECT model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
+    if not reads_on_cloud(dict(reader) if reader else None, db=db):
+        return frozenset()
+    return frozenset(str(row["key"]) for row in found)
+
+
+def _withheld_row(row: dict, words: str) -> dict:
+    rank = row["rank"] and {**row["rank"], "reason": project(row["rank"]["reason"], words=words)}
+    return {**row, "title": project(row["title"], words=words),
+            "source": project(row["source"], words=words), "rank": rank}
+
+
 def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db) -> None:
     """Withhold foreign prerequisite text inside an otherwise visible plan."""
-    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
-    if fences_thread(db, recipient, plan_owner, fenced=fenced):
+    withheld = withheld_projects(recipient, db=db)
+    if fences_thread(db, recipient, plan_owner, withheld=withheld):
         return  # The complete plan is projected at the read boundary.
     for node in facts["nodes"]:
         for cause in node.get("execution", {}).get("causes", []):
             if cause.get("reason_key") not in {"dependency", "dependency_failed"}:
                 continue
             reason = cause.get("reason")
-            if reason and fences_thread(db, recipient, cause.get("owner_id"), fenced=fenced):
+            if reason and fences_thread(db, recipient, cause.get("owner_id"), withheld=withheld):
                 cause["reason"] = project(reason)
                 if node.get("status_reason") == reason:
                     node["status_reason"] = project(reason)
