@@ -35,6 +35,7 @@ from events.worker_labels import injection_sign_text, labelled_summary
 from infra.database import write_transaction
 from infra.db_async import run_in_db_unless_owned
 from infra.passive_changes import append_thread_context_note
+from infra.passive_digest import NOTE_LINE_LIMIT
 from infra.product_events import emit_product_event
 from infra.send_types import SendRejected
 
@@ -43,9 +44,6 @@ DIGESTED = "digested"
 DEAD_LETTERED = "dead_lettered"
 DUPLICATE = "duplicate"
 FILTERED = "filtered"
-
-_NOTE_LINE_LIMIT = 2000
-
 
 @dataclass(frozen=True)
 class PlatformDelivery:
@@ -122,7 +120,7 @@ def _note_line(envelope: EventEnvelope, line_facts: tuple[str, ...]) -> str:
     line = _summary(envelope)
     if facts:
         line = f"{line}: {', '.join(facts)}"
-    return _clip(line, _NOTE_LINE_LIMIT)
+    return _clip(line, NOTE_LINE_LIMIT)
 
 
 def _deliver_target(
@@ -167,7 +165,7 @@ def _deliver_target(
     if notes:
         details["rule_notes"] = list(notes)
         line += "".join(f"; rule note: {note}" for note in notes)
-    line = _clip(line, _NOTE_LINE_LIMIT)
+    line = _clip(line, NOTE_LINE_LIMIT)
     append_thread_context_note(db, thread_id=thread, summary=line, details=details)
     return PlatformDelivery(event_id, thread, DIGESTED)
 

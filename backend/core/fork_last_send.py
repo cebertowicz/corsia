@@ -199,12 +199,19 @@ def source_effort(request):
     return held.reasoning_effort if held is not None else request.reasoning_effort
 
 
-def _cold(cold, kind, case: str, started, mode: str):
+async def _launching(started, mode: str, case: str = "") -> None:
+    """Tell ``started`` a launch is next; a callback that writes (the start note) is committed first."""
+    result = started(mode, case)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _cold(cold, kind, case: str, started, mode: str):
     if cold.cold_source is None:
         started("not_started", case)
         raise NoColdStart(case)
     logger.warning("{} fork {} starts cold, no exact copy: {}", kind.name, cold.fork_id, case)
-    started(mode, case)
+    await _launching(started, mode, case)
     return cold
 
 
@@ -226,11 +233,9 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
         try:
             request = await fork_request(cold, kind)
             if isinstance(request, str):
-                request = _cold(cold, kind, request, started, "cold")
+                request = await _cold(cold, kind, request, started, "cold")
             else:
-                result = started("warm")
-                if inspect.isawaitable(result):
-                    await result  # a callback that writes (the side runs' start note) is committed first
+                await _launching(started, "warm")
             cold_launch = request is cold
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:
@@ -242,5 +247,5 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
                 continue
             if reason not in (WARM_PREFIX_CHANGED, ANOTHER_ACCOUNT):
                 raise
-        _cold(cold, kind, str(reason), started, "cold_after_warm")
+        await _cold(cold, kind, str(reason), started, "cold_after_warm")
         return await invoke_fork(cold, cancel_event, kind=kind)

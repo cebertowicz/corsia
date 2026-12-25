@@ -62,7 +62,7 @@ _FROM_V041 = {_MESSAGES: "idx_messages_session", _ACTIVE_TURNS: "idx_active_turn
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 233 and MIGRATIONS[224] is migrate_224_to_225
+    assert SCHEMA_VERSION == 234 and MIGRATIONS[224] is migrate_224_to_225
 
 
 def test_database_without_the_threads_index_refuses_tool_results_before_the_step() -> None:
