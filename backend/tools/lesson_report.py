@@ -7,9 +7,24 @@ from pathlib import Path
 from typing import Any
 
 from core.lesson_report_pool import report_for_tool
+from infra.database import get_db
+from infra.db_async import run_in_db
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.tool_execution_context import native_turn_stop
+
+
+def _readable(caller: str, report: dict[str, Any]) -> dict[str, Any]:
+    """``report`` without the words of Local only work this caller may not read, as ``corsia_api`` returns it."""
+    from plans.public import Withheld
+    from tools.conductor_api_measurement_words import lessons
+    from tools.withheld_documents import document_words
+
+    db = get_db()
+    try:
+        return lessons(Withheld(caller, db=db), report, documents=document_words(caller, db=db))
+    finally:
+        db.close()
 
 
 class LessonReportTool(Tool):
@@ -78,4 +93,4 @@ class LessonReportTool(Tool):
             else:
                 next_step = "Use the reported cause and tool schema to correct the request."
             return ToolResultText(json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":")), failed=True)
-        return json.dumps(result, separators=(",", ":"))
+        return json.dumps(await run_in_db(_readable, thread, result), separators=(",", ":"))

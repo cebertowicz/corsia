@@ -583,3 +583,76 @@ async def test_a_step_run_that_fails_for_its_own_reasons_does_not_wake_the_owner
     assert owner_wakes(queued["db"]) == []
     assert driven == []
     assert len(author_notes(queued["db"], queued["step"])) == 1
+
+
+@pytest.mark.parametrize("report", [
+    pytest.param({"stdout": line()}, id="passed"),
+    pytest.param({"stdout": line("fail", "Totals off for refunds.")}, id="sent-back"),
+    pytest.param({"stdout": ""}, id="no-verdict"),
+])
+async def test_an_idle_authors_turn_starts_once_the_script_settles(queued, monkeypatch, report):
+    """However the script settles the review, its idle author is driven, once (#4757)."""
+    import asyncio
+
+    from infra import app_loop
+
+    driven = []
+
+    async def drive_thread(thread_id, *args, **kwargs):
+        driven.append(thread_id)
+
+    monkeypatch.setattr("infra.thread_execution.drive_thread", drive_thread)
+    app_loop.capture(asyncio.get_running_loop())
+    try:
+        await drive(queued, monkeypatch, **report)
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+    finally:
+        app_loop.clear()
+
+    assert driven == ["parent"]
+
+
+@pytest.fixture
+def handed(queued, monkeypatch):
+    """Each drive handed to the application loop: whether the settlement's write was still open at that moment.
+
+    Read when the drive is handed over, not when it runs: here the settlement holds the loop's own thread, so
+    even a drive handed over too early could only run after the write.
+    """
+    seen: list[bool] = []
+
+    def submit(coroutine):
+        if coroutine.__name__ == "drive_threads":
+            seen.append(queued["db"].in_transaction)
+        coroutine.close()
+
+    monkeypatch.setattr("infra.app_loop.submit", submit)
+    return seen
+
+
+def test_the_author_is_driven_only_once_the_settlement_has_committed(queued, handed):
+    from infra.database import write_transaction
+
+    with write_transaction(queued["db"], scope="test_settle") as connection:
+        assert step_script_runs.end(
+            connection, queued["run_id"], verdict={"result": "pass", "findings": FINDINGS, "version": "v1"},
+        )
+        assert handed == []
+
+    assert handed == [False]
+
+
+def test_a_settlement_that_rolls_back_drives_nobody(queued, handed):
+    from infra.database import write_transaction
+
+    with pytest.raises(RuntimeError, match="undone"):
+        with write_transaction(queued["db"], scope="test_settle") as connection:
+            assert step_script_runs.end(
+                connection, queued["run_id"], verdict={"result": "pass", "findings": FINDINGS, "version": "v1"},
+            )
+            raise RuntimeError("undone")
+
+    assert handed == []
+    assert service._node_row(queued["db"], queued["step"])["state"] == "review_requested"
+    assert not wakes(queued["db"], "review_passed")
