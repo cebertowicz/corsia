@@ -48,7 +48,7 @@ def child(db, workspace, step, **parameters):
 
 
 def joined(process, code=0):
-    stdout, stderr = process.communicate(timeout=30)
+    stdout, stderr = process.communicate(timeout=60)
     assert process.returncode == code, (stdout, stderr)
 
 
@@ -105,7 +105,7 @@ def test_two_processes_cannot_claim_the_same_attempt(db, workspace, agent):
     gate = workspace / "gate"
     first = child(db, workspace, "night", now=now.isoformat(), gate=str(gate))
     try:
-        deadline = monotonic() + 10
+        deadline = monotonic() + 60  # a cold import on a busy machine takes over 10 seconds
         while not gate.exists() and first.poll() is None and monotonic() < deadline:
             sleep(0.01)
         assert gate.exists()

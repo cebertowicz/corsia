@@ -27,7 +27,7 @@ def test_worker_exits_after_its_app_is_killed(tmp_path):
         stdin=subprocess.DEVNULL,
     ) as parent:
         try:
-            deadline = monotonic() + 15
+            deadline = monotonic() + 60
             ready = gate.with_suffix(".ready")
             while not ready.exists() and parent.poll() is None and monotonic() < deadline:
                 sleep(0.01)

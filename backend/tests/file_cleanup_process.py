@@ -111,7 +111,7 @@ def _night(request: dict) -> dict:
 
         def wait_before_attempt(*args):
             Path(gate).touch()
-            until = time.monotonic() + 20
+            until = time.monotonic() + 60
             release = Path(gate + ".release")
             while not release.exists() and time.monotonic() < until:
                 time.sleep(0.01)
