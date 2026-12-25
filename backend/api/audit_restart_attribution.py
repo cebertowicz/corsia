@@ -31,42 +31,38 @@ _TOOL_RECEIPT_SQL = (
 )
 
 
-def _measure_instructions(part: dict, db: sqlite3.Connection, thread_id: str,
-                          installed_at: str | None, next_install: str | None = None) -> None:
-    """The restart Turn's manifest token sum; missing means unavailable."""
-    if installed_at is not None:
-        for turn in db.execute(_RESTART_MANIFEST_SQL, (installed_at, next_install, thread_id)):
-            if turn['past']:
-                break
-            if not turn['eligible']:
-                continue
-            if turn['context_manifest_id'] is not None:
-                part['_values'].append(int(db.execute(
-                    _MANIFEST_TOKENS_SQL, (turn['context_manifest_id'],)).fetchone()['tokens']))
-                return
-            break  # the restart turn has no manifest; a later turn's is not its value
-    part['unavailable'] += 1
-
-
-def _measure_tools(part: dict, db: sqlite3.Connection, harness: str, thread_id: str,
-                   through_seq: int | None, next_install: str | None = None) -> None:
-    """The first terminal receipt's tool_def_tokens after the boundary."""
-    if harness not in ('claude-code', 'codex'):
-        reason = 'native_unmeasured'
-    else:
-        reason = 'no_terminal_receipt_after_install'
-        for row in db.execute(_TOOL_RECEIPT_SQL,
-                              (next_install, thread_id, through_seq or 0)):
-            if row['past']:
-                break
-            if row['receipt'] is None:
-                continue
-            receipt = json.loads(row['receipt']) if isinstance(row['receipt'], str) else row['receipt']
-            if (isinstance(receipt, dict) and receipt.get('token_usage_available') is True
-                    and receipt.get('token_source') == 'measured'
-                    and isinstance(receipt.get('tool_def_tokens'), int)):
-                part['_values'].append(receipt['tool_def_tokens'])
-                return
-            reason = 'receipt_not_measured'
+def _measure_instructions(db: sqlite3.Connection, thread_id: str, installed_at: str,
+                          next_install: str | None = None) -> int | str:
+    """The restart Turn's manifest token sum, or why there is none."""
+    for turn in db.execute(_RESTART_MANIFEST_SQL, (installed_at, next_install, thread_id)):
+        if turn['past']:
             break
-    part['null_reasons'][reason] = part['null_reasons'].get(reason, 0) + 1
+        if not turn['eligible']:
+            continue
+        if turn['context_manifest_id'] is None:
+            return 'turn_has_no_manifest'  # a later turn's is not this restart's value
+        return int(db.execute(
+            _MANIFEST_TOKENS_SQL, (turn['context_manifest_id'],)).fetchone()['tokens'])
+    return 'no_turn_since'
+
+
+def _measure_tools(db: sqlite3.Connection, harness: str, thread_id: str,
+                   through_seq: int, next_install: str | None = None) -> int | str:
+    """The first terminal receipt's tool_def_tokens after the boundary, or why there is none.
+
+    It counts CORSIA's own MCP tools only, and native threads record no receipt.
+    """
+    if harness not in ('claude-code', 'codex'):
+        return 'native_unmeasured'
+    for row in db.execute(_TOOL_RECEIPT_SQL, (next_install, thread_id, through_seq)):
+        if row['past']:
+            break
+        if row['receipt'] is None:
+            continue
+        receipt = json.loads(row['receipt']) if isinstance(row['receipt'], str) else row['receipt']
+        if (isinstance(receipt, dict) and receipt.get('token_usage_available') is True
+                and receipt.get('token_source') == 'measured'
+                and isinstance(receipt.get('tool_def_tokens'), int)):
+            return receipt['tool_def_tokens']
+        return 'receipt_not_measured'
+    return 'no_finished_turn_since'

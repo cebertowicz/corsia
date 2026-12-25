@@ -26,14 +26,16 @@ async def shutdown_handoffs_and_background_tasks(logger, pending_cancel, run_cle
 
 
 async def shutdown_fork_owners():
-    """Join shared forks, then their checkpoint-specific wake owner."""
+    """Join shared forks, then what a finished checkpoint starts: wakes and size saves."""
     from core.checkpoint_runtime import shutdown_checkpoint_wakes
+    from core.checkpoint_sizes import shutdown_saves
     from core.fork_runtime import shutdown_forks
 
     try:
         await shutdown_forks()
     finally:
         await shutdown_checkpoint_wakes()
+        await shutdown_saves()
 
 
 async def shutdown_devices(logger, pending_cancel, run_cleanup_owner):

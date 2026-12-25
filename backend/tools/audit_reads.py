@@ -181,25 +181,24 @@ _STORED_MESSAGE_PRESSURE = (
 )
 
 _RESTART_HOLDS = (
-    "restart_holds measures what a restart -- the first call after a checkpoint -- holds, per kind "
-    "of thread (temporary_worker, persistent_agent, other_chat), over installed checkpoints whose "
-    "started_at is in the UTC window. Per part it gives rendered bytes and approx_tokens "
-    "(characters/4), each with median, p90 and total: summary (the narrative as rendered), "
-    "saved_entries (rendered from the frozen snapshot; five fields in full, other entries one "
-    "index line, so smaller than stored), plan_status, files_list, and kept_messages (the "
-    "stored_message_pressure measure per checkpoint's boundary: messages after it and up to its "
-    "install -- the tail the restart actually carried). A NULL snapshot column counts under "
-    "not_captured and an off-contract one under "
-    "unreadable, never as zero bytes. Instructions and tool definitions are token estimates not "
-    "from the checkpoint (every call carries them), labelled not_from_checkpoint and estimate: "
-    "instructions sum the restart Turn's guidance manifest; tool definitions are the first "
-    "terminal receipt's tool_def_tokens after the boundary, which for claude-code and codex "
-    "counts only the CORSIA MCP tools, and native threads return null with a reason, never 0. "
-    "Saved entries' life, over the scope's whole history -- all time, not the "
-    "window: entry_survival gives the count, median, p90 and max of how many of the thread's "
-    "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
-    "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
-    "leave the read. "
+    "restart_holds gives how much a restart -- the first call after a checkpoint -- holds and how old "
+    "its saved entries are, per kind of thread (temporary_worker, persistent_agent, other_chat), over "
+    "checkpoints installed in the UTC window. The sizes are saved once, just after each install; "
+    "counts_from is the first one saved, and older checkpoints are not counted. not_saved counts "
+    "installed checkpoints since then with no saved sizes; null means the count ran out of time, and "
+    "the sizes still stand. all covers every checkpoint in the window; latest covers each chat's last "
+    "one in it, the basis for comparing weeks. columns names the order of each list. parts are UTF-8 "
+    "bytes as the agent receives them, except kept_messages_stored: messages after the checkpoint's "
+    "boundary, at their stored size at install, though long tool results reach the agent shortened. "
+    "approx_tokens is bytes/4. no_size counts checkpoints whose part was not_captured or unreadable; "
+    "they are never zero bytes. entries gives, per kind of saved entry, its count and bytes, split by "
+    "time since the entry was last changed or reviewed (age_unknown: it changed again or was retired "
+    "before the save); never_reviewed is a separate count, and those entries are in the bands too. "
+    "carried is how many of the chat's checkpoints an entry has been in, edits included. "
+    "estimates_not_from_checkpoint are tokens every call carries, read from the first turn after each "
+    "chat's latest checkpoint: instructions, and tool_definitions, which for claude-code and codex "
+    "count only CORSIA's own tools. not_measured says why a chat has none, never 0. No entry text or "
+    "ids leave the read. "
 )
 
 _SCOPE_AND_LIMITS = (
@@ -256,8 +255,8 @@ class AuditReadTool(Tool):
                 "since": {
                     "type": "string",
                     "description": (
-                        "UTC ISO 8601 inclusive start: checkpoint started_at, "
-                        "lease created_at, llm_usage created_at, or thread updated_at by metric."
+                        "UTC ISO 8601 inclusive start: checkpoint started_at "
+                        "(restart_holds: installed_at), lease created_at, llm_usage created_at, or thread updated_at by metric."
                     ),
                 },
                 "until": {

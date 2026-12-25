@@ -8,7 +8,7 @@ from tests.test_checkpoint_store import _capture, _db, _request, _seed_thread
 
 @pytest.mark.parametrize('part', ['manifest', 'receipt'])
 def test_restart_does_not_take_values_after_next_install(part):
-    from api.audit_restart_holds import _measure_instructions, _measure_tools
+    from api.audit_restart_attribution import _measure_instructions, _measure_tools
     from infra import checkpoints
     from infra.input_admission import accept_thread_input
     from infra.queries import insert_message
@@ -31,41 +31,50 @@ def test_restart_does_not_take_values_after_next_install(part):
         db.execute("INSERT INTO context_manifests (id,harness,entries_json,entry_count,created_at) VALUES ('gm','native','[]',0,'t')")
         bind_turn_manifest(db, thread_id='thread-1', turn_id='turn', manifest_id='gm',
                            status='recorded')
-        measured = {'_values': [], 'unavailable': 0}
-        _measure_instructions(measured, db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T01:00:00')
-        assert measured['unavailable'] == 1
+        assert _measure_instructions(
+            db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T01:00:00') == 'no_turn_since'
     else:
         insert_message('thread-1', 'assistant', 'x', metadata={'turn_id': 'turn', 'context_usage': {'token_usage_available': True, 'token_source': 'measured', 'tool_def_tokens': 42}}, created_at='2026-12-10T02:00:00', db=db)
-        measured = {'_values': [], 'null_reasons': {}}
-        _measure_tools(measured, db, 'codex', 'thread-1', 2, '2026-12-10T01:00:00')
-        assert measured['null_reasons'].get('no_terminal_receipt_after_install') == 1
+        assert _measure_tools(
+            db, 'codex', 'thread-1', 2, '2026-12-10T01:00:00') == 'no_finished_turn_since'
 
 
-def test_report_attributes_later_values_only_to_later_checkpoint(isolated_db, monkeypatch):
+def test_report_bounds_the_estimates_by_the_next_install_outside_the_window(isolated_db, monkeypatch):
+    """The window's latest checkpoint is not the chat's: a later one's values are not taken."""
     import sqlite3
 
     from infra import audit_reads
-    from tests.test_audit_restart_holds import _add_manifest_turn, _add_receipt, _install, _read, _seed_threads
+    from tests.test_audit_restart_holds import (
+        _add_manifest_turn, _add_receipt, _install_at, _read, _save_all, _seed_threads,
+    )
 
     monkeypatch.setattr(audit_reads, 'DB_PATH', isolated_db)
     with sqlite3.connect(isolated_db) as db:
         db.row_factory = sqlite3.Row
         _seed_threads(db)
-        _install(db, 'agent-1', cid='cp-1', through_seq=100, source_harness='codex')
-        _install(db, 'agent-1', cid='cp-2', through_seq=102, source_harness='codex')
-        db.execute("UPDATE checkpoints SET installed_at='2026-12-10T02:00:00' WHERE id='cp-2'")
-        _add_manifest_turn(db, 'agent-1', tokens=77, started_at='2026-12-10T03:00:00')
+        _install_at(db, 'agent-1', cid='cp-1', at='2026-12-10T00:00:00', source_harness='codex')
+        _save_all(db)
+        _install_at(db, 'agent-1', cid='cp-2', at='2026-12-12T00:00:00', through_seq=102, source_harness='codex')
+        _add_manifest_turn(db, 'agent-1', tokens=77, started_at='2026-12-12T03:00:00')
         _add_receipt(db, 'agent-1', seq=103, receipt={'token_usage_available': True,
                      'token_source': 'measured', 'tool_def_tokens': 42})
-        db.execute("UPDATE messages SET created_at='2026-12-10T03:00:00' WHERE thread_id='agent-1'")
+        db.execute("UPDATE messages SET created_at='2026-12-12T03:00:00' WHERE thread_id='agent-1'")
         db.commit()
-    row = next(r for r in _read(isolated_db)['rows'] if r['kind'] == 'persistent_agent')
-    instructions = row['parts']['instructions_tokens']
-    tools = row['parts']['tool_definition_tokens']
-    assert instructions['unavailable'] == 1
-    assert instructions['tokens']['total'] == 77
-    assert tools['null_reasons']['no_terminal_receipt_after_install'] == 1
-    assert tools['tokens']['total'] == 42
+
+        def latest(until):
+            rows = _read(isolated_db, until=until)['rows']
+            row = next(r for r in rows if r['kind'] == 'persistent_agent')
+            return row['latest']['estimates_not_from_checkpoint']
+
+        # Before cp-2 has a size row its install time still ends cp-1's life.
+        for _ in range(2):
+            early = latest('2026-12-11T00:00:00Z')
+            assert early['instructions']['not_measured'] == {'no_turn_since': 1}
+            assert early['tool_definitions']['not_measured'] == {'no_finished_turn_since': 1}
+            _save_all(db)
+    late = latest('2026-12-13T00:00:00Z')
+    assert late['instructions']['tokens'][2] == 77
+    assert late['tool_definitions']['tokens'][2] == 42
 
 
 def test_receipt_prefix_excludes_backdated_message_after_future_row():
@@ -79,10 +88,7 @@ def test_receipt_prefix_excludes_backdated_message_after_future_row():
     insert_message('thread-1', 'user', 'future', created_at='2026-12-10T03:00:00', db=db)
     insert_message('thread-1', 'user', 'backdated', metadata=receipt,
                    created_at='2026-12-10T01:00:00', db=db)
-    measured = {'_values': [], 'null_reasons': {}}
-    _measure_tools(measured, db, 'codex', 'thread-1', 3, '2026-12-10T02:00:00')
-    assert measured['_values'] == []
-    assert measured['null_reasons']['no_terminal_receipt_after_install'] == 1
+    assert _measure_tools(db, 'codex', 'thread-1', 3, '2026-12-10T02:00:00') == 'no_finished_turn_since'
 
 
 def test_manifest_prefix_excludes_backdated_turn_after_future_turn():
@@ -94,10 +100,8 @@ def test_manifest_prefix_excludes_backdated_turn_after_future_turn():
     for turn, started, manifest in (('future', '2026-12-10T03:00:00', None),
                                     ('backdated', '2026-12-10T01:00:00', 'gm')):
         db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch,context_manifest_id) VALUES (?,'thread-1',0,'m','completed',?,'b',?)", (turn, started, manifest))
-    measured = {'_values': [], 'unavailable': 0}
-    _measure_instructions(measured, db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00')
-    assert measured['unavailable'] == 1
-    assert measured['_values'] == []
+    assert _measure_instructions(
+        db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00') == 'no_turn_since'
 
 
 def test_restart_turn_without_manifest_is_unavailable_not_a_later_turns_value():
@@ -110,7 +114,5 @@ def test_restart_turn_without_manifest_is_unavailable_not_a_later_turns_value():
     for turn, started, manifest in (('restart', '2026-12-10T01:00:00', None),
                                     ('later', '2026-12-10T01:30:00', 'gm')):
         db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch,context_manifest_id) VALUES (?,'thread-1',0,'m','completed',?,'b',?)", (turn, started, manifest))
-    measured = {'_values': [], 'unavailable': 0}
-    _measure_instructions(measured, db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00')
-    assert measured['unavailable'] == 1
-    assert measured['_values'] == []
+    assert _measure_instructions(
+        db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00') == 'turn_has_no_manifest'
