@@ -330,7 +330,7 @@ async def test_update_needs_an_open_draft_of_this_thread(mail):
     args = {"to": ["sam@example.com"], "subject": "s", "body": "b"}
     out = await EmailDraftTool().execute(_thread_id=mail.thread, account_id=mail.account, draft_id="nope", **args)
     assert out == "Error: There is no open draft with that id in this conversation."
-    claim_for_send(saved["draft_id"])
+    claim_for_send(_row(saved["draft_id"]), (mail.workspace / saved["path"]).read_bytes())
     mark_sent(saved["draft_id"], "x")
     out = await EmailDraftTool().execute(_thread_id=mail.thread, account_id=mail.account, draft_id=saved["draft_id"], **args)
     assert out == "Error: There is no open draft with that id in this conversation."

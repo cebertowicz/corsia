@@ -298,7 +298,7 @@ class EmailSendTool(Tool):
             return "Error: Not sent: couldn't check the draft. Try again."
         if isinstance(prepared, str):
             return prepared
-        backend, account, message, target, guard_read_at = prepared
+        approved, backend, account, message, target, guard_read_at = prepared
         try:
             original = None
             if guard_read_at is not None:
@@ -315,12 +315,12 @@ class EmailSendTool(Tool):
         except Exception:
             log.exception("email_send guard or composition failed")
             return "Error: Not sent: couldn't check the account or prepare the message. Try again."
-        return await backend.send_email(draft_id, account, message, target, GATE)
+        return await backend.send_email(approved, account, message, target, GATE)
 
     async def _prepare(
         self, thread_id: Any, draft_id: str, revision: str,
-    ) -> tuple[MailBackend, dict, EmailMessage, dict, datetime | None] | str:
-        """The account's backend, the account, the message and the draft's target for an approved draft, or the error."""
+    ) -> tuple[Approved, MailBackend, dict, EmailMessage, dict, datetime | None] | str:
+        """The approval, the account's backend, the account, the message and the draft's target, or the error."""
         row = await run_in_db(open_draft, str(thread_id), draft_id, "email")
         if row is not None and row["state"] == "sending":
             return f"Error: {STILL_SENDING}"
@@ -346,10 +346,10 @@ class EmailSendTool(Tool):
         except (UnicodeDecodeError, ValueError):
             return f"Error: {BAD_DOCUMENT}"
         if not target.get("reply_to"):
-            return backend, account, message, target, None
+            return verdict, backend, account, message, target, None
         if not target.get("guard_read_at"):
             return f"Error: {UNGUARDED_REPLY}"
         guard_read_at = datetime.fromisoformat(target["guard_read_at"])
         if guard_read_at.tzinfo is None:
             guard_read_at = guard_read_at.replace(tzinfo=timezone.utc)
-        return backend, account, message, target, guard_read_at
+        return verdict, backend, account, message, target, guard_read_at

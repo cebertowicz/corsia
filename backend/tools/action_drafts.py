@@ -5,6 +5,12 @@ the revision (sha256 of the document's bytes) and server time of each save made
 through the draft tools; ``tools.action_gate`` refuses a send whose document no
 longer hashes to the recorded revision, or whose recorded time the person's
 newest message does not follow. Nothing else writes these columns.
+
+While a draft is ``open``, its ``recorded_revision`` is the version the agent last
+saved and nothing else changes it. A send claims the draft in the one statement
+that also records the person's version -- the hash of the bytes that go out -- and
+a claim released because the send provably did not happen puts the agent's version
+back.
 """
 
 from __future__ import annotations
@@ -24,6 +30,10 @@ KINDS = ("email", "invite", "message")
 
 class DraftError(ValueError):
     """A draft call the stored state refuses."""
+
+
+class DraftMoved(DraftError):
+    """The draft is still open, but no longer the row and bytes that were checked."""
 
 
 def _notify_after_commit(conn, draft_id: str) -> None:
@@ -122,14 +132,45 @@ def _transition(draft_id: str, before: str, after: str, db, *, require_thread_id
         _notify_after_commit(conn, draft_id)
 
 
-def claim_for_send(draft_id: str, *, db: sqlite3.Connection | None = None) -> None:
-    """Take an open draft for one send, so a parallel or retried call cannot also send it."""
-    _transition(draft_id, "open", "sending", db)
+def claim_for_send(checked: dict, data: bytes, *, db: sqlite3.Connection | None = None) -> None:
+    """Take the checked draft for one send, recording the bytes that go out as its revision.
+
+    One statement requires the row that was checked -- same id, still ``open``, the same
+    ``recorded_revision`` and ``target_json`` -- and sets ``sending`` with the hash of ``data``.
+    When no row matched, the same transaction tells the two cases apart: ``DraftMoved`` while
+    the draft is open (it changed since it was checked), today's ``DraftError`` once it is not.
+    """
+    draft_id = str(checked["id"])
+    with write_transaction(db, scope="action_draft_claim") as conn:
+        cursor = conn.execute(
+            "UPDATE action_drafts SET state='sending', recorded_revision=?"
+            " WHERE id=? AND state='open' AND recorded_revision=? AND target_json=?",
+            (document_revision(data), draft_id, checked["recorded_revision"], checked["target_json"]),
+        )
+        if cursor.rowcount == 1:
+            _notify_after_commit(conn, draft_id)
+            return
+        row = conn.execute("SELECT state FROM action_drafts WHERE id=?", (draft_id,)).fetchone()
+    if row is not None and row["state"] == "open":
+        raise DraftMoved("The draft changed since it was checked.")
+    raise DraftError("The draft is not open.")
 
 
-def release_claim(draft_id: str, *, db: sqlite3.Connection | None = None) -> None:
-    """Return a claimed draft to open after the send provably did not happen."""
-    _transition(draft_id, "sending", "open", db)
+def release_claim(draft_id: str, revision: str, *, db: sqlite3.Connection | None = None) -> None:
+    """Return a claimed draft to open after the send provably did not happen.
+
+    The ``recorded_revision`` goes back to the one the checked row had: a send that did not
+    happen is not a save, so the agent's last saved version is still what the row records.
+    """
+    with write_transaction(db, scope="action_draft_release") as conn:
+        cursor = conn.execute(
+            "UPDATE action_drafts SET state='open', recorded_revision=? WHERE id=? AND state='sending'",
+            (revision, draft_id),
+        )
+        if cursor.rowcount != 1:
+            raise DraftError("The draft is not sending.")
+        conn.execute("DELETE FROM activity_draft_acknowledgements WHERE draft_id=?", (draft_id,))
+        _notify_after_commit(conn, draft_id)
 
 
 def discard_draft(draft_id: str, *, db: sqlite3.Connection | None = None) -> None:
