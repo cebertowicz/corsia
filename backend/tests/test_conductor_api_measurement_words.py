@@ -13,6 +13,7 @@ import pytest
 from infra.database import get_db
 from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
 from tests.auth_fixtures import OWNER_USER
+from tests.test_agent_kpi_api import definition, stored
 from tests.test_conductor_api_words import (
     _agent, _cloud_off, _person, _shape, scene, workspace,  # noqa: F401 - fixtures
 )
@@ -198,15 +199,74 @@ async def test_a_deleted_chats_run_does_not_make_shared_words_readable(measured)
     assert opened["ref"] == WITHHELD_LOCAL_ONLY and opened["steps"] == [WITHHELD_LOCAL_ONLY]
 
 
-def test_a_workflow_no_chat_is_found_for_keeps_its_name(measured):
+def test_a_workflow_no_chat_is_found_for_is_withheld(measured, monkeypatch):
     """The answer lists only workflows that existing chats ran, so this takes a change between answer and look-up."""
+    from infra import local_only
+
     path, query = CALLS["workflows (shared)"]
     answer = _person(path, query)
-    _cloud_off(measured["db"])
     measured["db"].execute("UPDATE plan_nodes SET workflow_ref='other-flow' WHERE workflow_ref='shared-flow'")
     measured["db"].commit()
-    [row] = READS[path](conductor_api_words._Reader("agent", {}, measured["db"]), answer)["workflows"]
-    assert row["ref"] == "shared-flow" and row["steps"] == answer["workflows"][0]["steps"]
+    steps = answer["workflows"][0]["steps"]
+
+    def read():
+        [row] = READS[path](conductor_api_words._Reader("agent", {}, measured["db"]), answer)["workflows"]
+        return row["ref"], row["steps"]
+
+    assert len(steps) == 3 and read() == (WITHHELD_LOCAL_ONLY_CHAT, [WITHHELD_LOCAL_ONLY_CHAT] * 3)
+    with monkeypatch.context() as local_reader:
+        local_reader.setattr(local_only, "_is_cloud", lambda selector, *, db: False)
+        assert read() == ("shared-flow", steps)
+    _cloud_off(measured["db"])
+    assert read() == (WITHHELD_LOCAL_ONLY, [WITHHELD_LOCAL_ONLY] * 3)
+
+
+def test_a_kpis_event_values_versions_and_formula_are_withheld(measured):
+    """An agent's words reach its KPIs' figures too: a conflicted key, a version's name, a value and a reason."""
+    db, now = measured["db"], datetime.now(timezone.utc)
+    kpis = {
+        "SEALED level": {"formula": "level", "min_n": 1, "num": {
+            "event": "sealed.done", "sum": "amount", "per": ["matter"], "where": {"SEALED_id": "SEALED case"}}},
+        "SEALED middle": {"formula": "percentile", "min_n": 1, "num": {"event": "sealed.done", "attr": "matter", "p": 50}},
+        "SEALED unfit": {"formula": "SEALED formula", "min_n": 1, "num": {"event": "sealed.done"}},
+    }
+    definition(db, measured["root"], "event", "sealed.done", {"attributes": {}}, owner="sealed")
+    db.execute("UPDATE measure_definitions SET version_attr='edition' WHERE name='sealed.done'")
+    for name, spec in kpis.items():
+        definition(db, measured["root"], "kpi", name, spec, owner="sealed")
+    for index, (days, matter, amount, edition) in enumerate((
+            (3, "SEALED matter", 1, "SEALED first"), (3, "SEALED matter", 2, "SEALED first"),
+            (2, "SEALED other", 5, "SEALED second"))):
+        stored(db, "sealed.done", f"sealed.done:{index}", (now - timedelta(days=days)).isoformat(),
+               {"SEALED_id": "SEALED case", "matter": matter, "amount": amount, "edition": edition},
+               agent="sealed", project="beta")
+    db.commit()
+
+    def read(answer):
+        rows = dict(zip(names, answer["kpis"], strict=True))
+        [tied] = [period for period in rows["SEALED level"]["periods"] if period["conflicted"]]
+        return {"key": tied["conflicted"], "version": [item["version"] for item in rows["SEALED level"]["versions"]],
+                "its figures": [item["version"] for item in tied["versions"]],
+                "hash": {item["short_hash"] for item in rows["SEALED level"]["versions"]},
+                "value": {period["value"] for period in rows["SEALED middle"]["periods"]} - {None},
+                "reason": {period["reason"] for period in rows["SEALED unfit"]["periods"]},
+                "formula": rows["SEALED level"]["spec"]}
+
+    path, query = CALLS["agent-kpis"]
+    answer = _person(path, query)
+    names = [row["name"] for row in answer["kpis"]]
+    before = read(answer)
+    assert all(_sealed(sorted(value) if isinstance(value, set) else value) for value in before.values())
+    assert before["key"] == [["SEALED matter"]] and before["version"] == ["SEALED first", "SEALED second"]
+
+    _cloud_off(db)
+    out = READS[path](conductor_api_words._Reader("agent", {}, db), answer)
+    words = WITHHELD_LOCAL_ONLY
+    assert not _sealed(out)
+    assert read(out) == {"key": [[words]], "version": ["v1", "v2"], "its figures": ["v1", "v2"], "hash": {words},
+                         "value": {words}, "reason": {words}, "formula": {"formula": words, "min_n": 1, "num": words}}
+    figures = [_shape([{**row, "spec": None} for row in kept["kpis"]]) for kept in (answer, out)]
+    assert figures[0] == figures[1]
 
 
 def test_a_withheld_owners_kpi_is_not_named_by_the_verdict(measured):

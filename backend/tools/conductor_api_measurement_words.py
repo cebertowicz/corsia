@@ -19,6 +19,8 @@ from plans.public import DocumentWords, Withheld, project_withheld
 _LESSON_FACTS = ("kind", "version", "state", "source_status", "source_scope", "source_scope_reason",
                  "lifecycle_reason", "review_after", "correction_status", "project_ids_reason",
                  "carrying_cost", "source_bytes_reason", "evidence_kind", "identity_reason")
+#: The texts of a KPI's versions and periods that are the report's own. Any other is its agent's.
+_KPI_FACTS = ("period", "label", "status", "as_of", "first_seen")
 
 
 def _named(row: dict, words: str | None, *keys: str) -> dict:
@@ -63,12 +65,33 @@ def where_to_look(withheld: Withheld, answer: dict) -> dict:
 
 
 def agent_kpis(withheld: Withheld, answer: dict) -> dict:
-    """One agent's KPIs, whose names and formulas that agent wrote."""
+    """One agent's KPIs, whose names, formulas and event values that agent wrote."""
     words = withheld.owner("thread", answer["scope"]["agent"])
-    if words is None:
-        return answer
-    return {**answer, "kpis": [{**row, "name": words, "spec": project_withheld(row["spec"], words=words),
-                                "workflow": row["workflow"] and words} for row in answer["kpis"]]}
+    return answer if words is None else {**answer, "kpis": [_kpi_withheld(row, words) for row in answer["kpis"]]}
+
+
+def _kpi_withheld(row: dict, words: str) -> dict:
+    """One KPI's figures without its agent's words.
+
+    A version's name can be any value of an event, so each goes by its label, which still matches it to
+    its figures in every period. A formula's parts name events and attributes, in their keys too, so only
+    the numbers and flags beside them stay.
+    """
+    labels = {item["version"]: item["label"] for item in row["versions"] if item["short_hash"] is not None}
+
+    def figures(part: dict) -> dict:
+        out = {key: words if isinstance(value, str) and key not in _KPI_FACTS else value for key, value in part.items()}
+        if "version" in part:
+            out["version"] = labels.get(part["version"], part["version"])
+        if part.get("conflicted"):
+            out["conflicted"] = [[words for _value in key] for key in part["conflicted"]]
+        return out
+
+    return {**row, "name": words, "workflow": row["workflow"] and words,
+            "spec": {key: words if isinstance(value, (str, dict, list)) else value for key, value in row["spec"].items()},
+            "versions": [figures(item) for item in row["versions"]],
+            "periods": [{**figures(period), "versions": [figures(item) for item in period["versions"]]}
+                        for period in row["periods"]]}
 
 
 class _WorkflowWriters:
@@ -97,19 +120,24 @@ class _WorkflowWriters:
         self._chats = withheld.chats(owner for owners in self._runners.values() for owner in owners)
 
     def _words(self, owners: Iterable[str]) -> str | None:
-        """The words standing in for what all of these chats wrote, or None when the reader may read one."""
+        """The words standing in for what all of these chats wrote, or None when the reader may read one.
+
+        With no chat found (the runs changed since the answer), nothing shows the reader may read it.
+        """
         hidden = [self._chats.get(owner) for owner in sorted(owners)]
-        return hidden[0] if hidden and all(hidden) else None
+        if not hidden:
+            return self._withheld.unknown_chat()
+        return hidden[0] if all(hidden) else None
 
     def ref(self, ref: str) -> str | None:
-        """A workflow no chat is found for (its runs changed since the answer) keeps its name."""
         return self._words(self._runners.get(ref, ()))
 
     def step(self, ref: str, title: str) -> str | None:
         """A title no step carries any more (renamed since the answer) is judged by whether any runner is withheld."""
-        if owners := self._titles.get((ref, title)):
-            return self._words(owners)
-        return next((self._chats[owner] for owner in sorted(self._runners.get(ref, ())) if owner in self._chats), None)
+        owners, runners = self._titles.get((ref, title)), self._runners.get(ref, set())
+        if owners or not runners:
+            return self._words(owners or ())
+        return next((self._chats[owner] for owner in sorted(runners) if owner in self._chats), None)
 
 
 def workflows(withheld: Withheld, answer: dict, *, db) -> dict:
