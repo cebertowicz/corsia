@@ -119,7 +119,26 @@ def write(
 
     Over the cap, ``room`` (the make-room answer) must fit it in the same
     commit; without one, or when it does not check out, nothing is written.
+
+    A failure once the lesson is in the file keeps the selection and its answer: the next wake finds
+    the line that answer wrote and ends the entry ``already``. Unmarked, it would be answered afresh,
+    and a reworded answer would be written a second time.
     """
+    try:
+        _write(entry, place, decision, destination, room)
+    except Exception:
+        if commit_plan(place, decision, destination, room) != ALREADY:
+            raise
+        logger.exception(
+            "placement landed but was not recorded thread={} entry={}@{}",
+            entry["thread_id"], entry["entry_id"], entry["revision"],
+        )
+        log(entry, "deferred", "landed-not-recorded", destination=relative_path(destination.path))
+
+
+def _write(
+    entry: dict[str, Any], place: ThreadPlace, decision: Decision, destination: Destination, room: Room | None,
+) -> None:
     from core.placement_save import save_placement
 
     path = destination.path
