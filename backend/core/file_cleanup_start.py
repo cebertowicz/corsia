@@ -6,10 +6,12 @@ read and folders listed before the write lock is taken. The Keeps, the start dat
 the health record then commit together, so a stop at any point leaves all of it or
 none, and the next check tries again.
 
-An inventory that can't be read, or a place where documents or work areas can't be
+An inventory that can't be read, or a folder of documents or instructions that can't be
 listed, puts the start off: starting without it could let something pointed to leave.
-One document that can't be read does not; it is counted. A mention written into a
-document after it was read is missed; the 14 days are there for that.
+The health record says so, once a day. One document that can't be read does not put it
+off, nor does a work area that can't be listed: each is counted, and a night takes
+nothing from an area it can't list. A mention written into a document after it was read
+is missed; the 14 days are there for that.
 
 Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-21.
 """
@@ -30,7 +32,7 @@ from loguru import logger
 
 from core.file_cleanup_judge import Standing, WorkFolder, list_entries, spelled_index, work_folders
 from core.file_cleanup_pointers import REACH, Pointers, comparable
-from core.file_cleanup_state import INVENTORY, CleanupReport, activate, failure_category, is_activated, parse_instant
+from core.file_cleanup_state import CleanupReport, activate, failure_category, is_activated, parse_instant
 from infra.darwin_resource_policy import background_disk_io
 from infra.database import write_transaction
 from infra.outcome_events import record_outcome_event
@@ -41,13 +43,18 @@ from tools.host_path_resolution import containment_key
 from tools.search_scope import SKIPPED_NAMES
 
 _STARTED = "document.file_cleanup.started"
+_STOPPED = "document.file_cleanup.start_stopped"
 #: Where a workspace's or a project's documents and instructions are.
 _SCOPE_DOCUMENTS = ("shared", "context")
 _CHUNK = 1 << 20
 
 
 class CannotStart(Exception):
-    """The start is put off until the next check; the text is the category to log."""
+    """The start is put off until the next check, for one of the health record's reasons."""
+
+    def __init__(self, reason: str, unlisted: int | None = None):
+        super().__init__(reason)
+        self.reason, self.unlisted = reason, unlisted
 
 
 @dataclass
@@ -57,29 +64,43 @@ class _Reading:
     pointed: set[Path] = field(default_factory=set)
     documents: int = 0
     unread: int = 0
+    unlisted: int = 0  # whole folders of documents or instructions; one is enough to put the start off
 
 
 def start(db, now: datetime | None = None) -> bool:
     """Mark what is pointed to and start the cleanup; say whether this call started it. Removes nothing."""
     if is_activated(db):
         return False
+    try:
+        return _start(db, now)
+    except CannotStart as stop:
+        logger.warning("file cleanup did not start, the next check tries again: {}", stop.reason)
+        _record_stopped(db, now, stop)
+        return False
+    except Exception:
+        _record_stopped(db, now, CannotStart("failed"))
+        raise
+
+
+def _start(db, now: datetime | None) -> bool:
     began = monotonic()
     areas, report = WorkAreas(db), CleanupReport()
     if not areas.valid:
-        return _put_off(INVENTORY)
+        raise CannotStart("inventory")
     with background_disk_io():
         folders = list(work_folders(areas, report))
         entries = list_entries(areas, report)
         standing = Standing(db, areas, entries, spelled_index(entries))
         if not areas.valid:
-            return _put_off(INVENTORY)
-        if report.unread:
-            return _put_off("a work area could not be listed")
+            raise CannotStart("inventory")
+        unlisted = set(report.unread)  # Each area was listed twice.
+        # Every agent's instructions are in there, so nobody knows what they point to.
+        if every_agent := sum(path.name == ".threads" for path in unlisted):
+            raise CannotStart("documents", every_agent)
         entries = [entry for entry in entries if standing.allows(entry)]
-        try:
-            reading = _read_documents(areas, folders, Pointers(areas.workspace, areas.scopes, entries))
-        except CannotStart as error:
-            return _put_off(str(error))
+        reading = _read_documents(areas, folders, Pointers(areas.workspace, areas.scopes, entries))
+        if reading.unlisted:
+            raise CannotStart("documents", reading.unlisted)
     now = now or datetime.now(timezone.utc)
     at = now.astimezone(timezone.utc).isoformat()
     with write_transaction(db, scope="file_cleanup_start") as connection:
@@ -94,13 +115,22 @@ def start(db, now: datetime | None = None) -> bool:
         record_outcome_event(
             connection, dedupe_key=_STARTED, event_name=_STARTED, source="corsia", provenance="instrumented", ts=at,
             attributes={"entries": len(entries), "pointed_to": len(reading.pointed), "documents": reading.documents,
-                        "unread": reading.unread, "seconds": round(monotonic() - began, 3)})
+                        "unread": reading.unread, "unlisted": len(unlisted),
+                        "seconds": round(monotonic() - began, 3)})
     return True
 
 
-def _put_off(why: str) -> bool:
-    logger.warning("file cleanup did not start, the next check tries again: {}", why)
-    return False
+def _record_stopped(db, now: datetime | None, stop: CannotStart) -> None:
+    """Say in the health record that the start is put off. Checks repeat, so only a day's first is kept."""
+    now = now or datetime.now().astimezone()
+    key = f"{_STOPPED}:{now.date().isoformat()}"
+    if db.execute("SELECT 1 FROM outcome_events WHERE dedupe_key=?", (key,)).fetchone():
+        return
+    counted = {} if stop.unlisted is None else {"unlisted": stop.unlisted}
+    with write_transaction(db, scope="file_cleanup_start") as connection:
+        record_outcome_event(
+            connection, dedupe_key=key, event_name=_STOPPED, source="corsia", provenance="instrumented",
+            ts=now.isoformat(), attributes={"reason": stop.reason, **counted})
 
 
 def _scratch_promises(db, folders: list[WorkFolder]) -> dict[Path, tuple[str, str | None]]:
@@ -154,12 +184,13 @@ def _files(root: Path, reading: _Reading, *, deep: bool = True) -> Iterator[Path
     """The files under one documents folder, and its links to folders, which are not followed.
 
     What an agent's own search leaves out is left out here.
-    Raises ``CannotStart`` when ``root`` itself can't be listed; a folder inside it is counted.
+    ``root`` itself is counted apart from a folder inside it when it can't be listed.
     """
     def unlisted(error: OSError) -> None:
         if error.filename is None or Path(error.filename) == root:
             if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
-                raise CannotStart(f"a documents folder: {failure_category(error)}") from error
+                reading.unlisted += 1
+                logger.warning("file cleanup start could not list a documents folder: {}", failure_category(error))
         elif not isinstance(error, FileNotFoundError):  # Gone since the listing is nothing unread.
             _count_unread(reading, error)
 
@@ -182,6 +213,8 @@ def _count_unread(reading: _Reading, error: OSError) -> None:
 
 def _read(path: Path, reading: _Reading, pointers: Pointers, scope: Path, agent: str | None = None) -> None:
     """Add what one document points to. A link points where it leads, and what it leads to is read."""
+    if reading.unlisted:
+        return  # The start is put off already; what is left is only counted.
     try:
         if path.is_symlink():
             target = comparable(os.path.realpath(path))

@@ -66,6 +66,11 @@ def started_record(db) -> dict:  # noqa: F811
     return json.loads(rows[0][0])
 
 
+def stopped_records(db) -> list[dict]:  # noqa: F811
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='document.file_cleanup.start_stopped' ORDER BY rowid")]
+
+
 def not_started(db) -> bool:  # noqa: F811
     recorded = db.execute(
         "SELECT 1 FROM outcome_events WHERE event_name='document.file_cleanup.started'").fetchone()
@@ -79,8 +84,9 @@ def test_a_brand_new_install_starts_and_its_first_nights_do_nothing(fresh, works
 
     assert is_activated(fresh) and keeps(fresh) == {} and state(fresh, STARTED) == (None, {})
     counts = started_record(fresh)
-    assert {name: counts[name] for name in ("entries", "pointed_to", "documents", "unread")} == {
-        "entries": 0, "pointed_to": 0, "documents": 0, "unread": 0}
+    assert {name: counts[name] for name in ("entries", "pointed_to", "documents", "unread", "unlisted")} == {
+        "entries": 0, "pointed_to": 0, "documents": 0, "unread": 0, "unlisted": 0}
+    assert stopped_records(fresh) == []
     for night in range(1, 20):
         run.run_once(fresh, local(STARTED + night * DAY))
         status, result = state(fresh, STARTED + night * DAY)
@@ -171,11 +177,13 @@ async def test_the_app_hands_the_start_to_its_child_and_never_runs_it_itself(fre
 
 # --- what puts it off -------------------------------------------------------------
 
-@pytest.mark.parametrize("broken", ["the project list", "a repository", "a work area", "a documents folder"])
+@pytest.mark.parametrize("broken", ["the project list", "a repository", "documents", "instructions", "every agent"])
 def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden, broken):  # noqa: F811
     make_file(agent / "scratch" / "a.md")
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
-    locked = {"a work area": agent / "scratch", "a documents folder": workspace / "shared"}.get(broken)
+    make_file(agent / "context" / "notes.md")
+    locked = {"documents": workspace / "shared", "instructions": agent / "context",
+              "every agent": workspace / ".threads"}.get(broken)
     if broken == "the project list":
         fresh.execute("ALTER TABLE projects RENAME TO projects_away")
     elif broken == "a repository":
@@ -187,6 +195,10 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
         locked.chmod(0)
     try:
         assert starter.start(fresh, NOW) is False and not_started(fresh)
+        first = {"reason": "documents", "unlisted": 1} if locked else {"reason": "inventory"}
+        assert stopped_records(fresh) == [first]
+        assert starter.start(fresh, NOW) is False and stopped_records(fresh) == [first]
+        assert starter.start(fresh, NOW + DAY) is False and stopped_records(fresh) == [first, first]
     finally:
         if broken == "the project list":
             fresh.execute("ALTER TABLE projects_away RENAME TO projects")
@@ -196,6 +208,44 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
             locked.chmod(0o755)
         fresh.commit()
     assert starter.start(fresh, NOW) and marked(fresh) == {str(agent / "scratch" / "a.md")}
+
+
+def test_every_folder_of_documents_that_cannot_be_listed_is_counted(fresh, workspace, agent):  # noqa: F811
+    locked = [make_file(folder / "page.md").parent for folder in (
+        workspace / "shared", workspace / "skills", agent / "context")]
+    for folder in locked:
+        folder.chmod(0)
+    try:
+        assert starter.start(fresh, NOW) is False
+    finally:
+        for folder in locked:
+            folder.chmod(0o755)
+    assert stopped_records(fresh) == [{"reason": "documents", "unlisted": 3}]
+
+
+def test_a_start_that_fails_is_recorded_and_leaves_nothing_else(fresh, workspace, agent, monkeypatch):  # noqa: F811
+    make_file(agent / "scratch" / "a.md")
+    make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
+    with monkeypatch.context() as patch:
+        patch.setattr(starter, "activate", lambda *_: (_ for _ in ()).throw(RuntimeError("no")))
+        with pytest.raises(RuntimeError, match="no"):
+            starter.start(fresh, NOW)
+    assert not_started(fresh) and stopped_records(fresh) == [{"reason": "failed"}]
+    assert starter.start(fresh, NOW)
+
+
+def test_a_work_area_that_cannot_be_listed_is_counted_and_the_rest_starts(fresh, workspace, agent):  # noqa: F811
+    entry = make_file(agent / "scratch" / "a.md")
+    make_file(agent / "working" / "b.md")
+    make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md and .threads/{AGENT}/working/b.md")
+    (agent / "working").chmod(0)
+    try:
+        assert starter.start(fresh, NOW)
+    finally:
+        (agent / "working").chmod(0o755)
+    counts = started_record(fresh)
+    assert marked(fresh) == {str(entry)} and stopped_records(fresh) == []
+    assert (counts["entries"], counts["pointed_to"], counts["unread"], counts["unlisted"]) == (1, 1, 0, 1)
 
 
 def test_one_document_that_cannot_be_read_is_counted_and_the_rest_are_followed(fresh, workspace, agent):  # noqa: F811

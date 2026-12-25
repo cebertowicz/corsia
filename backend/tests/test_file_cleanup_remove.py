@@ -12,6 +12,7 @@ import fcntl
 import os
 from pathlib import Path
 import sqlite3
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -242,6 +243,30 @@ def test_an_entry_in_a_read_only_folder_is_refused_and_stays(db, workspace, agen
 
     assert report.refused == [entry] and report.removed == [other] and report.unread == []
     assert (entry / "top.txt").exists() and removals(db) == [str(other)]
+
+
+@pytest.mark.parametrize("mode", [0, stat.S_IWUSR | stat.S_IXUSR], ids=["closed", "open to who knows a name"])
+@pytest.mark.parametrize("which", ["scratch", "the agent's folder", "every agent's folder", "shared working"])
+def test_a_night_takes_nothing_from_a_work_area_it_cannot_list(db, workspace, agent, which, mode):  # noqa: F811
+    """In the second mode an entry could still be deleted by its name."""
+    shared = make_file(workspace / "working" / "old.md")
+    inside = {"scratch": (agent / "scratch", [agent / "scratch" / "old.md"]),
+              "the agent's folder": (agent, [agent / "old.md"]),
+              "every agent's folder": (agent.parent, [agent / "old.md", agent / "scratch" / "old.md"]),
+              "shared working": (shared.parent, [shared])}
+    locked, untouched = inside[which]
+    elsewhere = make_file(agent / "working" / "old.md") if locked == shared.parent else shared
+    for path in untouched:
+        make_file(path)
+    locked.chmod(mode)
+    try:
+        report = cleanup.run_cleanup(db, now=WHEN)
+    finally:
+        locked.chmod(0o755)
+    assert all(path.exists() for path in untouched) and not elsewhere.exists()
+    assert report.stopped is None and locked in report.unread and removals(db) == [str(elsewhere)]
+    cleanup.run_cleanup(db, now=WHEN)  # Listed again, they go: nothing else was holding them.
+    assert not any(path.exists() for path in untouched)
 
 
 def test_a_failed_record_returns_the_entry_and_keeps_its_registration(db, agent, monkeypatch):  # noqa: F811
