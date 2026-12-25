@@ -341,7 +341,7 @@
 {#if $isMobile && phoneOpen && phoneTabsOpen}
 	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
 		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { setActiveTab(workspaceKey, id); phoneTabsOpen = false; }, true); }}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 
