@@ -136,6 +136,11 @@ def test_a_path_someone_else_brought_up_to_date_is_not_reported(history_scope, m
     assert 'Partly saved' not in result.line and 'git reset' not in result.line
 
 
+def _as_git_composes(text):
+    """The form Git on macOS keeps: NFC, except for characters such as the Angstrom sign, which it leaves alone."""
+    return '\u212b'.join(unicodedata.normalize('NFC', part) for part in text.split('\u212b'))
+
+
 @pytest.fixture
 def composing_git(history_scope, monkeypatch):
     """A workspace whose Git keeps the composed form of every name it is given, as Git on macOS does.
@@ -144,7 +149,7 @@ def composing_git(history_scope, monkeypatch):
 
     git = guidance_git._git
     monkeypatch.setattr(guidance_git, '_git', lambda repo, *args, **kwargs: git(
-        repo, *(unicodedata.normalize('NFC', arg) for arg in args), **kwargs))
+        repo, *map(_as_git_composes, args), **kwargs))
     workspace, _ = history_scope
     seed(workspace)
     return workspace
@@ -186,7 +191,8 @@ def _stage_and_commit(workspace, *entries):
     _git(['-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'staged'], cwd=workspace)
 
 
-def test_a_save_keeps_the_executable_mode_of_a_decomposed_name(composing_git):
+@pytest.mark.parametrize('name', ['re\u0301sume\u0301.sh', '\u212be\u0301.sh'], ids=['accents', 'not-nfc-in-git'])
+def test_a_save_keeps_the_executable_mode_of_a_decomposed_name(composing_git, name):
     from infra.guidance_git import save_with_history
     from infra.guidance_targets import history_target
 
@@ -195,8 +201,8 @@ def test_a_save_keeps_the_executable_mode_of_a_decomposed_name(composing_git):
                                  author='Tester <t@agents.corsia.local>')
 
     workspace = composing_git
-    script = workspace / 'skills' / 'demo' / 'scripts' / unicodedata.normalize('NFD', 'résumé.sh')
-    stored = unicodedata.normalize('NFC', script.relative_to(workspace).as_posix())
+    script = workspace / 'skills' / 'demo' / 'scripts' / name
+    stored = _as_git_composes(script.relative_to(workspace).as_posix())
     assert save('echo one\n').outcome == 'written'
     script.chmod(0o755)
     _stage_and_commit(workspace, ('100755', index_blob(workspace, stored).split()[1], stored))
