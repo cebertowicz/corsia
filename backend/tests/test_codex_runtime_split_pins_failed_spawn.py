@@ -41,6 +41,7 @@ def _failed_spawn_live(thread_id: str, *, unproven: bool = False, turn=None):
 @pytest.fixture
 def failed_spawn_seams(monkeypatch):
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     calls: list[str] = []
     seams = SimpleNamespace(
@@ -50,19 +51,20 @@ def failed_spawn_seams(monkeypatch):
         end=AsyncMock(return_value=None),
         capture=MagicMock(),
     )
-    monkeypatch.setattr(codex_runtime, "_fence_exact_live", seams.fence)
-    monkeypatch.setattr(codex_runtime, "_release_exact_live", seams.release)
-    monkeypatch.setattr(codex_runtime, "_end_owned_turn", seams.end)
-    monkeypatch.setattr(codex_runtime, "_capture_app_server_request", seams.capture)
+    monkeypatch.setattr(codex_turn_spawn, "_fence_exact_live", seams.fence)
+    monkeypatch.setattr(codex_turn_spawn, "_release_exact_live", seams.release)
+    monkeypatch.setattr(codex_turn_spawn, "_end_owned_turn", seams.end)
+    monkeypatch.setattr(codex_turn_spawn, "_capture_app_server_request", seams.capture)
     return seams
 
 
 async def _finish_failed_under_lock(thread_id, live, session, exc, **kwargs):
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     lock = codex_runtime._LIVE.lock(thread_id)
     async with lock:
-        return await codex_runtime._finish_failed_app_server_spawn(
+        return await codex_turn_spawn._finish_failed_app_server_spawn(
             thread_id, live, session, exc, MagicMock(), held_lock=lock, **kwargs
         )
 

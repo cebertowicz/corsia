@@ -273,6 +273,7 @@ async def test_codex_stop_owned_boundary_failure_preserves_cancel_owner(
     """Codex spawn cleanup cannot replace Stop's cancelled terminal with error."""
     from codex_runtime_fixtures import locked_spawn
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from core.turn_core import TurnIdentity
     from subagents.codex_runtime_state import _APP_SESSIONS, _LIVE, _LiveCodex
 
@@ -304,17 +305,17 @@ async def test_codex_stop_owned_boundary_failure_preserves_cancel_owner(
     async def reusable(_id):
         return session
 
-    monkeypatch.setattr(codex_runtime, "_new_app_server_live", lambda *_a, **_k: live)
-    monkeypatch.setattr(codex_runtime, "_reusable_app_session", reusable)
-    monkeypatch.setattr(codex_runtime, "_resolve_app_server_tools", lambda *_a, **_k: (object(), ()))
-    monkeypatch.setattr(codex_runtime, "_start_live_turn", start)
-    monkeypatch.setattr(codex_runtime, "_configure_spec_app_server_input", configure)
-    monkeypatch.setattr(codex_runtime, "_maintain_codex_initial_boundary", boundary)
-    monkeypatch.setattr(codex_runtime, "_finish_failed_app_server_spawn", reject)
+    monkeypatch.setattr(codex_turn_spawn, "_new_app_server_live", lambda *_a, **_k: live)
+    monkeypatch.setattr(codex_turn_spawn, "_reusable_app_session", reusable)
+    monkeypatch.setattr(codex_turn_spawn, "_resolve_app_server_tools", lambda *_a, **_k: (object(), ()))
+    monkeypatch.setattr(codex_turn_spawn, "_start_live_turn", start)
+    monkeypatch.setattr(codex_turn_spawn, "_configure_spec_app_server_input", configure)
+    monkeypatch.setattr(codex_turn_spawn, "_maintain_codex_initial_boundary", boundary)
+    monkeypatch.setattr(codex_turn_spawn, "_finish_failed_app_server_spawn", reject)
     try:
         with pytest.raises(RuntimeError, match="checkpoint cancelled by Stop"):
             await locked_spawn(
-                codex_runtime._spawn_app_server_turn,
+                codex_turn_spawn._spawn_app_server_turn,
                 "thread-1", "input", current_user_text="input",
                 successor_turn_id=identity.turn_id, codex_thread_id=None,
                 binary="codex", working_dir=None, windows=WindowFacts(128_000, None),
