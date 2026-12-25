@@ -30,7 +30,7 @@ The same receipt and already-ended rules apply.
 
 All three join the caller's write transaction when there is one. An ending has
 no plans route around it to drive the threads it woke, so once its write
-commits it hands them to the application loop itself (``notifications.drive_after_commit``),
+commits it hands them to the application loop itself (``nudge_scheduling.drive_after_commit``),
 as ``boundary.mutate``'s caller does for the person's own Done.
 """
 
@@ -157,7 +157,7 @@ def close_user_step(db, node_id: str, *, reason: str, provenance: str) -> bool:
 def _end(
     db, node_id: str, caller: str, operation: str, params: dict, provenance: str, **word,
 ) -> bool:
-    from plans import notifications, user_settle
+    from plans import notifications, nudge_scheduling, user_settle
 
     with transaction(db) as connection:
         node = service._node_row(connection, node_id)
@@ -174,7 +174,7 @@ def _end(
                 {"db": connection, "actor_id": None, "provenance": provenance},
                 **word,
             )
-        notifications.drive_after_commit(connection, woken)
+        nudge_scheduling.drive_after_commit(connection, woken)
         waiting = connection.execute(
             "SELECT COUNT(*) FROM plan_node_dependencies WHERE depends_on_node_id=?", (node_id,),
         ).fetchone()[0]
