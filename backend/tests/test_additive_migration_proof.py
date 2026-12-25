@@ -164,6 +164,15 @@ _PINNED_BODIES = {
     ''',
     233: '''
     def step(conn):
+        conn.execute("DROP INDEX IF EXISTS idx_learning_loop_triage_subject")
+        conn.execute("DROP INDEX IF EXISTS idx_learning_loop_outcome_subject")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "context_change_journal" not in tables:
+            return
+        conn.execute(CREATE_NOTE_INDEX)
+    ''',
+    234: '''
+    def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "activity_rank_nudges" not in tables:
             return
@@ -403,6 +412,13 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "CREATE INDEX IF NOT EXISTS idx_llm_usage_thread\n"
         "        ON llm_usage(thread_id, created_at)"
     )
+    from infra.migration_233_to_234_correction_points import CREATE_NOTE_INDEX
+    assert ' '.join(CREATE_NOTE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_context_changes_correction_note ON context_change_journal("
+        "CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.correction_subject') END, "
+        "created_at) WHERE CASE WHEN json_valid(details_json) THEN json_extract(details_json,'$.kind') "
+        "END='correction_note'"
+    )
 
     from infra.migration_231_to_232_parked_event_index import CREATE_INDEX as PARKED_EVENT_INDEX
     assert ' '.join(PARKED_EVENT_INDEX.split()) == (
@@ -410,7 +426,7 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "ON dead_letter_events(internal_event, external_id)"
     )
 
-    from infra.migration_233_to_234_activity_reviews import COLUMNS as REVIEW_COLUMNS
+    from infra.migration_234_to_235_activity_reviews import COLUMNS as REVIEW_COLUMNS
     assert REVIEW_COLUMNS == (
         ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
         ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),
@@ -448,6 +464,13 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE UNIQUE INDEX idx_messages_id_session ON messages(id, thread_id);
             CREATE INDEX idx_artifact_reconcile_receipts_session
                 ON artifact_reconcile_receipts(thread_id, created_at DESC);
+            CREATE TABLE context_change_journal (details_json TEXT, created_at TEXT);
+            CREATE TABLE outcome_events (subject_key TEXT, event_name TEXT);
+            -- The unique indexes step 233 drops.
+            CREATE UNIQUE INDEX idx_learning_loop_triage_subject ON outcome_events(subject_key)
+                WHERE event_name='learning_loop.correction_triage';
+            CREATE UNIQUE INDEX idx_learning_loop_outcome_subject ON outcome_events(subject_key)
+                WHERE event_name='learning_loop.correction_outcome';
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -507,4 +530,10 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 # Adding a nullable column rewrites no row: the ALTER on the
                 # usage ledger is the whole of step 230.
                 version == 230 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'llm_usage')
+            ) or (
+                # Dropping an index writes no table row: the two drops and their schema-row deletes.
+                version == 233 and (event[:3] in {
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_learning_loop_triage_subject', 'outcome_events'),
+                    (sqlite3.SQLITE_DROP_INDEX, 'idx_learning_loop_outcome_subject', 'outcome_events'),
+                } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))
             ) for event in events), events

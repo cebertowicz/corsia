@@ -211,9 +211,6 @@ KNOWN_INDIRECT: dict[str, str] = {
     "api/measurement_prepared.py::_restore": (
         "table comes from DDL/_ROOT_TABLES/_SCOPE_TABLES: measurement snapshot tables"
     ),
-    "api/measurement_recent.py::measurement_key_figures.query": (
-        "table is PREPARED_SCOPE, the measurement scope temp table"
-    ),
     "api/measurement_model_cost.py::materialize_chain": (
         "table is CHAIN_TABLE, the measurement task-chain temp table"
     ),

@@ -39,6 +39,7 @@
 	} = $props();
 
 	let paneWidth = $state(0);
+	let paneCol = $state<HTMLElement>();
 	$effect(() => {
 		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
 		return () => onHeaderInset(null);
@@ -171,11 +172,16 @@
 		});
 	});
 
-	/** After the open item leaves, focus that went with it lands on the row now open, never on the page. */
+	/**
+	 * After the open item leaves, focus that went with it lands on the row now open, never on the page. A phone
+	 * showing the next item hides the list behind it, so there focus lands on that item's own heading.
+	 */
 	async function refocus() {
 		await tick();
 		const active = typeof document === 'undefined' ? null : document.activeElement;
-		if (!active || active === document.body) list?.focusOpen();
+		if (active && active !== document.body) return;
+		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1[tabindex]') ?? paneCol)?.focus();
+		else list?.focusOpen();
 	}
 
 	/** Opening another row is moving on: a kept item is let go. */
@@ -326,7 +332,7 @@
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" data-notice-clear={$isMobile ? undefined : ''} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" tabindex="-1" data-notice-clear={$isMobile ? undefined : ''} bind:this={paneCol} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
@@ -341,7 +347,7 @@
 {#if $isMobile && phoneOpen && phoneTabsOpen}
 	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
 		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { setActiveTab(workspaceKey, id); phoneTabsOpen = false; }, true); }}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 

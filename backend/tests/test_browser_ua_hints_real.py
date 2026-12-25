@@ -17,7 +17,7 @@ import pytest
 
 from host_access import browser_cdp, browser_launch, browser_ua_hints
 from host_access.browser_chrome import ChromeProcess
-from host_access.browser_ua_hints import HintKeeper
+from host_access.browser_ua_hints import PageKeeper
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get('CORSIA_NATIVE_BROWSER_TEST') != '1', reason='explicit native-browser job only',
@@ -91,7 +91,7 @@ async def _until(check, seconds: float = 15) -> None:
 async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_path):
     chrome = await _launch(tmp_path)
     try:
-        assert chrome.hints is not None
+        assert chrome.keeper is not None
         with _site() as (origin, reports, headers):
             async with browser_cdp.CdpClient(chrome.endpoint) as agent:  # stands in for the agent's own connection
                 full = (await agent.call('Browser.getVersion'))['product'].rsplit('/', 1)[-1]
@@ -107,17 +107,17 @@ async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_pa
         assert full in headers['popup'].get('sec-ch-ua-full-version-list', ''), headers
     finally:
         await chrome.close()
-    assert chrome.hints is None
+    assert chrome.keeper is None
 
 
 async def test_a_held_frame_is_released_when_its_keeper_goes(tmp_path, monkeypatch):
     """A keeper that never resumes a frame (it failed, or the server stopped) still can't leave it held."""
-    fill = HintKeeper._fill
+    fill = PageKeeper._fill
 
     async def hold_frames(self, target, parent=None):
         if (target.get('targetInfo') or {}).get('type') != 'iframe':
             await fill(self, target, parent)
-    monkeypatch.setattr(HintKeeper, '_fill', hold_frames)
+    monkeypatch.setattr(PageKeeper, '_fill', hold_frames)
     chrome = await _launch(tmp_path)
     try:
         with _site() as (origin, reports, _headers):
@@ -125,9 +125,9 @@ async def test_a_held_frame_is_released_when_its_keeper_goes(tmp_path, monkeypat
                 await agent.call('Target.createTarget', url=f'{origin}/main')
                 await _until(lambda: 'frame' in reports, seconds=3)
                 assert 'main' in reports and 'frame' not in reports  # the cross-site frame waits for its details
-                assert chrome.hints is not None
-                await chrome.hints.stop()
-                chrome.hints = None
+                assert chrome.keeper is not None
+                await chrome.keeper.stop()
+                chrome.keeper = None
                 await _until(lambda: 'frame' in reports)
         assert 'frame' in reports
     finally:
@@ -136,18 +136,18 @@ async def test_a_held_frame_is_released_when_its_keeper_goes(tmp_path, monkeypat
 
 async def test_a_frame_loads_when_another_connection_starts_watching_its_page(tmp_path, monkeypatch):
     """The agents' browser tool does so while the keeper holds the frame; Chrome then refuses the keeper's release."""
-    fill, held, watched, refused = HintKeeper._fill, asyncio.Event(), asyncio.Event(), []
+    fill, held, watched, refused = PageKeeper._fill, asyncio.Event(), asyncio.Event(), []
 
     async def late(self, target, parent=None):
         if (target.get('targetInfo') or {}).get('type') == 'iframe' and target.get('waitingForDebugger'):
             held.set()
             await asyncio.wait_for(watched.wait(), 10)
         await fill(self, target, parent)
-    monkeypatch.setattr(HintKeeper, '_fill', late)
+    monkeypatch.setattr(PageKeeper, '_fill', late)
     monkeypatch.setattr(browser_ua_hints.log, 'debug', lambda _message, *args: refused.append(args[-1]))
     chrome = await _launch(tmp_path)
     try:
-        assert chrome.hints is not None
+        assert chrome.keeper is not None
         with _site() as (origin, reports, _headers):
             async with browser_cdp.CdpClient(chrome.endpoint) as agent:
                 page = (await agent.call('Target.createTarget', url=f'{origin}/outer'))['targetId']

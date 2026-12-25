@@ -25,7 +25,9 @@ in the plan waits on it to be selected again.
 
 from __future__ import annotations
 
-from plans.plan_wake import ACTIVITY_REVIEW, CONDUCTOR_TASK_SETTLED, LATER_REVIEW, REVIEW_PASSED, TASK_CLOSED
+from plans.plan_wake import (
+    ACTIVITY_REVIEW, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED, TASK_CLOSED,
+)
 
 #: The continuation kind a result-bearing plan wake carries.
 PLAN_WAKE = "plan_wake"
@@ -35,11 +37,20 @@ PAUSE_STEER = "plan_pause_steer"
 KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 #: Wakes that report an outcome the recipient asked to hear about another
 #: plan's task (#488), ask it to review its own pile of set-aside work or the
-#: person's Activity it leads, or report that a review it handed out passed (its
-#: run may have just ended). They are the recipient's reason to act, so they stay
+#: person's Activity it leads, report that a review it handed out passed (its
+#: run may have just ended), or report that a question it asked went away with
+#: its source task (#3504). They are the recipient's reason to act, so they stay
 #: current while its plan is active even when it holds no open work a leaf
 #: projection would list.
-_NEWS_WAKES = frozenset({ACTIVITY_REVIEW, CONDUCTOR_TASK_SETTLED, LATER_REVIEW, REVIEW_PASSED})
+_NEWS_WAKES = frozenset({
+    ACTIVITY_REVIEW, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
+})
+#: News a paused plan cannot work out again at resume: a question withdrawn from
+#: the person's queue leaves nothing in the plan that says it was ever waiting.
+#: It stays current while the plan is paused, so it is queued, starts no Turn and
+#: ends as one line in the agent's digest (pause contract rule 2,
+#: ``pause_authority.set_aside_while_paused``).
+_KEPT_WHILE_PAUSED = frozenset({DECISION_WITHDRAWN})
 
 
 def condition(
@@ -98,11 +109,13 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
     if condition.get("kind") == PAUSE_STEER:
         return _pause_heard(db, thread_id, plan_id)
     plan = db.execute(
-        "SELECT * FROM plans WHERE id=? AND state='active'", (plan_id,),
+        "SELECT * FROM plans WHERE id=? AND state IN ('active','paused')", (plan_id,),
     ).fetchone()
     if plan is None:
         return False
     kind = str(condition.get("transition") or "").partition(":")[0]
+    if plan["state"] == "paused":
+        return kind in _KEPT_WHILE_PAUSED
     if kind in _NEWS_WAKES:
         return True
     if kind == TASK_CLOSED:

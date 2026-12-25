@@ -207,7 +207,7 @@ class TestMigration230To231:
 
     def test_the_step_is_registered_and_the_version_is_current(self):
         assert MIGRATIONS[230] is migrate_230_to_231
-        assert SCHEMA_VERSION == 234
+        assert SCHEMA_VERSION == 235
 
     def test_upgrade_keeps_old_rows_null_and_new_writes_land(self):
         db = self._version_230()
