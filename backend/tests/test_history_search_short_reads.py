@@ -86,7 +86,9 @@ def test_a_search_that_passes_nothing_nears_one_pass_in_stored_order(search_db):
 
     def note(sql: str) -> None:
         if "match_rank" in sql:
-            reads.append([hit[0] for hit in json.loads(re.search(r"json_each\('(.*?)'\)", sql)[1])])
+            hits = re.search(r"json_each\('(.*?)'\)", sql)
+            assert hits is not None
+            reads.append([hit[0] for hit in json.loads(hits[1])])
 
     search_db.set_trace_callback(note)
     assert search_messages_fts(search_db, "heron", reader=Reader.person(), sender="plan_wake") == []
