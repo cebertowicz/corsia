@@ -234,7 +234,8 @@ def open_wait_intervals(
 # Notifications raised by a plan write, driven after its commit.
 from plans.notifications import (
     collect_touched, collect_wake_recipients, deliver as deliver_notifications, deliver_deferred, drive_after,
-    drive_after_response, drive_deferred, drive_threads, notify_after_commit, prepare_after_commit,
+    drive_after_commit, drive_after_response, drive_deferred, drive_threads, notify_after_commit,
+    prepare_after_commit,
 )
 from plans.nudge_scheduling import (
     schedule_after_commit, schedule_thread_after_commit, schedule_for_accepted_input, thread_plan_ids,

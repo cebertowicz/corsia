@@ -30,7 +30,7 @@ The same receipt and already-ended rules apply.
 
 All three join the caller's write transaction when there is one. An ending has
 no plans route around it to drive the threads it woke, so once its write
-commits it hands them to the application loop itself (``_drive_after_commit``),
+commits it hands them to the application loop itself (``notifications.drive_after_commit``),
 as ``boundary.mutate``'s caller does for the person's own Done.
 """
 
@@ -174,7 +174,7 @@ def _end(
                 {"db": connection, "actor_id": None, "provenance": provenance},
                 **word,
             )
-        _drive_after_commit(connection, woken)
+        notifications.drive_after_commit(connection, woken)
         waiting = connection.execute(
             "SELECT COUNT(*) FROM plan_node_dependencies WHERE depends_on_node_id=?", (node_id,),
         ).fetchone()[0]
@@ -194,33 +194,6 @@ def _notify_after_commit(connection, plan_id: str) -> None:
     except TransactionOwnershipError:
         log.warning("plan %s readers not notified of a restated step: the write's transaction is not owned here",
                     plan_id)
-
-
-def _drive_after_commit(connection, woken: list[str]) -> None:
-    """Start the woken agents' Turns once this write commits (#3191).
-
-    Their wakes are durable in their FIFOs either way; with no application
-    loop (a script, a unit test) the next input claims them, as before.
-    """
-    if not woken:
-        return
-    import infra.app_loop as app_loop
-    from infra.database import TransactionOwnershipError
-    from infra.write_effects import after_commit
-    from plans.notifications import drive_threads
-
-    def submit() -> None:
-        try:
-            app_loop.submit(drive_threads(tuple(woken)))
-        except app_loop.AppLoopUnavailable:
-            log.debug("no application loop to drive %s; their wakes stay queued", woken)
-
-    try:
-        after_commit(connection, submit)
-    except TransactionOwnershipError:
-        # As plans_changed and the status drain do: the step's write stands and the wakes stay queued.
-        log.warning("woken agents %s not driven: the write's transaction is not owned here; "
-                    "their wakes stay queued", woken)
 
 
 def opened(db, plan_id: str, node_id: str) -> bool:

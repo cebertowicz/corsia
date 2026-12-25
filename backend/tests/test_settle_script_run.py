@@ -575,3 +575,31 @@ async def test_a_step_run_that_fails_for_its_own_reasons_does_not_wake_the_owner
     assert owner_wakes(queued["db"]) == []
     assert driven == []
     assert len(author_notes(queued["db"], queued["step"])) == 1
+
+
+@pytest.mark.parametrize("report", [
+    pytest.param({"stdout": line()}, id="passed"),
+    pytest.param({"stdout": line("fail", "Totals off for refunds.")}, id="sent-back"),
+    pytest.param({"stdout": ""}, id="no-verdict"),
+])
+async def test_an_idle_authors_turn_starts_once_the_script_settles(queued, monkeypatch, report):
+    """The author's wake is written with the settlement; its Turn starts after that write commits (#4757)."""
+    import asyncio
+
+    from infra import app_loop
+
+    driven = []
+
+    async def drive_thread(thread_id, *args, **kwargs):
+        driven.append((thread_id, queued["db"].in_transaction))
+
+    monkeypatch.setattr("infra.thread_execution.drive_thread", drive_thread)
+    app_loop.capture(asyncio.get_running_loop())
+    try:
+        await drive(queued, monkeypatch, **report)
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+    finally:
+        app_loop.clear()
+
+    assert driven == [("parent", False)]

@@ -325,6 +325,33 @@ async def drive_after(release, threads: Iterable[str]) -> None:
         await drive_threads(threads)
 
 
+def drive_after_commit(connection, woken: Iterable[str]) -> None:
+    """Start the Turns of the threads a write woke once it commits, for a write no caller awaits (#3191, #4757).
+
+    Their wakes are durable in their FIFOs either way; with no application
+    loop (a script, a unit test) the next input claims them, as before.
+    """
+    woken = tuple(woken)
+    if not woken:
+        return
+    import infra.app_loop as app_loop
+    from infra.database import TransactionOwnershipError
+    from infra.write_effects import after_commit
+
+    def submit() -> None:
+        try:
+            app_loop.submit(drive_threads(woken))
+        except app_loop.AppLoopUnavailable:
+            logger.debug("no application loop to drive %s; their wakes stay queued", woken)
+
+    try:
+        after_commit(connection, submit)
+    except TransactionOwnershipError:
+        # As plans_changed and the status drain do: the write stands and the wakes stay queued.
+        logger.warning("woken agents %s not driven: the write's transaction is not owned here; "
+                       "their wakes stay queued", woken)
+
+
 def deliver_deferred(value):
     """Deliver a deferred mutation nudge and restore its public result shape."""
     if not isinstance(value, DeferredMutation):
