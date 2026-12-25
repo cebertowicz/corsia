@@ -832,9 +832,8 @@ def test_a_review_says_when_a_destination_is_cut(tmp_path) -> None:
     assert (len(texts["bootloader"]), len(texts["skills"]), len(texts["reference_files"])) == (12_000, 20, 40)
     assert "first 12000 of 12001 characters" in texts["bootloader_cut"]
     assert "first 20 of 21 skills" in texts["skills_cut"]
-    # Only a skill can be created here, so only its line asks for a look first.
-    assert "Before you name a new skill" in texts["skills_cut"]
     assert "first 40 of 41 reference files" in texts["reference_files_cut"]
+    assert all("Before you add anything new" in texts[f"{part}_cut"] for part in ("bootloader", "skills"))
 
 
 def test_a_review_that_shows_everything_marks_no_cut(tmp_path) -> None:

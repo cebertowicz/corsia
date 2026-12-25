@@ -239,16 +239,19 @@ def _trial_destination(place: ThreadPlace, decision: Decision) -> Destination:
     return Destination("trial", place.tray / "skills" / name / "SKILL.md")
 
 
-def _show(texts: dict[str, Any], part: str, whole: str | list, limit: int, unit: str, advice: str) -> None:
+def _show(texts: dict[str, Any], part: str, whole: str | list, limit: int, unit: str) -> None:
     """Put the first ``limit`` of one part in the block, with a line that says what was cut.
 
     The review is skipped whole when it leaves the checkpoint no room, so each part is
-    bounded. Its reader is a checkpoint, which cannot open files: ``advice`` names only
-    what it may already hold.
+    bounded. Its reader is a checkpoint, which cannot open files: the line sends it only
+    to what it may already hold.
     """
     texts[part] = whole[:limit]
     if len(whole) > limit:
-        texts[f"{part}_cut"] = f"Only the first {limit} of {len(whole)} {unit} are shown. {advice}"
+        texts[f"{part}_cut"] = (
+            f"Only the first {limit} of {len(whole)} {unit} are shown. Before you add anything new, look for it in "
+            "your delivered bootloader and skill list too, if you have them. You can name a skill or file not shown."
+        )
 
 
 def destination_texts(
@@ -263,10 +266,7 @@ def destination_texts(
     if include_bootloader:
         context = context_file(place)
         if context is not None and context.exists():
-            _show(
-                texts, "bootloader", context.read_text(), 12_000, "characters",
-                "Before you add a lesson, look for it in your delivered bootloader too, if you have it.",
-            )
+            _show(texts, "bootloader", context.read_text(), 12_000, "characters")
     skills = []
     if place.tray is not None and (place.tray / "skills").is_dir():
         for skill in sorted((place.tray / "skills").glob("*/SKILL.md")):
@@ -278,16 +278,10 @@ def destination_texts(
                 "name": skill.parent.name,
                 "description": skill_description(skill.read_text()) or "",
             })
-    _show(
-        texts, "skills", skills, 20, "skills",
-        "Before you name a new skill, look for one that fits in your delivered skill list too, if you have it.",
-    )
+    _show(texts, "skills", skills, 20, "skills")
     if place.reference_dir is not None and place.reference_dir.is_dir():
         names = sorted(path.name for path in place.reference_dir.glob("*.md"))
-        _show(
-            texts, "reference_files", names, 40, "reference files",
-            "You can name one of the others if you know it.",
-        )
+        _show(texts, "reference_files", names, 40, "reference files")
     return texts
 
 
