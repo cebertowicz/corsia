@@ -49,9 +49,10 @@ def thread_workflow_owners(thread_id: str, db: Any) -> dict[str, WorkflowOwner]:
 def owner_still_named(entry: WorkflowOwner) -> bool:
     """Whether the skill ``entry`` was read from still has its name and its ``workflow.owner`` key.
 
-    Reads that one skill's files, so a caller holding a lock can check an entry it read before.
+    Reads that one skill's files, so a caller holding a lock can check an entry it read before. It is
+    the scan's own read of the same path, so the two differ only when a file changed in between.
     """
-    now = validate_skill_file(Path(entry.skill.path))
+    now = validate_skill_file(entry.skill.found_at)
     return now.ok and now.name == entry.skill.name and _owner_key(now.corsia) == _owner_key(entry.skill.corsia)
 
 

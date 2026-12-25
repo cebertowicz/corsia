@@ -663,6 +663,34 @@ async def test_a_lead_replaced_after_the_read_is_judged_by_its_own_workflows(wor
     assert probe["reads"] == [False, False], probe
 
 
+async def test_a_workflow_whose_skill_file_is_a_link_is_read_once_to_choose_the_creator(world, monkeypatch):
+    """A SKILL.md can be a link into another folder, with its corsia.yaml beside the link. The check
+    under the lock finds it as the read did, so with nothing edited the save doesn't start again."""
+    from tools import workflow_owners
+
+    _skill(world, "ship")
+    found, target = world / "skills" / "ship" / "SKILL.md", world / "elsewhere" / "SKILL.md"
+    target.parent.mkdir()
+    found.rename(target)
+    found.symlink_to(target)
+    real, leads = workflow_owners.thread_workflow_owners, []
+
+    def read(lead, db):
+        leads.append(lead)
+        assert len(leads) < 4, "the save keeps starting again"
+        return real(lead, db)
+
+    monkeypatch.setattr(workflow_owners, "thread_workflow_owners", read)
+    path = _standards_folder(world) / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert not saved.startswith("Error"), saved
+    assert "is a standard of" in json.loads(saved)["standards_check"]
+    assert path.read_text() == "Be careful.\n"
+    assert leads == ["lead", "lead"]  # to choose the creator, then for the line
+
+
 async def test_a_save_whose_creator_is_not_checked_reads_no_workflows_to_land(world, monkeypatch):
     """The workspace's lead may write in a project's folder unchecked, so skills that can't be read
     cost it only the line, never the save."""
