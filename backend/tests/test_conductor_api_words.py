@@ -276,6 +276,19 @@ def _cloud_off(db, on=True):
     db.commit()
 
 
+#: Reads that answer the signed-in person only, so no agent's copy exists to withhold words from.
+PERSON_ONLY = {"/api/attention/places/nodes/{node_id}"}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_is_refused_a_person_only_read(scene):
+    path = f"/api/attention/places/nodes/{scene['task']}"
+    assert "SEALED reason" in json.dumps(_person(path, {}))
+    result = await CorsiaApiTool().execute("GET", path, query={}, _thread_id="agent")
+    assert json.loads(result)["status"] == 403
+    assert "SEALED" not in result
+
+
 def test_every_open_attention_and_plan_read_is_guarded():
     """A new read of asks or plans that agents can call must be added to ``READS``, or ruled out here."""
     from main import app
@@ -284,7 +297,7 @@ def test_every_open_attention_and_plan_read_is_guarded():
     found = {route.path for route in registered_routes(app)
              if getattr(route, "path", "").startswith(words) and "GET" in (getattr(route, "methods", None) or ())
              and route_class(route) == "open"}
-    assert found == set(READS)
+    assert found == set(READS) | PERSON_ONLY
 
 
 def test_the_scene_lists_every_kind_of_activity_row(scene):
