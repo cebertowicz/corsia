@@ -251,6 +251,11 @@ async def test_an_edit_and_several_edits_each_carry_it(own):
 
 
 SHARED_ARGS = dict(description="Standards for shipping", update_trigger="When a correction lands")
+COULD_NOT_CHECK = (
+    'CORSIA could not check whether a workflow uses the name "{name}", '
+    "so it can't tell whether agents are handed this file. "
+    "A standard under another name may already hold lines: read it before you write to it."
+)
 
 
 async def test_nothing_else_is_told(own):
@@ -300,7 +305,7 @@ async def test_a_save_through_the_open_document_carries_no_line(
     finally:
         await manager.close()
     closed = await WriteFileTool(workspace=workspace).execute(str(path), "Be careful again.\n", **context)
-    assert json.loads(closed)["standards_check"].startswith("Nothing uses this name yet: "), closed
+    assert json.loads(closed)["standards_check"] == COULD_NOT_CHECK.format(name="ship"), closed
 
 
 async def test_a_file_owned_by_another_thread_is_not_a_standard(world):
@@ -341,12 +346,7 @@ async def test_a_projects_file_uses_the_projects_words(world):
     assert json.loads(matching)["standards_check"] == (
         "This file is a standard of this project's workflow \"ship\"."
     )
-    assert json.loads(unmatched)["standards_check"] == (
-        "Nothing uses this name yet: no workflow this project uses is named \"client-letters\", so no "
-        f"agent is handed this file. Workflows this project uses: {_workflows('cond')}. "
-        "If you meant one of those, that workflow's standard may already hold lines: "
-        "read it before you write to it."
-    )
+    assert json.loads(unmatched)["standards_check"] == COULD_NOT_CHECK.format(name="client-letters")
 
 
 async def test_a_project_with_no_lead_cannot_be_checked(world):
@@ -371,6 +371,46 @@ async def test_a_project_with_no_lead_cannot_be_checked(world):
         "so it can't tell whether agents are handed this file. "
         "A standard under another name may already hold lines: read it before you write to it."
     )
+
+
+async def test_a_shared_name_the_lead_cannot_run_is_not_called_unused(world):
+    """Only the lead's workflows are compared with a shared file's name, and that is not every
+    workflow that can use it: a step is handed a shared file under its own workflow's name
+    whichever agent there owns the step. So the save says it could not check, never that nobody
+    is handed the file."""
+    from registry.instruction_owners import InstructionFile, is_allowed_owner, recorded_owner
+
+    _skill(world, "ship")
+    in_project = _standards_folder(world / "projects" / "alpha") / "client-letters.md"
+    in_workspace = _standards_folder(world) / "client-letters.md"
+
+    project = await _save(
+        world, in_project, "Write it twice.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+    workspace = await _save(world, in_workspace, "Write it twice.\n", "lead", **SHARED_ARGS)
+
+    for saved in (project, workspace):
+        assert json.loads(saved)["standards_check"] == COULD_NOT_CHECK.format(name="client-letters")
+    # The owner check a step start makes for a step of any workflow named "client-letters" there
+    # (core.step_standards.resolve_files): it passes, so such a step would be handed the file.
+    db = get_db()
+    try:
+        file = InstructionFile(in_project, "project", "alpha", "alpha", "client-letters")
+        assert is_allowed_owner(recorded_owner(in_project, db=db), file, db=db)
+    finally:
+        db.close()
+
+
+async def test_a_save_into_another_agents_folder_carries_no_line(world):
+    """The line speaks of "your workflow". Saved by someone else, it would name workflows that are
+    not the reader's, so the reply is the write's own."""
+    _skill(world, "ship")
+    path = _own_standards(world, "agent-a", "ship")
+
+    saved = await _save(world, path, "Be careful.\n", "lead")
+
+    assert not saved.startswith("Error"), saved
+    assert path.read_text() == "Be careful.\n"
+    assert "workflow" not in saved, saved
 
 
 @pytest.fixture

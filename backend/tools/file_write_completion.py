@@ -110,6 +110,10 @@ def saved_file_line(path: Path, result: str, *, thread_id: str | None, workspace
         repaired = own_owner(path, file=file, thread_id=thread_id, workspace=workspace, db=db)
         if file.workflow_ref is None:  # an instruction file, not a standards file: no line
             return result
+        if file.scope == "agent" and file.scope_id != thread_id:
+            # Saved into another agent's folder: the line speaks of "your workflow", which would
+            # not be the reader's. The reply is the write's own.
+            return result
         line = _standards_line(file, thread_id=thread_id, db=db, repaired=repaired)
         return _with_line(result, "standards_check", line)
     except Exception:
@@ -120,11 +124,14 @@ def saved_file_line(path: Path, result: str, *, thread_id: str | None, workspace
 
 
 def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
-    """The line for a standards file: the question a step start asks, answered at the save.
+    """The line for a standards file: what its name means, as far as this save checked.
 
-    ``names`` is every workflow the file's scope lead can run, read as the step start reads it. A
-    repair that failed, or a read that raised, leaves the names unknown, and the line then says
-    CORSIA could not check rather than naming an owner that may not be there.
+    The name is compared with the workflows the lead of the file's place can run, and the file's
+    recorded owner with that workflow's owner. For an agent's own file the lead is the agent, so
+    the comparison is complete. For a project's or the workspace's file it is not: a step is handed
+    a shared file under its own workflow's name whichever agent there owns the step, so a name the
+    lead cannot run may still be an agent's own workflow. The line then says CORSIA could not
+    check, as it does when a repair failed or a read raised, rather than say nothing uses the name.
     """
     from core.placement_proposal import is_local_only
     from registry.instruction_owners import owner_allowed, recorded_owner, scope_lead
@@ -138,6 +145,8 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
         # One read of the lead's workflows answers both questions: the names, and the owner check.
         workflows = None if lead is None else thread_workflow_owners(lead, db)
         names = None if workflows is None else list(workflows)
+        if names is not None and file.scope != "agent" and file.workflow_ref not in names:
+            names = None  # only the lead's workflows were compared: not enough to say nobody uses it
         entry = None if workflows is None else workflows.get(file.workflow_ref)
         owner_ok = owner_allowed(
             recorded_owner(file.path, db=db), file, None if entry is None else entry.owner, db=db
