@@ -31,6 +31,10 @@ OTHER_ACCOUNT = (
     "This draft was written from {address}. To use another account, save a new draft "
     "(omit draft_id) with that account_id and show the person."
 )
+CHANGED_SINCE_READ = (
+    "Not saved: this draft changed since you last read it, maybe by the person. "
+    "Read it, keep what they changed, then save again with this draft_id."
+)
 CHANGED_WHILE_SAVING = "The draft changed while it was being saved, so it is not recorded. Save it again."
 FILE_UNREADABLE = "Not saved: the draft's file could not be read, so nothing was written."
 
@@ -180,21 +184,6 @@ def checked_open_draft(thread_id: str, draft_id: object, kind: str, account_id: 
     return row
 
 
-def _unread_change_refusal(path: str, data: bytes) -> str:
-    return (
-        f"Not saved: this draft changed since you last read it, maybe by the person. "
-        f"{draft_reads.how_to_read(path, data)}, keep what they changed, then save again with this draft_id."
-    )
-
-
-def _changed_while_saving(path: str, data: bytes) -> str:
-    """An open draft's words: what is there now is a version the agent never read, so its next save needs a read."""
-    return (
-        f"The draft changed while it was being saved, so it is not recorded. "
-        f"{draft_reads.how_to_read(path, data)}, keep what changed, then save again with this draft_id."
-    )
-
-
 def _refuse_unread_change(thread_id: str, existing: dict[str, Any], path: Path, relative: str) -> None:
     """Refuse a save that would write over a change the agent never read. Blocking; runs inside the draft
     lock and before anything is written.
@@ -211,7 +200,7 @@ def _refuse_unread_change(thread_id: str, existing: dict[str, Any], path: Path, 
         return
     known = draft_reads.revision_of(thread_id, path) or str(existing["recorded_revision"])
     if document_revision(current) != known:
-        raise DraftStorageRefused(_unread_change_refusal(str(existing["path"]), current))
+        raise DraftStorageRefused(CHANGED_SINCE_READ)
 
 
 def due_fields() -> dict[str, Any]:
@@ -293,7 +282,7 @@ async def _save_draft(
                             ("path", "description"), written, name="write_file", is_cc_builtin=False, origin=None, db=None)
         data = await run_in_db(_read_bytes, relative)
         if data != text.encode("utf-8"):
-            raise DraftStorageRefused(_changed_while_saving(relative, data or b"") if existing else CHANGED_WHILE_SAVING)
+            raise DraftStorageRefused(CHANGED_WHILE_SAVING)
         if existing:
             saved = await run_in_db(record_draft, str(existing["id"]), data, target)
             # This save just served the file's bytes; what the agent read of it is no longer apart.
