@@ -41,6 +41,8 @@ describe('a row’s reason and due mark', () => {
 			.toBe('Set aside by Ecosystem: waits on the release');
 		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.', name: 'CORSIA Conductor' }), TODAY))
 			.toBe('Set aside by CORSIA Conductor: Lower than the release items.');
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Waits on the logo', name: 'CORSIA Conductor', date: '2026-12-21' }), TODAY))
+			.toBe('Set aside by CORSIA Conductor until Monday: Waits on the logo');
 		expect(reasonLine(row(null), TODAY)).toBe('Set aside');
 	});
 	it('says on an open Today row who brought it forward, and otherwise why it is ranked there', () => {
