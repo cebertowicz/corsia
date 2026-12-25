@@ -30,7 +30,6 @@
     "backend/api/doc_comments.py::create_comment": 21,
     "backend/api/drain.py::settle_restart_exit": 15,
     "backend/api/files_load.py::read_document": 21,
-    "backend/api/fs_browse.py::browse": 22,
     "backend/api/google.py::connect": 15,
     "backend/api/measurement.py::_row": 48,
     "backend/api/measurement.py::series_payload": 36,
