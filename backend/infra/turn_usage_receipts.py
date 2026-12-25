@@ -11,15 +11,17 @@ from typing import Any
 from loguru import logger
 
 from infra.database import get_db, write_transaction
+from infra.db_async import run_in_db
 from infra.llm_usage_events import emit_llm_usage_recorded
 
 
 from infra.cache_write_split import split_columns, split_from_columns
 from infra.usage_row import MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
 
-# One pass can recover a full maximum-length Native Turn (200 provider calls)
-# plus headroom without making service startup proportional to retained history.
-STARTUP_USAGE_RECEIPT_LIMIT = 256
+# One batch can recover a full maximum-length Native Turn (200 provider calls)
+# plus headroom. Startup waits for one batch, so it is not proportional to
+# retained history; the rest follow in batches once the service is up.
+USAGE_RECEIPT_BATCH = 256
 
 
 class UsageReceiptError(RuntimeError):
@@ -333,47 +335,64 @@ def project_thread_usage_before_turn_deletion(db: Any, thread_id: str) -> int:
 
 
 def reconcile_pending_turn_usage(db: Any | None = None) -> int:
-    """Run one bounded startup pass over durable pending Turn receipts."""
+    """Project the first batch of pending Turn receipts, before the service opens."""
+    return _project_batch((0, ""), db)[0]
+
+
+async def finish_pending_turn_usage() -> None:
+    """Project every receipt still pending after start, one batch at a time.
+
+    The position only moves forward, so a receipt that fails again is passed
+    over and kept for the next startup. A live Turn's receipt is safe to meet
+    here: each one is consumed in one transaction, by whoever reaches it first.
+    """
+    position: tuple[int, str] | None = (0, "")
+    projected = 0
+    while position is not None:
+        inserted, position = await run_in_db(_project_batch, position)
+        projected += inserted
+    if projected:
+        logger.info("llm_usage: projected {} pending receipt(s) after startup", projected)
+
+
+def _project_batch(
+    after: tuple[int, str], db: Any | None = None,
+) -> tuple[int, tuple[int, str] | None]:
+    """Project one batch past ``after`` (turn order, receipt id).
+
+    Returns how many ledger rows it wrote and the position to go on from, or
+    None when nothing is left past it.
+    """
     own_connection = db is None
     connection = db or get_db()
+    order, last_receipt = after
     try:
-        pending = [
-            (str(row["turn_id"]), str(row["receipt_id"]))
-            for row in connection.execute(
-                """SELECT turns.id AS turn_id, receipts.key AS receipt_id
-                   FROM active_turns AS turns,
-                        json_each(turns.usage_receipts_json) AS receipts
-                   WHERE turns.usage_receipts_json <> '{}'
-                   ORDER BY turns.turn_order,receipts.key
-                   LIMIT ?""",
-                (STARTUP_USAGE_RECEIPT_LIMIT,),
-            ).fetchall()
-        ]
+        pending = connection.execute(
+            """SELECT turns.turn_order, turns.id, receipts.key
+               FROM active_turns AS turns,
+                    json_each(turns.usage_receipts_json) AS receipts
+               WHERE turns.usage_receipts_json <> '{}'
+                 AND turns.turn_order >= ?
+                 AND (turns.turn_order > ? OR receipts.key > ?)
+               ORDER BY turns.turn_order,receipts.key
+               LIMIT ?""",
+            (order, order, last_receipt, USAGE_RECEIPT_BATCH),
+        ).fetchall()
         projected = 0
-        for turn_id, identity in pending:
+        for _, turn_id, identity in pending:
             try:
-                projection = project_turn_usage_receipt(connection, turn_id, identity)
+                projection = project_turn_usage_receipt(connection, str(turn_id), str(identity))
                 if projection is not None and projection.inserted:
                     projected += 1
                     emit_llm_usage_recorded(
-                        projection.thread_id,
-                        projection.model,
-                        projection.measured,
-                        source=projection.source,
-                        ttft_ms=projection.ttft_ms,
+                        projection.thread_id, projection.model, projection.measured,
+                        source=projection.source, ttft_ms=projection.ttft_ms,
                     )
             except Exception:
-                logger.exception(
-                    "llm_usage: retained pending receipt {} for next startup",
-                    identity,
-                )
-        if len(pending) == STARTUP_USAGE_RECEIPT_LIMIT:
-            logger.warning(
-                "llm_usage: startup reconciliation reached receipt limit {}; "
-                "any remaining receipts are retained for a later startup",
-                STARTUP_USAGE_RECEIPT_LIMIT,
-            )
-        return projected
+                logger.exception("llm_usage: kept pending receipt {}", identity)
+        if len(pending) < USAGE_RECEIPT_BATCH:
+            return projected, None
+        return projected, (int(pending[-1][0]), str(pending[-1][2]))
     finally:
         if own_connection:
             connection.close()

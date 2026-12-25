@@ -49,7 +49,8 @@ from infra.schema import SCHEMA_SQL
 from infra.thread_driver import finish_turn, TerminalResult
 from infra.turn_usage_receipts import (
     _receipt_id,
-    STARTUP_USAGE_RECEIPT_LIMIT,
+    USAGE_RECEIPT_BATCH,
+    finish_pending_turn_usage,
     store_turn_usage_receipt,
 )
 from tests.test_child_parent_notice_stalled_child import _start
@@ -1794,54 +1795,83 @@ def test_absent_provider_measurement_remains_unknown_after_handoff(db) -> None:
     assert tuple(row) == (None, None, None, None, None, None)
 
 
-def test_startup_reconciliation_has_one_hard_receipt_budget(
-    db,
-    monkeypatch,
-) -> None:
-    """One boot bounds query materialization and projection work together."""
+@pytest.fixture
+def file_db(isolated_db) -> Generator[sqlite3.Connection, None, None]:
+    """One finished Turn in a database file, which the pool's threads can read too."""
+    with closing(sqlite3.connect(isolated_db)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('thread-1','user-1','t0','t0')")
+        connection.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES ('turn-1','thread-1',0,'test-model','completed','t0','boot-1')"
+        )
+        connection.commit()
+        yield connection
+
+
+def _pending_receipts(db, count: int) -> None:
+    for index in range(count):
+        assert store_turn_usage_receipt(
+            db, thread_id="thread-1", turn_id="turn-1", usage_key=f"provider-call:{index}",
+            model="test-model", measured={"total_tokens": index}, ttft_ms=None,
+            source="conversation:native", now_iso=f"t{index + 1}",
+        ) is not None
+    db.commit()
+
+
+def _still_pending(db) -> list[str]:
+    row = db.execute("SELECT usage_receipts_json FROM active_turns WHERE id='turn-1'").fetchone()
+    return sorted(json.loads(row[0]))
+
+
+@pytest.mark.asyncio
+async def test_startup_projects_one_batch_and_the_rest_follow_after_start(file_db) -> None:
+    total = 2 * USAGE_RECEIPT_BATCH + 1
+    _pending_receipts(file_db, total)
+
+    assert reconcile_pending_turn_usage(file_db) == USAGE_RECEIPT_BATCH
+    assert len(_still_pending(file_db)) == total - USAGE_RECEIPT_BATCH
+
+    await finish_pending_turn_usage()
+    assert _still_pending(file_db) == []
+    assert file_db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == total
+
+
+@pytest.mark.asyncio
+async def test_receipts_that_keep_failing_do_not_stop_or_repeat_the_batches(file_db, monkeypatch) -> None:
     from infra import turn_usage_receipts
 
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        turn_usage_receipts,
-        "logger",
-        SimpleNamespace(
-            warning=lambda message, *args: warnings.append(message.format(*args)),
-        ),
-    )
-    for index in range(STARTUP_USAGE_RECEIPT_LIMIT + 1):
-        stored = store_turn_usage_receipt(
-            db,
-            thread_id="thread-1",
-            turn_id="turn-1",
-            usage_key=f"provider-call:{index}",
-            model="test-model",
-            measured={"total_tokens": index},
-            ttft_ms=None,
-            source="conversation:native",
-            now_iso=f"t{index + 1}",
-        )
-        assert stored is not None
+    _pending_receipts(file_db, 3 * USAGE_RECEIPT_BATCH)
+    broken = _still_pending(file_db)[:USAGE_RECEIPT_BATCH]  # a whole first batch
+    tried: list[str] = []
+    project = turn_usage_receipts.project_turn_usage_receipt
 
-    assert reconcile_pending_turn_usage(db) == STARTUP_USAGE_RECEIPT_LIMIT
-    assert db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == (
-        STARTUP_USAGE_RECEIPT_LIMIT
-    )
-    pending = json.loads(
-        db.execute(
-            "SELECT usage_receipts_json FROM active_turns WHERE id='turn-1'"
-        ).fetchone()[0]
-    )
-    assert len(pending) == 1
-    assert warnings == [
-        "llm_usage: startup reconciliation reached receipt limit 256; "
-        "any remaining receipts are retained for a later startup"
-    ]
+    def project_unless_broken(connection, turn_id, identity):
+        tried.append(identity)
+        if identity in broken:
+            raise RuntimeError("cannot be projected")
+        return project(connection, turn_id, identity)
 
-    assert reconcile_pending_turn_usage(db) == 1
-    assert db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == (
-        STARTUP_USAGE_RECEIPT_LIMIT + 1
-    )
+    monkeypatch.setattr(turn_usage_receipts, "project_turn_usage_receipt", project_unless_broken)
+    await finish_pending_turn_usage()
+
+    assert _still_pending(file_db) == broken
+    assert len(tried) == len(set(tried)) == 3 * USAGE_RECEIPT_BATCH
+
+
+@pytest.mark.asyncio
+async def test_the_work_after_start_projects_receipts_startup_left(file_db, monkeypatch) -> None:
+    from automation import restart_startup
+
+    async def nothing() -> None:
+        return None
+
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", nothing)
+    monkeypatch.setattr("infra.carry_in_drain.request_drain", lambda: None)
+    _pending_receipts(file_db, 1)
+    recovered = SimpleNamespace(batches=(), settlements=(), ended_turns=(), recovered_wake_threads=(), registered_recovery_turns=())
+    await restart_startup.drive_startup_continuity(recovered, (), SimpleNamespace(info=lambda *a: None, error=lambda *a: None))
+    assert _still_pending(file_db) == []
 
 
 def test_turn_audit_deletion_projects_a_pending_receipt_first(db) -> None:
