@@ -9,7 +9,7 @@
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import IconButton from './IconButton.svelte';
 
-	interface Props {
+	interface Options {
 		title?: string;
 		size?: 'sm' | 'md' | 'lg';
 		/** A solid sheet in place of glass, for a task sheet read over busy content (as AdaptiveDrawer's `opaque`). */
@@ -26,6 +26,8 @@
 		foot?: Snippet;
 		children: Snippet;
 	}
+	/** A screen reader announces the dialog by name, so every caller gives one. The title is the name unless a label is passed. */
+	type Props = Options & ({ title: string } | { ariaLabel: string } | { ariaLabelledBy: string });
 
 	const {
 		title, size = 'md', opaque = false, role = 'dialog',
@@ -143,7 +145,7 @@
 			transition:fade={motion}
 			{role}
 			aria-modal="true"
-			aria-label={ariaLabel}
+			aria-label={ariaLabel ?? (ariaLabelledBy ? undefined : title)}
 			aria-labelledby={ariaLabelledBy}
 			tabindex="-1"
 			onkeydown={onKeydown}
