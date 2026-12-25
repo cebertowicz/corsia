@@ -83,6 +83,16 @@ def test_a_digest_costs_the_same_however_much_a_quiet_thread_missed(db, monkeypa
     assert _digest_steps(db, unowed=4000) < few + 500
 
 
+def test_a_quiet_thread_does_not_revisit_the_shared_context_changes_it_has_read(db, monkeypatch):
+    monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+    _digest_steps(db)
+    shared = (("workspace_context", "workspace", "updated"), ("global_context", "global", "updated"))
+    _journal(db, 20, shared)
+    few = _digest_steps(db, unowed=20)
+    _journal(db, 3000, shared)
+    assert _digest_steps(db, unowed=20) < few + 500
+
+
 def test_a_caught_up_thread_does_not_look_up_every_document_it_registered(db, monkeypatch):
     monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
     _digest_steps(db)

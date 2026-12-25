@@ -34,15 +34,23 @@ REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
 # whichever is shorter: every row the thread missed, or the missed rows of each object the
 # thread can be owed news of. The first alone walks millions of rows for a thread that was
 # quiet for weeks; the second alone looks up every document a busy thread ever registered
-# to find the few rows it missed.
+# to find the few rows it missed. ``shared`` steps through the distinct shared-context ids,
+# one index seek each, so the shared-context rows a thread has already read are not visited.
 _MISSED_ROWS = "context_change_journal AS change WHERE "
 _OWN_OBJECT_ROWS = (
     "("
+    " WITH RECURSIVE shared(kind,id) AS ("
+    "  SELECT column1, (SELECT MIN(object_id) FROM context_change_journal WHERE object_kind=column1)"
+    "  FROM (VALUES ('workspace_context'), ('global_context'))"
+    "  UNION ALL"
+    "  SELECT kind, (SELECT MIN(object_id) FROM context_change_journal"
+    "   WHERE object_kind=shared.kind AND object_id>shared.id)"
+    "  FROM shared WHERE shared.id IS NOT NULL"
+    " )"
     " SELECT 'artifact' AS kind, artifact_id AS id FROM artifact_registrations WHERE parent_thread_id=:thread"
     " UNION SELECT 'artifact', json_extract(watch.value,'$.id') FROM json_each(:watched) AS watch"
     " UNION SELECT 'plan', id FROM plans WHERE owner_kind='thread' AND owner_id=:thread"
-    " UNION SELECT object_kind, object_id FROM context_change_journal"
-    "  WHERE object_kind IN ('workspace_context','global_context') AND seq>:after"
+    " UNION SELECT kind, id FROM shared WHERE id IS NOT NULL"
     " UNION VALUES ('project_context',:project), ('agent_roster',:roster), ('agent_roster',:contact)"
     ") AS object CROSS JOIN context_change_journal AS change "
     "WHERE change.object_kind=object.kind AND change.object_id=object.id AND "
