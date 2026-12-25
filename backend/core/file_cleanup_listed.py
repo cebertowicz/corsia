@@ -19,10 +19,13 @@ from typing import TYPE_CHECKING
 from core.file_cleanup_state import (
     LEAVING_WINDOW, NIGHT_PREFIX, CleanupReport, Due, Listed, load_state, night_key, save_state,
 )
+from tools.host_path_resolution import containment_key
 
 if TYPE_CHECKING:
     from core.file_cleanup_judge import Entry
 
+#: What ``warning_outcome`` counts, by its name in the night's health record.
+WARNING_OUTCOME = ("warned", "warned_kept", "warned_repositories", "warned_repositories_kept")
 #: Nights, by date, with a warning withdrawn before it was read.
 _WITHDRAWN = "withdrawn_nights"
 
@@ -76,6 +79,39 @@ def hold_unwarned(db, due: dict[Entry, Due], now: datetime, report: CleanupRepor
 def warnings_of(due: Mapping[Entry, Due]) -> dict[Path, datetime]:
     """The date each due entry of an agent's folder must have been warned of."""
     return {entry.path: found.leaves for entry, found in due.items() if entry.folder.owner is not None}
+
+
+def warning_outcome(db, today: date) -> dict[str, int]:
+    """How many entries the last night before ``today`` warned an agent of, and how many got a Keep since.
+
+    Each is given again for the entries that hold a Git repository. An entry is listed two nights
+    running unless it is kept in between, so over many nights the first figure counts most twice.
+    """
+    counts = dict.fromkeys(WARNING_OUTCOME, 0)
+    row = db.execute(
+        "SELECT run_date,result_json,ran_at FROM fact_extraction_runs WHERE run_date>=? AND run_date<? "
+        "ORDER BY run_date DESC LIMIT 1", (NIGHT_PREFIX, night_key(today))).fetchone()
+    if row is None:
+        return counts
+    result = json.loads(row[1] or "{}")
+    if not result.get("notes_written") or row[0].removeprefix(NIGHT_PREFIX) in load_state(db).get(_WITHDRAWN, ()):
+        return counts
+    keeps = {containment_key(Path(kept)) for (kept,) in db.execute(
+        "SELECT path FROM file_keeps WHERE julianday(kept_at)>julianday(?)", (row[2],))}
+    # A Keep holds the entry it is on, the one it is inside, and every one below it.
+    around = keeps.union(*(map(str, Path(kept).parents) for kept in keeps))
+    told = result.get("readers", {}).keys()
+    for items in result.get("leaving", {}).values():
+        for name, (_leaves, repository, *_) in items.items():
+            if told.isdisjoint(map(str, Path(name).parents)):
+                continue  # Nobody could be warned of it.
+            key = containment_key(Path(name))
+            kept = key in around or not keeps.isdisjoint(map(str, Path(key).parents))
+            counts["warned"] += 1
+            counts["warned_kept"] += kept
+            counts["warned_repositories"] += repository
+            counts["warned_repositories_kept"] += kept and repository
+    return counts
 
 
 def withdraw_listings(db, nights: set[str]) -> None:

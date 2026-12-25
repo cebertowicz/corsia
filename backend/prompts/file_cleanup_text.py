@@ -11,7 +11,8 @@ from typing import NamedTuple
 
 from infra.passive_digest import NOTE_LINE_LIMIT
 
-#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 and counts the rest.
+#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 files and
+#: counts the rest. That design says nothing of project names; naming at most 5 of those too is this code's own choice.
 NAMED_MAX = 5
 KEEP_ACTION = (
     "Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "

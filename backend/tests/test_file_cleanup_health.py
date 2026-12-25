@@ -5,6 +5,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01.
 
 from __future__ import annotations
 
+from datetime import time
 import json
 import sqlite3
 
@@ -18,11 +19,11 @@ from registry.holding import holding_name
 from registry.keep_store import write_keep
 from tests.cleanup_script_helpers import register_script
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, DAY, SOON, STARTED, WHEN, agent, at, db, holding_folders, just_before, make_file, make_folder, removals,
+    AGENT, DAY, SOON, STARTED, WHEN, agent, at, db, holding_folders, just_before, make_file, make_folder, newest, removals,
     workspace,
 )
 from tests.registry_helpers import make_thread
-from tests.test_file_cleanup_night import local, state
+from tests.test_file_cleanup_night import local, state, thread
 from tests.test_file_cleanup_notes import notes, owner  # noqa: F401  (fixture)
 
 
@@ -124,6 +125,51 @@ def test_the_record_counts_what_is_due_and_stays_only_for_a_registered_script(db
 
     assert records(db)[-1]["script_held"] == 1 and records(db)[-1]["removed"] == 1
     assert tool.exists() and kept_too.exists()
+
+
+def test_the_record_says_what_the_night_before_warned_of_and_what_was_kept_since(
+        db, workspace, agent, owner):  # noqa: F811
+    thread(db)
+    work = agent / "working"
+    for name in ("dropped.md", "kept.md"):
+        make_file(work / name)
+    for name in ("clone-dropped", "clone-kept"):
+        (make_folder(work / name) / ".git").mkdir()
+    kept_before = make_file(work / "kept-before.md")
+    listed = local(newest(kept_before) + 6 * DAY, time(18))
+    write_keep(kept_before, kind="agent", by_id=AGENT, source="manual", db=db, at=(listed - DAY).isoformat())
+    db.commit()
+    run.run_once(db, listed)
+    first = records(db)[-1]
+    for path in (work / "kept.md", work / "clone-kept" / "inside.txt"):  # A Keep inside a folder keeps the folder.
+        write_keep(path, kind="agent", by_id=AGENT, source="manual", db=db, at=(listed + DAY / 4).isoformat())
+    db.commit()
+
+    run.run_once(db, listed + DAY)
+
+    fields = ("warned", "warned_kept", "warned_repositories", "warned_repositories_kept")
+    assert [first[field] for field in fields] == [0, 0, 0, 0]
+    assert [records(db)[-1][field] for field in fields] == [4, 2, 2, 1]
+
+
+def test_a_keep_on_the_folder_above_counts_for_all_in_it(db, workspace, agent, owner):  # noqa: F811
+    thread(db)
+    paths = [make_file(agent / "scratch" / name) for name in ("one.md", "two.md")]
+    listed = local(newest(paths[1]) + 6 * DAY, time(18))
+    run.run_once(db, listed)
+    write_keep(agent / "scratch", kind="agent", by_id=AGENT, source="manual", db=db, at=(listed + DAY / 4).isoformat())
+    db.commit()
+    run.run_once(db, listed + DAY)
+    assert (records(db)[-1]["warned"], records(db)[-1]["warned_kept"]) == (2, 2)
+
+
+def test_entries_nobody_was_warned_of_are_not_counted_as_warned(db, workspace, agent):  # noqa: F811
+    """There is no row for this agent and no agent of CORSIA's to tell instead."""
+    path = make_file(agent / "working" / "draft.md")
+    listed = local(newest(path) + 6 * DAY, time(18))
+    run.run_once(db, listed)
+    run.run_once(db, listed + DAY)
+    assert state(db, listed)[1]["leaving"] and records(db)[-1]["warned"] == 0
 
 
 @pytest.mark.parametrize("attempts", [2])

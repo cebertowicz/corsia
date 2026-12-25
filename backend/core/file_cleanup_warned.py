@@ -115,12 +115,15 @@ class Warnings:
 
     by_reader: dict[str, list[Leaving]] = field(default_factory=dict)
     unwarned: int = 0
+    readers: dict[str, str] = field(default_factory=dict)  # by the folder of the agent whose entries they are
 
 
-def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]) -> Warnings:
+def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]],
+                  readers: Mapping[str, str] | None = None) -> Warnings:
     """Sort one night's leaving entries, given by folder owner, by the agent warned.
 
-    This reads folders and settings, so call it outside any write transaction.
+    This reads folders and settings, so the night calls it outside any write transaction. To write
+    that night's notes again, ``readers`` gives the agents it warned, whoever would be warned now.
     """
     folders: dict[Path, list[tuple[str, datetime, bool]]] = {}
     for owner, items in leaving.items():
@@ -129,21 +132,25 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
             folders.setdefault(_agent_folder(owner, Path(path)), []).append(item)
     agents = WarnedAgents(db)
     by_reader: dict[str, list[Leaving]] = {}
+    told: dict[str, str] = {}
     unwarned: Counter[str] = Counter()
     for folder, found in folders.items():
         try:
-            reader = agents.agent_for(folder)
+            reader = agents.agent_for(folder) if readers is None else readers.get(str(folder))
             name = None if reader == folder.name else agents.name_of(folder)
         except Exception as error:  # Whatever could not be read, its entries are still counted.
-            unwarned[failure_category(error)] += len(found)
-            continue
+            if readers is None or str(folder) not in readers:
+                unwarned[failure_category(error)] += len(found)
+                continue
+            reader, name = readers[str(folder)], folder.name
         if reader is None:
             unwarned["there is no agent to warn"] += len(found)
             continue
+        told[str(folder)] = reader
         by_reader.setdefault(reader, []).extend(Leaving(*item, str(folder), name) for item in found)
     for reason, count in unwarned.items():
         logger.warning("file cleanup warned no agent about {} entries: {}", count, reason)
-    return Warnings(by_reader, unwarned.total())
+    return Warnings(by_reader, unwarned.total(), told)
 
 
 def _agent_folder(owner: str, entry: Path) -> Path:

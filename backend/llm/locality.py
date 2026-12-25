@@ -142,6 +142,7 @@ def set_project_cloud_models_off(project_id: str, *, cloud_models_off: bool, db=
     The policy is an idempotent boolean set by a person's own session, so the write takes no
     compare-and-set revision: two writers can only agree on the last value, never lose an update.
     Held inputs are re-offered by the caller's catalog notification, whose claim re-resolves them.
+    The file cleanup's notes that no agent has been given yet are written again under the new setting.
     """
     from connections.provider_policy import ProjectNotFound
     from infra.database import write_transaction
@@ -155,6 +156,10 @@ def set_project_cloud_models_off(project_id: str, *, cloud_models_off: bool, db=
                ON CONFLICT(project_id) DO UPDATE SET cloud_models_off = excluded.cloud_models_off""",
             (project_id, int(cloud_models_off)),
         )
+        if cloud_models_off:
+            from core.file_cleanup_notes import rewrite_unread_notes
+
+            rewrite_unread_notes(connection)
     return {"project_id": project_id, "cloud_models_off": cloud_models_off}
 
 

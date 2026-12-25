@@ -302,11 +302,14 @@ def record_local_only_cut(db, *, thread_id: str, from_project_id: str | None) ->
     """Write the thread's cut when it leaves a Local only project, in the move's transaction.
 
     Both project-move writers call this with the project the thread is leaving, inside
-    the transaction that already writes the move, so a move never commits without its
-    cut. Leaving any other project writes nothing: the current-project rule already
-    covers ordinary projects, and a cut exists only for content that must never leave
-    the machine. A thread that leaves twice keeps the later number.
+    the transaction that already writes the move and after that write, so a move never
+    commits without its cut. Leaving any other project writes nothing: the
+    current-project rule already covers ordinary projects, and a cut exists only for
+    content that must never leave the machine. A thread that leaves twice keeps the
+    later number. The file cleanup's notes the thread has not been given yet are
+    written again for where it is now.
     """
+    from core.file_cleanup_notes import rewrite_unread_notes
     from llm.locality import cloud_off_project_ids
 
     if from_project_id is None or from_project_id not in cloud_off_project_ids(db=db):
@@ -318,3 +321,4 @@ def record_local_only_cut(db, *, thread_id: str, from_project_id: str | None) ->
         "UPDATE threads SET local_only_cut_seq = MAX(COALESCE(local_only_cut_seq, 0), ?) WHERE id = ?",
         (int((last["last_seq"] if last else None) or 0), thread_id),
     )
+    rewrite_unread_notes(db, thread_id)

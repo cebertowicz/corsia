@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from datetime import date
 import json
 from pathlib import Path
 
 from loguru import logger
 
 from core.file_cleanup_listed import withdraw_listings
-from core.file_cleanup_names import CountedOnly
-from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, save_state
-from core.file_cleanup_warned import Warnings
+from core.file_cleanup_names import CountedOnly, counted_only
+from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, night_key, save_state
+from core.file_cleanup_warned import Warnings, find_warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
 
@@ -27,11 +28,62 @@ _KINDS = ("failures", "wanted", "stuck", "undeclared")
 
 def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
     """Write every note inside the caller's transaction that marks this night noted."""
-    from infra.corsia_agent import corsia_agent_name, get_corsia_agent
+    from infra.corsia_agent import get_corsia_agent
 
     state = load_state(db)
+    _offer_warnings(db, warned.by_reader, night, zone, unnamed, warned)
+    problems = _problems(state)
+    _observe(problems, night, result)
+    if agent := get_corsia_agent(db=db):
+        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
+    save_state(db, state)
+
+
+def rewrite_unread_notes(db, reader: str | None = None) -> None:
+    """Write again, by the rules as they are now, the cleanup notes not delivered yet: one agent's, or everyone's.
+
+    Called inside the transaction that changes what an agent may be told. Each note keeps its reader
+    and covers the same entries. Already materialized input is left alone.
+    """
+    from infra.corsia_agent import get_corsia_agent
+
+    unread: dict[str, dict[str, set[str]]] = {}
+    for told, kind, night in db.execute(
+            """DELETE FROM context_change_journal WHERE seq IN (
+                   SELECT j.seq FROM threads t JOIN context_change_journal j
+                       ON j.object_kind='thread_context' AND j.object_id=t.id AND j.seq>t.last_context_change_seq
+                   WHERE (?1 IS NULL OR t.id=?1)
+                     AND CASE WHEN json_valid(j.details_json) THEN json_extract(j.details_json,'$.kind') END IN (?2,?3))
+               RETURNING object_id,json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')""",
+            (reader, LEAVING_KIND, REPORT_KIND)).fetchall():
+        unread.setdefault(night, {}).setdefault(kind, set()).add(told)
+    if not unread:
+        return
+    state, agent = load_state(db), get_corsia_agent(db=db)
+    problems = _problems(state)
+    reports = {night for night, kinds in unread.items() if agent in kinds.get(REPORT_KIND, ())}
+    for records in problems.values():
+        for record in records.values():
+            if record.get("note_night") in reports:
+                _forget_note(record)
+    for night, kinds in sorted(unread.items()):
+        stored = db.execute("SELECT result_json FROM fact_extraction_runs WHERE run_date=?",
+                            (night_key(date.fromisoformat(night)),)).fetchone()
+        result = json.loads(stored[0])
+        warned = find_warnings(db, result.get("leaving", {}), result.get("readers", {}))
+        unnamed = counted_only(db, result, warned.by_reader)
+        _offer_warnings(db, kinds.get(LEAVING_KIND, ()), night, None, unnamed, warned)
+        if agent and night in reports:
+            _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
+    save_state(db, state)
+
+
+def _offer_warnings(db, readers: Iterable[str], night: str, zone, unnamed: CountedOnly, warned: Warnings) -> None:
+    from infra.corsia_agent import corsia_agent_name, get_corsia_agent
+
     agent, name = get_corsia_agent(db=db), corsia_agent_name(db=db)
-    for reader, items in sorted(warned.by_reader.items()):
+    for reader in sorted(readers):
+        items = warned.by_reader[reader]
         hidden = unnamed.leaving.get(reader, {})
         unopened = text.ask_about_unopened(reader, _within_reach(db, reader, agent, hidden), name)
         append_thread_context_note(
@@ -40,11 +92,6 @@ def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, 
             details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
                      _COVERS_OTHERS: any(item.agent is not None for item in items)},
         )
-    problems = _problems(state)
-    _observe(problems, night, result)
-    if agent:
-        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
-    save_state(db, state)
 
 
 def remember_failure(db, night: str, reason: str) -> None:
@@ -116,7 +163,8 @@ def _record_seen(records: dict, names, night: str) -> None:
 def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly,
                   unwarned: int) -> None:
     _reconcile_delivery(db, agent, problems, night)
-    wanted = set(result.get("still_wanted", []))
+    stuck, wanted = set(result.get("stuck", [])), set(result.get("still_wanted", []))
+    seen = {"wanted": wanted, "stuck": stuck - wanted, "undeclared": set(result.get("undeclared") or ())}
     hidden = {
         "wanted": {name: project for name, project in unnamed.stuck.items() if name in wanted},
         "stuck": {name: project for name, project in unnamed.stuck.items() if name not in wanted},
@@ -126,7 +174,8 @@ def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unna
     untold: dict[str, dict[str, str | None]] = {kind: {} for kind in _KINDS}
     for kind, records in problems.items():
         for name, record in records.items():
-            if kind != "failures" and (record["last_verified"] != night or name in hidden[kind]):
+            # A note written again must not tell of what only a later night found.
+            if name > night if kind == "failures" else name not in seen[kind] or name in hidden[kind]:
                 continue
             if record.get("told_to") == agent:
                 counted[kind] += 1
@@ -228,7 +277,11 @@ def withdraw_corsia_notes(db, previous: str | None) -> None:
         return
     for records in problems.values():
         for record in records.values():
-            record.pop("told_to", None)
-            record.pop("note_seq", None)
-            record.pop("note_night", None)
+            _forget_note(record)
     save_state(db, state)
+
+
+def _forget_note(record: dict) -> None:
+    """Have the next report name this again."""
+    for field in ("told_to", "note_seq", "note_night"):
+        record.pop(field, None)

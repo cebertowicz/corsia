@@ -13,6 +13,7 @@ from loguru import logger
 
 from core.file_cleanup import run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
+from core.file_cleanup_listed import WARNING_OUTCOME, warning_outcome
 from core.file_cleanup_names import counted_only
 from core.file_cleanup_notes import remember_failure, write_night_notes
 from core.file_cleanup_start import start, waits_for_tomorrow
@@ -109,6 +110,7 @@ def _attempt(db, now: datetime, result: dict) -> None:
     try:
         catch_up_message_links(db, now)
         run_cleanup(db, now=now, report=report)
+        result.update(warning_outcome(db, now.date()))
     except Exception as error:
         cleanup_failure = failure_category(error)
     else:
@@ -196,7 +198,7 @@ def _record_attempt(connection, key: str, result: dict, now: datetime) -> None:
         source="corsia", provenance="instrumented", ts=now.isoformat(),
         attributes={"result": "failed" if result["failure"] else "ok", "attempt": result["attempt"],
                     "seconds": round(result["seconds"], 3), "stuck": len(result.get("stuck", [])),
-                    **{field: result.get(field, 0) for field in (*_COUNTS, *_HIGHEST)}},
+                    **{field: result.get(field, 0) for field in (*_COUNTS, *_HIGHEST, *WARNING_OUTCOME)}},
     )
 
 
@@ -216,7 +218,7 @@ def _finish_notes(db, now: datetime, zone) -> None:
         unnamed = counted_only(db, result, warned.by_reader)
         with write_transaction(db, scope="file_cleanup_night_notes") as connection:
             write_night_notes(connection, day.night_label(key), result, zone, unnamed, warned)
-            day.save(connection, key, status, {**result, "notes_written": True}, now)
+            day.save(connection, key, status, {**result, "notes_written": True, "readers": warned.readers}, now)
             _record_attempt(connection, key, result, now)
     except Exception as error:
         logger.warning("file cleanup notes: {}", failure_category(error))

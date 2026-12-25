@@ -336,14 +336,14 @@ class SetConversationProjectTool(Tool):
 
                 now = utc_now_iso()
                 changed = project_id != conv["project_id"]
-                if changed:
-                    from infra.project_fence import record_local_only_cut
-
-                    record_local_only_cut(db, thread_id=conversation_id, from_project_id=conv["project_id"])
                 db.execute(
                     "UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ?",
                     (project_id, now, conversation_id),
                 )
+                if changed:
+                    from infra.project_fence import record_local_only_cut
+
+                    record_local_only_cut(db, thread_id=conversation_id, from_project_id=conv["project_id"])
                 from connections.account_holds import refresh_thread_holds
 
                 refresh_thread_holds(conversation_id, db=db)

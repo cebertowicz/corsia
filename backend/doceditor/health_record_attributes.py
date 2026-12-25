@@ -70,6 +70,10 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             # Folders only named like cleanup's own; entries due but held by a registered script's folder;
             # and the most readings of the registry one removal's record took.
             "lookalikes": count_attr(), "script_held": count_attr(), "record_passes": count_attr(),
+            # What the night before warned agents of, how many of those were kept since, and the
+            # same for the ones that hold a Git repository.
+            "warned": count_attr(), "warned_kept": count_attr(),
+            "warned_repositories": count_attr(), "warned_repositories_kept": count_attr(),
         },
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),

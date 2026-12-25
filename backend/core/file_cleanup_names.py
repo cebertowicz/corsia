@@ -9,13 +9,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from core.file_cleanup_state import failure_category
 from infra import config
 from prompts.file_cleanup_text import Leaving
+
+if TYPE_CHECKING:
+    from tools.project_fence import FencedRoot
 
 
 @dataclass(frozen=True)
@@ -30,7 +35,7 @@ class CountedOnly:
 def counted_only(db, result: dict, warned: Mapping[str, Sequence[Leaving]] | None = None) -> CountedOnly:
     """Sort out one night's paths; ``warned`` is what each agent is told is leaving, whoever's it is.
 
-    This reads folders, so call it outside any write transaction.
+    This reads folders, so the night calls it outside any write transaction.
     """
     stuck, undeclared = result.get("stuck", ()), result.get("undeclared") or ()
     leaving = {reader: [item.path for item in items] for reader, items in (warned or {}).items()}
@@ -62,4 +67,24 @@ def _outside_reader(db, workspace: Path, reader: str, paths: Iterable[str]) -> d
 
 
 def _projects(fence, names: Iterable[str], path_of: Callable[[str], Path]) -> dict[str, str | None]:
-    return {name: root.project for name in names if (root := fence.matching_root(path_of(name)))}
+    """The names the fence holds, with their projects. A night can list tens of thousands from a few folders.
+
+    What a folder's place says goes for all in it, but for a link, which leads elsewhere, and a
+    project's own folder.
+    """
+    from tools.host_path_resolution import containment_key
+
+    homes = {containment_key(Path(form.name)) for root in fence.roots for form in root.forms}
+    folders: dict[Path, FencedRoot | None] = {}
+    held = {}
+    for name in names:
+        path = path_of(name)
+        if containment_key(Path(path.name)) in homes or os.path.islink(path):
+            root = fence.matching_root(path)
+        else:
+            if path.parent not in folders:
+                folders[path.parent] = fence.matching_root(path.parent)
+            root = folders[path.parent]
+        if root:
+            held[name] = root.project
+    return held
