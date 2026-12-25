@@ -13,11 +13,13 @@ a result, else the newest task that asked the person to review the document.
 The first three are the document's work: when that task was sent back, the
 document belongs to the newest task of its revision chain. A send-back carries
 work on in the same plan, as the judged task's revision, or, for the steps a
-delegated worker returned, as the ``Revise:`` step in the worker's own plan
-(``plans.revision_walk``). A chain whose newest task was closed or archived
-leaves the document to the next source. A retired registration owns through a
-revision only, so a task that was accepted with none gives nothing there. An ask
-to review the document is not the task's work, so a send-back never moves it on.
+delegated worker had settled under the hand-over that was judged, as the
+``Revise:`` step in the worker's own plan (``plans.revision_walk``). A chain
+whose newest task was closed or archived leaves the document to the task it
+started from, if that one is done and not closed, else to the next source. A
+retired registration owns through a revision only, so a task that was accepted
+with none gives nothing there. An ask to review the document is not the task's
+work, so a send-back never moves it on.
 A task inside a workflow run lands after the run, so the run's steps keep their
 order. With no owning task in the plan, the task goes in as its own item right
 after the top-level item the recipient is working in now; with no current task
@@ -38,17 +40,18 @@ from registry.node_retirement import NODE_RETIRED_EVENT
 #: Comment-task kinds at a spot, in the order they sit after the owning task.
 PERSON, AGENT, OTHER = 0, 1, 2
 
-#: How a source answers when its task is out of the plan's work: the task's
-#: revision chain carries the document on, only that chain's newest task does,
-#: or the source gives nothing.
+#: How a source answers once its task is settled: the newest task of its revision
+#: chain and then the task itself, only that newest task, or only the task itself.
 FOLLOWS, REVISION_ONLY, STAYS = "follows", "revision only", "stays"
 
 
 def owning_node(db, plan_id: str, artifact_id: str):
     """Return the node in ``plan_id``'s work the document belongs to, or None.
 
-    A task in the plan's work owns the document itself. Otherwise the newest
-    task of its revision chain does, and a task with no revision gives nothing.
+    The newest task of a source's revision chain owns the document while it is in
+    the plan's work. Otherwise the source's own task does, while that is: an open
+    task has no revision, and a done one keeps its document unless its work was
+    sent back. A task that is out of the work with no revision gives nothing.
     A task that asked the person to review the document (its ``attention`` link)
     owns it only when no task was registered for it or took it as a result.
     The sources are resolved together, so the number of statements does not grow
@@ -61,16 +64,16 @@ def owning_node(db, plan_id: str, artifact_id: str):
     if mode != REVISION_ONLY:
         # The usual case: the first source is open, and no chain is walked.
         row = _in_work(db, plan_id, [first]).get(first)
-        if row is not None:
+        if row is not None and row["state"] not in node_states._TERMINAL_STATES:
             return row
     ends = revision_walk.chain_ends(db, [node_id for node_id, mode in sources if mode != STAYS])
     working = _in_work(db, plan_id, [*(node_id for node_id, _mode in sources), *ends.values()])
     for node_id, mode in sources:
+        end = ends.get(node_id, node_id)
+        if end != node_id and end in working:
+            return working[end]
         if mode != REVISION_ONLY and node_id in working:
             return working[node_id]
-        end = ends.get(node_id, node_id)
-        if mode != STAYS and end != node_id and end in working:
-            return working[end]
     return None
 
 

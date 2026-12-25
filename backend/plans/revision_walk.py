@@ -5,23 +5,26 @@ chain may mix them:
 
 - The task that was judged gets a revision beside it, linked by
   ``follow_up_of`` and carrying a ``revision_created`` event.
-- When that task was delegated, the steps its worker returned are sent back with
-  it, in the worker's own plan. None of them gets a revision of its own: the
+- When that task was delegated, the hand-over is what is sent back, so the work
+  of every step the worker had settled under it goes on, whether the step was up
+  for review or already done. None of them gets a revision of its own: the
   worker's one ``Revise:`` step carries on for all of them. The only record of
-  it is ``worker_step_id`` on the ``revision_created`` event of the judged
+  it is ``worker_step_id`` on the ``revision_created`` event of the handed
   task's revision.
 
-A send-back is one write, so the first ``revision_created`` event written after
-a returned step's ``review_rejected`` event is that send-back's own. It is used
-only while the revision is still attached to the worker whose step was closed,
-and names a step in that step's plan with the same feedback. Otherwise the step
-has no next task: a later send-back with the same feedback is other work.
+A worker holds one hand-over at a time, so a settled step was done under the
+newest one its plan had been given when it closed. A send-back closes the steps
+it returned before it hands the revision over, so those still count under the
+hand-over that was judged. The revision counts only while it is attached to the
+same worker; otherwise the step has no next task.
 Nothing here writes.
 """
 
 from __future__ import annotations
 
 import json
+
+from plans.node_states import _TERMINAL_STATES
 
 #: The newest unarchived revision ``n`` of the task ``{node}``, with the event
 #: ``e`` that created it. ``plans.rejection`` reads its columns from here too.
@@ -30,22 +33,28 @@ REVISION_FROM = """FROM plan_nodes n
     WHERE n.follow_up_of={node} AND n.archived_at IS NULL
     ORDER BY n.rowid DESC LIMIT 1"""
 
-#: The worker's ``Revise:`` step for the returned step ``{node}``.
-_WORKER_REVISION = """(SELECT step.id
-    FROM plan_node_events rejected
-    JOIN plan_nodes closed ON closed.id=rejected.node_id
-    JOIN plans worker_plan ON worker_plan.id=closed.plan_id AND worker_plan.owner_kind='thread'
-    JOIN plan_node_events created ON created.rowid=(
-        SELECT later.rowid FROM plan_node_events later
-        WHERE later.rowid>rejected.rowid AND later.event='revision_created'
-        ORDER BY later.rowid LIMIT 1)
-    JOIN plan_nodes revision ON revision.id=created.node_id
-    JOIN plan_nodes step ON step.id=json_extract(created.payload_json,'$.worker_step_id')
-        AND step.plan_id=closed.plan_id
-    WHERE rejected.node_id={node} AND rejected.event='review_rejected'
+_SETTLED = ",".join(f"'{state}'" for state in sorted(_TERMINAL_STATES))
+
+#: The task whose hand-over the worker's settled step ``done`` was done under.
+_HANDED = """(SELECT handed.id FROM plan_nodes handed
+    JOIN plan_node_events attached ON attached.node_id=handed.id
+        AND attached.event='spawned_thread_attached'
+    WHERE handed.spawned_thread_id=worker_plan.owner_id
+        AND json_extract(attached.payload_json,'$.child_plan_id')=worker_plan.id
+        AND attached.rowid<(SELECT MAX(closing.rowid) FROM plan_node_events closing
+            WHERE closing.node_id=done.id AND closing.new_state=done.state)
+    ORDER BY attached.rowid DESC LIMIT 1)"""
+
+#: The worker's ``Revise:`` step for its settled step ``{node}``.
+_WORKER_REVISION = f"""(SELECT step.id
+    FROM plan_nodes done
+    JOIN plans worker_plan ON worker_plan.id=done.plan_id AND worker_plan.owner_kind='thread'
+    JOIN plan_nodes revision ON revision.id=(SELECT n.id {REVISION_FROM.format(node=_HANDED)})
         AND revision.spawned_thread_id=worker_plan.owner_id
-        AND json_extract(created.payload_json,'$.feedback')
-            =json_extract(rejected.payload_json,'$.feedback')
+    JOIN plan_node_events created ON created.node_id=revision.id AND created.event='revision_created'
+    JOIN plan_nodes step ON step.id=json_extract(created.payload_json,'$.worker_step_id')
+        AND step.plan_id=done.plan_id
+    WHERE done.id={{node}} AND done.state IN ({_SETTLED})
     LIMIT 1)"""
 
 

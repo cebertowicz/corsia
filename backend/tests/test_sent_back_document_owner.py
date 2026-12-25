@@ -31,6 +31,7 @@ from infra.database import get_db
 from plans import (
     archival,
     artifact_links,
+    boundary,
     closure,
     comment_task_spot,
     mutations,
@@ -683,6 +684,106 @@ def test_a_workers_document_follows_the_newest_revise_step(isolated_db, how, rou
         assert _top(db, worker_plan)[-1][0] == later
         _activate(db, current)
         assert related_work.to_page_task(db, current, page_task)
+    finally:
+        db.close()
+
+
+def _mark_done(db, worker_plan: str, step: str) -> None:
+    """The worker finishes its own step with ``mark_done``, so nothing of it is up for review."""
+    if service.get_node(step, db=db).state == "pending":
+        service.transition_node(step, "active", actor_id="worker", db=db)
+    boundary.mutate(worker_plan, "mark_done", {
+        "node_id": step, "expected_revision": service.get_node(step, db=db).revision,
+        "evidence": "Written and checked.", "verification_result": "passed",
+    }, actor=boundary.PlanActor("worker", "owner-token", None), provenance="test",
+        mutation_id=uuid.uuid4().hex, db=db)
+    db.commit()
+    assert service.get_node(step, db=db).state == "accepted"
+
+
+@pytest.mark.parametrize("how", ["registered", "result"])
+@pytest.mark.parametrize("another_returned", [False, True])
+def test_a_step_done_before_the_return_is_sent_back_with_its_hand_over(isolated_db, how, another_returned):
+    """The hand-over is what is sent back: a step the worker had already finished goes on with it."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        step = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, step, "page.md", how)
+        _mark_done(db, worker_plan, step)
+        _return(db, *([_step(db, worker_plan, "Check the page")] if another_returned else []))
+
+        _revision, revise = _reject(db, delegated)
+        later = _step(db, worker_plan, "Later work")
+        page_task = _page_task(db, artifact_id)
+
+        assert _owner(db, worker_plan, artifact_id) == revise
+        assert _sits_right_after(db, worker_plan, revise, page_task)
+        assert _top(db, worker_plan)[-1][0] == later
+        _activate(db, revise)
+        assert related_work.to_page_task(db, revise, page_task)
+    finally:
+        db.close()
+
+
+def test_a_done_revise_step_moves_on_with_the_next_send_back(isolated_db):
+    """Every round finished with ``mark_done``: the document still reaches the newest step."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        current = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, current, "page.md", "result")
+        for round_number in range(3):
+            _mark_done(db, worker_plan, current)
+            _return(db)
+            delegated, current = _reject(db, delegated, f"Round {round_number + 1}")
+            assert _owner(db, worker_plan, artifact_id) == current
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("how", ["registered", "result"])
+def test_a_step_done_under_an_accepted_hand_over_takes_no_later_send_back(isolated_db, how):
+    """The worker's next hand-over is other work, so sending that one back moves nothing of the first."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate one")
+        step = _step(db, worker_plan, "Write one")
+        artifact_id = _document(db, worker_plan, step, "one.md", how)
+        _mark_done(db, worker_plan, step)
+        _return(db)
+        submit_review_evidence(delegated, db=db, actor_id="owner")
+        _accept(db, delegated)
+        before = _owner(db, worker_plan, artifact_id)
+        assert before == (step if how == "result" else None)
+
+        delegated = _hand_over(db, lead_plan, "Delegate two")
+        _return(db, _step(db, worker_plan, "Write two"))
+        _reject(db, delegated)
+
+        assert _owner(db, worker_plan, artifact_id) == before
+    finally:
+        db.close()
+
+
+def test_a_done_step_keeps_its_result_when_the_revise_step_is_closed(isolated_db):
+    """Nothing carries the work on any more, so the done step owns its document as any done task does."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        step = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, step, "page.md", "result")
+        _mark_done(db, worker_plan, step)
+        _return(db)
+        _revision, revise = _reject(db, delegated)
+
+        closure.close_node(revise, reason="Stopped", actor_id=None, provenance="test", db=db)
+
+        assert _owner(db, worker_plan, artifact_id) == step
     finally:
         db.close()
 
