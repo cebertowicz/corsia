@@ -57,11 +57,24 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
 
 
 def _one_disabled_list(flags: list[str]) -> list[str]:
-    """Join every ``--disable-features`` into the first, so that an inherited one can't replace ours."""
-    lists = [flag for flag in flags if flag.startswith(("--disable-features=", "-disable-features="))]
-    names = ",".join(flag.partition("=")[2] for flag in lists)
-    first = flags.index(lists[0])
-    return [*flags[:first], f"--disable-features={names}", *(flag for flag in flags[first:] if flag not in lists)]
+    """Join every ``--disable-features`` into one, so that an inherited one can't replace ours.
+
+    ``browser_launch.inherited_args`` splits at commas, so an inherited list's later names follow it as bare words.
+    """
+    names: list[str] = []
+    others: list[str] = []
+    in_list = False
+    for flag in flags:
+        switch, _, value = flag.partition("=")
+        if switch in {"--disable-features", "-disable-features"}:
+            names.append(value)
+            in_list = True
+        elif in_list and not flag.startswith("-"):
+            names.append(flag)
+        else:
+            others.append(flag)
+            in_list = False
+    return [f"--disable-features={','.join(name for name in names if name)}", *others]
 
 
 def require_listener(pid: int, port: int) -> None:

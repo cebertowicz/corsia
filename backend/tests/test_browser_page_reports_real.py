@@ -1,5 +1,9 @@
-"""Real Chrome, started by the product: a site clear deletes the file of pages' performance reports, and the first delete
-after a start no longer has that store to wait for.
+"""Real Chrome: a site clear deletes the file of pages' performance reports, and the first delete after a start no longer
+has that store to wait for.
+
+Chrome is started with the arguments CORSIA starts it with on a Mac. The native browser job runs that on Linux, which
+shows what Chrome does with them, not how CORSIA's browser starts there; the integration job runs the first test on a
+Mac's installed Chrome.
 
 A page needs no trial token for the store where Chrome is started with the feature named in --enable-features, so the
 tests fill it that way. Pages come from a loopback server; no outside site is contacted.
@@ -13,16 +17,21 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 from threading import Thread
 
 import pytest
 
-from host_access import browser_cdp, browser_chrome, browser_grant_cleanup as cleanup, browser_grant_records as records
+from host_access import browser_cdp, browser_chrome, browser_executables
+from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records
 from tests.test_browser_grant_cleanup import outcomes, owner, reset_records, runtime  # noqa: F401 - fixture
 from tests.test_browser_site_clear_frames_e2e import evaluate, open_alone
 
+NATIVE_JOB = os.environ.get("CORSIA_NATIVE_BROWSER_TEST") == "1"
+MAC_JOB = (sys.platform == "darwin" and os.environ.get("CORSIA_CONTRACT_SUITE") == "1"
+           and browser_executables.SYSTEM_CHROME.exists())
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
-    os.environ.get("CORSIA_NATIVE_BROWSER_TEST") != "1", reason="explicit native-browser job only",
+    not (NATIVE_JOB or MAC_JOB), reason="native browser job, or the macOS integration job with Chrome installed",
 )]
 
 FEATURE = "DeclarativePerformanceObserver"
@@ -70,7 +79,8 @@ def store_on(monkeypatch):
 
 @asynccontextmanager
 async def _chrome(tmp_path: Path, profile: Path, start: int):
-    executable = str(Path(os.environ["CORSIA_NATIVE_CHROME_BINARY"]).resolve(strict=True))
+    installed = os.environ["CORSIA_NATIVE_CHROME_BINARY"] if NATIVE_JOB else browser_executables.SYSTEM_CHROME
+    executable = str(Path(installed).resolve(strict=True))
     chrome = await browser_chrome.ChromeProcess.launch(
         executable, profile=str(profile), headless=True, ua=None, record=(tmp_path, f"session{start:06d}"))
     try:
@@ -141,11 +151,16 @@ async def _parts_of_the_first_delete(browser: browser_cdp.CdpClient) -> set[int]
     return found
 
 
-async def test_the_first_delete_after_a_start_does_not_wait_for_the_store(tmp_path, store_on):
+@pytest.mark.skipif(not NATIVE_JOB, reason="native browser job only")
+async def test_the_first_delete_after_a_start_does_not_wait_for_the_store(tmp_path, store_on, monkeypatch):
     """That store was the part that made it slow. Which parts there are is the same on a fast and on a busy machine."""
     async with _chrome(tmp_path, tmp_path / "off", 1) as (_, browser):
         parts = await _parts_of_the_first_delete(browser)
+    assert parts and STORE not in parts
     with store_on():
         async with _chrome(tmp_path, tmp_path / "on", 2) as (_, browser):
             assert await _parts_of_the_first_delete(browser) == parts | {STORE}
-    assert parts and STORE not in parts
+    # Chrome was told to turn the same feature on as well: off still wins.
+    monkeypatch.setenv("AGENT_BROWSER_ARGS", f"--enable-features={FEATURE}")
+    async with _chrome(tmp_path, tmp_path / "both", 3) as (_, browser):
+        assert await _parts_of_the_first_delete(browser) == parts

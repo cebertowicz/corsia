@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from host_access import browser_chrome, browser_grant_cleanup as cleanup, browser_grant_records as records, browser_launch
+from host_access import browser_session_launch
 from tests.test_browser_grant_cleanup import outcomes, owner, reset_records, runtime  # noqa: F401 - fixture
 
 SITE = "https://example.com"
@@ -52,13 +53,34 @@ def test_a_linked_profile_folder_is_refused(tmp_path):
     assert set(NAMES) <= _left(elsewhere)
 
 
-@pytest.mark.parametrize("inherited", ["", "--disable-features=Other", "-disable-features=Other", "--lang=de\n--disable-features=Other"])
-def test_chrome_gets_one_list_of_disabled_features_with_the_store_in_it(tmp_path, monkeypatch, inherited):
+@pytest.mark.parametrize("inherited, added", [
+    ("", ""),
+    ("--disable-features=Other", ",Other"),
+    ("-disable-features=Other", ",Other"),
+    ("--disable-features=One,Two,--lang=de", ",One,Two"),  # split at its commas before it gets here
+    ("--lang=de\n--disable-features=One,Two\n--disable-features=Three", ",One,Two,Three"),
+])
+def test_chrome_gets_one_list_of_disabled_features_with_the_store_in_it(tmp_path, monkeypatch, inherited, added):
+    monkeypatch.delenv("AGENT_BROWSER_ARGS", raising=False)
+    without = browser_chrome.chrome_argv("chrome", 39400, tmp_path, headless=True, ua=None)
     monkeypatch.setenv("AGENT_BROWSER_ARGS", inherited)
     argv = browser_chrome.chrome_argv("chrome", 39400, tmp_path, headless=True, ua=None)
     [only] = [arg for arg in argv if "disable-features" in arg]
-    assert only == "--disable-features=Translate,DeclarativePerformanceObserver" + (",Other" if inherited else "")
-    assert ("--lang=de" in argv) is ("--lang=de" in inherited)
+    assert only == f"--disable-features=Translate,DeclarativePerformanceObserver{added}"
+    others = {arg for arg in argv if arg != only}
+    assert others - set(without) == ({"--lang=de"} if "--lang=de" in inherited else set())
+    assert set(without) - others == {"--disable-features=Translate,DeclarativePerformanceObserver"}
+
+
+@pytest.mark.parametrize("show_window", [False, True])
+def test_linux_launch_arguments_do_not_name_the_store(monkeypatch, show_window):
+    """agent-browser's daemon starts Chrome there, and nothing about that launch changes."""
+    monkeypatch.setattr(browser_session_launch, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setenv("AGENT_BROWSER_ARGS", "--disable-features=Other")
+    flags = browser_session_launch.flags(SimpleNamespace(show_window=show_window), "Fixture UA")
+    [args] = [value for name, value in zip(flags, flags[1:]) if name == "--args"]
+    assert [arg for arg in args.splitlines() if "disable-features" in arg] == ["--disable-features=Other"]
+    assert not any("DeclarativePerformanceObserver" in flag for flag in flags)
 
 
 @pytest.mark.parametrize("how", ["running", "at launch"])
@@ -121,7 +143,7 @@ async def test_a_throwaway_browsers_own_folder_is_the_one_cleaned(tmp_path, monk
 
 
 async def test_a_browser_corsia_did_not_start_keeps_its_file(tmp_path, monkeypatch):
-    """There the store is on and Chrome has the file open; the site clear has Chrome delete the site's rows itself."""
+    """The store is on there and Chrome may have the file open, so the file is left to Chrome."""
     profile = str(tmp_path / "profile")
     folder = _saved(profile)
     clear = AsyncMock()
