@@ -75,6 +75,13 @@ def cancel_native_restart(
     return True
 
 
+def cancel_native_restarts(message: str) -> None:
+    """Compensate every running Native turn once its restart is given up."""
+    for thread_id, handle in list(state._active_turns.items()):
+        if getattr(handle, "restart_pending", False):
+            cancel_native_restart(thread_id, handle.turn_identity.turn_id, message)
+
+
 def _require_native_turn_identity(
     thread_id: str,
     cancel_event: object,

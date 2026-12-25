@@ -50,6 +50,7 @@ async def settle_restart_control(
 async def _release_and_resume(operation_id, error, target, failure_code, failure_detail, before_resume) -> bool:
     from automation import restart
     from automation.update_failure_notice import tell_conductor_detached
+    from core.native_turn_control import cancel_native_restarts
     from infra import drain
     from infra.db_async import run_in_db
     from infra.thread_execution import drive_thread
@@ -65,6 +66,9 @@ async def _release_and_resume(operation_id, error, target, failure_code, failure
     )
     if threads is None:
         return False
+    if target in {"failed", "cancelled"}:
+        # No await since the release: a later restart cannot have marked a turn yet.
+        cancel_native_restarts(error)
     drain.cancel_drain_projection()
     resume_threads_detached(threads, drive_thread)
     tell_conductor_detached(operation_id)
