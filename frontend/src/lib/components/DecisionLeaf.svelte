@@ -82,7 +82,7 @@
 		draft = value;
 		recordTabDecisionDraft(lane, tab, value);
 	}
-	/** A final refusal let the item go without settling it: the pane keeps showing it, with the server's reason. */
+	/** The pane keeps showing the item: a final refusal let it go, with the server's reason, or a comment on it is unsent. */
 	let kept = $state(false);
 	/** What the answer that landed here chose, for the receipt. */
 	let answered = $state<DecisionDraft | null>(null);
@@ -181,8 +181,8 @@
 			workspaceKey={`decision:${threadId}:${instanceId}`}
 			{draft}
 			surface="lane"
-			onDraft={(value) => { chosenHere = true; keepDraft(value); }}
-			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; keepDraft(undefined); }}
+			onDraft={(value) => { chosenHere = value !== undefined; keepDraft(value); }}
+			onClearDraft={() => { if (!kept) answered = draft ?? { selected: null, picked: [], other: '' }; keepDraft(undefined); }}
 			onActed={() => acted()}
 			onKeep={() => { kept = true; }}
 			onOpenChat={() => {}}

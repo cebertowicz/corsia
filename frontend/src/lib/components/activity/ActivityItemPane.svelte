@@ -13,6 +13,11 @@
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
 	import ActivityApprovalPanel from './ActivityApprovalPanel.svelte';
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
+	import { selectingKeepsChoice } from './optionPress';
+	import { createDecisionChoice } from './decisionChoice.svelte';
+	import { createReplyPlace } from './replyPlace.svelte';
+	import { hasUnsentComment } from './itemThreads';
+	import ItemComments from './ItemComments.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
@@ -22,8 +27,8 @@
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
 	import {
-		agentsLabel, answerBody, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, replyLines,
-		replyPosition, reviewOf, taskOf, taskSteps, answerIsReady, type DecisionDraft, type DocumentLookup,
+		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, reviewOf, taskOf, taskSteps,
+		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
 	import {
 		answerPressed, decideHeldPress, emitActed, keepingFocus, markDocumentsReadPress, markTaskDonePress,
@@ -36,24 +41,29 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat }: {
+	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, closed = false, surface = 'activity', onActed, onKeep, onRead = () => {}, onOpenChat }: {
 		item: ActivityQueueItem;
 		workspaceKey: string;
 		phone?: boolean;
 		showBrowser?: boolean;
 		draft?: DecisionDraft;
-		onDraft: (draft: DecisionDraft, key: string) => void;
+		/** The choice to keep, or undefined to keep none. */
+		onDraft: (draft: DecisionDraft | undefined, key: string) => void;
 		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
 		allRead?: boolean;
+		/** The item had already closed when it was opened: it shows as it was, with nothing to act on it with. */
+		closed?: boolean;
 		/** Where this pane is shown, so an act beside a chat (`lane`) is counted apart from one in Activity. */
 		surface?: 'activity' | 'lane';
 		/** Re-read the queue after an act landed. */
 		onActed: () => Promise<void> | void;
-		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
+		/** Keep the item open until the person moves on: the server let it go without doing what was pressed, or a comment on it is written and not sent. */
 		onKeep: () => void;
+		/** An answer to a comment on the item was read. */
+		onRead?: () => Promise<void> | void;
 		onOpenChat: (threadId: string) => void;
 	} = $props();
 
@@ -85,13 +95,9 @@
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
 	let answerMutation: string | null = null;
 
-	// Decision draft: nothing is chosen until the person chooses, even where an agent recommends an option.
-	let selected = $state<string | null>(untrack(() => draft?.selected ?? null));
-	let picked = $state<string[]>(untrack(() => [...(draft?.picked ?? [])]));
-	let other = $state(untrack(() => draft?.other ?? ''));
+	const choice = untrack(() => createDecisionChoice(draft, (next) => onDraft(next, ownKey)));
 	let fieldFocused = $state(false);
 	const rationaleOptionId = $derived(recommendedOptionId(decision));
-	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
 	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
@@ -136,6 +142,7 @@
 				failure = pressed.text ? { text: pressed.text, retry: null, final: pressed.final ?? false } : null;
 				if (pressed.final) onKeep();
 			}
+			if (pressed.outcome === 'succeeded') keepForComment();
 			await onActed();
 			if (pressed.outcome === 'succeeded') failure = null;
 		} finally {
@@ -143,21 +150,22 @@
 		}
 	});
 
-	const answerReady = $derived(answerIsReady(decision, selected, other));
+	/** This pane's press settled the item while a comment on it was still unsent, so the pane stays for the comment. */
+	let settledHere = $state(false);
+	function keepForComment() {
+		if (settledHere || !hasUnsentComment(ownKey)) return;
+		settledHere = true;
+		onKeep();
+	}
 
 	function answer(d: DecisionDetail) {
 		return press('answer', 'save your answer', async () => {
 			answerMutation ??= newMutationId();
-			const outcome = await sendAnswer(d, answerBody(d, selected, picked, other), answerMutation);
-			if (outcome.status === 'ok') onClearDraft(ownKey);
+			const outcome = await sendAnswer(d, choice.body(d), answerMutation);
+			if (outcome.status === 'ok') { keepForComment(); onClearDraft(ownKey); }
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
 		});
-	}
-
-	function togglePicked(id: string) {
-		picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
-		saveDraft();
 	}
 
 	const decide = (verb: HeldVerb) => verb === 'approve'
@@ -172,45 +180,29 @@
 		return press('done', 'mark these replies read', async () => markDocumentsReadPress(document));
 	}
 
-	/**
-	 * Where the person is in this document's replies to their own comments — the set the row counted, never an
-	 * unrelated unread comment. The total is fixed when the document opens and rises only as replies arrive.
-	 */
-	const serverUnread = $derived(document?.unread ?? reviewOf(item)?.unread_replies ?? 0);
-	let total = $state(untrack(() => serverUnread));
-	let lastServer = untrack(() => serverUnread);
-	$effect(() => {
-		const now = serverUnread;
-		untrack(() => {
-			if (now > lastServer) total += now - lastServer;
-			lastServer = now;
-		});
-	});
-	const commentsReady = $derived(docArtifactId !== null && $commentLoads[docArtifactId]?.state === 'ready');
-	const liveUnread = $derived(docArtifactId && commentsReady ? unreadReplyCount($docComments[docArtifactId] ?? []) : null);
-	const position = $derived(replyPosition(total, liveUnread ?? total));
-	const repliesRead = $derived(allRead || liveUnread === 0);
-	const bar = $derived(replyLines(position.at, position.of, repliesRead));
+	const liveUnread = $derived(docArtifactId && $commentLoads[docArtifactId]?.state === 'ready' ? unreadReplyCount($docComments[docArtifactId] ?? []) : null);
+	const replies = createReplyPlace({ server: () => document?.unread ?? reviewOf(item)?.unread_replies ?? 0, live: () => liveUnread, allRead: () => allRead });
 	// A review with unread replies says where the person is in them beside its ask.
-	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
+	setContext(REVIEW_REPLIES, () => (item.kind === 'review' || item.kind === 'draft' ? replies.count : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
 	const RETRY = 'Try again', labelFor = (action: PressAction, label: string) => (failure?.retry === action ? RETRY : label);
 	/** An item the server has let go can't be acted on again. */
-	const settled = $derived(failure?.final ?? false);
+	const settled = $derived(settledHere || (failure?.final ?? false));
+	const fixed = $derived(sending || offline || closed || settledHere);
 	const lookupFailed = $derived(lookup?.status === 'missing' || lookup?.status === 'failed');
 </script>
 
 {#snippet itemNotice()}
 	{#if stale}<p class="no-longer" role="status">Showing last known items.</p>{/if}
-	{#if noLonger}<p class="no-longer" role="status">No longer waiting on you.</p>{/if}
+	{#if noLonger || settledHere}<p class="no-longer" role="status">No longer waiting on you.</p>{/if}
 {/snippet}
 
 {#snippet documentNotice()}
 	{@render itemNotice()}
 	{#if document}
-		<ActivityDocumentBar who={agentsLabel(document.agents)} label={bar.bar} busy={sending}>
-			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
+		<ActivityDocumentBar who={agentsLabel(document.agents)} label={replies.lines.bar} busy={sending}>
+			{#snippet action()}{#if !replies.read}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
 			{#snippet problem()}{#if failure}{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}{/if}{/snippet}
 		</ActivityDocumentBar>
 	{/if}
@@ -225,8 +217,8 @@
 <!-- The task's instructions and its Done: one set, whether the task shows alone or beside its browser. -->
 {#snippet taskInstructions(description: string)}
 	{@const steps = taskSteps(description)}
-	{#if steps.kind === 'text'}<p class="body pre">{steps.text}</p>
-	{:else}<svelte:element this={steps.kind === 'numbered' ? 'ol' : 'ul'} class="body steps" start={steps.kind === 'numbered' ? steps.start : undefined}>{#each steps.items as step, i (i)}<li>{step}</li>{/each}</svelte:element>{/if}
+	{#key description}{#if steps.kind === 'text'}<p class="body pre">{steps.text}</p>
+	{:else}<svelte:element this={steps.kind === 'numbered' ? 'ol' : 'ul'} class="body steps" start={steps.kind === 'numbered' ? steps.start : undefined}>{#each steps.items as step, i (i)}<li>{step}</li>{/each}</svelte:element>{/if}{/key}
 {/snippet}
 
 <!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
@@ -267,58 +259,61 @@
 {:else if decision}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Decision">
 		{#snippet body()}
-			<h1 class="dh" tabindex="-1">{decision.title}</h1>
-			{#if !decision.source.parent_reviewed}<p class="dctx">Raised directly — no parent review.</p>{/if}
-			{#if decision.context}<p class="dctx">{decision.context}</p>{/if}
-			{#if decision.tradeoff}<p class="dctx">{decision.tradeoff}</p>{/if}
-			{#if !rationaleOptionId && decision.rationale}<dl class="decision-reason"><div><dt>Why</dt><dd>{decision.rationale}</dd></div></dl>{/if}
-			<fieldset class="options">
-				<legend class="sr-only">{isPickAny(decision) ? 'Choose any' : 'Choose one'}</legend>
-				{#each decision.options as option (option.id)}
-					{@const recommended = Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id}
-					{@const rationaleId = option.id === rationaleOptionId && decision.rationale ? `decision-${decision.id}-${option.id}-rationale` : undefined}
-					<label class="opt">
-						{#if isPickAny(decision)}
-							<input type="checkbox" checked={picked.includes(option.id)} aria-describedby={rationaleId} onchange={() => togglePicked(option.id)} disabled={sending || offline} />
-						{:else}
-							<input type="radio" name="decision-{decision.id}" value={option.id} checked={selected === option.id} aria-describedby={rationaleId} onchange={() => { selected = option.id; saveDraft(); }} disabled={sending || offline} />
-						{/if}
-						<span><b>{option.label}</b>{#if recommended} <em>Recommended</em>{/if}{#if option.detail}<span class="opt-detail">{option.detail}</span>{/if}{#if rationaleId}<span class="option-rationale" id={rationaleId}><span>Why</span>{decision.rationale}</span>{/if}</span>
-					</label>
-				{/each}
-				{#if decision.other_enabled && !isPickAny(decision)}
-					<label class="opt">
-						<input type="radio" name="decision-{decision.id}" value={OTHER_OPTION_ID} checked={selected === OTHER_OPTION_ID} onchange={() => { selected = OTHER_OPTION_ID; saveDraft(); }} disabled={sending || offline} />
-						<span><b>Something else</b></span>
-					</label>
-				{/if}
-				{#if decision.other_enabled && (selected === OTHER_OPTION_ID || isPickAny(decision))}
-					<textarea class="other" rows="3" use:keepInView={{ enabled: fieldFocused }} onfocus={() => { fieldFocused = true; }} onblur={() => { fieldFocused = false; }} bind:value={other} oninput={(event) => { other = event.currentTarget.value; saveDraft(); }} disabled={sending || offline}
-						placeholder={isPickAny(decision) ? 'Add a note (optional)' : 'Say what you want instead'}
-						aria-label={isPickAny(decision) ? 'Note' : 'Your answer'}></textarea>
-				{/if}
-			</fieldset>
+			<ItemComments item={item.key} threadId={sourceThread} {onRead}>
+				{#key decision.title}<h1 class="dh" tabindex="-1">{decision.title}</h1>{/key}
+				{#if !decision.source.parent_reviewed}<p class="dctx">Raised directly — no parent review.</p>{/if}
+				{#if decision.context}{#key decision.context}<p class="dctx">{decision.context}</p>{/key}{/if}
+				{#if decision.tradeoff}{#key decision.tradeoff}<p class="dctx">{decision.tradeoff}</p>{/key}{/if}
+				{#if !rationaleOptionId && decision.rationale}{#key decision.rationale}<dl class="decision-reason"><div><dt>Why</dt><dd>{decision.rationale}</dd></div></dl>{/key}{/if}
+				<fieldset class="options" aria-label={isPickAny(decision) ? 'Choose any' : 'Choose one'} use:selectingKeepsChoice={{ remember: choice.remember }}>
+					{#each decision.options as option (option.id)}
+						{@const recommended = Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id}
+						{@const rationaleId = option.id === rationaleOptionId && decision.rationale ? `decision-${decision.id}-${option.id}-rationale` : undefined}
+						<label class="opt">
+							{#if isPickAny(decision)}
+								<input type="checkbox" checked={choice.picked.includes(option.id)} aria-describedby={rationaleId} onchange={() => choice.toggle(option.id)} disabled={fixed} />
+							{:else}
+								<input type="radio" name="decision-{decision.id}" value={option.id} checked={choice.selected === option.id} aria-describedby={rationaleId} onchange={() => choice.select(option.id)} disabled={fixed} />
+							{/if}
+							{#key `${option.label}\n${option.detail}\n${recommended}\n${rationaleId && decision.rationale}`}<span><b>{option.label}</b>{#if recommended} <em>Recommended</em>{/if}{#if option.detail}<span class="opt-detail">{option.detail}</span>{/if}{#if rationaleId}<span class="option-rationale" id={rationaleId}><span>Why</span>{decision.rationale}</span>{/if}</span>{/key}
+						</label>
+					{/each}
+					{#if decision.other_enabled && !isPickAny(decision)}
+						<label class="opt">
+							<input type="radio" name="decision-{decision.id}" value={OTHER_OPTION_ID} checked={choice.selected === OTHER_OPTION_ID} onchange={() => choice.select(OTHER_OPTION_ID)} disabled={fixed} />
+							<span><b>Something else</b></span>
+						</label>
+					{/if}
+					{#if decision.other_enabled && (choice.selected === OTHER_OPTION_ID || isPickAny(decision))}
+						<textarea class="other" rows="3" use:keepInView={{ enabled: fieldFocused }} onfocus={() => { fieldFocused = true; }} onblur={() => { fieldFocused = false; }} bind:value={() => choice.other, choice.write} disabled={fixed}
+							placeholder={isPickAny(decision) ? 'Add a note (optional)' : 'Say what you want instead'}
+							aria-label={isPickAny(decision) ? 'Note' : 'Your answer'}></textarea>
+					{/if}
+				</fieldset>
+			</ItemComments>
 		{/snippet}
 		{#snippet band()}
-			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
+			{#if !closed}<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
-						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
+						<Button size="sm" variant="primary" loading={sending} disabled={!choice.ready(decision) || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
 					</div>
 					{@render failureLine()}
 					{#if offline}<p class="act-failure-row offline-notice" role="status">Answering is paused until this reconnects.</p>{/if}
 				{/snippet}
-			</ReviewBarShell>
+			</ReviewBarShell>{/if}
 		{/snippet}
 	</ActivityKindPanel>
 {:else if task}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Task">
 		{#snippet body()}
-			<h1 class="dh" tabindex="-1">{item.title}</h1>
-			{#if task.description}{@render taskInstructions(task.description)}{/if}
+			<ItemComments item={item.key} threadId={sourceThread} {onRead}>
+				{#key item.title}<h1 class="dh" tabindex="-1">{item.title}</h1>{/key}
+				{#if task.description}{@render taskInstructions(task.description)}{/if}
+			</ItemComments>
 		{/snippet}
 		{#snippet band()}
-			{@render taskBand(false)}
+			{#if !closed}{@render taskBand(false)}{/if}
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}
@@ -396,5 +391,4 @@
 	@media (any-pointer: coarse), (max-width: 48rem) { :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; } }
 	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre, at once (the button's own fade would show the label through it). */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; transition: none; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
 	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice, .act-failure.past { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
-	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

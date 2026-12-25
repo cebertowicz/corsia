@@ -86,6 +86,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When several chats start or resume together right after CORSIA starts, their first replies no longer fail because CORSIA was still setting up how it reads model answers. Before, a chat on a local model, or on a model used through an API key, could end in an error then, and CORSIA didn't try again.
 - When the files on disk are newer than the CORSIA that is running, `corsia restart` and `corsia stop` now wait for agents' running turns, up to the usual limit. Before, they could skip that wait and cut the turns off. If CORSIA can't be asked to wait, the command now says why.
 - When your Claude plan resets one model's weekly limit early, that model is available again on the account as soon as CORSIA next reads its usage. Opening the model picker now starts that read. Before, CORSIA kept showing the model as used up, and kept its work off that account, until the original reset time.
+- You can now comment on a task or a decision in Activity: select its words and press Comment, as in a chat. The agent that gave it to you answers in a thread on those words, and the item shows when there is an answer you haven't read, even after it has closed. A comment never answers, closes or chooses anything for you.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
 

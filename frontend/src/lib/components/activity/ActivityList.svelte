@@ -4,8 +4,8 @@
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
 	import {
-		EMPTY_LINE, EMPTY_TODAY, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, titleBreaks,
-		unreadRepliesLabel, type ActivityTab,
+		EMPTY_LINE, EMPTY_TODAY, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, repliesOf, titleBreaks,
+		unreadRepliesLabel, unreadRepliesOf, type ActivityTab,
 	} from './activityItems';
 	import { dueMark, isLater, reasonLine, type SetAsideChoice } from './activityPlace';
 	import ActivityLaterFold, { LATER_MOVING } from './ActivityLaterFold.svelte';
@@ -14,7 +14,7 @@
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
-	 * its full title and why it sits there. Notifications: one line per document, newest reply first, each with a ×
+	 * its full title and why it sits there. Notifications: one line per document or closed item, newest reply first, each with a ×
 	 * (or a swipe on a phone) that marks it read, and Mark all read. While the first read is in flight the tabs show
 	 * over greyed rows.
 	 */
@@ -50,7 +50,7 @@
 		ranker: ActivityRanker | null;
 		/** The open item, or on a phone the marked one. */
 		openKey: string | null;
-		/** The open document whose replies were all read while it stayed open. */
+		/** The open notification whose replies were all read while it stayed open. */
 		allReadKey?: string | null;
 		/** Rows whose dismiss failed, with the line each shows. */
 		dismissFailed?: Record<string, string>;
@@ -229,8 +229,8 @@
 
 {#snippet taskRow(item: ActivityQueueItem, index: number, later: boolean, grown?: () => void)}
 	{@const open = item.key === openKey}
-	{@const doc = documentDetailOf(item)}
-	{@const replies = reviewOf(item)?.unread_replies ?? 0}
+	{@const note = documentDetailOf(item) ?? repliesOf(item)}
+	{@const replies = unreadRepliesOf(item)}
 	{@const due = dueMark(item)}
 	<li
 		class="row"
@@ -239,16 +239,16 @@
 		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
 		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
 		onintroend={grown}
-		onpointerdown={doc ? (event) => swipeStart(event, item.key) : undefined}
-		onpointermove={doc ? swipeMove : undefined}
-		onpointerup={doc ? swipeEnd : undefined}
+		onpointerdown={note ? (event) => swipeStart(event, item.key) : undefined}
+		onpointermove={note ? swipeMove : undefined}
+		onpointerup={note ? swipeEnd : undefined}
 		onpointercancel={() => { swipe = null; }}
 	>
 		<button
 			type="button"
 			class="item press-tint"
 			class:sel={open}
-			class:aside={tab === 'tasks' && !doc}
+			class:aside={tab === 'tasks' && !note}
 			style={swiped(item.key)}
 			data-activity-row
 			aria-current={open ? 'true' : undefined}
@@ -260,9 +260,9 @@
 			onpointerup={rowMenu.onPointerEnd}
 			onpointercancel={rowMenu.onPointerEnd}
 		>
-			{#if doc}
+			{#if note}
 				<strong class="one">{item.title}</strong>
-				<span class="sub">{item.key === allReadKey ? 'All replies read' : [unreadRepliesLabel(doc.unread), latestLabel(item.raised_at)].filter(Boolean).join(' · ')}</span>
+				<span class="sub">{item.key === allReadKey ? 'All replies read' : [unreadRepliesLabel(note.unread), latestLabel(item.raised_at)].filter(Boolean).join(' · ')}</span>
 			{:else}
 				<span class="itemtop">
 					<span class="rank">{later ? '' : index + 1}</span>
@@ -276,7 +276,7 @@
 				{/if}
 			{/if}
 		</button>
-		{#if tab === 'tasks' && !doc}
+		{#if tab === 'tasks' && !note}
 			<SetAsideButton
 				bind:this={asides[item.key]}
 				class="rowaside"
@@ -286,7 +286,7 @@
 				onChoose={(choice) => void chose(item, choice)}
 			/>
 		{/if}
-		{#if doc && item.key !== allReadKey}
+		{#if note && item.key !== allReadKey}
 			<button type="button" class="dismiss" aria-label="Mark {item.title} read" title="Mark read" onclick={() => onDismiss(item.key)}>
 				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
 			</button>
