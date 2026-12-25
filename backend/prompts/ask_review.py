@@ -21,3 +21,46 @@ ASK_REVIEW_FIRST = "first review of this list"
 ASK_REVIEW_WEEKLY = "weekly"
 ASK_REVIEW_PRIORITIES = "priorities changed: {files}"
 ASK_REVIEW_TODAY_EMPTY = "Today is empty"
+
+#: The pages ``attention_rank`` read serves.
+PAGE_TODAY = "Today is {today} in the person's time zone."
+PAGE_PRIORITIES = "Priorities (page {page} of {of}):"
+PAGE_ASKS = "Asks (page {page} of {of}):"
+PAGE_FILE = "From {name}"
+PAGE_ASK = "key {key}, {kind}, \"{title}\", age {age}, place {place}"
+PAGE_CONTINUED = ", continued"
+PAGE_GOES_ON = " (this text goes on)"
+PAGE_NO_TEXT = "no text beyond its title"
+PAGE_EMPTY = "None of the asks left to read is still waiting on the person."
+PAGE_NEXT_REVIEW = "next page: {page} (not done: read it next)"
+PAGE_NEXT_ARRIVALS = "next page: {page} (not done: call attention_rank read with arrivals: true again)"
+PAGE_LAST = "last page"
+
+NO_REVIEW = "No review is open for this scope. read returns the current order."
+NO_PRIORITIES = (
+    "No priorities file ranks this scope, so there is nothing to judge these asks against. "
+    "Leave them where they are."
+)
+PAGE_AHEAD = "Error: page {page} isn't one you can read yet. Leave page out to read page {next}."
+PAGE_FAILED = (
+    "Error: Page {page} couldn't be read: {cause}. Nothing was changed. "
+    "Stop this review; the next trigger runs it again."
+)
+CONTINUE_REVIEW = "Continue with read."
+SET_UNREAD = (
+    "Error: `set` replaces the whole order, and you haven't read {pages} of this review yet. "
+    "Read {them} first, or use `place` for one ask."
+)
+
+#: Where an ask sits and what put it there, said to the lead reading the page.
+PLACE_DEFAULT = "Today (default)"
+PLACE_PERSON_TODAY = "Today (the person put it here)"
+PLACE_PERSON_BACK = "Today (the person asked to see it today)"
+PLACE_PERSON_LATER = "Later (the person set this aside)"
+PLACE_PERSON_UNTIL = "Later (the person set this aside until {date})"
+PLACE_ASKER_LATER = "Later (waiting for its asker's date, {date})"
+PLACE_ASKER_DUE = "Today (its asker's date has come, {date})"
+PLACE_AGENT = "Later (its agent set this work aside and brings it back itself)"
+PLACE_LEAD_LATER = "Later (you set this aside: {note})"
+PLACE_LEAD_TODAY = "Today (you brought this forward: {note})"
+PLACE_OTHER_LEAD_TODAY = "Today ({name} brought this forward: {note})"

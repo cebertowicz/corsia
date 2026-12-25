@@ -139,7 +139,7 @@ def _why(db, review: Review, *, user_id: str, lead_id: str, mine: list[dict[str,
     from registry.priorities_ownership import priorities_written_after
 
     if saved := priorities_written_after(lead_id, started, workspace=Path(config.WORKSPACE), db=db):
-        return text.ASK_REVIEW_PRIORITIES.format(files=", ".join(_named(path) for path in saved))
+        return text.ASK_REVIEW_PRIORITIES.format(files=", ".join(named(path) for path in saved))
     if emptied and any(_movable(row) for row in mine) and _changed(db, review, user_id, mine):
         return text.ASK_REVIEW_TODAY_EMPTY
     return None
@@ -198,7 +198,7 @@ def _judges(db, lead_id: str) -> bool:
     return any(path.is_file() for path in agent_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db))
 
 
-def _named(path: Path) -> str:
+def named(path: Path) -> str:
     """A priorities file as the wake names it: both are called PRIORITIES.md, so the lead's own says so."""
     return f"your own {path.name}" if ".threads" in path.parts else path.name
 

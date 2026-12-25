@@ -73,6 +73,14 @@ def annotate(db, user_id: str, rows: list[dict], *,
     }
 
 
+def asker_dates(db, user_id: str, asks: Mapping[str, SourceAsk]) -> dict[str, str]:
+    """The day each ask's own asker gave it, whatever places it now; ``asks`` is what ``read_asks`` returned."""
+    dated = {str(row["ask_key"]): dict(row) for row in db.execute(
+        "SELECT ask_key, ask_instance, asker_due FROM ask_places WHERE user_id=? AND asker_due IS NOT NULL",
+        (user_id,))}
+    return {key: str(row["asker_due"]) for key in asks if (row := _current_row(key, dated.get(key), asks))}
+
+
 def lead_line(db, user_id: str, key: str, row: Mapping[str, Any], ask: SourceAsk, *, cleared: bool) -> str:
     """What a lead's ``place`` answers: where the ask now is, by the rules every list read uses."""
     today, zone, _ = ask_place.person_today(db, user_id)

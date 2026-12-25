@@ -12,7 +12,9 @@ from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
 from plans.public import ask_place, read_asks, withhold_for_activity
+from prompts.ask_review import CONTINUE_REVIEW
 from tools.attention_place import PLACES, place, split_version
+from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
 from tools.delegation import _require_context
 
@@ -79,7 +81,7 @@ def _set(db, thread_id: str, user_id: str, project_id: str | None, scope: str,
             + (f' {remaining} remain unranked.' if remaining else ''))
 
 
-def _run(thread_id: str, actor: dict, operation: str, items: list | None, move: dict[str, Any] | None = None) -> str:
+def _run(thread_id: str, actor: dict, operation: str, items: list | None, options: dict[str, Any] | None = None) -> str:
     from api.attention import activity_queue
 
     if operation not in ('read', 'set', 'place'):
@@ -87,16 +89,21 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, move: 
     db = get_db()
     try:
         user_id, project_id = actor['user_id'], actor['project_id']
-        if operation == 'place':
-            move = move or {}
-            return place(db, thread_id, user_id, key=move.get('key'), to=move.get('place'),
-                         until=move.get('until'), reason=move.get('reason'))
+        options = options or {}
         scope, ranker = ranker_for(db, user_id, project_id)
+        if operation == 'place':
+            answer = place(db, thread_id, user_id, key=options.get('key'), to=options.get('place'),
+                           until=options.get('until'), reason=options.get('reason'))
+            return f'{answer} {CONTINUE_REVIEW}' if unread(db, user_id, scope, thread_id) else answer
         if not ranker or ranker['thread_id'] != thread_id:
             return _refusal(ranker)
         # A project without a conductor reads the workspace order. The workspace
         # ranker ranks the whole workspace, never replaces it with a filtered list.
         queue_project = None if scope == 'workspace' else project_id
+        if operation == 'read' and options.get('review'):
+            return read_review(db, thread_id, user_id, queue_project, scope, options.get('page'))
+        if operation == 'set' and (pages := unread(db, user_id, scope, thread_id)):
+            return set_refusal(pages)
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         if operation == 'read':
             return _read(db, user_id, scope, withhold_for_activity(rows, recipient=thread_id, db=db))
@@ -140,6 +147,8 @@ class AttentionRankTool(Tool):
             'place': {'type': 'string', 'enum': list(PLACES)},
             'until': {'type': 'string', 'description': 'YYYY-MM-DD'},
             'reason': {'type': 'string', 'maxLength': REASON_MAX_CHARS},
+            'page': {'type': 'integer', 'minimum': 1},
+            'review': {'type': 'boolean'},
         }, 'required': ['operation']}
 
     async def execute(self, **kwargs: Any) -> str:
