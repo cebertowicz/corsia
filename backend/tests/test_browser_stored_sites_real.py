@@ -1,7 +1,7 @@
 """Real Chrome: a site clear reads Chrome's own list of what it holds for the site and deletes that.
 
-Nothing is recorded about the site before its access ends, so all the clear knows of its frames is that list. The list is
-on a page of Chrome's own, which any version can change: the clear then reports "partly_watched", and these tests fail.
+These clears are given no recorded storage keys, so what is deleted of the site's frames is what that list gave. It is on
+a page of Chrome's own, which any version can change: the clear then reports "partly_watched", and these tests fail.
 
 Chrome is started as in test_browser_page_reports_real, and the pages are those of test_browser_site_clear_frames_e2e: the
 site is 127.0.0.1, and other.localhost is another site.

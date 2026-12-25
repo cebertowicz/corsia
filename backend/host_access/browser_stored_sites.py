@@ -4,7 +4,8 @@ No CDP call lists what is stored. This page does: each address with saved data a
 page, the site of that page. ``browser_site_clear`` opens it, reads it here and closes it before its deletes.
 
 The page is Chrome's own and can change with any version, so every part of the answer is checked, and one that doesn't
-read as expected is ``Unreadable``. test_browser_stored_sites_real pins it on real Chrome.
+read as expected is ``Unreadable``. Chrome names no site around what was saved inside a page that isn't http or https: such
+an entry is left out, and the rest is used. test_browser_stored_sites_real pins the page on real Chrome.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ class Unreadable(RuntimeError):
 class Stored:
     origins: frozenset[str]  # saved in the site's own pages
     keys: frozenset[str]  # the storage keys of what its frames saved inside other pages
+    whole: bool  # no entry was left out
 
 
 async def _run(cdp: Any, session: str, expression: str) -> object:
@@ -60,16 +62,18 @@ async def read(cdp: Any, session: str, domain: str) -> Stored:
     rows = await _run(cdp, session, _LIST.replace("DOMAIN", json.dumps(domain)))
     if not isinstance(rows, list):
         raise Unreadable("not a list")
-    origins, keys = set(), set()
+    origins, keys, whole = set(), set(), True
     for row in rows:
         origin, framed, around = (row.get(name) for name in ("origin", "framed", "around")) if isinstance(row, dict) else (None,) * 3
-        if not isinstance(origin, str) or not isinstance(framed, bool) or not isinstance(around, str) or not around:
+        if not isinstance(origin, str) or not isinstance(framed, bool) or not isinstance(around, str | None) or around == "":
             raise Unreadable("an entry has another shape")
         if url_domain(origin) != domain:
             continue  # the page cuts by name alone; a host under a public suffix is another site
         origin = origin.rstrip("/")
-        if framed:
+        if not framed:
+            origins.add(origin)
+        elif around:
             keys |= _keys(origin, around)
         else:
-            origins.add(origin)
-    return Stored(frozenset(origins), frozenset(keys))
+            whole = False
+    return Stored(frozenset(origins), frozenset(keys), whole)

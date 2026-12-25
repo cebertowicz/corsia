@@ -49,7 +49,7 @@ class Watched:
 
     async def clear(self):
         runtime = SimpleNamespace(
-            # In a shown window the clear doesn't ask Chrome what it holds, so what the watch recorded is all it knows.
+            # show_window: these tests are about the keys the watch recorded, so the clear goes by those and not by Chrome's list.
             record=SimpleNamespace(profile=self.profile, site_profile=self.profile, copy_of=None, thread_id="thread", binding=None,
                                    show_window=True),
             action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,

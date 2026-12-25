@@ -28,7 +28,7 @@ class ListingCdp(FramedCdp):
         self.rows, self.silent = rows if rows is None or isinstance(rows, Exception) else list(rows), set()
 
     async def call_in(self, session, method, **params):
-        if method == "Storage.clearDataForStorageKey" and params["storageKey"] in self.silent:
+        if {params.get("storageKey"), params.get("url")} & self.silent:
             await asyncio.Event().wait()
         return await super().call_in(session, method, **params)
 
@@ -94,14 +94,28 @@ async def test_not_asked_the_clear_never_opens_the_page(chrome):
 
 @pytest.mark.parametrize("answer", [
     refused("gone wrong"), None, {"exceptionDetails": {"text": "about outer.org"}}, {"result": {"value": {"found": []}}},
-    [{"origin": OWN, "around": "outer.org"}], [{"origin": OWN, "framed": True}], [row(origin=None)], ["outer.org"],
-], ids=["refused", "never loads", "script failed", "not a list", "no framed", "no around", "no origin", "not an entry"])
+    [{"origin": OWN, "around": "outer.org"}], [row(framed=True, around="")], [row(origin=None)], ["outer.org"],
+], ids=["refused", "never loads", "script failed", "not a list", "no framed", "empty around", "no origin", "not an entry"])
 async def test_a_list_that_cannot_be_read_leaves_the_rest_of_the_clear_and_says_so(chrome, caplog, answer):
     cdp = chrome(ListingCdp(answer))
     with caplog.at_level(logging.DEBUG):
         assert await browser_site_clear.clear("ws://test", SITE, recorded_keys=(KEY,), ask_chrome=True) is False
     assert cdp.deleted() == [KEY] and OWN in cdp.deleted("origin") and not cdp.open()
     assert "list of saved data could not be read" in caplog.text and "outer.org" not in caplog.text
+
+
+async def test_an_entry_with_no_site_around_it_is_left_out_and_the_rest_is_deleted(chrome):
+    cdp = chrome(ListingCdp([{"origin": OWN, "framed": True}, row(**FRAMED), row("https://deep.example.com/")]))
+    assert await browser_site_clear.clear("ws://test", SITE, ask_chrome=True) is False
+    assert set(cdp.deleted()) == LISTED and "https://deep.example.com" in cdp.deleted("origin")
+
+
+async def test_a_page_chrome_never_says_it_opened_fails_the_clear(chrome):
+    cdp = chrome(ListingCdp([row(**FRAMED)]))
+    cdp.silent.add(SETTINGS_PAGE)
+    with pytest.raises(TimeoutError):
+        await browser_site_clear.clear("ws://test", SITE, ask_chrome=True)
+    assert not cdp.deleted() and not cdp.deleted("origin")
 
 
 async def test_a_chrome_that_refuses_the_page_is_cleared_without_it(chrome):
@@ -198,6 +212,25 @@ async def test_only_a_hidden_browser_is_asked_and_its_answer_is_what_the_clear_r
 
 async def _yes(_runtime, _domain):
     return True
+
+
+async def test_a_frame_the_watch_could_not_read_during_the_clear_is_said_though_the_list_was_read(
+        tmp_path, monkeypatch, reset_records):  # noqa: F811
+    profile = str(tmp_path / "profile")
+    records.arm(profile, OWN)
+    records.end(profile, OWN)
+
+    async def clear(_endpoint, _site, **_options):
+        return True
+
+    async def unread(_runtime, _domain):
+        return False
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    monkeypatch.setattr(cleanup, "_frames_written", unread)
+    item = runtime(profile)
+    item.record.show_window = False
+    await _clear("running", item, profile)
+    assert outcomes(reset_records) == ["cleared"] and reset_records[0][1]["properties"]["frames"] == "partly_watched"
 
 
 @pytest.mark.parametrize("how", ["running", "at launch"])

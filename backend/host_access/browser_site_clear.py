@@ -344,7 +344,8 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         # would end it, so the clear works through a page that stays open. It makes a page only when none does,
         # and leaves that page open as the browser's tab: a page opened and closed again within the clear can
         # close under a client still attaching to it, and Chrome then drops that client's pending reply, so the
-        # agent's daemon waits on it for good (#3776).
+        # agent's daemon waits on it for good (#3776). The page _stored opens and closes is the exception: it is at
+        # Chrome's own address from the start, and the daemon attaches to no such page (the rounds test forces it).
         session = found.session
         if session is None:
             target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
@@ -371,7 +372,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         keys = found.storage_keys.union(recorded_keys)
         for key in sorted(keys):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
-        listed = stored is not None and await _delete_listed(cdp, session, sorted(stored.keys - keys))
+        listed = stored is not None and await _delete_listed(cdp, session, sorted(stored.keys - keys)) and stored.whole
         # Ending a service worker leaves it registered until the deletes, so something could have started it again.
         if (await _look(cdp, domain)).origins or await _workers(cdp, domain, "shared_worker", "service_worker"):
             raise RuntimeError("the site is still open after clearing")

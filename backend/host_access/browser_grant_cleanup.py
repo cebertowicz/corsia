@@ -34,7 +34,8 @@ def require_unfenced(runtime: Any, *, pane: bool = False) -> None:
 
 async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> None:
     """``watched``, on a finished clear: whether all its frames saved is known. Chrome's list says so where it was asked
-    for; elsewhere the frame watch does, when it ran throughout and knows of nothing it missed."""
+    for; elsewhere the frame watch does, when it ran throughout and knows of nothing it missed. Either way the watch must
+    have read every frame it saw while a running browser was cleared."""
     properties = {"outcome": outcome, "cause": cause}
     if watched is not None:
         properties["frames"] = "watched" if watched else "partly_watched"
@@ -249,7 +250,7 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
             holder_cleared |= cleared and runtime.record.profile == profile
             if cleared:  # A frame seen while it was cleared is recorded before complete, which then keeps the record.
                 written = await _frames_written(runtime, domain)
-                known.append(written and recorded if listed is None else listed)
+                known.append(written and (recorded if listed is None else listed))
         except Exception as exc:
             log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
             await _emit("clear_failed", cause)
