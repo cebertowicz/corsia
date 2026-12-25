@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { NO_VALUE_HEIGHT, desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
+	import { NO_VALUE_HEIGHT, desktopGeometry, drawnBreaks, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartBreak, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
-	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText }: {
+	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText, breaks = [] }: {
 		points: BarPoint[];
 		/** Names the measure and its unit; it is the y-axis title. */
 		axisTitle: string;
@@ -23,9 +23,11 @@
 		/** Why this chart has no bar where the mark stands; without it the legend claims no reason. */
 		missingText?: string;
 		marks?: { index: number; label: string }[];
+		/** Counted-differently boundaries: a dotted line before each drawn bar they name, with its reason in the legend. */
+		breaks?: ChartBreak[];
 	} = $props();
 
-	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax });
+	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax, breaks });
 	const phone = $derived(phoneGeometry(spec));
 	// The desktop plot is drawn at the card's own width, so text keeps its size and the bars fill the card.
 	let dskWidth = $state(0);
@@ -47,6 +49,9 @@
 	const anyPartial = $derived(points.some((p) => p.partial));
 	const hasAverage = $derived(points.some((p) => p.ma !== null));
 	const visibleMarks = $derived(marks.filter((mark) => Number.isInteger(mark.index) && mark.index >= 0 && mark.index < points.length));
+	// Only a break whose line is actually drawn is named: a legend must never claim a line the chart does not show.
+	const chartBreaks = $derived(drawnBreaks(points, breaks));
+	const breakFor = (start: string) => chartBreaks.find((mark) => mark.before === start);
 	const chartLabel = $derived(visibleMarks.length
 		? `${ariaLabel}. Chart marks: ${visibleMarks.map((mark) => `${mark.label}, week starting ${points[mark.index].start}`).join('; ')}.`
 		: ariaLabel);
@@ -63,6 +68,8 @@
 				{#if !visibleMarks.length || item.cls !== 'vl'}<text class={item.cls} x={item.x} y={item.y} text-anchor={item.anchor} transform={[band && item.cls !== 'at' ? `translate(0 ${band})` : '', item.rotate ? `rotate(${item.rotate.deg ?? -90} ${item.rotate.x} ${item.rotate.y})` : ''].filter(Boolean).join(' ') || undefined} style={item.size ? `font-size: ${item.size}px` : undefined}>{item.text}</text>{/if}
 			{:else if item.kind === 'line'}
 				<line class={item.cls} x1={item.x1} x2={item.x2} y1={item.y} y2={item.y} transform={`translate(0 ${band})`} />
+			{:else if item.kind === 'vline'}
+				<line class={item.cls} x1={item.x} x2={item.x} y1={item.y1} y2={item.y2} transform={`translate(0 ${band})`} />
 			{:else if item.kind === 'rect'}
 				<rect class={item.cls} x={item.x} y={item.y} width={item.width} height={item.height} transform={`translate(0 ${band})`} />
 			{:else if item.kind === 'path'}
@@ -92,6 +99,7 @@
 		{#if anyPartial}<span><i class="p"></i>Today so far: the day is still running</span>{/if}
 		{#if anyLow}<span><i class="h"></i>Hollow bar: {minNText} (low n){anyClip ? '; a bar taller than the axis is cut at the top and keeps its value' : ''}</span>{/if}
 		{#if anyWithheld}<span><i class="m"></i>{missingText ?? `No value for that ${unit}`}</span>{/if}
+		{#each chartBreaks as mark}<span><svg class="d" viewBox="0 0 16 2" aria-hidden="true"><line x1="0.5" x2="15.5" y1="1" y2="1" /></svg>Dotted line: {mark.text}; {unit === 'day' ? 'days' : 'weeks'} on each side don’t compare</span>{/each}
 		{#if hasAverage}<span><i class="l"></i>{averageName}</span>{/if}
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
@@ -102,7 +110,8 @@
 			<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th><th scope="col">{axisTitle}</th><th scope="col">n</th>{#if hasAverage}<th scope="col">{averageName}</th>{/if}</tr></thead>
 			<tbody>
 				{#each points.filter((p) => !p.empty) as point}
-					<tr><th scope="row">{point.start}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
+					{@const marked = breakFor(point.start)}
+					<tr><th scope="row">{point.start}{marked ? `, ${marked.text}` : ''}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
 				{/each}
 			</tbody>
 		</table>
@@ -132,6 +141,8 @@
 	.lg .p { border: 1.2px dashed var(--mbc-current); }
 	.lg .h { border: 1.2px solid var(--mbc-bar); }
 	.lg .l { width: 16px; height: 0; border-top: 2px solid var(--mbc-ink); vertical-align: 3px; }
+	.lg .d { display: inline-block; width: 16px; height: 2px; margin-right: 5px; vertical-align: 2px; }
+	.lg .d line { stroke: var(--mbc-ink); stroke-width: 1; stroke-dasharray: 1 3; stroke-linecap: round; }
 	.lg .m { background: linear-gradient(45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	svg text { fill: var(--mbc-muted); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
@@ -149,6 +160,7 @@
 	svg .xl.cur { font-weight: 750; fill: var(--mbc-ink); }
 	svg .brk { fill: none; stroke: var(--mbc-halo); stroke-width: 1.6; }
 	svg .none { fill: none; stroke: var(--mbc-muted); stroke-width: 1.2; }
+	svg .cmp-break { stroke: var(--mbc-ink); stroke-width: 1; stroke-dasharray: 1 3; stroke-linecap: round; }
 	svg .version-mark { stroke: var(--mbc-current); stroke-width: 1; }
 	svg .version-label { fill: var(--mbc-current); font-size: var(--text-caption); font-weight: var(--fw-semibold); }
 	@media (min-width: 900px) {
