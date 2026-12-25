@@ -42,11 +42,11 @@ from registry import attention, models
 #: Decisions in these states hold a place in the user's queue, or are about to.
 _OPEN = ("draft", "parent_reviewed", "raised")
 
-_ACTIVE_DECISIONS_SQL = """
+_DECISIONS_SQL = """
     SELECT i.id AS artifact_id, i.external_id, i.metadata, i.created_at,
            l.node_id, n.plan_id
       FROM plan_node_artifact_links l
-      JOIN artifact_identities i ON i.id = l.artifact_id
+      JOIN artifact_identities i {index} ON i.id = l.artifact_id
       JOIN plan_nodes n ON n.id = l.node_id
       JOIN plans p ON p.id = n.plan_id
      WHERE l.role = 'attention'
@@ -54,6 +54,7 @@ _ACTIVE_DECISIONS_SQL = """
        AND i.type = ?
        AND i.state = 'active'
 """
+_ACTIVE_DECISIONS_SQL = _DECISIONS_SQL.format(index="")
 
 #: A plan whose owner thread is no longer live cannot be read, so its decisions
 #: can never be settled. Mirrors ``intake._authorize_thread_plan``.
@@ -62,8 +63,14 @@ _OWNED_BY_THREAD_SQL = _ACTIVE_DECISIONS_SQL + """
        AND p.owner_id = ?
 """
 
-#: The questions drafted from one task, which always share its plan.
-_FROM_SOURCE_SQL = _ACTIVE_DECISIONS_SQL + """
+#: The questions drafted from one task, which always share its plan. Every close
+#: and send-back runs this inside its write, so it reads that task's decisions and
+#: never every decision ever raised: it pins the source-task index, whose own
+#: conditions it repeats, as ``decision_projection`` does.
+_FROM_SOURCE_SQL = _DECISIONS_SQL.format(
+    index="INDEXED BY idx_artifact_identities_decision_source",
+) + """
+       AND i.type = 'plan-decision' AND json_valid(i.metadata)
        AND n.plan_id = ?
        AND json_extract(i.metadata, '$.plan_decision.source_node_id') = ?
 """
