@@ -28,6 +28,7 @@ selects the dependent and ``selection_wake.notify`` says so.
 
 from __future__ import annotations
 
+from infra.project_fence import WITHHELD_LOCAL_ONLY_CHAT
 from plans import plan_wake
 from plans.node_states import _ACCEPTED_STATES, _TERMINAL_STATES, CLOSED, in_work_sql
 
@@ -89,9 +90,12 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         outcome=text.CONDUCTOR_TASK_OUTCOMES.get(outcome, outcome),
         detail=bounded(detail, 480),
     )
-    from plans.withheld_projection import for_plan
-
-    line = for_plan(line, recipient=recipient, plan_id=node["plan_id"], db=connection)
+    facts = {}
+    if words := _withheld(connection, node, recipient):
+        line = words
+        if words == WITHHELD_LOCAL_ONLY_CHAT:  # nothing else in this notice says which task ended, or how
+            ended = "done" if outcome in _ACCEPTED_STATES else outcome
+            facts["task"] = {"node_id": str(node_id), "outcome": ended}
     plan_wake.append(
         connection,
         recipient=recipient,
@@ -100,8 +104,16 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         revision=int(node["revision"]),
         about=outcome,
         plan_id=recipient_plan.id,
-        content=plan_wake.with_next(connection, recipient_plan.id, recipient, line),
+        content=plan_wake.with_next(connection, recipient_plan.id, recipient, line, **facts),
     )
+
+
+def _withheld(connection, ended, recipient: str) -> str | None:
+    """The words standing in for the plan's own in a notice about its ``ended`` task, or None to send them."""
+    from plans.withheld_projection import notice_words
+
+    owner = str(ended["owner_id"]) if ended["owner_kind"] == "thread" else None
+    return notice_words(connection, recipient=recipient, owner=owner)
 
 
 def dependents_of(connection, node_id: str) -> list:
@@ -261,9 +273,7 @@ def _notify(
         owner=owner,
         outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
     )
-    from plans.withheld_projection import for_plan
-
-    line = for_plan(line, recipient=recipient, plan_id=prerequisite["plan_id"], db=db)
+    line = _withheld(db, prerequisite, recipient) or line
     return plan_wake.append(
         db,
         recipient=recipient,

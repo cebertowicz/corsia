@@ -5,14 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime
 import json
+import logging
 from typing import Any
 
-from infra.local_only import reads_on_cloud
+from infra.local_only import reads_on_cloud, send_needs_hold
 from infra.project_fence import (
     ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
+
+logger = logging.getLogger(__name__)
 
 # These keys carry plan vocabulary rather than free-form text. Everything else
 # is withheld unless it is an identifier or a timestamp.
@@ -103,6 +106,30 @@ def fences_thread(
     if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
         withheld = _outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
     return project_id in withheld
+
+
+def notice_words(db, *, recipient: str, owner: str | None) -> str | None:
+    """The words standing in for ``owner``'s own in a plan notice sent to ``recipient``, or None to send them.
+
+    A notice is a message nobody typed, so a chat marked Local only is held to the rule of one it
+    sends (``send_needs_hold``): its words don't go to an agent whose next input runs on a cloud
+    model. A rule that can't be read withholds them. Plan reads don't ask this.
+    """
+    if fences_thread(db, recipient, owner):
+        return WITHHELD_LOCAL_ONLY
+    if owner is None or owner == recipient:
+        return None
+    try:
+        found = {str(row["id"]): dict(row) for row in db.execute(
+            "SELECT id,project_id,local_only,model,pending_model,switch_status FROM threads WHERE id IN (?,?)",
+            (owner, recipient))}
+        # A chat Local only through its project alone has the project's rule, asked above.
+        if not found[owner]["local_only"] or not send_needs_hold(
+                found[owner], found[recipient], db=db, emit_hold_event=False):
+            return None
+    except Exception:
+        logger.exception("The Local only rule for a plan notice could not be read; its words were withheld")
+    return WITHHELD_LOCAL_ONLY_CHAT
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -292,8 +319,11 @@ def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
     dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
 
 
-def wake_next(block: dict, *, recipient: str, plan_id: str, db) -> dict:
-    """Remove fenced prerequisite reasons from the recipient's next-work block."""
+def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = False) -> dict:
+    """Remove prerequisite reasons the recipient may not have from its next-work block.
+
+    ``sent`` is a block inside a notice (``notice_words``); otherwise it answers the reader's own call.
+    """
     from plans import admission
 
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
@@ -305,10 +335,16 @@ def wake_next(block: dict, *, recipient: str, plan_id: str, db) -> dict:
             continue
         execution = admission.project(node_id, db=db)
         for cause in execution.get("causes", []):
-            if (cause.get("reason_key") in {"dependency", "dependency_failed"}
-                    and cause.get("reason") == execution.get("primary_reason")
-                    and fences_thread(db, recipient, cause.get("owner_id"))):
-                item["wait"] = project(item["wait"])
+            if (cause.get("reason_key") not in {"dependency", "dependency_failed"}
+                    or cause.get("reason") != execution.get("primary_reason")):
+                continue
+            owner = cause.get("owner_id")
+            if sent:
+                words = notice_words(db, recipient=recipient, owner=owner)
+            else:
+                words = WITHHELD_LOCAL_ONLY if fences_thread(db, recipient, owner) else None
+            if words:
+                item["wait"] = words
                 break
     return block
 

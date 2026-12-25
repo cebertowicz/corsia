@@ -1,0 +1,222 @@
+"""A Local only chat's own words stay out of the plan notices sent to an agent on a cloud model.
+
+The chat is marked by itself, not through its project. The notice still arrives and names the
+task and how it ended by id, and it carries the words again once its reader is on a local model.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from infra import local_only
+from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
+from plans import close_next, service, withheld_projection
+from plans.current import read_current_plan, read_current_status
+from tests.test_plan_conductor_task_adds import (  # noqa: F401
+    PLAIN_AGENT, PROJECT_CONDUCTOR, WORKSPACE_CONDUCTOR, _add, _mutate, db,
+)
+
+TITLE, REASON = "Count the till", "Forty short on Friday"
+ADDED = "Refresh lane context"
+LOCAL = "local/model"
+CONDUCTORS = pytest.mark.parametrize(
+    "actor", [PROJECT_CONDUCTOR, WORKSPACE_CONDUCTOR], ids=["conductor", "corsia-agent"])
+ENDINGS = pytest.mark.parametrize("how", ["done", "closed"])
+SENT = pytest.mark.parametrize("why", ["reader on a local model", "chat not marked"])
+
+
+@pytest.fixture(autouse=True)
+def _models(monkeypatch):
+    """Every model but ``LOCAL`` runs in the cloud."""
+    monkeypatch.setattr(local_only, "_is_cloud", lambda selector, *, db: selector != LOCAL)
+
+
+def _mark(db) -> None:
+    db.execute("UPDATE threads SET local_only=1 WHERE id='lane'")
+    db.commit()
+
+
+def _model(db, thread_id: str, model: str) -> None:
+    db.execute("UPDATE threads SET model=? WHERE id=?", (model, thread_id))
+    db.commit()
+
+
+def _task(db, owner: str, title: str):
+    plan = service.ensure_plan("thread", owner, db=db)
+    node = service.add_node(plan.id, kind="task", title=title, acceptance_criteria="Checked", db=db)
+    db.commit()
+    return node
+
+
+def _wait_on(db, actor, node, prerequisite) -> None:
+    _mutate(db, node.plan_id, "add_dependency", {
+        "node_id": node.id, "depends_on_node_id": prerequisite.id, "expected_revision": node.revision}, actor)
+
+
+def _end(db, plan_id: str, node_id: str, how: str) -> None:
+    def write(operation: str, **params) -> None:
+        row = db.execute("SELECT revision FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
+        _mutate(db, plan_id, operation, {"node_id": node_id, "expected_revision": row["revision"], **params})
+
+    if how == "closed":
+        write("close_node", reason=REASON)
+        return
+    if db.execute("SELECT state FROM plan_nodes WHERE id=?", (node_id,)).fetchone()["state"] != "active":
+        write("start")
+    write("mark_done", evidence=REASON, verification_result="passed")
+
+
+def _added(db, actor, how: str, *, mark: bool = True) -> str:
+    """The task ``actor`` added to the lane's plan, ended by the lane; its id."""
+    plan = service.ensure_plan("thread", "lane", db=db)
+    db.commit()
+    node = _add(db, plan.id, actor)
+    if mark:
+        _mark(db)
+    _end(db, plan.id, node["id"], how)
+    return node["id"]
+
+
+def _notice(db, thread_id: str, kind: str) -> tuple[str, dict]:
+    """The one notice of this kind the thread was sent: its line and its facts."""
+    rows = db.execute(
+        "SELECT content FROM messages WHERE thread_id=? AND id LIKE ?", (thread_id, f"plan-wake:{kind}:%")).fetchall()
+    assert len(rows) == 1
+    line, facts = rows[0]["content"].split("\n")
+    return line, json.loads(facts)
+
+
+def _stored(db, thread_id: str) -> str:
+    """Everything kept in the plan notices the thread was sent, in every column."""
+    rows = db.execute("SELECT * FROM messages WHERE thread_id=? AND id LIKE 'plan-wake:%'", (thread_id,)).fetchall()
+    assert rows
+    return json.dumps([dict(row) for row in rows], default=str)
+
+
+# --- withheld ---
+
+
+@CONDUCTORS
+@ENDINGS
+def test_who_added_the_task_hears_which_ended_and_how_without_its_words(db, actor, how):
+    node_id = _added(db, actor, how)
+
+    line, facts = _notice(db, actor.thread_id, "conductor_task_settled")
+    assert line == WITHHELD_LOCAL_ONLY_CHAT
+    assert facts["task"] == {"node_id": node_id, "outcome": how}
+    stored = _stored(db, actor.thread_id)
+    assert ADDED not in stored and REASON not in stored
+
+
+@pytest.mark.parametrize("actor", [PLAIN_AGENT, WORKSPACE_CONDUCTOR], ids=["agent", "corsia-agent"])
+@ENDINGS
+def test_who_waited_on_the_task_hears_which_ended_and_how_without_its_title(db, actor, how):
+    task = _task(db, "lane", TITLE)
+    _wait_on(db, actor, _task(db, actor.thread_id, "Pay the baker"), task)
+    _mark(db)
+    _end(db, task.plan_id, task.id, how)
+
+    line, facts = _notice(db, actor.thread_id, "prerequisite_settled")
+    assert line == WITHHELD_LOCAL_ONLY_CHAT
+    assert facts["prerequisite"] == {"node_id": task.id, "outcome": how}
+    assert TITLE not in _stored(db, actor.thread_id)
+
+
+def test_what_comes_next_in_a_notice_names_a_wait_on_the_chat_without_its_title(db):
+    """The conductor's own task still waits on one of the lane's when the one it added ends."""
+    held = _task(db, "project-conductor", "Pay the baker")
+    _wait_on(db, PROJECT_CONDUCTOR, held, _task(db, "lane", TITLE))
+    _added(db, PROJECT_CONDUCTOR, "closed")
+
+    _line, facts = _notice(db, "project-conductor", "conductor_task_settled")
+    assert {row["id"]: row["wait"] for row in facts["next"]["open_tasks"]}[held.id] == WITHHELD_LOCAL_ONLY_CHAT
+    assert TITLE not in _stored(db, "project-conductor")
+
+
+@pytest.mark.parametrize("model,pending", [(None, None), (LOCAL, "cloud/model")], ids=["none yet", "moving to cloud"])
+def test_the_model_the_notice_will_run_on_decides(db, model, pending):
+    db.execute("UPDATE threads SET model=?, pending_model=?, switch_status=? WHERE id='plain-agent'",
+               (model, pending, pending and "preparing"))
+    _mark(db)
+
+    assert withheld_projection.notice_words(db, recipient="plain-agent", owner="lane") == WITHHELD_LOCAL_ONLY_CHAT
+
+
+def test_a_rule_that_cannot_be_read_withholds_them_and_the_notice_still_arrives(db, monkeypatch, caplog):
+    def boom(*_a, **_k):
+        raise RuntimeError("no catalog")
+
+    monkeypatch.setattr(local_only, "_is_cloud", boom)
+    node_id = _added(db, PROJECT_CONDUCTOR, "closed")
+
+    line, facts = _notice(db, "project-conductor", "conductor_task_settled")
+    assert (line, facts["task"]["node_id"]) == (WITHHELD_LOCAL_ONLY_CHAT, node_id)
+    logged = [record.getMessage() for record in caplog.records if record.name == "plans.withheld_projection"]
+    assert logged and not any(word in message for message in logged for word in (ADDED, REASON))
+
+
+# --- as before ---
+
+
+@CONDUCTORS
+@ENDINGS
+@SENT
+def test_who_added_the_task_is_sent_its_words(db, actor, how, why):
+    if why == "reader on a local model":
+        _model(db, actor.thread_id, LOCAL)
+    _added(db, actor, how, mark=why != "chat not marked")
+
+    line, facts = _notice(db, actor.thread_id, "conductor_task_settled")
+    ended = {"done": "is done", "closed": "was closed"}[how]
+    assert line == (
+        f"[CORSIA plan] The task you added, {ADDED}, in lane's plan {ended}: {REASON}."
+        " Check that the outcome is what you needed; add a new task if it is not.")
+    assert set(facts) == {"next"}
+
+
+@ENDINGS
+@SENT
+def test_who_waited_on_the_task_is_sent_its_title(db, how, why):
+    if why == "reader on a local model":
+        _model(db, "plain-agent", LOCAL)
+    task = _task(db, "lane", TITLE)
+    _wait_on(db, PLAIN_AGENT, _task(db, "plain-agent", "Pay the baker"), task)
+    if why != "chat not marked":
+        _mark(db)
+    _end(db, task.plan_id, task.id, how)
+
+    assert _notice(db, "plain-agent", "prerequisite_settled")[0].startswith(f"[CORSIA plan] {TITLE} in lane's plan ")
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["project alone", "project and chat"])
+def test_a_local_only_projects_notice_is_as_it_was(db, marked):
+    db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('project-a',1)")
+    _added(db, WORKSPACE_CONDUCTOR, "closed", mark=marked)
+
+    line, facts = _notice(db, "workspace-conductor", "conductor_task_settled")
+    assert line == WITHHELD_LOCAL_ONLY
+    assert set(facts) == {"next"}
+
+
+def test_plan_reads_are_as_they_were(db, monkeypatch):
+    """Marking the chat changes no plan read, nor a plan edit's own reply: only what is sent asks this rule."""
+    monkeypatch.setattr(service, "_now", lambda: "2026-01-01T00:00:00+00:00")
+    task, held = _task(db, "lane", TITLE), _task(db, "plain-agent", "Pay the baker")
+    _wait_on(db, PLAIN_AGENT, held, task)
+
+    def reads() -> str:
+        found = [read_current_plan(actor=PLAIN_AGENT, db=db), read_current_plan(actor=PLAIN_AGENT, thread_id="lane", db=db)]
+        found += [read_current_status(actor=PLAIN_AGENT, thread_id=owner, node_id=node_id, db=db)
+                  for owner, node_id in ((None, None), ("lane", None), (None, held.id), ("lane", task.id))]
+        found.append(withheld_projection.wake_next(
+            close_next.executor_next(db, held.plan_id, "plain-agent"),
+            recipient="plain-agent", plan_id=held.plan_id, db=db))
+        assert TITLE in json.dumps(found[-1])
+        return json.dumps(found, sort_keys=True, default=str)
+
+    before = reads()
+    assert TITLE in before
+    _mark(db)
+    assert reads() == before
