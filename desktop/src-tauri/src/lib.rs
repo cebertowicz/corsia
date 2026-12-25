@@ -1462,6 +1462,9 @@ enum RemoteTarget {
     Address { host: String, port: Option<u16> },
 }
 
+/// The pairing port used when a typed address carries none.
+const DEFAULT_PAIRING_PORT: u16 = 47_901;
+
 #[derive(Serialize)]
 struct RemoteNames {
     names: Vec<String>,
@@ -1560,9 +1563,8 @@ async fn pair_remote<R: tauri::Runtime>(target: RemoteTarget, code: &str, app: &
     let locator = match target {
         RemoteTarget::DnsSd { instance } => remote_config::Locator::DnsSd { instance },
         RemoteTarget::Address { host, port } => {
-            let (host, parsed_port) = remote_host::parse_pairing_address(&host, port.unwrap_or(47_901))
-                .map_err(|_| "invalid remote address")?;
-            remote_config::Locator::Address { host, port: parsed_port }
+            let host = remote_host::pairing_host(&host).map_err(|_| "invalid remote address")?;
+            remote_config::Locator::Address { host, port: port.unwrap_or(DEFAULT_PAIRING_PORT) }
         },
     };
     let (host, port) = match &locator {
