@@ -84,5 +84,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     Thread(target=_exit_when_parent_closes, name="file-cleanup-parent", daemon=True).start()
     sys.exit(main())

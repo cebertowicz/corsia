@@ -13,6 +13,7 @@ from loguru import logger
 
 from core.file_cleanup import run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
+from core.file_cleanup_names import counted_only
 from core.file_cleanup_notes import write_night_notes
 from core.file_cleanup_state import CleanupReport, failure_category, load_state
 from core.workspace_top_entries import undeclared_top_entries
@@ -61,9 +62,8 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) ->
         # Retirement uses the plan API. Load it before a cold child acquires any write lock.
         import_module("plans.public")
         _recover(db, current)
-        _finish_notes(db, current, zone)
-        if recovery_only:
-            return
+        if not _finish_notes(db, current, zone) or recovery_only:
+            return  # Notes still owed go first. A new night would leave them behind.
         current = now or datetime.now().astimezone()
         result = day.claim(db, current)
         if result is not None:
@@ -149,15 +149,26 @@ def _finish_attempt(db, key: str, now: datetime, result: dict, failure: str | No
 
 
 def _needs_notes(latest) -> bool:
-    return latest[1] in _TERMINAL and not latest[2].get("notes_written")
+    status, result = latest[1:]
+    return (status in _TERMINAL and not result.get("notes_written")
+            and result.get("note_failures", 0) < day.MAX_ATTEMPTS)
 
 
-def _finish_notes(db, now: datetime, zone) -> None:
+def _finish_notes(db, now: datetime, zone) -> bool:
+    """Write the last night's notes. False while they are owed; after two failures the night ends without them."""
     latest = day.latest(db)
     if latest is None or not _needs_notes(latest):
-        return
+        return True
     key, status, result = latest
-    with write_transaction(db, scope="file_cleanup_night_notes") as connection:
-        write_night_notes(connection, day.night_label(key), result, zone)
-        result["notes_written"] = True
-        day.save(connection, key, status, result, now)
+    unnamed = counted_only(db, result)
+    try:
+        with write_transaction(db, scope="file_cleanup_night_notes") as connection:
+            write_night_notes(connection, day.night_label(key), result, zone, unnamed)
+            day.save(connection, key, status, {**result, "notes_written": True}, now)
+        return True
+    except Exception as error:
+        result["note_failures"] = result.get("note_failures", 0) + 1
+        logger.warning("file cleanup notes, failure {}: {}", result["note_failures"], failure_category(error))
+        with write_transaction(db, scope="file_cleanup_note_failure") as connection:
+            day.save(connection, key, status, result, now)
+    return not _needs_notes((key, status, result))

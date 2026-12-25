@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 
+from core.file_cleanup_names import CountedOnly
 from core.file_cleanup_state import load_state, save_state
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
@@ -14,22 +16,24 @@ _PROBLEMS = "problems"
 _KINDS = ("failures", "stuck", "undeclared")
 
 
-def write_night_notes(db, night: str, result: dict, zone) -> None:
+def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly) -> None:
     """Write both notes inside the caller's transaction that marks this night noted."""
     from infra.corsia_agent import get_corsia_agent
 
     state = load_state(db)
     for owner, items in sorted(result.get("leaving", {}).items()):
         if _active(db, owner):
+            hidden = unnamed.leaving.get(owner, {})
+            named = {path: when for path, when in items.items() if path not in hidden}
             append_thread_context_note(
-                db, thread_id=owner, summary=text.leaving_note(night, items, zone),
+                db, thread_id=owner, summary=text.leaving_note(night, named, zone, Counter(hidden.values())),
                 details={"kind": "file_cleanup.leaving", "night": night, REOFFER_UNWRITTEN: True},
             )
     agent = get_corsia_agent(db=db)
     problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
     _observe(problems, night, result)
     if agent:
-        _offer_report(db, agent, problems, night, result)
+        _offer_report(db, agent, problems, night, result, unnamed)
     save_state(db, state)
 
 
@@ -66,13 +70,14 @@ def _record_seen(records: dict, names, night: str) -> None:
         records.setdefault(name, {})["last_verified"] = night
 
 
-def _offer_report(db, agent: str, problems: dict, night: str, result: dict) -> None:
+def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly) -> None:
     _reconcile_delivery(db, agent, problems, night)
+    hidden = {"stuck": unnamed.stuck, "undeclared": unnamed.undeclared}
     counted = dict.fromkeys(_KINDS, 0)
-    untold = {kind: {} for kind in _KINDS}
+    untold: dict[str, dict[str, str | None]] = {kind: {} for kind in _KINDS}
     for kind, records in problems.items():
         for name, record in records.items():
-            if kind != "failures" and record["last_verified"] != night:
+            if kind != "failures" and (record["last_verified"] != night or name in hidden[kind]):
                 continue
             if record.get("told_to") == agent:
                 counted[kind] += 1
@@ -83,7 +88,8 @@ def _offer_report(db, agent: str, problems: dict, night: str, result: dict) -> N
         "cleanup": result.get("cleanup_unchecked"),
         "workspace": result.get("workspace_unchecked"),
     }
-    summary, named = text.corsia_note(night, untold, counted, unchecked)
+    withheld = {kind: Counter(projects.values()) for kind, projects in hidden.items()}
+    summary, named = text.corsia_note(night, untold, counted, unchecked, withheld)
     if summary is None:
         return
     seq = append_thread_context_note(

@@ -91,9 +91,6 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
             held = entry.folder.path / holding_name(at)
             recorded: bool | None
             try:
-                # On the disk before the record is, so a power cut cannot leave a record of a move that never was.
-                os.fsync(held_fd)
-                os.fsync(folder_fd)
                 recorded = _unchanged(held_fd, entry.name, found) and _record(
                     db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout, report)
             except Exception as error:
