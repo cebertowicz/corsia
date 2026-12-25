@@ -14,8 +14,8 @@
  import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
  import MeasurementReadFailed, { type Failed } from './MeasurementReadFailed.svelte';
  import Spinner from './ui/Spinner.svelte';
- import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
- import { countLines, keyOf, num, type Counts, type ListId, type Page, type Point } from './correctedPoints';
+ import { FAILED, find, isGone, LEFT, openFound, type Failure, type Gone } from './correctedPointOpen';
+ import { countLines, keyOf, num, type Counts, type ListId, type Opens, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
  import { dropReturn, backToLine, holdPlace, keepFocus, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, retryIn, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
 
@@ -290,11 +290,11 @@
   return true;
  }
 
- async function openPoint(event: MouseEvent, id: ListId, item: Point) {
+ async function openPoint(event: MouseEvent, id: ListId, item: Point, opens?: Opens) {
   if (opening) return;
   const pressed = event.currentTarget as HTMLElement;
-  const row = `${id}:${keyOf(item)}`;
-  const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: id, outcome, why });
+  const row = pressed.dataset.opener!;
+  const tell = (outcome: 'succeeded' | 'failed', why?: Failure) => emitProductEvent('measurement', 'corrected_point_opened', { list: id, opened: opens?.kind ?? 'correction', outcome, why });
   const stay = async (why: Failure, reference?: string) => {
    dropReturn();
    opening = null; failure = { row, why, reference };
@@ -302,17 +302,17 @@
    pressed.focus({ preventScroll: true });
   };
   opening = row; failure = null;
-  const found = await find(item);
+  const found = await find(item, opens);
   const why = found.why;
   // The person closed the list, or left, while this was asking.
   if (!pressed.isConnected) { opening = null; return; }
   if (why) tell('failed', why);
-  if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
+  if (why && isGone(why) && await letGo(id, item, why)) { opening = null; return; }
   if (why) return stay(why, found.reference);
   const box = scroller();
   keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box, pressed) : 0, sectionTop: box ? topOf(box) : 0, open, full, names });
   try {
-   await openWhereMade(item, found.document);
+   await openFound(item, opens, found.document);
    tell('succeeded');
   } catch (problem) {
    console.warn('[corrected-mistakes] open failed', problem);
@@ -351,7 +351,7 @@
         {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
         {#if open[line.id] && page}
          <div transition:unfold>
-         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? { why: FAILED[failure.why], reference: failure.reference } : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} {opening} failed={failure && { at: failure.row, why: FAILED[failure.why], reference: failure.reference }} onopen={(event, opens) => void openPoint(event, line.id, item, opens)} />{/each}</ul>
          {#if folds && !rest}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all' && !problem}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}

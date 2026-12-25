@@ -69,6 +69,6 @@ export async function linkedFile(href: string, reads: LinkedFileReads, projectId
 }
 
 // The revision route's only 400 is its scope refusal (backend/api/files_revision.py).
-function isScopeRefusal(error: unknown): boolean {
+export function isScopeRefusal(error: unknown): boolean {
 	return error instanceof RequestRefused && error.message.startsWith('400 ');
 }
