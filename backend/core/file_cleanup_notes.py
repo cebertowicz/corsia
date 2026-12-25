@@ -226,6 +226,10 @@ def withdraw_unread_notes(db, reader: str | None = None) -> None:
     _stop_reoffers(db, reader)
 
 
+# Both reads below run under the write lock. CROSS JOIN has them look up each thread's waiting rows in
+# its index; left to choose, SQLite reads every journal row or message there is.
+
+
 def _withdraw(db, reader: str | None, *, others_only: bool = False) -> set[str]:
     """Delete the notes still in the journal and return the nights whose report was among them.
 
@@ -233,7 +237,7 @@ def _withdraw(db, reader: str | None, *, others_only: bool = False) -> set[str]:
     """
     withdrawn = [(row[0], row[1]) for row in db.execute(
         f"""DELETE FROM context_change_journal WHERE seq IN (
-                SELECT j.seq FROM threads t JOIN context_change_journal j
+                SELECT j.seq FROM threads t CROSS JOIN context_change_journal j
                     ON j.object_kind='thread_context' AND j.object_id=t.id AND j.seq>t.last_context_change_seq
                 WHERE (?1 IS NULL OR t.id=?1) AND CASE WHEN json_valid(j.details_json) THEN
                     json_extract(j.details_json,'$.kind')=?2 OR (json_extract(j.details_json,'$.kind')=?3
@@ -251,15 +255,14 @@ def _stop_reoffers(db, reader: str | None) -> None:
     """
     nights = set()
     for message, stored in db.execute(
-            """SELECT m.id,m.metadata FROM threads t JOIN messages m
+            """SELECT m.id,m.metadata FROM threads t CROSS JOIN messages m
                    ON m.thread_id=t.id AND m.input_order IS NOT NULL AND m.delivery_state='queued'
-               WHERE (?1 IS NULL OR t.id=?1) AND json_valid(m.metadata)
-                   AND json_extract(m.metadata,'$.event_type')='context.digest'""", (reader,)).fetchall():
+               WHERE (?1 IS NULL OR t.id=?1) AND (instr(m.metadata,?2) OR instr(m.metadata,?3))""",
+            (reader, REPORT_KIND, LEAVING_KIND)).fetchall():
         metadata = json.loads(stored)
         held = [details for event in metadata.get("context_events") or ()
-                if (details := event.get("details") or {}).get("kind") in (REPORT_KIND, LEAVING_KIND)]
-        for details in held:
-            details.pop(REOFFER_UNWRITTEN, None)
+                if (details := event.get("details") or {}).get("kind") in (REPORT_KIND, LEAVING_KIND)
+                and details.pop(REOFFER_UNWRITTEN, None)]
         if held:
             nights.update(details["night"] for details in held if details["kind"] == LEAVING_KIND)
             db.execute("UPDATE messages SET metadata=? WHERE id=?", (json.dumps(metadata, sort_keys=True), message))

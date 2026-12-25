@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from api.thread_mutations import _write_metadata_patch
+from core.file_cleanup_notes import withdraw_unread_notes
 from core.file_cleanup_state import load_state
 from infra.corsia_agent import set_corsia_agent
 from infra.database import write_transaction
@@ -262,3 +263,20 @@ def test_a_report_in_a_message_that_ends_unwritten_after_a_change_is_told_by_the
     assert len(notes(db)) == 1
     settle_night(db, local(WHEN) + DAY)
     assert quoted(stray.name) in notes(db)[-1]
+
+
+def test_what_waits_is_looked_up_by_thread_not_read_from_the_whole_history(db, warned):
+    warned(inside=True)
+    plans = []
+
+    class Explained:
+        def execute(self, sql, values=()):
+            if "CROSS JOIN" in sql:
+                plans.append(" ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}", values)))
+            return db.execute(sql, values)
+
+    withdraw_unread_notes(Explained())
+    db.commit()
+    journal, queued = plans
+    assert "idx_context_changes_object (object_kind=? AND object_id=? AND seq>?)" in journal
+    assert "idx_messages_queued_inputs (thread_id=? AND delivery_state=?" in queued
