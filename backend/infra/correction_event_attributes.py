@@ -14,6 +14,8 @@ def attributes(id_attr, enum_attr, count_attr, text_attr, id_records_attr):
     return {
         # ``point`` is on every fact written since facts had points, so one without it is older and
         # never had ``went_wrong`` or ``about`` to give. ``about`` is empty when the agent could not tell.
+        # ``went_wrong`` is one sentence and ``instruction_file`` one path: each has the 500 characters the
+        # reason and the path beside it already had.
         TRIAGE_EVENT: {
             "point": count_attr(),
             "tier": enum_attr(*TIERS), "cause": enum_attr(*CAUSES),

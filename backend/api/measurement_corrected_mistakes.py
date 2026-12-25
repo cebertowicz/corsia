@@ -12,6 +12,9 @@ from infra.auth import require_human_user
 from infra.database import get_db
 from infra.db_async import run_bulk
 
+# Sizes one reply, never what can be read: ``next_offset`` reaches every row. Each read finds every noted
+# correction first, so a page of 200 takes about as long as one of 6 (37 and 32 ms over 5,000 corrections)
+# and smaller pages would only add requests.
 PAGE_MAX = 200
 
 
