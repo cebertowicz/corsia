@@ -102,7 +102,8 @@ def _item_row(item: dict) -> str:
 
 
 # What a comment on each kind of item means, by (kind, whether it waited for the person). Each is
-# said once, after the reply grounding, to the turn that gets the comments; one left out prints nothing.
+# said once, after the reply grounding, to the turn that gets the comments. One left out prints
+# nothing: a comment on a task needs no line of its own.
 ITEM_GROUNDING: dict[tuple[str, bool], str] = {
     ("decision", True): (
         "A comment on a decision is a question or a remark, not their answer to it. Don't go ahead or treat it "
@@ -110,17 +111,8 @@ ITEM_GROUNDING: dict[tuple[str, bool], str] = {
         "want, ask them to choose it on the decision. Read the decision again before you change it."
     ),
     ("decision", False): (
-        "A comment on a decision that is no longer open: if it goes against what they chose, stop the work it "
-        "affects and ask them."
-    ),
-    ("task", True): (
-        "A comment on a task is usually a question or a remark. If they say plainly that they have done all of "
-        "it, mark it done with their words as the evidence. If only part is done, or you can't tell, leave it "
-        "open and ask."
-    ),
-    ("task", False): (
-        "A comment on a task that is no longer open: read what they say and act on it or answer; don't mark the "
-        "task again."
+        "A comment on a decision that no longer waits for them: if it goes against what they chose, stop the "
+        "work it affects and ask them."
     ),
 }
 

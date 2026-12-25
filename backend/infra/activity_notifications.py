@@ -47,4 +47,4 @@ def place_replies(db, user_id: str, rows: list[dict], documents: list[dict], dra
     for row in rows:
         if replies := on_items.pop(row['key'], None):
             row['detail']['unread_replies'] = replies.unread
-    return notifications + [row for item, replies in on_items.items() if (row := _item_row(db, item, replies))]
+    return notifications + [closed for item, replies in on_items.items() if (closed := _item_row(db, item, replies))]

@@ -19,9 +19,9 @@ from tests.plan_writer_authorizer import raw_plan_seed
 from test_chat_comment_not_in_chat import frames, notices, publish_only, user_rows  # noqa: F401
 
 WAITING_DECISION = "A comment on a decision is a question or a remark, not their answer to it."
-WAITING_TASK = "A comment on a task is usually a question or a remark."
-CLOSED_DECISION = "A comment on a decision that is no longer open:"
-CLOSED_TASK = "A comment on a task that is no longer open:"
+CLOSED_DECISION = ("[A comment on a decision that no longer waits for them: if it goes against what they chose, "
+                   "stop the work it affects and ask them.]\n")
+TASK_LINE = "[A comment on a task"
 GONE = (400, "comment_quote_gone")
 
 
@@ -56,7 +56,7 @@ def test_a_comment_on_a_decision_reaches_its_agent_with_the_decision_named(db):
     assert (f' {cid}. On the decision "Which bank to use" ({key}, waiting for their answer when they wrote this): '
             'marked "the joint account" | note: what happens to the card?]\n') in text
     assert text.count(WAITING_DECISION) == 1
-    assert not any(other in text for other in (WAITING_TASK, CLOSED_DECISION, CLOSED_TASK))
+    assert CLOSED_DECISION not in text and TASK_LINE not in text
     assert text.index("[Reply grounding:") < text.index(WAITING_DECISION)
 
 
@@ -67,7 +67,7 @@ def test_a_comment_on_a_task_that_asks_something_carries_the_question_and_the_an
     text, cid = lines(db), stored(db)["comments"][0]["cid"]
     assert (f' {cid}. On the task "{question}" ({key}, waiting for them to do it when they wrote this): '
             f'marked "{question}" | note: Tuesday]\n') in text
-    assert text.count(WAITING_TASK) == 1 and WAITING_DECISION not in text
+    assert "[Reply grounding:" in text and "[A comment on a " not in text
 
 
 def test_the_title_is_escaped_as_the_quote_is(db):
@@ -157,7 +157,7 @@ def test_a_raised_decision_its_agent_is_rewording_no_longer_waits(db):
                          provenance="test", title="Which bank", db=conn)
     post(f"decision:{decision['id']}")
     text = lines(db)
-    assert "no longer waiting for them when they wrote this" in text and CLOSED_DECISION in text
+    assert "no longer waiting for them when they wrote this" in text and text.count(CLOSED_DECISION) == 1
 
 
 @pytest.mark.parametrize("how", ["closed", "done", "parent_closed", "node_archived", "plan_archived"])
@@ -178,7 +178,7 @@ def test_a_task_that_ended_is_accepted_as_no_longer_waiting(db, how):
     post(f"task:{node}")
     text = lines(db)
     assert "no longer waiting for them when they wrote this" in text
-    assert text.count(CLOSED_TASK) == 1 and WAITING_TASK not in text
+    assert "[Reply grounding:" in text and "[A comment on a " not in text
 
 
 def test_a_decision_is_accepted_after_its_plan_is_archived(db):
@@ -197,7 +197,7 @@ def test_each_kind_of_item_in_one_message_has_its_line_once():
         for n, (kind, waiting) in enumerate([("task", True), ("task", True), ("task", False), ("decision", True)], 1)
     ]
     text = reply_context_lines({"render": 2, "comments": comments})
-    assert [text.count(line) for line in (WAITING_TASK, CLOSED_TASK, WAITING_DECISION, CLOSED_DECISION)] == [1, 1, 1, 0]
+    assert [text.count(line) for line in (WAITING_DECISION, CLOSED_DECISION, TASK_LINE)] == [1, 0, 0]
 
 
 def test_a_line_left_out_of_the_table_prints_nothing(monkeypatch):

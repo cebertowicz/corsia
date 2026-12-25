@@ -230,7 +230,7 @@ def _root_matches(db: sqlite3.Connection, thread_id: str, target_id: str, item: 
                          if c.get('cid') == root_cid), None) if row else None
     except (ValueError, TypeError, AttributeError):
         return False
-    return bool(original) and all(item[key] == original.get(key) for key in _PLACE)
+    return original is not None and all(item[key] == original.get(key) for key in _PLACE)
 
 
 def _comments(db: sqlite3.Connection, thread_id: str, raw: object, newest: int, input_order: int, dropped: list[dict]) -> list[dict]:
