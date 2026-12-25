@@ -11,18 +11,28 @@ WORDS = {
 }
 
 
+def standards_save_outcome(name: str, names: list[str] | None, *, owner_ok: bool = True) -> str:
+    """Which of the line's four forms these facts give: the one place that decides it."""
+    if names is None:
+        return "not_checked"
+    if name not in names:
+        return "unused_name"
+    return "standard" if owner_ok else "owner_mismatch"
+
+
 def standards_save_line(
     name: str, scope: str, names: list[str] | None, *, owner_ok: bool = True, local_only: bool = False,
 ) -> str:
     """``names`` is every workflow the place's lead can run, or None when that could not be read."""
     owner, owner_first, none_here, label = WORDS[scope]
-    if names is None:
+    outcome = standards_save_outcome(name, names, owner_ok=owner_ok)
+    if outcome == "not_checked":
         return (f'CORSIA could not check whether a workflow uses the name "{name}", '
                 "so it can't tell whether agents are handed this file. "
                 "A standard under another name may already hold lines: read it before you write to it.")
-    if name in names:
-        if owner_ok:
-            return f'This file is a standard of {owner} "{name}".'
+    if outcome == "standard":
+        return f'This file is a standard of {owner} "{name}".'
+    if outcome == "owner_mismatch":
         return (f'{owner_first} "{name}" exists, but this file is not one of its standards as it stands: '
                 "its registered owner is not that workflow's owner. No agent is handed it.")
     line = f'Nothing uses this name yet: {none_here} is named "{name}", so no agent is handed this file.'

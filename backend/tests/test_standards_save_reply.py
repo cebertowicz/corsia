@@ -362,10 +362,12 @@ async def test_a_project_with_no_lead_cannot_be_checked(world):
     try:
         assert set_scope_coordinator("alpha", None, db=db)
         db.commit()
-        line = _standards_line(classify(path, workspace=world, db=db), thread_id="cond", db=db, repaired=True)
+        form, line = _standards_line(
+            classify(path, workspace=world, db=db), thread_id="cond", db=db, repaired=True)
     finally:
         db.close()
 
+    assert form == "not_checked"
     assert line == (
         'CORSIA could not check whether a workflow uses the name "ship", '
         "so it can't tell whether agents are handed this file. "
@@ -411,6 +413,77 @@ async def test_a_save_into_another_agents_folder_carries_no_line(world):
     assert not saved.startswith("Error"), saved
     assert path.read_text() == "Be careful.\n"
     assert "workflow" not in saved, saved
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """Every product event a save emits, as ``(category, action, thread_id, properties)``."""
+    from infra import product_events
+
+    seen: list[tuple] = []
+
+    def emit(category, action, *, thread_id=None, user_id=None, properties=None):
+        seen.append((category, action, thread_id, dict(properties or {})))
+
+    monkeypatch.setattr(product_events, "emit_product_event", emit)
+    return seen
+
+
+def _line_events(events) -> list[tuple]:
+    return [event for event in events if event[0] == "standards_save"]
+
+
+async def test_each_form_of_the_line_is_counted_once_with_no_name_or_path(own, events):
+    workspace, agent = own
+
+    await _save(workspace, _own_standards(workspace, agent, "ship"), "Be careful.\n", agent)
+    await _save(workspace, _own_standards(workspace, agent, "shipp"), "Be careful.\n", agent)
+
+    assert _line_events(events) == [
+        ("standards_save", "line", agent, {"outcome": "standard", "scope": "agent"}),
+        ("standards_save", "line", agent, {"outcome": "unused_name", "scope": "agent"}),
+    ]
+
+
+async def test_a_shared_files_forms_are_counted_with_their_place(world, events):
+    _skill(world, "ship")
+    mismatched = _standards_folder(world) / "ship.md"
+    mismatched.write_text("Be careful.\n")
+    _register("agent-a", mismatched)
+    unknown = _standards_folder(world / "projects" / "alpha") / "client-letters.md"
+
+    await _save(world, mismatched, "Be even more careful.\n", "lead", **SHARED_ARGS)
+    await _save(world, unknown, "Write it twice.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+
+    assert _line_events(events) == [
+        ("standards_save", "line", "lead", {"outcome": "owner_mismatch", "scope": "workspace"}),
+        ("standards_save", "line", "cond", {"outcome": "not_checked", "scope": "project"}),
+    ]
+
+
+async def test_a_save_with_no_line_is_not_counted(own, events):
+    workspace, agent = own
+
+    await WriteFileTool(workspace=workspace).execute(
+        str(workspace / ".threads" / agent / "notes" / "draft.md"), "Nothing yet.\n", _thread_id=agent)
+
+    assert _line_events(events) == []
+
+
+async def test_a_count_that_fails_leaves_the_save_and_its_line(own, monkeypatch):
+    from infra import product_events
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("the event store is closed")
+
+    monkeypatch.setattr(product_events, "emit_product_event", refuse)
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(saved) == 'This file is a standard of your workflow "ship".'
+    assert path.read_text() == "Be careful.\n"
 
 
 @pytest.fixture

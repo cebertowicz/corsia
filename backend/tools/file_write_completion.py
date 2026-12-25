@@ -114,7 +114,8 @@ def saved_file_line(path: Path, result: str, *, thread_id: str | None, workspace
             # Saved into another agent's folder: the line speaks of "your workflow", which would
             # not be the reader's. The reply is the write's own.
             return result
-        line = _standards_line(file, thread_id=thread_id, db=db, repaired=repaired)
+        outcome, line = _standards_line(file, thread_id=thread_id, db=db, repaired=repaired)
+        _count_line(outcome, file.scope, thread_id)
         return _with_line(result, "standards_check", line)
     except Exception:
         _log.warning("standards check failed for saved file %s", path, exc_info=True)
@@ -123,8 +124,23 @@ def saved_file_line(path: Path, result: str, *, thread_id: str | None, workspace
         db.close()
 
 
-def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
-    """The line for a standards file: what its name means, as far as this save checked.
+def _count_line(outcome: str, scope: str, thread_id: str) -> None:
+    """Record which form of the line a save was given, and for which kind of place.
+
+    No path and no workflow name: only the form and the scope. Never fails the save or the line.
+    """
+    try:
+        from infra.product_events import emit_product_event
+
+        emit_product_event(
+            "standards_save", "line", thread_id=thread_id, properties={"outcome": outcome, "scope": scope}
+        )
+    except Exception:
+        _log.debug("standards line event not recorded", exc_info=True)
+
+
+def _standards_line(file, *, thread_id: str, db, repaired: bool) -> tuple[str, str]:
+    """``(form, line)`` for a standards file: what its name means, as far as this save checked.
 
     The name is compared with the workflows the lead of the file's place can run, and the file's
     recorded owner with that workflow's owner. For an agent's own file the lead is the agent, so
@@ -135,11 +151,15 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
     """
     from core.placement_proposal import is_local_only
     from registry.instruction_owners import owner_allowed, recorded_owner, scope_lead
-    from tools.standards_save_line import standards_save_line
+    from tools.standards_save_line import standards_save_line, standards_save_outcome
     from tools.workflow_owners import thread_workflow_owners
 
+    not_checked = (
+        standards_save_outcome(file.workflow_ref, None),
+        standards_save_line(file.workflow_ref, file.scope, None),
+    )
     if not repaired:
-        return standards_save_line(file.workflow_ref, file.scope, None)
+        return not_checked
     try:
         lead = scope_lead(file, db=db)
         # One read of the lead's workflows answers both questions: the names, and the owner check.
@@ -154,9 +174,10 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
         local_only = is_local_only(db, thread_id)
     except Exception:
         _log.warning("workflows could not be read for saved file %s", file.path, exc_info=True)
-        return standards_save_line(file.workflow_ref, file.scope, None)
-    return standards_save_line(
-        file.workflow_ref, file.scope, names, owner_ok=owner_ok, local_only=local_only
+        return not_checked
+    return (
+        standards_save_outcome(file.workflow_ref, names, owner_ok=owner_ok),
+        standards_save_line(file.workflow_ref, file.scope, names, owner_ok=owner_ok, local_only=local_only),
     )
 
 
