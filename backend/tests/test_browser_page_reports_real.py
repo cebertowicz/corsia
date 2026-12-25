@@ -26,7 +26,7 @@ import warnings
 
 import pytest
 
-from host_access import browser_cdp, browser_chrome, browser_executables
+from host_access import browser_cdp, browser_chrome, browser_executables, browser_launch
 from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records
 from tests.test_browser_grant_cleanup import outcomes, owner, reset_records, runtime  # noqa: F401 - fixture
 from tests.test_browser_site_clear_frames_e2e import evaluate, open_alone
@@ -85,6 +85,9 @@ def store_on(monkeypatch):
 async def _chrome(tmp_path: Path, profile: Path, start: int):
     installed = os.environ["CORSIA_NATIVE_CHROME_BINARY"] if NATIVE_JOB else browser_executables.SYSTEM_CHROME
     executable = str(Path(installed).resolve(strict=True))
+    # As every start on a saved profile does (browser_session_launch.start_chrome). A tab Chrome reopens gives a clear no
+    # answer until Chrome loads it, which on a busy machine takes longer than the clear waits.
+    browser_launch.forget_open_pages(str(profile))
     chrome = await browser_chrome.ChromeProcess.launch(
         executable, profile=str(profile), headless=True, ua=None, record=(tmp_path, f"session{start:06d}"))
     try:
@@ -159,7 +162,7 @@ async def _explained(browser: browser_cdp.CdpClient, calls: list[str], outcome):
     calls.append("the clear begins")
     errors: list[str] = []
     handler = logging.Handler(logging.WARNING)
-    setattr(handler, "emit", lambda _record: errors.append(traceback.format_exc()))  # called inside its except block
+    setattr(handler, "emit", lambda _record: errors.extend([traceback.format_exc()] if sys.exc_info()[0] else []))
     cleanup.log.addHandler(handler)
     await browser.call("Tracing.start", transferMode="ReportEvents",
                        traceConfig={"includedCategories": ["browsing_data", "toplevel"]})
