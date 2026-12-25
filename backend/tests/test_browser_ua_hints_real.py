@@ -29,6 +29,29 @@ REPORT = """<script>(async () => {
   await fetch('/report?' + new URLSearchParams({where: WHERE, v: JSON.stringify(high)}));
 })()</script>"""
 
+# Each kind of worker and worklet a page can start says so to the server from the page, once it has run.
+WORKERS = """<!doctype html><script>
+const ran = kind => fetch('/ran?' + kind), start = (worker, kind) => { worker.onmessage = () => ran(kind) };
+start(new Worker('/plain.js'), 'plain');
+start(new Worker(URL.createObjectURL(new Blob(['postMessage(1)']))), 'blob');
+start(new Worker('/plain.js', {type: 'module'}), 'module');
+start(new Worker('/nests.js'), 'nested');
+new SharedWorker('/shared.js').port.onmessage = () => ran('shared');
+navigator.serviceWorker.onmessage = () => ran('service');
+navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready).then(on => on.active.postMessage(1));
+new AudioContext().audioWorklet.addModule('/audio.js').then(() => ran('audio'));
+CSS.paintWorklet.addModule('/paint.js').then(() => ran('paint'));
+</script><iframe src='http://localhost:%d/framed'></iframe>"""
+SCRIPTS = {
+    '/plain.js': 'postMessage(1)', '/nests.js': "new Worker('/plain.js').onmessage = () => postMessage(1)",
+    '/shared.js': 'onconnect = event => event.ports[0].postMessage(1)',
+    '/service.js': 'onmessage = event => event.source.postMessage(1)',
+    '/audio.js': "registerProcessor('p', class extends AudioWorkletProcessor { process() { return true } })",
+    '/paint.js': "registerPaint('p', class { paint() {} })",
+}
+FRAMED = "<script>new Worker('/plain.js').onmessage = () => fetch('/ran?framed')</script>"
+KINDS = {'plain', 'blob', 'module', 'nested', 'shared', 'service', 'audio', 'paint', 'framed'}
+
 # A page with two cross-site frames side by side, one of them holding a third site's frame.
 FRAMES = {'outer': (('localhost', 'left'), ('other.localhost', 'right')), 'left': (('third.localhost', 'nested'),)}
 
@@ -73,12 +96,42 @@ def _site():
         server.shutdown()
 
 
-async def _launch(tmp_path: Path) -> ChromeProcess:
+@contextmanager
+def _worker_site():
+    """One loopback server with the WORKERS page and its cross-site frame, and the set of kinds that have run."""
+    ran: set[str] = set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
+            url = urlsplit(self.path)
+            if url.path == '/ran':
+                ran.add(url.query)
+            pages = {'/workers': WORKERS % self.server.server_port, '/framed': FRAMED}
+            body = (SCRIPTS.get(url.path) or pages.get(url.path, '')).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript' if url.path in SCRIPTS else 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}', ran
+    finally:
+        server.shutdown()
+
+
+async def _launch(tmp_path: Path, *, details: bool = True, site_profile: str | None = None) -> ChromeProcess:
+    """A headless Chrome; without ``details`` its keeper connects as it does for a shown window, only for the frame watch."""
     executable = str(Path(os.environ['CORSIA_NATIVE_CHROME_BINARY']).resolve(strict=True))
-    ua = browser_launch.user_agent(await asyncio.to_thread(browser_launch.chrome_major, executable))
-    assert ua is not None
+    ua = browser_launch.user_agent(await asyncio.to_thread(browser_launch.chrome_major, executable)) if details else None
+    assert ua is not None or not details
     return await ChromeProcess.launch(executable, profile=str(tmp_path / 'chrome-profile'), headless=True, ua=ua,
-                                      record=(tmp_path, 'session123456'))
+                                      record=(tmp_path, 'session123456'), site_profile=site_profile)
 
 
 async def _until(check, seconds: float = 15) -> None:
@@ -108,6 +161,20 @@ async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_pa
     finally:
         await chrome.close()
     assert chrome.keeper is None
+
+
+@pytest.mark.parametrize('details', [True, False])
+async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details):
+    chrome = await _launch(tmp_path, details=details, site_profile=None if details else str(tmp_path / 'chrome-profile'))
+    try:
+        assert chrome.keeper is not None
+        with _worker_site() as (origin, ran):
+            async with browser_cdp.CdpClient(chrome.endpoint) as agent:
+                await agent.call('Target.createTarget', url=f'{origin}/workers')
+                await _until(lambda: ran >= KINDS)
+        assert ran == KINDS, sorted(KINDS - ran)
+    finally:
+        await chrome.close()
 
 
 async def test_a_held_frame_is_released_when_its_keeper_goes(tmp_path, monkeypatch):
