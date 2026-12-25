@@ -309,6 +309,8 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_merged_source_fact_survives_self_suppression(self, isolated_db):
+        from infra.settings import set_setting
+        set_setting("event_routing", {"self_authors": ["corsia[bot]"]})
         owner = _mk_thread("own-pr-merged-bot")
         _register_pr("o/r", 90, owner)
         payload = _pr_payload(
