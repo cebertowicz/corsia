@@ -260,7 +260,6 @@ def destination_texts(
     whose copy already holds it as delivered (``core.placement_review``).
     """
     texts: dict[str, Any] = {}
-    by_name = "You can name one of the others if you know it."
     if include_bootloader:
         context = context_file(place)
         if context is not None and context.exists():
@@ -279,10 +278,16 @@ def destination_texts(
                 "name": skill.parent.name,
                 "description": skill_description(skill.read_text()) or "",
             })
-    _show(texts, "skills", skills, 20, "skills", by_name)
+    _show(
+        texts, "skills", skills, 20, "skills",
+        "Before you name a new skill, look for one that fits in your delivered skill list too, if you have it.",
+    )
     if place.reference_dir is not None and place.reference_dir.is_dir():
         names = sorted(path.name for path in place.reference_dir.glob("*.md"))
-        _show(texts, "reference_files", names, 40, "reference files", by_name)
+        _show(
+            texts, "reference_files", names, 40, "reference files",
+            "You can name one of the others if you know it.",
+        )
     return texts
 
 
