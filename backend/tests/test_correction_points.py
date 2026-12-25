@@ -109,7 +109,7 @@ def test_an_erased_ending_reads_as_no_ending(db):
     retract_outcome_event(db, point_key(OUTCOME_EVENT, subject, 1))
 
     (item,) = listed(db, "sorted")["items"]
-    assert (item["ended"], item["ended_reason"], item["instruction_file"]) == (None, None, None)
+    assert (item["outcome"], item["outcome_reason"], item["instruction_file"]) == (None, None, None)
 
 
 def _run(db, owner: str) -> tuple[str, str]:
@@ -139,10 +139,10 @@ def test_a_sorted_point_carries_what_the_agent_recorded(db):
         "went_wrong": WRONG,
         "about": [{**named, "step_id": step, "step_title": "Draft"}, {**named, "step_id": None, "step_title": None}],
         "instruction_file": {"path": "projects/home/letters.md", "name": "letters.md", "private": False},
-        "ended": "instruction", "ended_reason": None,
+        "outcome": "instruction", "outcome_reason": None,
     }
-    assert {key: second[key] for key in ("went_wrong", "about", "instruction_file", "ended", "ended_reason")} == {
-        "went_wrong": None, "about": [], "instruction_file": None, "ended": "dropped", "ended_reason": "It was a one-off.",
+    assert {key: second[key] for key in ("went_wrong", "about", "instruction_file", "outcome", "outcome_reason")} == {
+        "went_wrong": None, "about": [], "instruction_file": None, "outcome": "dropped", "outcome_reason": "It was a one-off.",
     }
 
 
@@ -160,7 +160,7 @@ def test_a_waiting_correction_has_no_point_and_nothing_said(db):
     seed.message(db, "m1", "agent")
 
     (item,) = listed(db, "waiting")["items"]
-    blank = ("point", "points", "went_wrong", "about", "instruction_file", "ended", "ended_reason")
+    blank = ("point", "points", "went_wrong", "about", "instruction_file", "outcome", "outcome_reason")
     assert {key: item[key] for key in blank} == dict.fromkeys(blank)
 
 

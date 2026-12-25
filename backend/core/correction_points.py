@@ -192,15 +192,15 @@ def _item(
     item["source"] |= {name: row[name] for name in _SOURCE_NAMES.get(row["kind"], ())}
     said = json.loads(row["attributes"]) if row["attributes"] else {}
     ending = endings.get(_ending_key(row), {})
-    ended = ending.get("outcome")
+    outcome = ending.get("outcome")
     return {
         **item,
         "went_wrong": said.get("went_wrong"),
         # A record without a point is from before agents could name tasks; an empty list is "not known".
         "about": [tasks.named(entry, private) for entry in said.get("about") or ()] if "point" in said else None,
         "instruction_file": _instruction_file(ending.get("instruction_file"), private),
-        "ended": ended,
-        "ended_reason": ending.get("reason") if ended == "dropped" else None,
+        "outcome": outcome,
+        "outcome_reason": ending.get("reason") if outcome == "dropped" else None,
     }
 
 
