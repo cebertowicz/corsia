@@ -20,7 +20,8 @@ LEAVING_KIND = "file_cleanup.leaving"
 #: In a leaving note's details: whether it covers another agent's entries, named or counted.
 _COVERS_OTHERS = "covers_others"
 _PROBLEMS = "problems"
-_KINDS = ("failures", "stuck", "undeclared")
+#: ``wanted`` is what is held and still needed, ``stuck`` whatever else could not be removed.
+_KINDS = ("failures", "wanted", "stuck", "undeclared")
 
 
 def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
@@ -38,11 +39,29 @@ def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, 
             details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
                      _COVERS_OTHERS: any(item.agent is not None for item in items)},
         )
-    problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
+    problems = _problems(state)
     _observe(problems, night, result)
     if agent:
         _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
     save_state(db, state)
+
+
+def remember_failure(db, night: str, reason: str) -> None:
+    """Have the next note to the CORSIA agent tell of a night whose own notes could not be written."""
+    state = load_state(db)
+    _record_failure(_problems(state), night, reason)
+    save_state(db, state)
+
+
+def _problems(state: dict) -> dict:
+    problems = state.setdefault(_PROBLEMS, {})
+    for kind in _KINDS:
+        problems.setdefault(kind, {})
+    return problems
+
+
+def _record_failure(problems: dict, night: str, reason: str) -> None:
+    problems["failures"].setdefault(night, {}).update(last_verified=night, reason=reason)
 
 
 def _within_reach(db, reader: str, agent: str | None, hidden: Mapping[str, str | None]) -> str | None:
@@ -70,23 +89,22 @@ def _within_reach(db, reader: str, agent: str | None, hidden: Mapping[str, str |
 
 
 def _observe(problems: dict, night: str, result: dict) -> None:
-    stuck = set(result.get("stuck", []))
+    stuck, wanted = set(result.get("stuck", [])), set(result.get("still_wanted", []))
     unread = set(result.get("unchecked_paths", []))
-    if result.get("checked_work_areas"):
-        for name in set(problems["stuck"]) - stuck:
+    for kind, seen in (("wanted", wanted), ("stuck", stuck - wanted)):
+        for name in set(problems[kind]) - seen:
             path = Path(name)
-            ancestors = (str(parent) for parent in path.parents)
-            if name not in unread and unread.isdisjoint(ancestors):
-                del problems["stuck"][name]
-    _record_seen(problems["stuck"], stuck, night)
+            checked = result.get("checked_work_areas") and unread.isdisjoint(map(str, (path, *path.parents)))
+            if checked or name in stuck:  # Settled, or now of the other kind and told of again as that.
+                del problems[kind][name]
+        _record_seen(problems[kind], seen, night)
     undeclared = result.get("undeclared")
     if undeclared is not None:
         for name in set(problems["undeclared"]) - set(undeclared):
             del problems["undeclared"][name]
         _record_seen(problems["undeclared"], undeclared, night)
     if result.get("failed_twice"):
-        problem = problems["failures"].setdefault(night, {})
-        problem.update(last_verified=night, reason=result["failure"])
+        _record_failure(problems, night, result["failure"])
 
 
 def _record_seen(records: dict, names, night: str) -> None:
@@ -97,7 +115,12 @@ def _record_seen(records: dict, names, night: str) -> None:
 def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly,
                   unwarned: int) -> None:
     _reconcile_delivery(db, agent, problems, night)
-    hidden = {"stuck": unnamed.stuck, "undeclared": unnamed.undeclared}
+    wanted = set(result.get("still_wanted", []))
+    hidden = {
+        "wanted": {name: project for name, project in unnamed.stuck.items() if name in wanted},
+        "stuck": {name: project for name, project in unnamed.stuck.items() if name not in wanted},
+        "undeclared": unnamed.undeclared,
+    }
     counted = dict.fromkeys(_KINDS, 0)
     untold: dict[str, dict[str, str | None]] = {kind: {} for kind in _KINDS}
     for kind, records in problems.items():

@@ -183,14 +183,28 @@ def _was(count: int) -> str:
     return "was" if count == 1 else "were"
 
 
+def _still_needed(count: int, where: str) -> str:
+    """Entries moved aside that did not go back, or that may not have left: never to be taken for leftovers."""
+    them, are = ("it", "It is") if count == 1 else ("them", "They are")
+    return (f"It moved {_entries(count)} aside and could not put {them} back, for example because something new has "
+            f"the same name. Treat {them} as still needed: don't delete {them}. {are} {where}.")
+
+
 def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     lines = []
     for earlier, reason in names["failures"]:
-        if earlier == night:
-            lines.append(f"It failed and its one retry did not finish: {quoted(reason)}.")
-        else:
-            lines.append(f"The cleanup of {earlier} did not finish: {quoted(reason)}.")
-    stuck, undeclared = names["stuck"], names["undeclared"]
+        failed = ("It failed and its one retry did not finish. It runs again the next night." if earlier == night
+                  else f"The cleanup of {earlier} did not finish.")
+        lines.append(f"{failed} Cause, for a problem report: {quoted(reason)}.")
+    wanted, stuck, undeclared = names["wanted"], names["stuck"], names["undeclared"]
+    if wanted:
+        places = ", ".join(quoted(path) for path, _ in wanted)
+        lines.append(_still_needed(len(wanted), f"at {places}, and can be moved back under another name"))
+    if count := withheld["wanted"].total():
+        lines.append(_still_needed(count, _not_named(withheld["wanted"])))
+    if count := counted["wanted"]:
+        lines.append(f"{_entries(count)} it moved aside on earlier nights and still needed, already named, "
+                     f"{_was(count)} still there.")
     if stuck:
         lines.append(f"It could not remove {_entries(len(stuck))}: "
                      f"{', '.join(quoted(path) for path, _ in stuck)}.")

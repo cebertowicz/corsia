@@ -14,7 +14,7 @@ from loguru import logger
 from core.file_cleanup import run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_names import counted_only
-from core.file_cleanup_notes import write_night_notes
+from core.file_cleanup_notes import remember_failure, write_night_notes
 from core.file_cleanup_start import start, waits_for_tomorrow
 from core.file_cleanup_state import CleanupReport, failure_category, is_activated, load_state
 from core.file_cleanup_warned import find_warnings
@@ -223,5 +223,7 @@ def _finish_notes(db, now: datetime, zone) -> None:
         status = _outcome(result, f"its notes could not be written: {failure_category(error)}")
         result["notes_failed"] = status == "ended"
         with write_transaction(db, scope="file_cleanup_note_failure") as connection:
+            if result["notes_failed"]:
+                remember_failure(connection, day.night_label(key), result["failure"])
             day.save(connection, key, status, result, now)
             _record_attempt(connection, key, result, now)
