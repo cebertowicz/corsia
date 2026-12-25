@@ -253,7 +253,7 @@ def _stop_reoffers(db, reader: str | None) -> None:
 
     Its warnings may then reach nobody, so a later night lists those entries again.
     """
-    nights = set()
+    nights: set[str] = set()
     for message, stored in db.execute(
             """SELECT m.id,m.metadata FROM threads t CROSS JOIN messages m
                    ON m.thread_id=t.id AND m.input_order IS NOT NULL AND m.delivery_state='queued'
