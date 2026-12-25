@@ -621,8 +621,7 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     assert refresh_for_thread(owner) is False
     assert cached_states(db, [child])[child] == previous
     assert tuple(db.execute('SELECT * FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()) == row
-    assert 'WorkAreas inventory failed: an unexpected error' in caplog.text
-    assert 'unavailable' not in caplog.text
+    assert "RepoPolicyQueryError('unavailable')" in caplog.text
 
 
 def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_path):

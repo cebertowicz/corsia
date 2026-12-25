@@ -7,7 +7,6 @@ import logging
 import os
 import sqlite3
 
-from core.file_cleanup_state import failure_category
 from core.project_context import project_row_folder
 from core.workspace_layout import uploads_root_for_path
 from infra import config
@@ -131,7 +130,7 @@ class WorkAreas:
         except (OSError, ValueError, UnicodeError, sqlite3.Error, RepoPolicyQueryError) as error:
             # Registry failures cannot be read as an empty inventory.
             self.error = error
-            log.warning('WorkAreas inventory failed: %s', failure_category(error))
+            log.warning('WorkAreas inventory failed: %r', error)
             return
         self.valid = True
 
@@ -239,7 +238,7 @@ class WorkAreas:
             paths = person_owned_paths(self.db)
         except sqlite3.Error as error:
             self.error = error
-            log.warning('WorkAreas ownership lookup failed: %s', failure_category(error))
+            log.warning('WorkAreas ownership lookup failed: %r', error)
             self.valid = False
             return None
         # The index's lookups in place of a test of every owned path against every entry:

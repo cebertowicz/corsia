@@ -141,7 +141,7 @@ def test_retry_combines_leaving_entries_and_deduplicates_names(db, workspace, ag
     thread(db)
     first = make_file(agent / "working" / "first.txt")
     second = make_file(agent / "working" / "second.txt")
-    now = newest(second) + 6 * DAY
+    now = local(newest(second) + 6 * DAY)
 
     def workspace_failure(_db):
         raise OSError(errno.EIO, "top check")
