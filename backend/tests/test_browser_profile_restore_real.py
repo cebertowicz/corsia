@@ -1,13 +1,15 @@
 """A closed session's page never reaches the next session on the saved profile (macOS, real Chrome; #3834).
 
 Session A's browser is closed the way host-access isolation closes every browser (PROCESS_OWNER.close_browser)
-while its page holds a filled form. Session B then launches the same saved profile, which Chrome starts with
---restore-last-session. B's browser must hold nothing of A's page, then or in the seconds after, and must still
-hold the session cookie A's site set: the reason the flag is kept.
+while its page holds a filled form. Chrome's record of that page must be gone once the browser has closed. Session B
+then launches the same saved profile, which Chrome starts with --restore-last-session. B's browser must hold nothing
+of A's page, then or in the seconds after, and must still hold the session cookie A's site set: the reason the flag
+is kept. A browser that was killed instead leaves the record behind, and the next start must not bring its page back.
 The native agent-browser daemon is the synthetic one; Chrome, its profile and its CDP are real.
 """
 import asyncio
 import os
+import signal
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,8 +69,27 @@ async def _open_in_first_page(endpoint, url):
         await asyncio.sleep(0.1)
 
 
-async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_saved_profile(
-        synthetic_browser, monkeypatch):
+async def _recorded(sessions, url):
+    """Wait until Chrome, which writes its record of open pages some seconds behind, has ``url`` in it."""
+    deadline = time.monotonic() + 30
+    while not (sessions.is_dir() and any(url.encode() in item.read_bytes() for item in sessions.iterdir())):
+        assert time.monotonic() < deadline, "Chrome never recorded the open page; without this the test proves nothing"
+        await asyncio.sleep(0.25)
+
+
+async def _never_shows(endpoint, url):
+    deadline = time.monotonic() + _WATCH_SECONDS
+    while True:
+        urls = await _urls(endpoint)
+        assert not any(item.startswith(url) for item in urls), f"the new browser holds the last one's page: {urls}"
+        if time.monotonic() > deadline:
+            return
+        await asyncio.sleep(0.25)
+
+
+@pytest.fixture
+def saved_profile_browser(synthetic_browser, monkeypatch):
+    """The synthetic session owner with a real Chrome on a saved profile, and the address of a form page."""
     fake = synthetic_browser
     monkeypatch.setattr(browser_chrome.ChromeProcess, "launch", _REAL_LAUNCH)
     monkeypatch.setattr(browser_cli, "chrome_executable", lambda: (str(CHROME), "system"))
@@ -77,18 +98,24 @@ async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_save
     monkeypatch.setattr(PROCESS_OWNER, "browser_sessions", lambda: fake.owner)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Form)
     Thread(target=server.serve_forever, daemon=True).start()
-    form = f"http://127.0.0.1:{server.server_port}/form"
+    yield fake, f"http://127.0.0.1:{server.server_port}/form"
+    server.shutdown()
+    server.server_close()
+
+
+async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_saved_profile(saved_profile_browser):
+    fake, form = saved_profile_browser
     try:
         await fake.owner.run("a", ["open", "about:blank"])
         profile = fake.owner._sessions["a"].record.profile
         assert profile == str(browser_launch.profile_dir("a"))
         await _open_in_first_page(fake.owner._sessions["a"].chrome.endpoint, form)
+        sessions = Path(profile) / "Default" / "Sessions"
+        await _recorded(sessions, form)
         # The close host-access isolation makes for every browser of the person (browser_isolation.py).
         await PROCESS_OWNER.close_browser("a")
         assert "a" not in fake.owner._sessions
-        # Chrome recorded A's open page for --restore-last-session to put back; without this the test proves nothing.
-        sessions = Path(profile) / "Default" / "Sessions"
-        assert sessions.is_dir() and any(sessions.iterdir()), "Chrome left no record of A's open pages"
+        assert not sessions.exists(), "the closed browser left its record of open pages"
 
         await fake.owner.run("b", ["open", "about:blank"])
         b = fake.owner._sessions["b"]
@@ -97,13 +124,28 @@ async def test_a_closed_sessions_page_never_reaches_the_next_session_on_the_save
             cookies = (await cdp.call("Storage.getCookies")).get("cookies", [])
         assert any(cookie.get("name") == "kept" and cookie.get("session") for cookie in cookies), (
             "B's browser lost the session cookie A's site set")
-        deadline = time.monotonic() + _WATCH_SECONDS
-        while True:
-            urls = await _urls(b.chrome.endpoint)
-            assert not any(url.startswith(form) for url in urls), f"B's browser holds A's page: {urls}"
-            if time.monotonic() > deadline:
-                break
-            await asyncio.sleep(0.25)
+        await _never_shows(b.chrome.endpoint, form)
     finally:
         await fake.owner.shutdown()
-        server.shutdown()
+    assert not sessions.exists(), "shutting down left the record of open pages"
+
+
+async def test_a_killed_browsers_page_never_reaches_the_next_browser_on_the_saved_profile(saved_profile_browser):
+    fake, form = saved_profile_browser
+    try:
+        await fake.owner.run("a", ["open", "about:blank"])
+        first = fake.owner._sessions["a"]
+        await _open_in_first_page(first.chrome.endpoint, form)
+        sessions = Path(first.record.profile) / "Default" / "Sessions"
+        await _recorded(sessions, form)
+        os.killpg(first.chrome.process.pid, signal.SIGKILL)
+        await asyncio.wait_for(first.chrome.process.wait(), 10)
+        assert any(sessions.iterdir()), "nothing was left for the next start to delete"
+
+        await fake.owner.run("a", ["open", "about:blank"])
+        second = fake.owner._sessions["a"]
+        assert second is not first and second.record.profile == first.record.profile
+        await _never_shows(second.chrome.endpoint, form)
+    finally:
+        await fake.owner.shutdown()
+    assert not sessions.exists(), "shutting down left the record of open pages"

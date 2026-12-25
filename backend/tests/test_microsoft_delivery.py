@@ -23,6 +23,7 @@ from tests.test_email_drafts_api import _shown
 from tests.test_microsoft_refresh import Response, connect
 from tools import action_delivery, microsoft_calendar_invites
 from tools.action_gate import Approved
+from tools.action_gate import Approved
 from tools.action_drafts import create_draft
 from tools.microsoft_actions import (
     MicrosoftCalendarListTool,
@@ -409,8 +410,9 @@ async def test_delivery_logs_only_unexpected_credential_failures(monkeypatch, ca
     async def acquire() -> str: raise raised
     async def send(_token: str) -> str: raise AssertionError("must not send without credentials")
     monkeypatch.setattr(action_delivery, "run_in_db", db_call)
+    approved = Approved({"id": "draft", "recorded_revision": "r", "target_json": "{}"}, b"body")
     out = await action_delivery.deliver_claimed(
-        "draft", acquire=acquire, provider_errors=(MicrosoftError,), send=send, result_id=lambda r: r,
+        approved, acquire=acquire, provider_errors=(MicrosoftError,), send=send, result_id=lambda r: r,
         success=lambda _r, _i: "sent", sign_in_error=lambda _e: "sign in", request_error=str,
         never_sent=lambda _e: False, still_sending="busy", claim_error="claim", unconfirmed="unknown", label="test",
     )
