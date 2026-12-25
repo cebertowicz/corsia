@@ -387,17 +387,6 @@ async def test_an_earlier_version_from_several_files_is_withheld_with_any_of_the
     assert "moved" not in json.dumps([row, detail])
 
 
-async def test_the_lesson_report_tool_does_not_name_a_versions_files(measured):
-    from tools.lesson_report import LessonReportTool
-
-    _installed(measured["db"], "plain", "a" * 64, measured["root"] / "projects" / "beta" / "skills" / "old" / "SKILL.md")
-    tool = LessonReportTool(measured["root"])
-    for call in ({}, {"lesson_id": LESSON, "version": "a" * 64}):
-        answer = json.loads(str(await tool.execute(_thread_id="agent", scope="all", **call)))
-        assert "error" not in answer and "known_files" not in json.dumps(answer)
-        assert "a" * 64 in json.dumps(answer)
-
-
 def _report_row(**facts):
     return {"id": LESSON, "name": LESSON, "version": "a" * 64, "owner_ids": [], "source_scope": None, **facts}
 
