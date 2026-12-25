@@ -2,27 +2,29 @@
 
 State machine (thresholds are tunable operating config; see ``LifecycleConfig``)::
 
-    active --14d idle--> dormant --30d dormant--> archived --180d--> purged
+    active --14d idle--> dormant --30d dormant--> archived
 
 Transitions are **NOT one-way**: fresh activity on a thread the engine aged into
-dormant / dormancy-archived reactivates it to ``active`` (see ``_evaluate_thread``)
-so a resumed thread is never silently carried toward purge.
+dormant / dormancy-archived reactivates it to ``active`` (see ``_evaluate_thread``).
+
+Age never deletes a thread's history: an archived thread keeps its messages for good,
+and only the person's Delete (``core.thread_family``) removes them.
 
 Physical effects are idempotent: completed cleanup is a no-op on the next sweep.
 - **archive** — preserve working files, artifacts, ``context/`` and ``skills/``.
-- **purge** — commit permanent unavailability, remove raw message history, user presence
-  and update records, archive owned temporary artifacts; then delete ``.threads/{id}/``
-  outside the database writer (failed cleanup stays purged; this sweep retries).
-  Missing owned temporary files become tombstones.
+- **purged leftovers** — ``purged`` is a state earlier releases wrote when they deleted an
+  archived thread for its age. Nothing writes it now. The sweep still removes what is left
+  of such a thread's ``.threads/{id}/``, sparing what Keep holds, and tombstones its
+  missing owned temporary files.
 - **tool-I/O trim** — after 30d, replace verbose ``role='tool'`` payloads only
   when the current installed checkpoint covers them. This applies across ALL
   threads (agent/roster included); user/assistant text is untouched.
 - **working/ tmp trim** — remove stale ``.threads/{id}/working/`` entries whole,
   tombstone owned temp identities. Settled temporary workers use the normal
-  TTL; other archived threads retain their files until permanent purge.
+  TTL; other archived threads retain their files.
 The retention *state machine* excludes agent-enabled threads (the roster: conductor,
-design agents, …) — an idle agent must not be archived out of the live roster — and
-never purges pinned threads. The tool-I/O + working/ trims are global, but tool payloads
+design agents, …) — an idle agent must not be archived out of the live roster.
+The tool-I/O + working/ trims are global, but tool payloads
 become disposable only once an installed checkpoint covers them.
 
 Runs on the nightly schedule; because every transition is guarded by the row's
@@ -37,33 +39,21 @@ from pathlib import Path
 
 from loguru import logger
 
-from infra.chat_comment_answers import delete_thread_chat_comment_index_rows
-from infra.checkpoint_entry_index import delete_thread_checkpoints
-from infra.continuity_store import delete_thread_continuity
-from infra.thread_history_cleanup import delete_thread_history
-from infra.presence import delete_thread_presence
-from infra.thread_updates import delete_thread_updates
 from infra.database import TransactionOwnershipError, write_transaction
 from infra.constants import (
     LIFECYCLE_ARCHIVE_AFTER_DAYS,
     LIFECYCLE_DORMANT_AFTER_DAYS,
-    LIFECYCLE_PURGE_AFTER_DAYS,
     LIFECYCLE_TOOL_TRIM_AFTER_DAYS,
     LIFECYCLE_WORKING_TTL_DAYS,
 )
-from thread.runtime_boundary import bump_history_epoch
-from infra.thread_driver import delete_thread_turns
 from infra.thread_inputs import invalidate_markers_for_archive
 from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the one import path
     RETIRED_WORKER_REASONS, SETTLED_WORKER_REASON,
     archive_settled_worker, archive_stopped_worker, reactivate_retired_worker,
 )
-from core.correction_erase import erase_chat_corrections
 from core.thread_lifecycle_paths import remove_worker_start_dirs, thread_dir as _thread_dir
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
-    wake_parent_of_ended_child as _wake_parent_of_ended_child,
-    withdraw_owned_decisions as _withdraw_owned_decisions,
 )
 
 
@@ -77,7 +67,6 @@ class LifecycleConfig:
 
     dormant_after_days: int = LIFECYCLE_DORMANT_AFTER_DAYS
     archive_after_days: int = LIFECYCLE_ARCHIVE_AFTER_DAYS
-    purge_after_days: int = LIFECYCLE_PURGE_AFTER_DAYS
     tool_trim_after_days: int = LIFECYCLE_TOOL_TRIM_AFTER_DAYS
     working_ttl_days: int = LIFECYCLE_WORKING_TTL_DAYS
 
@@ -87,7 +76,6 @@ class RetentionReport:
     reactivated: list[str] = field(default_factory=list)
     dormant: list[str] = field(default_factory=list)
     archived: list[str] = field(default_factory=list)
-    purged: list[str] = field(default_factory=list)
     tool_trimmed: int = 0
     working_files_trimmed: int = 0
     working_trim_errors: int = 0
@@ -161,8 +149,8 @@ def set_user_archive_state(
 ) -> bool:
     """Synchronously apply the user-facing archive/unarchive transition.
 
-    This changes durable lifecycle state only. The nightly retention sweep owns
-    physical purge, so reversible archiving preserves ``working/``.
+    This changes durable lifecycle state only, so reversible archiving preserves
+    ``working/``.
     Returns whether canonical state changed; callers own commit boundaries.
     """
     timestamp = now if isinstance(now, str) else _iso(now or _now())
@@ -197,8 +185,8 @@ def set_user_archive_state(
             _announce_lifecycle(db, sid)
         return True
 
-    # Classify a no-op from current truth after the guarded write: a purge that
-    # won the race must fail loudly, not be overwritten from a stale read.
+    # Classify a no-op from current truth after the guarded write: a thread an
+    # earlier release purged must fail loudly, not read as an unchanged archive.
     row = db.execute("SELECT lifecycle_state FROM threads WHERE id = ?", (sid,)).fetchone()
     if row is None:
         raise ThreadLifecycleError("thread does not exist")
@@ -230,32 +218,6 @@ def _apply_archive(db, sid: str, now: datetime, reason: str) -> None:
         _on_archived(db, sid)
 
 
-def _apply_purge(db, sid: str, now: datetime) -> None:
-    """Commit permanent unavailability and coupled SQL before physical cleanup."""
-    from registry import models as registry_models
-
-    _rehome_on_end(db, sid, "purged")
-    registry_models.retire_owned_temporary(sid, db=db)
-    _withdraw_owned_decisions(db, sid, reason="owner thread purged")
-    _wake_parent_of_ended_child(db, sid, reason="purged")
-    delete_thread_checkpoints(db, sid)
-    delete_thread_continuity(db, sid)
-    delete_thread_chat_comment_index_rows(db, sid)
-    # One rule: held input dies exactly when the transcript dies, never
-    # otherwise. Held input rides the reactor's tables, so its one teardown
-    # door drops all of them; nothing survives a purge a reversible archive keeps.
-    delete_thread_turns(db, sid)
-    delete_thread_presence(db, sid)
-    delete_thread_updates(db, sid)
-    delete_thread_history(db, sid)
-    erase_chat_corrections(db, sid)
-    bump_history_epoch(db, sid)
-    db.execute(
-        "UPDATE threads SET lifecycle_state = 'purged', purged_at = ? WHERE id = ?",
-        (_iso(now), sid),
-    )
-
-
 def _evaluate_thread(
     db,
     row,
@@ -267,10 +229,8 @@ def _evaluate_thread(
     state = _row_get(row, "lifecycle_state") or "active"
     if state == "purged":
         return state  # terminal
-    pinned = bool(_row_get(row, "pinned") or 0)
     archived_reason = _row_get(row, "archived_reason")
     dormant_at = _parse_ts(_row_get(row, "dormant_at"))
-    archived_at = _parse_ts(_row_get(row, "archived_at"))
 
     last = _parse_ts(_row_get(row, "last_activity")) or _parse_ts(
         _row_get(row, "created_at")
@@ -293,8 +253,6 @@ def _evaluate_thread(
         )
         state = "active"
         dormant_at = None
-        archived_at = None
-        archived_reason = None
         report.reactivated.append(sid)
 
     # active -> dormant (idle >= threshold). State only; nothing physical.
@@ -313,16 +271,8 @@ def _evaluate_thread(
         )
         if by_dormancy:
             _apply_archive(db, sid, now, "dormancy")
-            archived_at = now
             state = "archived"
             report.archived.append(sid)
-
-    # -> permanently purged: 180d archived, unless pinned. Files are removed after commit.
-    if state == "archived" and not pinned:
-        if archived_at is not None and (now - archived_at).days >= cfg.purge_after_days:
-            _apply_purge(db, sid, now)
-            state = "purged"
-            report.purged.append(sid)
 
     return state
 
@@ -336,7 +286,7 @@ def _evaluate_candidate(
     report: RetentionReport,
     purged: list[tuple[str, Path]],
 ) -> None:
-    """Revalidate under the writer; only committed purges may remove files.
+    """Judge one thread under the writer, and list the folder of one already purged.
 
     A purged thread's folder is not removed here. It is added to ``purged``, and the
     sweep removes every such folder once all rows are judged, so the Keep reader is
@@ -345,7 +295,7 @@ def _evaluate_candidate(
     with write_transaction(db, scope="thread_lifecycle_candidate"):
         row = db.execute(
             "SELECT s.id, s.project_id, s.lifecycle_state, s.dormant_at, "
-            "s.archived_at, s.archived_reason, s.pinned, s.agent_enabled, "
+            "s.archived_reason, s.agent_enabled, "
             "s.created_at, "
             "(SELECT MAX(m.created_at) FROM messages m "
             " WHERE m.thread_id = s.id) AS last_activity "
@@ -376,8 +326,8 @@ def run_retention_sweep(
 ) -> RetentionReport:
     """Apply all lifecycle transitions + retention trims for one scope's DB.
 
-    Guarded per-row by state/timestamp; a re-run finishes retained purge bytes
-    without repeating lifecycle transitions. Excludes agent-roster threads from the state
+    Guarded per-row by state/timestamp; a re-run finishes a purged thread's
+    leftover files without repeating lifecycle transitions. Excludes agent-roster threads from the state
     machine; never deletes summaries.
     """
     if db.in_transaction:
@@ -391,7 +341,7 @@ def run_retention_sweep(
 
     report = RetentionReport()
 
-    # Purged rows also let this existing owner finish interrupted physical cleanup.
+    # Purged rows are read too: what is left of their folders is removed below.
     candidates = db.execute("SELECT id FROM threads").fetchall()
     purged: list[tuple[str, Path]] = []
     for candidate in candidates:
@@ -405,7 +355,7 @@ def run_retention_sweep(
             purged,
         )
 
-    # The purges above are committed; their files go here, Keep asked once for all.
+    # Every row is judged; purged threads' leftover files go here, Keep asked once for all.
     from core.thread_lifecycle_keep import purge_folders
 
     purge_folders(db, workspace, now, purged, report)

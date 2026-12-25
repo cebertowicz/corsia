@@ -70,7 +70,14 @@ class BackendProcess:
     def terminate(self):
         started = time.monotonic()
         self.process.send_signal(signal.SIGTERM)
-        code = self.process.wait(timeout=10)
+        try:
+            code = self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            # The log goes with its folder, so say here where the stop is stuck.
+            self.process.send_signal(signal.SIGUSR2)
+            time.sleep(1)
+            tail = "\n".join(self.log.read_text().splitlines()[-200:])
+            raise AssertionError(f"backend still running 10 s after SIGTERM; its log ends:\n{tail}") from None
         elapsed = time.monotonic() - started
         text = self.log.read_text()
         assert "timeout graceful shutdown exceeded" not in text.lower()
