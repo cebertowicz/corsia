@@ -7,6 +7,8 @@ open read.
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 
 import pytest
@@ -14,13 +16,13 @@ import pytest
 from infra.thread_confinement import Reader
 from tools.query_helpers import _MATCHES_PER_READ, search_messages_fts
 
-MATCHES = 3 * _MATCHES_PER_READ
+MATCHES = 4 * _MATCHES_PER_READ
 THREADS = ("t-one", "t-two")
 
 
 @pytest.fixture
 def search_db(isolated_db):  # noqa: ARG001 - isolated_db builds the schema
-    """Three reads' worth of matching messages, mostly the assistant's, over two threads."""
+    """Four reads' worth of matching messages, mostly the assistant's, over two threads."""
     from infra import database
     from infra.db_connection import register_message_sql_functions
     from infra.db_fts import _init_comment_fts, _init_messages_fts
@@ -79,6 +81,23 @@ def test_a_search_stops_reading_messages_once_it_has_enough(search_db):
     assert len([sql for sql in statements if "json_each" in sql and "m.content" in sql]) == 1
 
 
+def test_a_search_that_passes_nothing_nears_one_pass_in_stored_order(search_db):
+    reads: list[list[int]] = []
+
+    def note(sql: str) -> None:
+        if "match_rank" in sql:
+            reads.append([hit[0] for hit in json.loads(re.search(r"json_each\('(.*?)'\)", sql)[1])])
+
+    search_db.set_trace_callback(note)
+    assert search_messages_fts(search_db, "heron", reader=Reader.person(), sender="plan_wake") == []
+
+    # Three stretches of ranks, each as long as all before it: 200, 200 and 400 matches.
+    assert [len(read) for read in reads] == [_MATCHES_PER_READ] * 4
+    for stretch in (reads[0], reads[1], reads[2] + reads[3]):
+        assert stretch == sorted(stretch)
+    assert sorted(sum(reads, [])) == [row[0] for row in search_db.execute("SELECT rowid FROM messages ORDER BY rowid")]
+
+
 def test_the_write_log_can_be_emptied_between_a_searchs_reads(search_db):
     from infra import database
 
@@ -100,4 +119,4 @@ def test_the_write_log_can_be_emptied_between_a_searchs_reads(search_db):
         other.close()
 
     assert len(found) == MATCHES // 40
-    assert emptied == [True] * 3
+    assert emptied == [True] * 4

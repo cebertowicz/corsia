@@ -147,19 +147,28 @@ def search_messages_fts(
         )
         return db.execute(sql, like_params).fetchall()
 
+    # Each stretch of ranks is as long as all before it, and its rows are opened in stored order:
+    # when the filters pass almost nothing, the search nears one ordered pass over the messages
+    # instead of a scattered look-up for every match.
     found: list = []
-    for start in range(0, len(rowids), _MATCHES_PER_READ):
-        end = start + _MATCHES_PER_READ
-        found += db.execute(
-            f"SELECT {fields}, json_extract(hit.value, '$[1]') AS bm25_score "
-            "FROM json_each(?) AS hit "
-            "CROSS JOIN messages m ON m.rowid = json_extract(hit.value, '$[0]') "
-            "JOIN threads t ON t.id = m.thread_id "
-            f"WHERE 1{filters} ORDER BY hit.key LIMIT ?",
-            (json.dumps(list(zip(rowids[start:end], scores[start:end]))), *filter_params, limit - len(found)),
-        ).fetchall()
-        if len(found) >= limit:
-            break
+    start = 0
+    while start < len(rowids) and len(found) < limit:
+        end = min(max(2 * start, _MATCHES_PER_READ), len(rowids))
+        stretch = sorted(range(start, end), key=rowids.__getitem__)
+        best: list = []
+        for at in range(0, len(stretch), _MATCHES_PER_READ):
+            ranks = stretch[at:at + _MATCHES_PER_READ]
+            rows = db.execute(
+                f"SELECT {fields}, json_extract(hit.value, '$[1]') AS bm25_score, "
+                "json_extract(hit.value, '$[2]') AS match_rank FROM json_each(?) AS hit "
+                "CROSS JOIN messages m ON m.rowid = json_extract(hit.value, '$[0]') "
+                "JOIN threads t ON t.id = m.thread_id "
+                f"WHERE 1{filters}",
+                (json.dumps([(rowids[rank], scores[rank], rank) for rank in ranks]), *filter_params),
+            ).fetchall()
+            best = sorted([*best, *rows], key=lambda row: row["match_rank"])[:limit - len(found)]
+        found += best
+        start = end
     return found
 
 
