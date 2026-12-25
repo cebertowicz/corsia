@@ -123,6 +123,20 @@ def test_an_ask_its_agent_set_aside_waits_in_later_and_comes_back(db, ask, monke
     assert (row["place"], row["place_reason"], today, later) == ("today", None, 1, 0)
 
 
+def test_the_plan_rows_menu_reads_an_ask_its_agent_set_aside_as_activity_lists_it(db, ask, monkeypatch):  # noqa: F811
+    """The menu's own read (``ask_place_node``) keeps the ask, says Later and why, and follows Back to Today."""
+    client = _client(db, monkeypatch)
+    for later, place in ((False, None), (True, None), (True, "today"), (False, None)):
+        if later is not bool(service._node_row(db, ask["node"])["later"]):
+            _park(db, ask, later)
+        if place:
+            assert client.post("/api/attention/places", json={"key": ask["key"], "place": place}).status_code == 200
+        listed = _listed(client, ask["key"])[0]
+        read = client.get(f"/api/attention/places/nodes/{ask['node']}").json()["ask"]
+        assert read == {field: listed[field] for field in ("key", "place", "place_reason")}
+        assert read["place"] == ("later" if later and not place else "today")
+
+
 def test_an_ask_its_agent_set_aside_can_be_answered(db, ask, monkeypatch):  # noqa: F811
     client = _client(db, monkeypatch)
     _park(db, ask)
