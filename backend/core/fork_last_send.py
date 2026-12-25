@@ -9,7 +9,9 @@ included, and so is a finished answer.
 The provider's own file is the record of what was sent: Claude Code's transcript and Codex's rollout are
 cut at the newest history row the file proves, so a database row the file doesn't have yet is passed over,
 and a file record the database doesn't have yet ends the copy one send early, still an exact cached prefix.
-That holds inside a message too: one that goes on in the file past its saved rows is left out whole.
+That holds inside a message too: one whose saved rows are only its thinking, or that goes on in the file to a
+call they don't have, is left out whole. One saved as far as its text is copied, finished or not: until its
+call is written, nothing in the rows or the file tells it from an answer.
 A Codex session just opened from a memory save proves no row yet, so its copy ends on the send that opened it.
 Native's last send is held by its loop (``core.native_last_send.last_send``) and frozen the way memory saves
 freeze it. No caller passes a cut: this module picks it.
@@ -88,8 +90,8 @@ def _cuts(thread_id: str) -> list:
     """The newest rows a copy may end on, newest first, each as (HistoryBoundary, DurableBoundaryMessage).
 
     A copy may end on a user row, an answer, or the last result of a step whose every call has its result;
-    never on an assistant step with calls, nor at or after a step with a call still unanswered. The rows of
-    one provider message are one step.
+    never on an assistant step with calls, nor at or after a step with a call still unanswered, nor on a
+    message with no text saved yet, only thinking. The rows of one provider message are one step.
     """
     from core.fork_capture import provider_messages, warm_boundary
     from history.projection import render_portable_history
@@ -107,13 +109,14 @@ def _cuts(thread_id: str) -> list:
     limit = min(open_steps, default=None)
     sent_in = provider_messages(rows)
     last_result = {sent_in.get(row.assistant_step_id): row.seq for row in rows if row.role == "tool"}
+    with_text = {sent_in[row.message_id] for row in rows if row.role == "assistant" and row.content}
     cuts: list[tuple[HistoryBoundary, object]] = []
     for row in reversed(rows):
         if len(cuts) == NEWEST_CUTS:
             break
         if (limit is not None and row.seq >= limit) or row.role not in {"user", "assistant", "tool"}:
             continue
-        if (row.role == "assistant" and _call_ids(row)) or (
+        if (row.role == "assistant" and (_call_ids(row) or sent_in[row.message_id] not in with_text)) or (
                 row.role == "tool" and last_result.get(sent_in.get(row.assistant_step_id)) != row.seq):
             continue
         boundary = HistoryBoundary(thread_id, projection.history_epoch, row.seq, row.message_id)
@@ -196,12 +199,19 @@ def source_effort(request):
     return held.reasoning_effort if held is not None else request.reasoning_effort
 
 
-def _cold(cold, kind, case: str, started, mode: str):
+async def _launching(started, mode: str, case: str = "") -> None:
+    """Tell ``started`` a launch is next; a callback that writes (the start note) is committed first."""
+    result = started(mode, case)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _cold(cold, kind, case: str, started, mode: str):
     if cold.cold_source is None:
         started("not_started", case)
         raise NoColdStart(case)
     logger.warning("{} fork {} starts cold, no exact copy: {}", kind.name, cold.fork_id, case)
-    started(mode, case)
+    await _launching(started, mode, case)
     return cold
 
 
@@ -223,11 +233,9 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
         try:
             request = await fork_request(cold, kind)
             if isinstance(request, str):
-                request = _cold(cold, kind, request, started, "cold")
+                request = await _cold(cold, kind, request, started, "cold")
             else:
-                result = started("warm")
-                if inspect.isawaitable(result):
-                    await result  # a callback that writes (the side runs' start note) is committed first
+                await _launching(started, "warm")
             cold_launch = request is cold
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:
@@ -239,5 +247,5 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
                 continue
             if reason not in (WARM_PREFIX_CHANGED, ANOTHER_ACCOUNT):
                 raise
-        _cold(cold, kind, str(reason), started, "cold_after_warm")
+        await _cold(cold, kind, str(reason), started, "cold_after_warm")
         return await invoke_fork(cold, cancel_event, kind=kind)

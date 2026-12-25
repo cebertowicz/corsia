@@ -24,7 +24,7 @@ async def test_actual_socket_slow_ack_and_kernel_peer_identity(synthetic_browser
     monkeypatch.setattr(identity, 'socket_artifact_mode', stat.S_ISSOCK)
     fake.real_socket = True
     fake.code = SOCKET_DAEMON
-    fake.env_changes = {'TEST_CLOSE_DELAY': '0.3', 'TEST_CHILD': '1'}
+    fake.env_changes = {'TEST_CLOSE_DELAY': '0.3', 'TEST_CHILD': '1', 'TEST_HOLD_EXIT': '1'}
     fake.owner.close_timeout = 0.05
     await fake.owner.run('thread', ['snapshot'])
     runtime = fake.owner._sessions['thread']
@@ -38,6 +38,7 @@ async def test_actual_socket_slow_ack_and_kernel_peer_identity(synthetic_browser
     pending = runtime.close_task
     assert fake.children[record.session].poll() is None
     await asyncio.wait_for(asyncio.shield(pending), EXIT_TIMEOUT)
+    fake.release_exit(record.session)
     await asyncio.to_thread(fake.children[record.session].wait, EXIT_TIMEOUT)
     await fake.owner.close_thread('thread')
     assert fake.owner.live_count() == 0

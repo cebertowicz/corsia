@@ -661,7 +661,8 @@ def test_an_index_sync_fault_keeps_the_commit_and_reports_a_partial_save(history
     real, events = guidance_git._git, []
 
     def failing(repo, *args, env=None, **kwargs):
-        if args[0] == "update-index" and env is None:
+        # The save's own sync, then its repair, which works on a copy of the real index.
+        if args[0] == "update-index" and (env is None or "corsia-index-" in env["GIT_INDEX_FILE"]):
             raise guidance_git.GitFault("git update-index failed: index.lock exists")
         return real(repo, *args, env=env, **kwargs)
 

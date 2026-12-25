@@ -26,6 +26,12 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 STATE_CAUSES = frozenset((
     ADMIN_APPROVAL_REQUIRED, CONSENT_CANCELLED, REGISTRATION_MISCONFIGURED, REFRESH_TOKEN_INVALID, PROVIDER_UNAVAILABLE,
 ))
+# Why one sign-in failed when that says nothing about the account's own state; never saved on a row.
+ALREADY_CONNECTED = "already_connected"
+ALREADY_NEEDS_SIGN_IN = "already_needs_sign_in"
+DIFFERENT_ACCOUNT = "different_account"
+ACCOUNT_REMOVED = "account_removed"
+REQUEST_REFUSED = "request_refused"
 MANUAL_ONLY = "manual_only"
 AUDIT_ACTIONS = frozenset(("connect", "sign_in", "sign_out", "remove"))
 REVOCATION_CAUSES = frozenset((

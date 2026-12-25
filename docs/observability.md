@@ -77,7 +77,7 @@ Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 | `model.load.failed` | Load attempt returned an error | backend |
 | `model.unloaded` | Model unloaded | backend |
 | `model.pin` / `model.unpin` | Per-model pin toggled on the daemon | backend |
-| `model.switched` | Active model for a session changed | backend + frontend |
+| `model.switched` | Active model for a thread changed | backend + frontend |
 
 ### Local model server restart
 
@@ -184,7 +184,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 
 | Event | When it fires | Surface |
 |---|---|---|
-| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, a file an artifact or document tool names, repository registration, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
+| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, a file an artifact or document tool or a `corsia_api` call names, a folder given to a project, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
 | `project_fence.failed_closed` | A project, repository or caller row couldn't be read. `reason` is `local_only_folder_unresolved` or `caller_unknown`, which fence the agent from more, or `repo_path_unreadable`, which means a registered repository's path couldn't be fenced | backend |
 
 ### UI
@@ -209,7 +209,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 | `activity.tab_opened` | A person switches Activity tabs | frontend |
 | `activity.dismissed` | A notification is dismissed | frontend |
 | `activity.marked_all_read` | Mark all read succeeds | frontend |
-| `activity.acted` | A press in an item's band (answer, send, don't send, done), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
+| `activity.acted` | A press in an item's band (answer, send, don't send, done, won't do, approve, reject), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
 | `plan.decision_opened` | A press on a plan's decision row or count opens or focuses that decision beside the chat | frontend |
 
 ### Documents
@@ -347,7 +347,7 @@ Caller-supplied properties merge with defaults. Caller properties win on key col
 | `activity.tab_opened` | `tab` ∈ `tasks \| notifications` |
 | `activity.dismissed` | No properties. |
 | `activity.marked_all_read` | `count` (documents marked read) |
-| `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
+| `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done \| wont_do \| approve \| reject`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
 | `plan.decision_opened` | `from` ∈ `row \| count`; no title, id, key or thread |
 | `navigation.thread_open` | `click_to_first_page_ms`, `click_to_settled_ms` (null when the open never reached it); `outcome` ∈ `settled \| abandoned \| error`; `source` ∈ `sidebar \| link \| history \| other`; `artifacts_awaited` (whether the open waited on an artifact pane's list); `message_count_bucket` ∈ `0 \| 1-50 \| 51-500 \| 500+` (what the open actually loaded). No thread id, title, or content. |
 | `navigation.artifact_open` | `click_to_content_ms` (null on error or abandonment); `outcome` ∈ `settled \| abandoned \| error`; `kind` (artifact type only, e.g. `document`) |
@@ -534,7 +534,7 @@ transactional, exact, and survives an analytics store that was never enabled.
 | wake admission (attempts) | `continuation_triggers.attempt` |
 | delivery outcome | `continuation_triggers.state` / `.reason` |
 | wake deferral and failure | `continuation_triggers.state` / `.deferrals` / `.reason` |
-| wake cost | `llm_usage.cost_usd`, joined through `sessions` |
+| wake cost | `llm_usage.cost_usd`, joined through `threads` |
 | dedupe | **not observable** — see below |
 | rollup freshness | `plans.revision`, `plan_nodes.updated_at` |
 

@@ -92,7 +92,7 @@ async def execute_side_run_tool(
         name, arguments = target, narrowed
     # The run keeps the model it was launched on, which the agent's own row stops naming once the agent
     # switches. No model reads as a cloud one.
-    reader = {"review_reader_model": request.target.catalog_id or ""} if target == "doc_comments_list" else {}
+    reader = {"reader_model": request.target.catalog_id or ""} if target == "doc_comments_list" else {}
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments, **reader), cancel_event)
     if not is_error_result(result):

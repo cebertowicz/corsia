@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.correction_erase import erase_chat_corrections
+
 _TEMPORARY_FAMILY_SQL = """
     WITH RECURSIVE family(id, depth, path) AS (
         SELECT id, 0, json_array(id) FROM threads WHERE id = ?
@@ -56,9 +58,8 @@ def _delete_one_thread_rows(
 ) -> None:
     """Delete one already-quiesced thread and its thread-scoped state.
 
-    Delete removes at least what purge removes: the checkpoint narrative, the
-    entry index derived from it, the continuity store, and the chat-comment
-    answer index and read stamps, through the same helpers retention uses (#2291).
+    That includes the checkpoint narrative, the entry index derived from it, the
+    continuity store, and the chat-comment answer index and read stamps (#2291).
     """
     from core.native_last_send import forget_last_send
     from infra import saved_login_scope
@@ -112,6 +113,7 @@ def _delete_one_thread_rows(
     )
     runtime_boundary.bump_history_epoch(db, thread_id)
     delete_thread_history(db, thread_id)
+    erase_chat_corrections(db, thread_id)
     append_agent_roster_transition(
         db,
         before=thread,

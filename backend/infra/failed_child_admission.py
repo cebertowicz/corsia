@@ -6,17 +6,39 @@ import asyncio
 from loguru import logger
 
 
+def _runs_later(db, thread_id, turn_id, error) -> bool:
+    """Whether a checkpoint refusal kept the Turn's input queued, where it runs again by itself.
+
+    ``settle_checkpoint_refusal`` keeps an input only where something will run it. An account refusal
+    also keeps it queued, but held: nothing runs it until the account changes, so its owner is told.
+    Nor is this a head held for its account, model or locality: ``notify_turn_error`` words those.
+    """
+    from core.checkpoint_types import CheckpointUnavailable
+    from plans import public
+
+    if turn_id is None or not isinstance(error, CheckpointUnavailable):
+        return False
+    lost = db.execute(
+        "SELECT 1 FROM messages WHERE active_turn_id=? AND delivery_state='failed' LIMIT 1", (turn_id,),
+    ).fetchone()
+    return lost is None and public.stalled_why(db, thread_id) is None
+
+
 def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
     """Record a notice in the settlement transaction, isolating notice failures.
 
     A child whose next Turn is already claimed has not stopped, so its owner hears only of its own
-    message the failed Turn lost; that next Turn's end is told on its own.
+    message the failed Turn lost; that next Turn's end is told on its own. Nor has a child whose
+    input a checkpoint refusal kept to run later. An account refusal is told by its bare reason, the one
+    ``offer_account_head_notice`` uses, so the two are one episode and one notice.
     """
     from automation.plan_liveness_terminal import successor_claimed
+    from connections.account_policy import AccountAdmissionError
     from events.worker_starts import started_by
     from plans import public
 
     drives = []
+    detail = error.reason if isinstance(error, AccountAdmissionError) else str(error or "")
     try:
         db.execute("SAVEPOINT failed_child_notice")
     except Exception:
@@ -26,10 +48,10 @@ def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
         rule = started_by(db, thread_id)
         with public.collect_wake_recipients(db, drives):
             if successor_claimed(db, thread_id, turn_id):
-                public.notify_ask_not_run(db, thread_id, turn_id=turn_id, error=str(error or ""))
-            else:
+                public.notify_ask_not_run(db, thread_id, turn_id=turn_id, error=detail)
+            elif not _runs_later(db, thread_id, turn_id, error):
                 public.notify_turn_error(
-                    db, thread_id, turn_id=turn_id, error=str(error or ""), message_ids=tuple(message_ids),
+                    db, thread_id, turn_id=turn_id, error=detail, message_ids=tuple(message_ids),
                 )
         db.execute("RELEASE failed_child_notice")
         return tuple(drives), bool(rule and turn_id is not None)
