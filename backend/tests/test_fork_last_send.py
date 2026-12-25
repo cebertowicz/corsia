@@ -1126,18 +1126,19 @@ def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows, written):
     assert _copy("claude-code") == "group_unproved:tool"
 
 
-def test_a_finished_answer_saved_as_thinking_and_text_is_copied_whole(cc):
+@pytest.mark.parametrize("order", [("think", "say"), ("say", "think")])
+def test_a_finished_answer_saved_as_thinking_and_text_is_copied_whole(cc, order):
     parts = {**CC, **CC_SAY}
-    cc.history.rows[:] = [
-        U1, _row(2, "think", "assistant", "", provider="msg-ap"),
-        _row(3, "say", "assistant", "Checking both files.", provider="msg-ap")]
-    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", "think", "say")))
+    text = {"think": "", "say": "Checking both files."}
+    cc.history.rows[:] = [U1, *(
+        _row(seq, part, "assistant", text[part], provider="msg-ap") for seq, part in enumerate(order, 2))]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", *order)))
 
     source = _copy("claude-code")
 
     assert not isinstance(source, str), source
-    assert source.prefix == parts["u1"] + parts["think"] + parts["say"]
-    assert source.boundary.message_id == "say"
+    assert source.prefix == parts["u1"] + b"".join(parts[part] for part in order)
+    assert source.boundary.message_id == order[-1]
 
 
 def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):
