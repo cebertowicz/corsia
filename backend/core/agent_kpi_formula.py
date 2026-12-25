@@ -295,6 +295,11 @@ def _not_tracked(reason: str) -> dict[str, Any]:
             'unknown': 0, 'status': 'not tracked', 'reason': reason, 'partial': False}
 
 
+def unfit_answer(problem: str) -> dict[str, Any]:
+    """The not-tracked answer for a KPI that ``unfit`` names ``problem`` for, a new dictionary each call."""
+    return _not_tracked(f"{problem} in the measures file, then run measure_sync")
+
+
 def day_attr_of(spec: Mapping[str, Any]) -> str | None:
     """The attribute a ``level`` KPI reads its period's local day from, if it names one."""
     return spec["num"].get("day") if spec["formula"] == "level" else None
@@ -376,7 +381,7 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
     """
     problem = unfit(spec)
     if problem:
-        return _not_tracked(f"{problem} in the measures file, then run measure_sync")
+        return unfit_answer(problem)
     builtins = builtins or {}
     refused = preflight(spec, builtins, days)
     if refused:
