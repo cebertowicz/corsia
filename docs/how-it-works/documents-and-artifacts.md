@@ -34,7 +34,7 @@ The first thread to register an artifact owns it. A later thread that registers 
 Ownership moves in two ways:
 
 - **On request.** The current owner can hand an artifact to another thread, and the CORSIA agent or a project conductor can rehome or release one, each under a named authority.
-- **When the owner goes away.** When an owning thread is archived, purged or deleted, or its agent is disabled, its durable artifacts move to another owner where the code finds one. For a shared document that is the project conductor or, when a temporary thread ends, the agent that started it, with the person as the last fallback. For any other artifact it is the nearest live thread that started this one. If there is none, ownership is released, except on delete, which drops the owner row. Ephemeral artifacts and files inside the thread's own folder are not moved.
+- **When the owner goes away.** When an owning thread is archived or deleted, or its agent is disabled, its durable artifacts move to another owner where the code finds one. For a shared document that is the project conductor or, when a temporary thread ends, the agent that started it, with the person as the last fallback. For any other artifact it is the nearest live thread that started this one. If there is none, ownership is released, except on delete, which drops the owner row. Ephemeral artifacts and files inside the thread's own folder are not moved.
 
 Who may change an owned document follows ownership. The owner, the owner's temporary subagents, the conductor of the scope that holds the document and its temporary subagents, and the person can edit it. Every other agent can only suggest a change.
 
