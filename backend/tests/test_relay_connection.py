@@ -25,7 +25,7 @@ from websockets.asyncio.server import serve
 
 import infra.relay_key as relay_key
 from automation import update_failure_notice
-from infra import config, otlp_batch, otlp_state, relay_client, relay_settings
+from infra import config, otlp_batch, otlp_state, relay_client, relay_settings, write_admission
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.devices_identity import ensure_host_key
@@ -107,7 +107,7 @@ class StandInRelay:
         self.sockets: list = []
         self.role = "receive"
         self.refuse = False  # answer every key as unknown
-        self.port = 0
+        self.host, self.port = "127.0.0.1", 0
 
     def put(self, body: str) -> int:
         seq = len(self.waiting) + len(self.acks) + 1
@@ -116,14 +116,14 @@ class StandInRelay:
 
     @property
     def address(self) -> str:
-        return f"ws://127.0.0.1:{self.port}/v1/connect"
+        return f"ws://{self.host}:{self.port}/v1/connect"
 
     async def handle(self, ws) -> None:
         self.reached += 1
         nonce = secrets.token_bytes(32)
         await ws.send(self.first_frame or json.dumps({"t": "hello", "v": 1, "nonce": base64.b64encode(nonce).decode()}))
         auth = json.loads(await ws.recv())
-        signed = b"corsia-relay-v1\0" + b"127.0.0.1" + b"\0" + nonce
+        signed = b"corsia-relay-v1\0" + self.host.encode() + b"\0" + nonce
         known = not self.refuse
         try:
             Ed25519PublicKey.from_public_bytes(base64.b64decode(auth["key"])).verify(base64.b64decode(auth["sig"]), signed)
@@ -283,6 +283,24 @@ async def test_a_batch_is_held_while_it_cannot_be_stored_yet(world, monkeypatch)
     assert client.state == "connected" and client.detail is None
 
 
+async def test_a_batch_waits_out_another_writer_on_the_same_connection(world, monkeypatch) -> None:
+    """The write queue's own refusal, not a copy of it: it carries no SQLite code."""
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
+    monkeypatch.setattr(write_admission, "_wait_bound", lambda: 0.05)
+    ticket = write_admission.ticket_for(str(config.DB_PATH))
+    other_writer = ticket.acquire("another writer")
+    try:
+        relay.put(batch(rec("a")))
+        await client.start(connection)
+        await until(lambda: "can't be stored yet (OperationalError)" in (client.detail or "") or client.failed_batches)
+    finally:
+        ticket.release(other_writer)
+    assert client.failed_batches == 0
+    await until(lambda: relay.acks)
+    assert relay.acks == [(1, 0)] and rows() == 1 and relay.signed_in == 1
+
+
 async def test_a_batch_tried_many_times_counts_once_against_the_minute(world, monkeypatch) -> None:
     relay, client, connection = world
     monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
@@ -396,6 +414,32 @@ async def test_each_batch_taken_is_one_product_event(world, monkeypatch) -> None
     await client.start(connection)
     await until(lambda: relay.acks)
     assert seen == [("otlp_intake", "relay_batch_taken", {"records": 2, "rejected": 1})]
+
+
+async def test_one_dead_address_does_not_keep_the_install_from_the_relay(world, monkeypatch) -> None:
+    """The first address never answers, as when only the IPv6 way to the relay is down."""
+    relay, client, _ = world
+    relay.host = "relay.example.com"
+    loop, dead, tried = asyncio.get_running_loop(), "192.0.2.1", []
+    real_connect, real_lookup = loop.sock_connect, loop.getaddrinfo
+
+    async def connect_or_silence(sock, address):
+        tried.append(address[0])
+        await (asyncio.Event().wait() if address[0] == dead else real_connect(sock, address))
+
+    async def both(host, *args, **kwargs):
+        if host != relay.host:  # uvloop looks a plain address up again
+            return await real_lookup(host, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (one, relay.port))
+                for one in (dead, "127.0.0.1")]
+
+    monkeypatch.setattr(loop, "getaddrinfo", both)
+    monkeypatch.setattr(loop, "sock_connect", connect_or_silence)
+    monkeypatch.setattr(relay_client, "REPLY_SECONDS", 1)
+    relay.put(batch(rec("a")))
+    await client.start(relay_settings.Connection(relay.address, OWNER, PERSON))
+    await until(lambda: relay.acks, seconds=5)
+    assert tried == [dead, "127.0.0.1"] and client.state == "connected" and relay.reached == 1
 
 
 async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> None:
