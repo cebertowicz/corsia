@@ -311,6 +311,28 @@ describe('A row’s own menu', () => {
 		expect(document.activeElement?.hasAttribute('data-activity-row')).toBe(true);
 	});
 
+	it.each([
+		['the open one', true],
+		['one that isn’t open', false],
+	])('keeps focus in the list when the last row finished is %s', async (_which, opened) => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		const last: ActivityQueueItem = opened ? task : { ...task, place: 'later' };
+		served = [last];
+		render();
+		await settle();
+		expect(Boolean(openRow())).toBe(opened);
+		if (!opened) {
+			host.querySelector<HTMLButtonElement>('.later-group button')!.click();
+			await settle();
+		}
+		leaves(last);
+		await openMenu(task.title);
+		await choose('mark_done');
+		expect(rows()).toHaveLength(0);
+		expect(document.activeElement?.id).toBe('activity-panel');
+	});
+
 	it('closes a question at its plan row’s revision, not the question’s own', async () => {
 		served = activityFrameItems().map((item) => today(item));
 		const question = ofKind('decision');

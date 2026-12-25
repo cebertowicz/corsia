@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { createRowAside, type RowAside } from './activityRowAside.svelte';
+	import { createSwipe } from './activitySwipe.svelte';
 	import type { ActivityQueueItem, ActivityRanker } from '$lib/api/activityQueue';
 	import { formatTime } from '$lib/time';
 	import {
@@ -124,40 +125,22 @@
 		rows[to]?.focus();
 	}
 
-	/** After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. */
+	/**
+	 * After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. A row
+	 * still playing its exit is inert, and the list goes with its last row: neither can hold focus.
+	 */
 	export function focusOpen() {
-		const row = listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
-		(row ?? listEl ?? panelEl)?.focus();
+		const rows = items.length ? listEl : undefined;
+		(rows?.querySelector<HTMLElement>('li:not([inert]) > [data-activity-row][aria-current="true"]') ?? rows ?? panelEl)?.focus();
 	}
 
 	const asides = $state<Record<string, RowAside | undefined>>({});
 	const { rowMenu, chose, finished } = createRowAside({
-		asides, canAct: (item) => tab === 'tasks' && !documentDetailOf(item), list: () => listEl, tasks: () => tasks,
+		asides, canAct: (item) => tab === 'tasks' && !documentDetailOf(item), list: () => listEl, tasks: () => tasks, focusList: focusOpen,
 		openKey: () => openKey, idOf, onSetAside: (item, choice) => onSetAside(item, choice), onFinish: (item, action) => onFinish(item, action), onMotion: () => { motion = true; },
 	});
 
-	// A phone's swipe: a row follows the finger left, and a full swipe dismisses it at once.
-	let swipe = $state<{ key: string; startX: number; startY: number; dx: number; pointer: number } | null>(null);
-	const SWIPE_DISMISS = 0.5;
-	function swipeStart(event: PointerEvent, key: string) {
-		if (event.pointerType !== 'touch') return;
-		swipe = { key, startX: event.clientX, startY: event.clientY, dx: 0, pointer: event.pointerId };
-	}
-	function swipeMove(event: PointerEvent) {
-		if (!swipe || event.pointerId !== swipe.pointer) return;
-		const dx = Math.min(0, event.clientX - swipe.startX);
-		// A mostly vertical move is the list scrolling, not a swipe.
-		if (swipe.dx === 0 && Math.abs(event.clientY - swipe.startY) > Math.abs(dx)) { swipe = null; return; }
-		swipe = { ...swipe, dx };
-	}
-	function swipeEnd(event: PointerEvent) {
-		if (!swipe || event.pointerId !== swipe.pointer) return;
-		const width = (event.currentTarget as HTMLElement).offsetWidth || 1;
-		const { key, dx } = swipe;
-		swipe = null;
-		if (-dx / width >= SWIPE_DISMISS) onDismiss(key);
-	}
-	const swiped = (key: string) => (swipe?.key === key && swipe.dx < 0 ? `transform: translateX(${swipe.dx}px)` : undefined);
+	const swipe = createSwipe((key) => onDismiss(key));
 </script>
 
 <div class="activity-list" aria-busy={loading}>
@@ -242,17 +225,17 @@
 		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
 		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
 		onintroend={grown}
-		onpointerdown={doc ? (event) => swipeStart(event, item.key) : undefined}
-		onpointermove={doc ? swipeMove : undefined}
-		onpointerup={doc ? swipeEnd : undefined}
-		onpointercancel={() => { swipe = null; }}
+		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
+		onpointermove={doc ? swipe.move : undefined}
+		onpointerup={doc ? swipe.end : undefined}
+		onpointercancel={swipe.cancel}
 	>
 		<button
 			type="button"
 			class="item press-tint"
 			class:sel={open}
 			class:aside={tab === 'tasks' && !doc}
-			style={swiped(item.key)}
+			style={swipe.styleOf(item.key)}
 			data-activity-row
 			aria-current={open ? 'true' : undefined}
 			onclick={() => onOpen(item.key)}

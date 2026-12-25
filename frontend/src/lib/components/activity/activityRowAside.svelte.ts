@@ -18,6 +18,8 @@ export function createRowAside(options: {
 	tasks: () => readonly ActivityQueueItem[];
 	openKey: () => string | null;
 	idOf: (key: string) => string;
+	/** Where focus goes when the last row left. */
+	focusList: () => void;
 	onSetAside: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
 	onFinish: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
 	/** A move is the person's own act: the rows that leave and arrive move. */
@@ -39,7 +41,8 @@ export function createRowAside(options: {
 
 	/**
 	 * An act on a row: once the list is read again, a row that left its section hands focus to the row that took its
-	 * place (the next, else the one before, else the Later toggle). A row that stayed (a refusal, or a day already past)
+	 * place (the next, else the one before, else the Later toggle). After the last row, the list keeps it: the toggle is
+	 * still drawn while that row plays its exit, then goes with it. A row that stayed (a refusal, or a day already past)
 	 * keeps focus. The open row is the view's to move on from, as after answering it.
 	 */
 	async function act(item: ActivityQueueItem, run: () => void | Promise<void>, stays: string, back = false) {
@@ -60,6 +63,7 @@ export function createRowAside(options: {
 			return;
 		}
 		if (wasOpen) return;
+		if (options.tasks().length === 0) { options.focusList(); return; }
 		const target = (nextId ? document.getElementById(nextId)?.querySelector<HTMLElement>('[data-activity-row]') : null)
 			?? options.list()?.querySelector<HTMLElement>('.later-group button');
 		target?.focus();

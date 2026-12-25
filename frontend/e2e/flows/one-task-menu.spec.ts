@@ -177,6 +177,8 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		await choose(page, 'Won’t do');
 		await expect(inActivity(page, QUESTION)).toHaveCount(0);
 		await shot('activity-finished');
+		// The last row took focus with it; once its exit has played, focus is still in Activity, not on the page.
+		expect(await page.evaluate(() => Boolean(document.activeElement?.closest('#activity-panel')))).toBe(true);
 		expect(errors).toEqual([]);
 	});
 
