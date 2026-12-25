@@ -732,6 +732,227 @@ describe('Activity list', () => {
 		expect(host.querySelector('.count')?.textContent).toBe('6');
 	});
 
+	// Two tasks and nothing else, so the follower and the last row are both reachable.
+	function twoTasks() {
+		const step = (nodeId: string) => ({ plan_id: 'plan-1', node_id: nodeId, revision: 1, description: '1. Do it.' });
+		served = [
+			activityItem({ key: 'task:first', kind: 'task', title: 'Renew the parking permit', detail: step('node-1') }),
+			activityItem({ key: 'task:last', kind: 'task', title: 'Book the porta-potty', detail: step('node-2') }),
+		];
+	}
+
+	it('moves focus to the row that follows when a press takes the open one away', async () => {
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Done')!.click();
+		await settle();
+		// The button that was pressed is gone with its pane, so focus would fall to the page without this.
+		expect(document.activeElement).toBe(openRow());
+		expect(openRow()?.textContent).toContain('Book the porta-potty');
+	});
+
+	it('leaves focus on the list when Won’t do takes away its last row', async () => {
+		mutate.mockImplementation(async () => {
+			served = [];
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(openRow()).toBeNull();
+		expect(host.querySelectorAll('[data-activity-row]')).toHaveLength(0);
+		// Nothing is left to focus but the list itself, so focus never falls to the page.
+		expect(document.activeElement).toBe(host.querySelector('.panel'));
+	});
+
+	it('on a phone, moves focus to the next task’s heading: the list is hidden behind it', async () => {
+		mobile.store!.set(true);
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		const heading = pane().querySelector('h1');
+		expect(heading?.textContent).toBe('Book the porta-potty');
+		expect(document.activeElement).toBe(heading);
+	});
+
+	it.each([
+		['a draft whose file is missing', { artifact_id: 'art-draft', missing: true }],
+		['a draft it can’t open', {}],
+	])('on a phone, moves focus to the heading of %s when that opens next', async (_what, detail) => {
+		mobile.store!.set(true);
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		served = [served[0], activityItem({ key: 'draft:next', external_id: 'draft-1', kind: 'draft', title: 'Email draft', open: null, detail: detail as ActivityQueueItem['detail'] })];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		const heading = pane().querySelector('h1');
+		expect(heading?.textContent).toBe('Email draft');
+		expect(document.activeElement).toBe(heading);
+	});
+
+	it('says why both closes are paused offline, and brings them back on reconnect', async () => {
+		twoTasks();
+		render();
+		await settle();
+		connectionState.set('disconnected');
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(true);
+		expect(pane().textContent).toContain('Closing this task is paused until this reconnects.');
+		// Above the closes, so neither moves as the line comes and goes.
+		const line = pane().querySelector('.offline-notice')!;
+		expect(line.compareDocumentPosition(buttonNamed('Won’t do')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		connectionState.set('connected');
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(false);
+		expect(pane().textContent).not.toContain('paused until this reconnects.');
+	});
+
+	it.each([['Won’t do', 'Done'], ['Done', 'Won’t do']])('shows %s pending on its own button, with %s only disabled', async (pressed, other) => {
+		let land: () => void = () => {};
+		mutate.mockImplementation(() => new Promise((resolve) => { land = () => resolve({ status: 'success' }); }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed(pressed)!.click();
+		await Promise.resolve();
+		expect(buttonNamed(pressed)!.getAttribute('aria-busy')).toBe('true');
+		expect(buttonNamed(other)!.getAttribute('aria-busy')).toBeNull();
+		expect(buttonNamed(pressed)!.disabled).toBe(true);
+		expect(buttonNamed(other)!.disabled).toBe(true);
+		land();
+		await settle();
+	});
+
+	it('says a failed Won’t do in plain words, on the button that was pressed', async () => {
+		mutate.mockImplementation(async () => ({ status: 'error', message: 'x' }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(pane().querySelector('[role="alert"]')?.textContent).toBe('Couldn’t close this task. Try again.');
+		expect(buttonNamed('Try again')).toBeTruthy();
+		expect(buttonNamed('Done')).toBeTruthy();
+	});
+
+	it.each([['Won’t do', 'Couldn’t close this task. Try again.'], ['Done', 'Couldn’t mark this task done. Try again.']])(
+		'shows the reference the server logged a failed %s under, beneath its line', async (pressed, line) => {
+			mutate.mockImplementation(async () => ({ status: 'error', message: 'x', reference: 'K7Q2MX' }));
+			twoTasks();
+			render();
+			await settle();
+			buttonNamed(pressed)!.click();
+			await settle();
+			expect(alert()).toBe(line);
+			expect(pane().querySelector('.act-failure-row .act-failure + .reference')?.textContent).toBe('Reference: K7Q2MX');
+		},
+	);
+
+	// A retry can end another way than the press before it: the server's own failure carries a reference, a dropped
+	// connection carries none. The block holds the same room for it either way (the hidden widest reference decides the
+	// room's height; the reference is drawn over it), so its height follows neither the outcome nor the reference's letters.
+	it.each([['a reference, then none', 'K7Q2MX', undefined], ['none, then a reference', undefined, 'K7Q2MX']] as const)(
+		'keeps the reference line’s room when a retry ends another way (%s)', async (_order, first, second) => {
+			const outcomes = [first, second].map((reference) => ({ status: 'error', message: 'x', ...(reference ? { reference } : {}) }));
+			mutate.mockImplementation(async () => outcomes.shift()!);
+			twoTasks();
+			render();
+			await settle();
+			const lines = () => [...pane().querySelectorAll('.act-failure-in > :not(.act-failure)')].map((line) => `${[...line.classList].filter((name) => !name.startsWith('svelte-')).join('.')}:${line.querySelectorAll('.widest[aria-hidden="true"]').length}:${line.textContent}`);
+			buttonNamed('Won’t do')!.click();
+			await settle();
+			expect(lines()).toEqual([`reference.room:1:${first ? `Reference: ${first}` : ''}`]);
+			buttonNamed('Try again')!.click();
+			await settle();
+			expect(lines()).toEqual([`reference.room:1:${second ? `Reference: ${second}` : ''}`]);
+		},
+	);
+
+	it('gives each close the room of Try again at rest, so a failed press renames it in place', async () => {
+		twoTasks();
+		render();
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.querySelector('.close-label')?.getAttribute('data-widest')).toBe('Try again');
+	});
+
+	it('keeps the failed line where it is while Try again runs and when it fails again, and says the second failure anew', async () => {
+		const lands: Array<(outcome: { status: string; message?: string }) => void> = [];
+		mutate.mockImplementation(() => new Promise((resolve) => { lands.push(resolve); }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await Promise.resolve();
+		lands[0]({ status: 'error', message: 'x' });
+		await settle();
+		const row = pane().querySelector('.act-failure-row');
+		const said = pane().querySelector('[role="alert"]');
+		expect(said?.textContent).toBe('Couldn’t close this task. Try again.');
+
+		buttonNamed('Try again')!.click();
+		await settle();
+		// Pending: the row has not left, so the band has not shrunk under the buttons.
+		expect(lands).toHaveLength(2);
+		expect(pane().querySelector('.act-failure-row')).toBe(row);
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		// Greyed while the retry runs: it is the last press's line, not this one's.
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(true);
+
+		lands[1]({ status: 'error', message: 'x' });
+		await settle();
+		expect(pane().querySelector('.act-failure-row')).toBe(row);
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		// A new alert element: a screen reader announces the second failure, which an unchanged one would not.
+		expect(pane().querySelector('[role="alert"]')).not.toBe(said);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(false);
+		expect(buttonNamed('Try again')).toBeTruthy();
+	});
+
+	it('clears the failed line once the retry closes the task', async () => {
+		let fail = true;
+		mutate.mockImplementation(async () => {
+			if (fail) return { status: 'error', message: 'x' };
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		fail = false;
+		buttonNamed('Try again')!.click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Book the porta-potty');
+		expect(alert()).toBeNull();
+		expect(buttonNamed('Won’t do')).toBeTruthy();
+	});
+
 	it('keeps a failed item open with the reason and Try again', async () => {
 		// The plans API's own generic line is not shown; Activity names the action, as every press does.
 		mutate.mockResolvedValue({ status: 'error', message: 'The server had a problem handling this request.' });
@@ -1208,6 +1429,39 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(buttonNamed('Try again')).toBeTruthy();
 	});
 
+	// The press is the pane's own, shared by every band: an answer's and a message's retry keep their line as a task's does.
+	it.each([
+		['a decision’s answer', 1, '/api/plans/decisions/decision-docs/answer', 'Answer', 'Couldn’t save your answer. Try again.'],
+		['a held message', 5, '/api/held-replies/held-intel/decline', 'Don’t send', 'Couldn’t decline this message. Try again.'],
+	] as const)('keeps the failed line of %s while its Try again runs, and says a second failure anew', async (_what, row, path, button, line) => {
+		const lands: Array<(response: Response) => void> = [];
+		alsoServe(path, () => new Promise<Response>((resolve) => { lands.push(resolve); }));
+		render();
+		await settle();
+		rows()[row].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="wake"]')?.click();
+		await settle();
+		buttonNamed(button)!.click();
+		await settle();
+		lands[0](respond(500, {}));
+		await settle();
+		const said = pane().querySelector('[role="alert"]');
+		expect(said?.textContent).toBe(line);
+
+		buttonNamed('Try again')!.click();
+		await settle();
+		expect(lands).toHaveLength(2);
+		expect(alert()).toBe(line);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(true);
+
+		lands[1](respond(500, {}));
+		await settle();
+		expect(alert()).toBe(line);
+		expect(pane().querySelector('[role="alert"]')).not.toBe(said);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(false);
+	});
+
 	it('names the action when a press throws', async () => {
 		mutate.mockRejectedValue(new TypeError('Failed to fetch'));
 		render();
@@ -1250,7 +1504,7 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(alert()).toBe('Delivery failed.');
 		expect(pane().querySelector('.reference')?.textContent).toBe('Reference: err-7f3a');
 		// The band is a wrapping flex row: the reference must share its line's flex item, or it lands beside the buttons.
-		expect(pane().querySelector('.act-failure-row > .act-failure + .reference')).toBeTruthy();
+		expect(pane().querySelector('.act-failure-row .act-failure + .reference')).toBeTruthy();
 		buttonNamed('Try again')!.click();
 		await settle();
 		expect(calls).toBe(2);
@@ -1267,7 +1521,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(pane().querySelector('.act-failure')?.textContent).toBe('Couldn’t reach GitHub.');
 		expect(pane().querySelector('.reference')?.textContent).toBe('Reference: err-91c2');
-		expect(pane().querySelector('.act-failure-row > .act-failure + .reference')).toBeTruthy();
+		expect(pane().querySelector('.act-failure-row .act-failure + .reference')).toBeTruthy();
 		expect(buttonNamed('Send')).toBeTruthy();
 	});
 });
@@ -1728,13 +1982,41 @@ describe('Activity’s bottom band at rest', () => {
 		expect(band.querySelector('.rb-dock-q')?.textContent).toBe(status);
 	});
 
-	it('keeps the name and its separator shown on the resting line', () => {
+	it('lays Activity’s resting band out on its own line, and only Activity’s', () => {
+		const rule = (selector: string) => {
+			const start = shellSource.indexOf(`${selector} {`);
+			expect(start).toBeGreaterThan(-1);
+			return shellSource.slice(start, shellSource.indexOf('}', start));
+		};
+		// At rest the band's own line is not cut to one line: the pane beside the list, or with the Workspace panel
+		// open, is narrow at any window width, so the asker and its question wrap instead of being truncated.
+		const line = rule('.rb-dock.asker:not(.open) .rb-dock-text');
+		expect(line).toContain('display: flex; flex-wrap: wrap;');
+		expect(line).toContain('line-clamp: none;');
+		// The question wraps as a whole to the line under the name, where it is as wide as the band and no wider.
+		expect(rule('.rb-dock.asker:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
+		// The dot between them is the question's own, drawn in the room before it, and that room is clipped off the
+		// line's start: a question that took the next line never leaves a dot behind the name or leads with one.
+		expect(line).toContain('margin-left: calc(-1 * var(--sep));');
+		expect(line).toContain('clip-path: inset(0 0 0 var(--sep));');
+		const dot = rule('.rb-dock.asker:not(.open) .rb-dock-q::before');
+		expect(dot).toContain("content: '·';");
+		expect(dot).toContain('width: var(--sep); margin-left: calc(-1 * var(--sep));');
+		// In that narrow pane the band's controls wrap inside it instead of running past its edge; the rule is the
+		// shell's, for Activity's band only, and the pane adds none of its own.
+		expect(shellSource).toContain(
+			'.rb-dock.asker :global(.rb-actions) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }',
+		);
+		expect(paneSource).not.toContain('rb-actions {');
+	});
+
+	it('keeps the name shown on the resting line', () => {
 		// The docked card hides the asker at rest everywhere else; this rule is what shows it in Activity.
-		const selector = '.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep {';
+		const selector = '.rb-dock.asker:not(.open) .rb-dock-by {';
 		const start = shellSource.indexOf(selector);
 		expect(start).toBeGreaterThan(-1);
-		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: inline;');
-		// It must come after the rule that hides them, or that rule wins.
+		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: flex;');
+		// It must come after the rule that hides it, or that rule wins.
 		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by {'));
 	});
 });
