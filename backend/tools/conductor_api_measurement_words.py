@@ -75,7 +75,8 @@ class _WorkflowWriters:
     """Which chats ran each workflow of one answer and which wrote each step title.
 
     A workflow, and a step title many runs share, is not one chat's. It is withheld only when every chat
-    that used it is, because otherwise the reader has the same words from a chat it may read.
+    that used it is, because otherwise the reader has the same words from a chat it may read. Only chats
+    that exist count, as in the answer: a deleted one leaves its plan behind, but nobody can read it there.
     """
 
     def __init__(self, withheld: Withheld, refs: list[str], *, db):
@@ -85,6 +86,7 @@ class _WorkflowWriters:
         for row in db.execute(
             "SELECT DISTINCT run.workflow_ref AS ref, p.owner_id AS owner, step.title AS title"
             " FROM plan_nodes run JOIN plans p ON p.id=run.plan_id AND p.owner_kind='thread'"
+            " JOIN threads t ON t.id=p.owner_id"
             " LEFT JOIN plan_nodes step ON step.plan_id=run.plan_id AND step.parent_id=run.id"
             " AND step.workflow_step IS NOT NULL"
             " WHERE run.workflow_ref IN (SELECT value FROM json_each(?))", (json.dumps(refs),),
@@ -100,6 +102,7 @@ class _WorkflowWriters:
         return hidden[0] if hidden and all(hidden) else None
 
     def ref(self, ref: str) -> str | None:
+        """A workflow no chat is found for (its runs changed since the answer) keeps its name."""
         return self._words(self._runners.get(ref, ()))
 
     def step(self, ref: str, title: str) -> str | None:

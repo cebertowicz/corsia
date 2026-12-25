@@ -184,6 +184,31 @@ def test_a_step_renamed_after_the_answer_is_still_withheld(measured):
     assert row["steps"] == [WITHHELD_LOCAL_ONLY]
 
 
+@pytest.mark.asyncio
+async def test_a_deleted_chats_run_does_not_make_shared_words_readable(measured):
+    """A deleted chat's plan stays, but no reader can read the chat: only chats that exist count as writers."""
+    db = measured["db"]
+    _cloud_off(db)
+    db.execute("INSERT INTO plans (id,owner_kind,owner_id,state,revision,created_at,updated_at) "
+               "VALUES ('plan-gone','thread','gone','active',1,'t','t')")
+    _run(db, "gone-run", "plan-gone", "SEALED-flow", ["SEALED step"])
+    db.commit()
+    assert not _sealed(await _agent("agent", *CALLS["workflows"]))
+    [opened] = (await _agent("agent", *CALLS["workflows (opened)"]))["workflows"]
+    assert opened["ref"] == WITHHELD_LOCAL_ONLY and opened["steps"] == [WITHHELD_LOCAL_ONLY]
+
+
+def test_a_workflow_no_chat_is_found_for_keeps_its_name(measured):
+    """The answer lists only workflows that existing chats ran, so this takes a change between answer and look-up."""
+    path, query = CALLS["workflows (shared)"]
+    answer = _person(path, query)
+    _cloud_off(measured["db"])
+    measured["db"].execute("UPDATE plan_nodes SET workflow_ref='other-flow' WHERE workflow_ref='shared-flow'")
+    measured["db"].commit()
+    [row] = READS[path](conductor_api_words._Reader("agent", {}, measured["db"]), answer)["workflows"]
+    assert row["ref"] == "shared-flow" and row["steps"] == answer["workflows"][0]["steps"]
+
+
 def test_a_withheld_owners_kpi_is_not_named_by_the_verdict(measured):
     """The one free text a verdict carries: the KPI it waits on, in its inputs and in the summary line."""
     _cloud_off(measured["db"])
