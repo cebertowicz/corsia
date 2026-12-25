@@ -25,12 +25,12 @@ PLATFORM_ENTRIES = frozenset({
     "context", "skills", "uploads", "confined", "measures.yaml", "time-to-agent.md", *AGENT_WORK_FOLDERS,
 })
 #: Also the platform's, so the nightly cleanup never removes them and the Files list gives them no date. They
-#: stay entries, because the purge of an archived agent's folder removes them and must honor a Keep in them.
+#: stay entries, because the cleanup of an already purged agent's folder removes them and must honor a Keep in them.
 PURGE_ONLY_ENTRIES = frozenset({"shared", "workers"})
 
 
 def is_purge_only(entry: Path) -> bool:
-    """Whether this cleanup entry is one of an agent's own folder that only its purge removes."""
+    """Whether this cleanup entry is one of an agent's own folder that goes only once the agent is purged."""
     return entry.name in PURGE_ONLY_ENTRIES and entry.parent.parent.name == ".threads"
 
 
