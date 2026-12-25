@@ -137,9 +137,9 @@ def test_a_path_someone_else_brought_up_to_date_is_not_reported(history_scope, m
 
 
 @pytest.fixture
-def decomposed(history_scope, monkeypatch):
-    """A tracked file whose name on disk is decomposed Unicode while Git keeps the composed name, as Git on
-    macOS does. Composing the arguments gives Git on Linux the same names."""
+def composing_git(history_scope, monkeypatch):
+    """A workspace whose Git keeps the composed form of every name it is given, as Git on macOS does.
+    Composing the arguments gives Git on Linux the same names."""
     from infra import guidance_git
 
     git = guidance_git._git
@@ -147,6 +147,13 @@ def decomposed(history_scope, monkeypatch):
         repo, *(unicodedata.normalize('NFC', arg) for arg in args), **kwargs))
     workspace, _ = history_scope
     seed(workspace)
+    return workspace
+
+
+@pytest.fixture
+def decomposed(composing_git):
+    """A tracked file whose name on disk is decomposed Unicode while Git keeps the composed name."""
+    workspace = composing_git
     rel, stored = (unicodedata.normalize(form, 'Résumé.md') for form in ('NFD', 'NFC'))
     assert rel != stored
     assert _commit(workspace, {rel: b'zero\n'}, 'seed', 'T <t@t>').unsynced == ()
@@ -170,6 +177,58 @@ def test_a_decomposed_name_is_repaired_not_dropped_from_the_index(decomposed, mo
         result = _commit(workspace, {rel: b'saved\n'}, 'save', 'T <t@t>')
     assert index_blob(workspace, stored).split()[1] == _git(['rev-parse', f'HEAD:{stored}'], cwd=workspace).strip()
     assert result.unsynced == () and not records(workspace)
+
+
+def _stage_and_commit(workspace, *entries):
+    """Commit index entries as they are given; a name keeps its Unicode form, whatever Git's setting."""
+    for mode, blob, name in entries:
+        _git(['-c', 'core.precomposeunicode=false', 'update-index', '--add', '--cacheinfo', f'{mode},{blob},{name}'], cwd=workspace)
+    _git(['-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'staged'], cwd=workspace)
+
+
+def test_a_save_keeps_the_executable_mode_of_a_decomposed_name(composing_git):
+    from infra.guidance_git import save_with_history
+    from infra.guidance_targets import history_target
+
+    def save(text):  # a skill's script is recorded as a document
+        return save_with_history({script: text.encode()}, workspace=workspace, target=history_target(script, workspace),
+                                 author='Tester <t@agents.corsia.local>')
+
+    workspace = composing_git
+    script = workspace / 'skills' / 'demo' / 'scripts' / unicodedata.normalize('NFD', 'résumé.sh')
+    stored = unicodedata.normalize('NFC', script.relative_to(workspace).as_posix())
+    assert save('echo one\n').outcome == 'written'
+    script.chmod(0o755)
+    _stage_and_commit(workspace, ('100755', index_blob(workspace, stored).split()[1], stored))
+    before = _git(['rev-parse', 'HEAD'], cwd=workspace).strip()
+
+    result = save('echo two\n')
+
+    assert result.outcome == 'written'
+    mode, _kind, blob = _git(['ls-tree', 'HEAD', '--', stored], cwd=workspace).split()[:3]
+    assert (mode, _git(['cat-file', 'blob', blob], cwd=workspace)) == ('100755', 'echo two\n')
+    # the save is the one commit: no outside edit is recorded that nobody made
+    assert _git(['log', '--format=%an', f'{before}..HEAD'], cwd=workspace).split('\n') == ['Tester', '']
+
+
+def test_names_that_differ_only_in_form_stay_two_files_where_git_keeps_them_apart(history_scope):
+    """As on Linux: the setting that makes Git on macOS compose names is off."""
+    from infra.history_record import _read_head
+
+    workspace, _ = history_scope
+    _path, rel = seed(workspace)
+    _git(['config', 'core.precomposeunicode', 'false'], cwd=workspace)
+    composed, decomposed = (unicodedata.normalize(form, 'résumé.sh') for form in ('NFC', 'NFD'))
+    blob = index_blob(workspace, rel).split()[1]
+    asked = sorted([composed, decomposed])
+
+    _stage_and_commit(workspace, ('100755', blob, composed))
+    known, blobs, _blob_id = _read_head(workspace, asked, workspace / '.git')
+    assert (known.modes, blobs) == ({composed: '100755'}, {composed: blob})
+
+    _stage_and_commit(workspace, ('100644', blob, decomposed))
+    known, _blobs, _blob_id = _read_head(workspace, asked, workspace / '.git')
+    assert known.modes == {composed: '100755', decomposed: '100644'}
 
 
 def test_files_under_a_folder_are_not_the_entry_of_its_name(history_scope):

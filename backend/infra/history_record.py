@@ -9,6 +9,7 @@ documents alike, so nothing sits between a save's write and its commit.
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -100,7 +101,11 @@ def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHe
 
 def _read_head(repo: Path, rels: list[str], git_dir: Path):
     """One ``rev-parse`` for the repository, its object format, HEAD and HEAD's tree, and one ``ls-tree``
-    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format."""
+    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format.
+
+    Modes and blobs are kept under the path that was asked for. Git on macOS prints the composed Unicode form
+    of a name the disk may hold decomposed, so a name nobody asked for answers the path it is the composed
+    form of. Where Git keeps the two forms apart, as on Linux, every name it prints is one that was asked for."""
     from infra.guidance_git import _git
 
     lines = _git(repo, "rev-parse", "--show-toplevel", "--show-object-format", "HEAD", "HEAD^{tree}",
@@ -111,12 +116,14 @@ def _read_head(repo: Path, rels: list[str], git_dir: Path):
     known = KnownHead(git_dir, lines[2] if born else None, lines[3] if born else None, {})
     blobs: dict[str, str] = {}
     if born and rels:
+        asked = {unicodedata.normalize("NFC", rel): rel for rel in rels} | {rel: rel for rel in rels}
         raw = _git(repo, "ls-tree", "-z", "HEAD", "--", *(f":(literal){rel}" for rel in rels))
         for entry in filter(None, raw.split("\0")):
             metadata, name = entry.split("\t", 1)
             mode, kind, blob = metadata.split()
             if kind == "blob":
-                known.modes[name], blobs[name] = mode, blob
+                rel = asked.get(name, name)
+                known.modes[rel], blobs[rel] = mode, blob
     digest = hashlib.sha256 if lines[1] == "sha256" else hashlib.sha1
 
     def blob_id(data: bytes | None) -> str | None:
