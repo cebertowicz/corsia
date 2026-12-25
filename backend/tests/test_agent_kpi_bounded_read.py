@@ -75,13 +75,11 @@ def client(isolated_db, monkeypatch, tmp_path):
 def declare(db, tmp_path, events: dict, kpis: dict, event_owner: str = "owner") -> None:
     """Sync-equivalent declarations, then the registry rebuilt so admission sees them.
 
-    Each event carries a generous ``keep_days`` so a pre-window row is inside admission's
-    keep window; ``version_attr`` names the attribute a row's version is read from. The KPIs
+    ``version_attr`` names the attribute a row's version is read from. The KPIs
     belong to ``owner``; the events belong to ``event_owner`` (another agent's, for a KPI that
     reads an event it did not declare).
     """
     for name, (spec, version_attr) in events.items():
-        spec = {**spec, "keep_days": 800}
         db.execute("""INSERT INTO measure_definitions(owner_thread_id,kind,name,version,spec_json,file_path,
             file_sha256,synced_at,version_attr) VALUES (?,'event',?,1,?, '/w/measures.yaml','h','t',?)""",
                    (event_owner, name, json.dumps(spec), version_attr))
