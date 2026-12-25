@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+from socketserver import ThreadingTCPServer
 import sqlite3
 import sys
 from threading import Thread
-import time
-import warnings
 
 import pytest
 
@@ -54,11 +53,12 @@ def _site():
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    # Not HTTPServer: it looks up the machine's name when it binds, which can take half a minute on a macOS runner.
+    server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield server.server_port
+        yield server.server_address[1]
     finally:
         server.shutdown()
         server.server_close()
@@ -77,44 +77,6 @@ def store_on(monkeypatch):
             patch.setattr(browser_chrome, "CHROME_FLAGS", tuple(flags))
             yield
     return switched
-
-
-@pytest.fixture(autouse=True)
-def start_times(monkeypatch):
-    """Say where each start of Chrome spends its time: the spawn, its record, or the wait for its port."""
-    from host_access import browser_owner_lock
-    spent: list[str] = []
-    spawn = asyncio.create_subprocess_exec
-
-    def note(name, start):
-        spent.append(f"at {time.monotonic() - began:.2f} s, {time.monotonic() - start:.2f} s: {name}")
-
-    def timed(owner, name):
-        call = getattr(owner, name)
-
-        def wrapped(*args, **kwargs):
-            start = time.monotonic()
-            try:
-                return call(*args, **kwargs)
-            finally:
-                note(name, start)
-        monkeypatch.setattr(owner, name, wrapped)
-
-    async def timed_spawn(*args, **kwargs):
-        start = time.monotonic()
-        try:
-            return await spawn(*args, **kwargs)
-        finally:
-            note(f"spawn {Path(args[0]).name}", start)
-
-    began = time.monotonic()
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", timed_spawn)
-    timed(browser_owner_lock, "record_launched_chrome")
-    timed(browser_chrome, "require_listener")
-    timed(browser_chrome, "browser_endpoint")
-    yield
-    names = [line.split(": ", 1)[1] for line in spent]
-    warnings.warn("\n".join([f"calls {({name: names.count(name) for name in names})}", *spent[:12], "...", *spent[-60:]]), stacklevel=1)
 
 
 @asynccontextmanager
