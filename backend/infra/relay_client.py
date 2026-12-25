@@ -17,6 +17,7 @@ import binascii
 import json
 import logging
 import random
+import socket
 import sqlite3
 import time
 import traceback
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from aiohappyeyeballs import start_connection
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from loguru import logger
 from websockets.asyncio.client import ClientConnection, connect
@@ -33,7 +35,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketExce
 
 import infra.relay_key as relay_key
 from infra import otlp_batch, otlp_decode
-from infra.database import get_db, write_transaction
+from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db, run_off_db, run_read
 from infra.drain import is_draining
 from infra.measure_admission import refuse_line
@@ -48,11 +50,16 @@ FRAME_LIMIT = 6 * 64 * 1024 + 1024
 # The relay leaves at most 20 batches unacknowledged. Room for more than that keeps the socket reading while a
 # batch waits its turn, so pings are still answered.
 QUEUE_FRAMES = 32
-# The relay takes up to 5 seconds to find out whether an older connection with this key is still alive.
+# The relay takes up to 5 seconds to find out whether an older connection with this key is still alive. Opening the
+# connection, from finding an address to the relay's first answer, gets the same.
 REPLY_SECONDS = 15
+# How long one of the relay's addresses has to answer before the next is tried beside it: the delay RFC 8305
+# (Happy Eyeballs, section 8) recommends. It gives up on no address; the first goes on being tried.
+NEXT_ADDRESS_SECONDS = 0.25
 # The relay pings at the same pace. It is how a socket that died while the computer slept is noticed.
 PING_SECONDS = 30
-# A connection this old has answered a ping, so it was a working one: the next wait starts short again.
+# A connection this old has answered a ping, so it was a working one: the next wait starts short again. A try that
+# never signed in ends sooner: it waits REPLY_SECONDS three times at most (to open, for hello, for ready), then closes.
 WORKED_SECONDS = 2 * PING_SECONDS
 # Nothing depends on the relay answering a goodbye, since what wasn't acknowledged comes again. CORSIA's shutdown
 # waits for this, so it is what the measure receiver, the next to close, gets there.
@@ -88,10 +95,26 @@ class _BadFrame(Exception):
 
 
 class _connect_here(connect):
-    """``connect`` that never follows a redirect: the signature goes to the configured relay only."""
+    """``connect`` to whichever address answers, never to a redirect: the signature goes to the configured relay only."""
+
+    path = ""  # IPv4 or IPv6, once a socket is open
 
     def process_redirect(self, exc: Exception) -> Exception:
         return exc
+
+    async def create_connection(self) -> ClientConnection:
+        """Open the socket here, inside ``open_timeout``, so finding an address has no limit of its own.
+
+        The event loop's own connect tries the addresses one after another with no limit on each, so one dead path
+        (IPv6 can fail alone) used up the whole wait on every try, and the address that worked was never reached.
+        """
+        url = urlsplit(self.uri)
+        port = url.port or (443 if url.scheme == "wss" else 80)
+        found = await asyncio.get_running_loop().getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM)
+        sock = await start_connection(found, happy_eyeballs_delay=NEXT_ADDRESS_SECONDS)
+        self.path = "IPv6" if sock.family == socket.AF_INET6 else "IPv4"
+        self.connection_kwargs["sock"] = sock
+        return await super().create_connection()
 
 
 def _owner_present(connection: Connection) -> bool:
@@ -113,8 +136,8 @@ def _frame(raw: str | bytes, kind: str) -> dict[str, Any]:
 def _not_now(error: Exception) -> bool:
     """Whether trying again later can help, whatever the batch holds."""
     if isinstance(error, sqlite3.Error):
-        code = getattr(error, "sqlite_errorcode", None)
-        return code is not None and code & 0xFF in _NOT_NOW
+        code = getattr(error, "sqlite_errorcode", None)  # None when the app's own write queue refused, not SQLite
+        return is_lock_refusal(error) or (code is not None and code & 0xFF in _NOT_NOW)
     return isinstance(error, (OSError, MemoryError))
 
 
@@ -287,15 +310,16 @@ class RelayClient:
         key = await run_off_db(relay_key.load)
         quiet = logging.getLogger(f"{__name__}.websockets")
         quiet.setLevel(logging.CRITICAL)  # its own lines can carry frames
-        async with _connect_here(
+        relay = _connect_here(
             connection.address, proxy=None, max_size=FRAME_LIMIT, max_queue=QUEUE_FRAMES, compression=None,
             open_timeout=REPLY_SECONDS, close_timeout=CLOSE_SECONDS, ping_interval=PING_SECONDS,
             ping_timeout=PING_SECONDS, logger=quiet,
-        ) as ws:
+        )
+        async with relay as ws:
             await self._sign_in(ws, key, urlsplit(connection.address).hostname or "")
             self._now("connected")
             self.failed_batches = 0  # the relay sends every one of them again now
-            logger.info("relay connected")
+            logger.info("relay connected over {}", relay.path)
             async for raw in ws:
                 event = _frame(raw, "ev")
                 seq, body = event.get("seq"), event.get("body")
