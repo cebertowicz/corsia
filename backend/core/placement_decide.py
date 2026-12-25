@@ -252,8 +252,8 @@ def destination_texts(
 
     texts: dict[str, Any] = {}
     skills: list[dict[str, str]] = []
-    if place.tray is not None:
-        context = context_file(place)
+    context = context_file(place)
+    if place.tray is not None and context is not None:
         found = sorted((place.tray / "skills").glob("*/SKILL.md"))
         closed = closed_links([context, *found], root=place.tray, thread_id=place.thread_id, db=db)
         if include_bootloader and context not in closed and context.exists():
