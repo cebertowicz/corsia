@@ -19,6 +19,8 @@ from pathlib import Path
 import sqlite3
 import sys
 from threading import Thread
+import time
+import warnings
 
 import pytest
 
@@ -75,6 +77,44 @@ def store_on(monkeypatch):
             patch.setattr(browser_chrome, "CHROME_FLAGS", tuple(flags))
             yield
     return switched
+
+
+@pytest.fixture(autouse=True)
+def start_times(monkeypatch):
+    """Say where each start of Chrome spends its time: the spawn, its record, or the wait for its port."""
+    from host_access import browser_owner_lock
+    spent: list[str] = []
+    spawn = asyncio.create_subprocess_exec
+
+    def note(name, start):
+        spent.append(f"at {time.monotonic() - began:.2f} s, {time.monotonic() - start:.2f} s: {name}")
+
+    def timed(owner, name):
+        call = getattr(owner, name)
+
+        def wrapped(*args, **kwargs):
+            start = time.monotonic()
+            try:
+                return call(*args, **kwargs)
+            finally:
+                note(name, start)
+        monkeypatch.setattr(owner, name, wrapped)
+
+    async def timed_spawn(*args, **kwargs):
+        start = time.monotonic()
+        try:
+            return await spawn(*args, **kwargs)
+        finally:
+            note(f"spawn {Path(args[0]).name}", start)
+
+    began = time.monotonic()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", timed_spawn)
+    timed(browser_owner_lock, "record_launched_chrome")
+    timed(browser_chrome, "require_listener")
+    timed(browser_chrome, "browser_endpoint")
+    yield
+    names = [line.split(": ", 1)[1] for line in spent]
+    warnings.warn("\n".join([f"calls {({name: names.count(name) for name in names})}", *spent[:12], "...", *spent[-60:]]), stacklevel=1)
 
 
 @asynccontextmanager
