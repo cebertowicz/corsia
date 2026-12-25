@@ -148,13 +148,60 @@ def test_a_cancelled_launch_that_led_its_own_group_kills_the_whole_program(tmp_p
                 asyncio.create_subprocess_exec(sys.executable, "-c", program, start_new_session=True),
             )
             await asyncio.to_thread(started.wait)
-            await asyncio.to_thread(_until, lambda: not _lock_free(lock))
+            assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
+                "the program never started its lock holder"
+            )
             launch.cancel()
             gate.set()
             try:
                 with pytest.raises(asyncio.CancelledError):
                     await launch
                 # The holder died with the killed family, so the lock is free again.
+                assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
+            finally:
+                # Leave nothing behind, whether this run proved the fix or not.
+                if not _lock_free(lock):
+                    try:
+                        os.kill(int(open(born).read()), signal.SIGKILL)
+                    except (FileNotFoundError, ProcessLookupError, ValueError):
+                        pass
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tmp_path):
+    """A cancel one stage later, with the pipes connected, kills the group too, not just the leader."""
+    lock, born = str(tmp_path / "lock"), str(tmp_path / "grandchild")
+    holder = (
+        f"import fcntl, os, sys, time; f = open({lock!r}, 'a');"
+        f" fcntl.flock(f, fcntl.LOCK_EX); open({born!r}, 'w').write(str(os.getpid())); time.sleep(600)"
+    )
+    program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}]); time.sleep(600)"
+
+    async def main() -> None:
+        seen = []
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(
+                sys.executable, "-c", program, stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
+            ))
+            try:
+                assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
+                    "the program never started its lock holder"
+                )
+                await asyncio.sleep(0)  # one turn: the task now suspends on its waiter, pipes connected
+                assert seen[0].transport is not None  # the handoff happened; the cancel lands one stage later
+                launch.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+                # The holder died with the killed group, so the lock is free again.
                 assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
             finally:
                 # Leave nothing behind, whether this run proved the fix or not.
