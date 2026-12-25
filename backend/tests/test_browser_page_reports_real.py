@@ -14,11 +14,15 @@ import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
 import sys
 from threading import Thread
+import time
+import traceback
+import warnings
 
 import pytest
 
@@ -101,8 +105,76 @@ def _sites(profile: Path) -> set[str]:
     return {row[0] for row in rows}
 
 
+@pytest.fixture
+def calls(monkeypatch):
+    """Every browser call as it ends: when it began, how long it took, and whether Chrome answered."""
+    made: list[str] = []
+    began, call_in = time.monotonic(), browser_cdp.CdpClient.call_in
+
+    async def timed(self, session_id, method, **params):
+        start, end = time.monotonic(), "no answer"
+        try:
+            result = await call_in(self, session_id, method, **params)
+            end = "answered"
+            return result
+        finally:
+            made.append(f"at {start - began:.2f} s, {time.monotonic() - start:.2f} s, {end}: {method}")
+
+    monkeypatch.setattr(browser_cdp.CdpClient, "call_in", timed)
+    return made
+
+
+async def _trace_events(browser: browser_cdp.CdpClient) -> list[dict]:
+    await browser.send("Tracing.end")
+    events: list[dict] = []
+    while (message := json.loads(await asyncio.wait_for(browser.socket.recv(), 30))).get("method") != "Tracing.tracingComplete":
+        if message.get("method") == "Tracing.dataCollected":
+            events += message["params"]["value"]
+    return events
+
+
+def _slow_work(events: list[dict]) -> list[str]:
+    """Each kind of saved data a delete waited for, and each task that held one of Chrome's threads for 0.3 s or more."""
+    threads = {(e["pid"], e["tid"]): e["args"]["name"] for e in events if e["name"] == "thread_name"}
+    timed = [e for e in events if "ts" in e and e["ph"] != "M"]
+    first = min((e["ts"] for e in timed), default=0)
+    lines, open_parts = [], {}
+    for event in sorted(timed, key=lambda e: e["ts"]):
+        at = (event["ts"] - first) / 1e6
+        key = (event["name"], event.get("id") or json.dumps(event.get("id2", {})))
+        if "browsing_data" in event.get("cat", "") and event["ph"] in "bS":
+            open_parts[key] = (at, event.get("args", {}).get("data_type"))
+        elif event["ph"] in "eF" and key in open_parts:
+            start, kind = open_parts.pop(key)
+            lines.append(f"trace {start:.2f} s, {at - start:.2f} s: {event['name']} {kind}")
+        elif event["ph"] == "X" and event.get("dur", 0) >= 300_000:
+            lines.append(f"trace {at:.2f} s, {event['dur'] / 1e6:.2f} s: task on {threads.get((event['pid'], event['tid']))} "
+                         f"{json.dumps(event.get('args', {}))[:200]}")
+    return lines + [f"trace {start:.2f} s, never finished: {name[0]} {kind}" for name, (start, kind) in open_parts.items()]
+
+
+@asynccontextmanager
+async def _explained(browser: browser_cdp.CdpClient, calls: list[str], outcome):
+    """Say where the time of a clear went: the line that failed, every browser call, and Chrome's own trace."""
+    calls.append("the clear begins")
+    errors: list[str] = []
+    handler = logging.Handler(logging.WARNING)
+    setattr(handler, "emit", lambda _record: errors.append(traceback.format_exc()))  # called inside its except block
+    cleanup.log.addHandler(handler)
+    await browser.call("Tracing.start", transferMode="ReportEvents",
+                       traceConfig={"includedCategories": ["browsing_data", "toplevel"]})
+    try:
+        yield
+    finally:
+        cleanup.log.removeHandler(handler)
+        if errors:
+            await asyncio.sleep(20)  # Chrome goes on with a delete nobody waits for any more; the trace then has its end
+        work = _slow_work(await _trace_events(browser))
+        warnings.warn("\n".join([f"{outcome()} load {os.getloadavg()} cpus {os.cpu_count()}", *calls, *work, *errors]), stacklevel=1)
+
+
 @pytest.mark.parametrize("how", ["running", "at launch"])
-async def test_a_site_clear_deletes_the_file_and_it_stays_gone(tmp_path, store_on, reset_records, how):  # noqa: F811
+async def test_a_site_clear_deletes_the_file_and_it_stays_gone(tmp_path, store_on, reset_records, calls, how):  # noqa: F811
     profile = tmp_path / "chrome-profile"
     with _site() as port:
         site, other = f"http://127.0.0.1:{port}", f"http://localhost:{port}"
@@ -120,10 +192,11 @@ async def test_a_site_clear_deletes_the_file_and_it_stays_gone(tmp_path, store_o
         async with _chrome(tmp_path, profile, 2) as (chrome, browser):
             item = runtime(str(profile))
             item.chrome = chrome
-            if how == "running":
-                await cleanup.clear_running(owner(item), str(profile), "127.0.0.1", "revoked")
-            else:
-                await cleanup.recover_launch(item)
+            async with _explained(browser, calls, lambda: outcomes(reset_records)):
+                if how == "running":
+                    await cleanup.clear_running(owner(item), str(profile), "127.0.0.1", "revoked")
+                else:
+                    await cleanup.recover_launch(item)
             assert outcomes(reset_records) == ["cleared"]
             assert _files(profile) == []
             page = await open_alone(browser, f"{other}/")
@@ -143,12 +216,7 @@ async def _parts_of_the_first_delete(browser: browser_cdp.CdpClient) -> set[int]
     await browser.call("Tracing.start", transferMode="ReportEvents", traceConfig={"includedCategories": ["browsing_data"]})
     await asyncio.wait_for(browser.call_in(
         session, "Storage.clearDataForOrigin", origin="http://unused.localhost", storageTypes="all"), 60)
-    await browser.send("Tracing.end")
-    found: set[int] = set()
-    while (message := json.loads(await asyncio.wait_for(browser.socket.recv(), 30))).get("method") != "Tracing.tracingComplete":
-        if message.get("method") == "Tracing.dataCollected":
-            found |= {event["args"]["data_type"] for event in message["params"]["value"] if "data_type" in event.get("args", {})}
-    return found
+    return {event["args"]["data_type"] for event in await _trace_events(browser) if "data_type" in event.get("args", {})}
 
 
 @pytest.mark.skipif(not NATIVE_JOB, reason="native browser job only")
@@ -161,6 +229,7 @@ async def test_the_first_delete_after_a_start_does_not_wait_for_the_store(tmp_pa
         async with _chrome(tmp_path, tmp_path / "on", 2) as (_, browser):
             assert await _parts_of_the_first_delete(browser) == parts | {STORE}
     # Chrome was told to turn the same feature on as well: off still wins.
-    monkeypatch.setenv("AGENT_BROWSER_ARGS", f"--enable-features={FEATURE}")
+    inherited = os.environ.get("AGENT_BROWSER_ARGS")
+    monkeypatch.setenv("AGENT_BROWSER_ARGS", ",".join(filter(None, [inherited, f"--enable-features={FEATURE}"])))
     async with _chrome(tmp_path, tmp_path / "both", 3) as (_, browser):
         assert await _parts_of_the_first_delete(browser) == parts
