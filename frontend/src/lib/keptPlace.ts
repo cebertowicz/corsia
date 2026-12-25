@@ -3,8 +3,11 @@
 // resent comment by the same rule (`kept_place` in backend/doceditor/quote_anchor.py); this places its box.
 import type { ChatCommentAnchor } from '$lib/chatCommentAnchors';
 
-/** A passage of a document's text: UTF-16 offsets, as the editor and the wire count them, and its quote's sides. */
-export type KeptPlace = { from: number; to: number; quote: string; prefix: string; suffix: string };
+/**
+ * A passage of a document's text: UTF-16 offsets, as the editor and the wire count them, and its quote's sides.
+ * `notUnique`: on a task or a decision, another copy of its words could be taken for it, so it is never searched for.
+ */
+export type KeptPlace = { from: number; to: number; quote: string; prefix: string; suffix: string; notUnique?: true };
 
 /** Code points kept on each side, as the server's `anchor_context` keeps them; a side is shorter only at the text's start or end. */
 const SIDE = 32;
@@ -32,6 +35,15 @@ function after(text: string, at: number): string {
 /** The passage `from`-`to` of `text` as a draft keeps it, with the sides the server compares. */
 export function placeOf(text: string, from: number, to: number, quote = text.slice(from, to)): KeptPlace {
 	return { from, to, quote, prefix: before(text, from), suffix: after(text, to) };
+}
+
+/** The place a comment's anchor names, whether it carries the whole text on each side (a chat's) or only the kept sides (an item's). */
+export function placeOfAnchor(anchor: ChatCommentAnchor): KeptPlace {
+	return {
+		from: anchor.from_off, to: anchor.to_off, quote: anchor.quote,
+		prefix: before(anchor.anchor_prefix, anchor.anchor_prefix.length), suffix: after(anchor.anchor_suffix, 0),
+		...(anchor.place_not_unique ? { notUnique: true as const } : {}),
+	};
 }
 
 /** The kept sides a post carries (`anchor_prefix`, `anchor_suffix`), so the server places it by them when no capture is held for it; none with no place. */

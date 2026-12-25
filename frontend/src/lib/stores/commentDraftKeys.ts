@@ -22,9 +22,17 @@ export function nextDocumentDraftKey(documentKey: string): string {
 export function imageDraftKey(artifactId: string | null, image = ''): string {
 	return artifactId ? `image:${JSON.stringify([artifactId, image])}` : '';
 }
-/** A new comment on one passage of a chat: the chat, the message and the passage's offsets, so two passages never share a draft. */
-export function chatDraftKey(threadId: string, messageId: string, anchor: { from_off: number; to_off: number }): string {
-	return `chat:${JSON.stringify([threadId, messageId, anchor.from_off, anchor.to_off])}`;
+/** Whether a commented row's id is a task's or a decision's Activity key, not a chat message's id. */
+export const isItemKey = (id: string): boolean => id.startsWith('task:') || id.startsWith('decision:');
+type DraftPassage = { from_off: number; to_off: number; quote?: string; anchor_prefix?: string; anchor_suffix?: string };
+/**
+ * A new comment on one passage of a chat: the chat, the message and the passage's offsets, so two passages never share a
+ * draft. A task or a decision can be reworded, so other words can come to stand at the same offsets: its key names the
+ * passage's words and sides too.
+ */
+export function chatDraftKey(threadId: string, messageId: string, anchor: DraftPassage): string {
+	const words = isItemKey(messageId) ? [anchor.quote, anchor.anchor_prefix, anchor.anchor_suffix] : [];
+	return `chat:${JSON.stringify([threadId, messageId, anchor.from_off, anchor.to_off, ...words])}`;
 }
 /** The chat, message and passage offsets a `chatDraftKey` names, or null for a key that is no chat comment's. */
 export function chatDraftOf(key: string): { threadId: string; messageId: string; from_off: number; to_off: number } | null {

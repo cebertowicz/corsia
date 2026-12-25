@@ -1,14 +1,31 @@
 import type { ChatComment as StoredComment } from '$lib/chatCommentTypes';
 
-export interface ChatComment extends ChatCommentAnchor {
+/**
+ * What a comment is on, as its post names it: an agent's chat message by its place in history (`seq`), or a task or a
+ * decision by its Activity key (`item`).
+ */
+export type CommentTarget = { seq: number; item?: undefined } | { item: string; seq?: undefined };
+
+export type ChatComment = ChatCommentAnchor & CommentTarget & {
 	id: string;
+	/** The commented row's id: the message's, or the item's key. */
 	messageId: string;
-	seq: number;
 	note: string;
 	/** The draft's one client id, which the server takes the post's input by, so a press again after a restart stores nothing twice. */
 	input_id?: string;
 	root_user_message_id?: string;
 	root_cid?: string;
+};
+
+/** What a post names this row by, or null for one no comment can be posted on (a message with no place in history yet). */
+export function targetOf(row: { id?: string; seq?: number | null; item?: string } | null | undefined): CommentTarget | null {
+	if (row?.item) return { item: row.item };
+	return typeof row?.seq === 'number' ? { seq: row.seq } : null;
+}
+
+/** Where a comment's text is, in a sentence the person reads: "in the chat", or "in the task" and "in the decision" for one on an item. */
+export function commentPlace(item: string | null | undefined): string {
+	return `in the ${item?.startsWith('task:') ? 'task' : item?.startsWith('decision:') ? 'decision' : 'chat'}`;
 }
 
 /** A comment or reply ready to post: it always carries its draft's client id, the one id its post is stored under. */
@@ -38,6 +55,13 @@ export interface ChatCommentAnchor {
 	quote: string;
 	anchor_prefix: string;
 	anchor_suffix: string;
+	/** On a task or a decision: another copy of the words could be taken for these, so a rewording never searches for them. */
+	place_not_unique?: boolean;
+}
+
+/** The anchor a stored comment or a draft carries, alone. */
+export function anchorOf({ from_off, to_off, quote, anchor_prefix, anchor_suffix, place_not_unique }: ChatCommentAnchor): ChatCommentAnchor {
+	return { from_off, to_off, quote, anchor_prefix, anchor_suffix, ...(place_not_unique ? { place_not_unique } : {}) };
 }
 
 /** Find the DOM point at a rendered-text offset in a chat message body. */
@@ -57,14 +81,14 @@ export function chatTextPoint(body: HTMLElement, offset: number): [Node, number]
  * send takes. When the comment's message is gone or carries no place in history to answer into, say so and
  * reject instead, so every thread the reply was typed in keeps it.
  */
-export function sendCommentReply(message: { id: string; seq?: number | null } | undefined, comment: StoredComment | undefined, note: string, send: (reply: SendableChatComment) => Promise<void>, inputId: string): Promise<void> {
-	if (!message || !comment || typeof message.seq !== 'number') {
-		throw new CommentSendRefused('Couldn’t send this reply because its comment isn’t in this chat. Your reply stays here; comment on the text again.');
+export function sendCommentReply(message: { id: string; seq?: number | null; item?: string } | undefined, comment: StoredComment | undefined, note: string, send: (reply: SendableChatComment) => Promise<void>, inputId: string): Promise<void> {
+	const target = targetOf(message);
+	if (!message || !comment || !target) {
+		const place = message?.item ? commentPlace(message.item).replace('in the', 'on this') : 'in this chat';
+		throw new CommentSendRefused(`Couldn’t send this reply because its comment isn’t ${place}. Your reply stays here; comment on the text again.`);
 	}
 	return send({
-		id: crypto.randomUUID(), messageId: message.id, seq: message.seq,
-		from_off: comment.from_off, to_off: comment.to_off, quote: comment.quote,
-		anchor_prefix: comment.anchor_prefix, anchor_suffix: comment.anchor_suffix, note,
+		id: crypto.randomUUID(), messageId: message.id, ...target, ...anchorOf(comment), note,
 		root_user_message_id: comment.user_message_id, root_cid: comment.cid, input_id: inputId,
 	});
 }

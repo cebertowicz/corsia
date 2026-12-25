@@ -6,14 +6,22 @@ import type { CommentReplyItem } from '$lib/api/attentionQueue';
 import { on } from '$lib/ws';
 import { apiFetch } from '$lib/api/request';
 import { adoptPageComments } from '$lib/chatCommentTypes';
+import { itemRows } from '$lib/commentSource';
 
-/** Show the server's comment threads on the loaded rows they name; a row not loaded here has nothing to show them on. */
+/**
+ * Show the server's comment threads on the loaded rows they name, a chat's messages and an open item's own text alike; a row
+ * not loaded here has nothing to show them on.
+ */
 export function adoptCommentThreads(threadId: string, fresh: Message[]): void {
 	if (!fresh.length) return;
 	const byId = new Map(fresh.map(row => [row.id, row]));
 	messages.update(currentRows => currentRows.map(row => {
 		const next = row.thread_id === threadId ? byId.get(row.id) : undefined;
 		return next ? { ...row, chat_comments: adoptPageComments(row.chat_comments, next.chat_comments ?? []) ?? [], chat_visible_content: next.chat_visible_content, chat_answer_cids: next.chat_answer_cids } : row;
+	}));
+	itemRows.update(currentRows => currentRows.map(row => {
+		const next = row.thread_id === threadId ? byId.get(row.id) : undefined;
+		return next ? { ...row, chat_comments: adoptPageComments(row.chat_comments ?? undefined, next.chat_comments ?? []) ?? [] } : row;
 	}));
 }
 

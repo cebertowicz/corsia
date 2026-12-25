@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
-	import { messages } from '$lib/stores/threads';
+	import { commentsHere, targetOf } from '$lib/commentSource';
 	import { chatPickKey, pickedComments } from '$lib/stores/docComments';
 	import { needsAttention, replySending } from '$lib/chatCommentDelivery';
 	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
 	import { unsentComments } from '$lib/stores/unsentComments.svelte';
-	import { bodyOf, KeptResume, rangeRect } from './chatKeptResume';
-	import { clipChatSelection, chatTextPoint, sendCommentReply, type SendableChatComment, type ChatCommentAnchor } from '$lib/chatCommentAnchors';
+	import { bodyOf, boxAround, KeptResume, rangeRect, type ResumedBox } from './chatKeptResume';
+	import { clipChatSelection, chatTextPoint, sendCommentReply, type SendableChatComment } from '$lib/chatCommentAnchors';
 	import { commentIdsAt, keepingSelection, unpaint, wrapRange } from '$lib/cm/widget-paint';
 	import { chatCommentPlacement } from './chatCommentPlacement.svelte';
 	import { commentHighlight, commentLanding, quoteLabel, messageBody } from './chatUnreadTargets';
@@ -25,19 +25,18 @@
 	import './commentAnchors.css';
 
 	let { threadId, onSendReply, surface, marginComments = false, selectedCommentId = $bindable(null), marginComposer = $bindable(null) }: { threadId: string | null; onSendReply: (reply: SendableChatComment) => Promise<void>; surface?: HTMLElement; /** The threads show as cards in the transcript's margin column, so a highlight picks its card instead of opening a popover. */ marginComments?: boolean; /** The thread whose margin card is picked, shared with the column. */ selectedCommentId?: string | null; /** The comment being written, drawn by the column as a card level with its text while the column is up. */ marginComposer?: MarginComposer | null } = $props();
-	function messageRoot(): HTMLElement | null {
-		return surface?.closest('.subagent-conversation')?.querySelector<HTMLElement>('.messages') ?? document.querySelector<HTMLElement>('.messages');
-	}
+	const source = commentsHere(), rows = source.rows;
+	const messageRoot = () => source.root(surface);
 	const threadBounds = () => transcriptBounds(messageRoot());
 	// On a phone the comment-writing sheet covers the lower part of the transcript, so the passage it is about scrolls into the space above it.
 	let sheet = $state<HTMLElement | null>(null);
 	/** `unplaced`: a kept draft whose passage no longer reads as kept: its box opens at its message, on no text. */
-	type Pick = { messageId: string; seq: number; anchor: ChatCommentAnchor; rect: DOMRect; root_user_message_id?: string; root_cid?: string; unplaced?: boolean };
+	type Pick = ResumedBox & { root_user_message_id?: string; root_cid?: string };
 	let pick = $state<Pick | null>(null);
 	let draft = $state<Pick | null>(null);
 	// `list` is every thread on the pressed text when there are two or more; `listed` says the list, not one of its threads, is showing.
 	let viewing = $state<{ messageId: string; commentId: string; list?: string[]; listed?: boolean } | null>(null);
-	const viewedMessage = $derived($messages.find(message => message.id === viewing?.messageId && message.thread_id === threadId));
+	const viewedMessage = $derived($rows.find(message => message.id === viewing?.messageId && message.thread_id === threadId));
 	const viewedComment = $derived(viewedMessage?.chat_comments?.find(comment => comment.id === viewing?.commentId));
 	const listedComments = $derived(viewing?.listed ? (viewing.list ?? []).flatMap(id => viewedMessage?.chat_comments?.find(comment => comment.id === id) ?? []) : []);
 	const threadAnchor = () => viewing ? commentRect(viewing.commentId, viewing.messageId) : null;
@@ -76,19 +75,16 @@
 	$effect(() => { if (closing && inMargin) closed(); });
 
 	function commentRect(commentId: string, messageId: string): DOMRect | null {
-		return commentLanding(document, messageId, { id: commentId })?.getBoundingClientRect() ?? null;
+		const root = messageRoot();
+		return (root && commentLanding(root, messageId, { id: commentId })?.getBoundingClientRect()) ?? null;
 	}
 	/** Where the comment being written is now: its highlight, which rides the transcript, not the place it was picked. */
 	function writingRect(): DOMRect | null {
 		if (!draft) return null;
 		// The draft's highlight is not a control, so it carries no comment id: its wraps are the ones painted for it.
-		const body = messageBody(document.querySelector(`[data-message-id="${CSS.escape(draft.messageId)}"]`));
+		const root = messageRoot(), body = root && bodyOf(root, draft.messageId);
 		const wraps = (body && painted.get(body)?.get('draft')?.wraps.filter(wrap => wrap.isConnected)) ?? [];
-		if (!wraps.length) return draft.rect;
-		const rects = wraps.map(wrap => wrap.getBoundingClientRect());
-		const top = Math.min(...rects.map(rect => rect.top)), bottom = Math.max(...rects.map(rect => rect.bottom));
-		const left = Math.min(...rects.map(rect => rect.left)), right = Math.max(...rects.map(rect => rect.right));
-		return new DOMRect(left, top, right - left, bottom - top);
+		return boxAround(wraps.map(wrap => wrap.getBoundingClientRect())) ?? draft.rect;
 	}
 	function close() {
 		pick = null; draft = null; viewing = null; typed = null;
@@ -106,10 +102,10 @@
 		if (!selection || selection.isCollapsed || !selection.rangeCount) { pick = null; return; }
 		const start = selection.getRangeAt(0).startContainer;
 		const element = start instanceof Element ? start : start.parentElement;
-		const row = element?.closest<HTMLElement>('.messages .message.assistant[data-message-id]');
-		const message = $messages.find(m => m.id === row?.dataset.messageId && m.thread_id === threadId);
-		const body = messageBody(row ?? null);
-		if (!body || !message || typeof message.seq !== 'number') { pick = null; return; }
+		const row = element?.closest<HTMLElement>(source.selector);
+		const message = $rows.find(m => m.id === row?.dataset.messageId && m.thread_id === threadId);
+		const body = messageBody(row ?? null), on = targetOf(message);
+		if (!body || !message || !on || !messageRoot()?.contains(body)) { pick = null; return; }
 		const clipped = clipChatSelection(selection, body);
 		if (!clipped) { pick = null; return; }
 		if (!body.contains(selection.getRangeAt(0).endContainer)) {
@@ -117,7 +113,7 @@
 		}
 		const rect = rangeRect(clipped.range);
 		if (!rect) { pick = null; return; }
-		pick = { messageId: message.id, seq: message.seq, anchor: clipped.anchor, rect };
+		pick = { messageId: message.id, on, anchor: source.capture(clipped.anchor), rect };
 	}
 	type PaintedMark = { from: number; to: number; quote: string; wraps: HTMLElement[]; labels: string[] };
 	const painted = new WeakMap<HTMLElement, Map<string, PaintedMark>>();
@@ -143,7 +139,7 @@
 		const released = [...heldUnread].filter(id => id !== open);
 		if (released.length) { for (const id of released) heldUnread.delete(id); untrack(schedule); }
 		if (!open) return;
-		for (const message of $messages) {
+		for (const message of $rows) {
 			if (message.thread_id !== threadId) continue;
 			for (const comment of message.chat_comments ?? []) if (comment.id === open && unreadNow(comment)) heldUnread.add(comment.id);
 		}
@@ -153,7 +149,7 @@
 	function paint() {
 		const root = messageRoot();
 		if (!root) return;
-		const resumed = kept.run(root, threadId, $messages.filter(message => message.thread_id === threadId), !open && !viewing);
+		const resumed = kept.run(root, threadId, $rows.filter(message => message.thread_id === threadId), !open && !viewing, source);
 		if (resumed) draft = resumed;
 		const focusedMark = document.activeElement instanceof HTMLElement && root.contains(document.activeElement)
 			? document.activeElement.closest<HTMLElement>('[data-comment-ids][role="button"]') : null;
@@ -162,8 +158,8 @@
 		painting = true;
 		for (const cleanup of dotCleanups) cleanup();
 		dotCleanups = [];
-		const byId = new Map<string, (typeof $messages)[number]>();
-		for (const message of $messages) {
+		const byId = new Map<string, (typeof $rows)[number]>();
+		for (const message of $rows) {
 			if (message.thread_id !== threadId) continue;
 			if (!byId.has(message.id)) byId.set(message.id, message);
 		}
@@ -181,7 +177,8 @@
 			const sent = target?.chat_comments ?? [];
 			const marks = sent.map(comment => ({ ...comment, kind: replySending(comment) ? 'pending' as const : 'placed' as const }));
 			if (draft && !draft.unplaced && draft.messageId === row.dataset.messageId) marks.push({ ...draft.anchor, id: 'draft', kind: 'pending' } as typeof marks[number]);
-			const valid = marks.filter(comment => (body.textContent ?? '').slice(comment.from_off, comment.to_off) === comment.quote);
+			const text = body.textContent ?? '';
+			const valid = marks.flatMap(comment => { const at = source.find(text, comment); return at ? [{ ...comment, from_off: at[0], to_off: at[1] }] : []; });
 			recordUnplaced(row.dataset.messageId, sent, valid);
 			for (const [id, old] of previous) {
 				const next = valid.find(comment => comment.id === id);
@@ -235,10 +232,7 @@
 		const resumedBody = resumed && bodyOf(root, resumed.messageId);
 		if (resumedBody) { (painted.get(resumedBody)?.get('draft')?.wraps.find(wrap => wrap.isConnected) ?? resumedBody).scrollIntoView({ block: 'center', behavior: 'instant' }); readerPlaced(root); }
 		if (focusedId && focusedMessageId) {
-			const row = root.querySelector<HTMLElement>(`.message[data-message-id="${CSS.escape(focusedMessageId)}"]`);
-			const replacement = [...(row?.querySelectorAll<HTMLElement>('[data-comment-ids][role="button"]') ?? [])]
-				.find(mark => mark.dataset.commentIds?.split(',').includes(focusedId));
-			replacement?.focus({ preventScroll: true });
+			commentHighlight(root, focusedId, focusedMessageId)?.focus({ preventScroll: true });
 		}
 		observer?.takeRecords(); painting = false;
 	}
@@ -248,7 +242,7 @@
 		queued = true;
 		void tick().then(() => requestAnimationFrame(() => { queued = false; paint(); }));
 	}
-	$effect(() => { void draft; void $messages; void chatCommentDrafts.posting(); void marginComments; schedule(); });
+	$effect(() => { void draft; void $rows; void chatCommentDrafts.posting(); void marginComments; schedule(); });
 	// Changing thread removes the open surface before its close callback can run, so discard that pending close along with the pick.
 	// Untracked: close() reads the open thread, and opening one must not close it.
 	$effect(() => { void threadId; untrack(() => { close(); afterClose = null; closing = false; selectedCommentId = null; }); chatCommentPlacement.forget(recorded); recorded = []; });
@@ -261,7 +255,7 @@
 		document.addEventListener('selectionchange', readSelection);
 		const replyClick = (event: Event) => {
 			const { threadId: sourceThread, messageId, commentId, target } = (event as CustomEvent<{ threadId: string; messageId: string; commentId: string; target: HTMLElement }>).detail;
-			const message = $messages.find(item => item.id === messageId && item.thread_id === threadId);
+			const message = $rows.find(item => item.id === messageId && item.thread_id === threadId);
 			const comment = message?.chat_comments?.find(item => item.id === commentId);
 			if (open || sourceThread !== threadId || !(messageRoot()?.contains(target) || viewing?.listed)) return;
 			// One reply behavior: a thread's Reply opens that comment's thread, whose send goes straight through onSendReply, the same as the popover and the drawer. It never routes through the composer.
@@ -271,13 +265,13 @@
 		const openHighlight = (ids: string[], source: HTMLElement, row: number) => {
 			// Two or more threads on the pressed text open as a list of them; a row's Reply opens that thread, and Back returns to the list.
 			if (!marginComments) {
-				for (const message of $messages) {
+				for (const message of $rows) {
 					if (message.thread_id !== threadId) continue;
 					const stacked = (message.chat_comments ?? []).filter(item => ids.includes(item.id)).map(item => item.id);
 					if (stacked.length > 1) { sheetReveal.notePress(source, row); returnFocus = source; viewing = { messageId: message.id, commentId: stacked[0], list: stacked, listed: true }; return; }
 				}
 			}
-			for (const message of $messages) {
+			for (const message of $rows) {
 				if (message.thread_id !== threadId) continue;
 				// The press's own thread first, then the ones around it, so a press on an inner highlight picks it.
 				const comment = ids.map(id => message.chat_comments?.find(item => item.id === id)).find(item => !!item);
@@ -316,8 +310,9 @@
 				if (inCard) commentHighlight(messageRoot(), released)?.focus({ preventScroll: true });
 				return;
 			}
-			if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement | null)?.matches('[data-comment-ids][role="button"]')) {
-				event.preventDefault(); (event.target as HTMLElement).click();
+			const mark = event.target as HTMLElement | null;
+			if ((event.key === 'Enter' || event.key === ' ') && mark?.matches('[data-comment-ids][role="button"]') && messageRoot()?.contains(mark)) {
+				event.preventDefault(); mark.click();
 			}
 		};
 		document.addEventListener('pointerdown', press, true); document.addEventListener('click', click);
@@ -332,15 +327,15 @@
 	});
 	function replyInThread(note: string, inputId: string): Promise<void> {
 		// The row this thread opened on may have been replaced or removed while the reply was being typed.
-		return sendCommentReply($messages.find(item => item.id === viewing?.messageId && item.thread_id === threadId), viewedComment, note, onSendReply, inputId);
+		return sendCommentReply($rows.find(item => item.id === viewing?.messageId && item.thread_id === threadId), viewedComment, note, onSendReply, inputId);
 	}
 	async function submit(note: string) {
 		const currentDraft = draft;
 		if (!currentDraft || !threadId) return;
 		// The box stays, read-only, until the server stores the comment, then closes; a refusal keeps it open with its cause.
 		// Pressed, it keeps where it goes, so a post that fails for a reason that passes goes on its own.
-		const press = chatPress({ threadId, messageId: currentDraft.messageId, seq: currentDraft.seq, ...currentDraft.anchor });
-		const stored = await chatCommentDrafts.postRoot(threadId, currentDraft.messageId, currentDraft.anchor, note, (inputId) => onSendReply({ id: crypto.randomUUID(), input_id: inputId, messageId: currentDraft.messageId, seq: currentDraft.seq, ...currentDraft.anchor, note, root_user_message_id: currentDraft.root_user_message_id, root_cid: currentDraft.root_cid }), press);
+		const press = chatPress({ threadId, messageId: currentDraft.messageId, ...currentDraft.on, ...currentDraft.anchor });
+		const stored = await chatCommentDrafts.postRoot(threadId, currentDraft.messageId, currentDraft.anchor, note, (inputId) => onSendReply({ id: crypto.randomUUID(), input_id: inputId, messageId: currentDraft.messageId, ...currentDraft.on, ...currentDraft.anchor, note, root_user_message_id: currentDraft.root_user_message_id, root_cid: currentDraft.root_cid }), press);
 		if (stored && draft === currentDraft && !closing) {
 			afterClose = () => { close(); focusPosted(currentDraft, note); };
 			closing = true;
@@ -353,7 +348,7 @@
 	 */
 	function focusPosted(posted: Pick, note: string) {
 		const free = () => !document.activeElement || document.activeElement === document.body;
-		const comment = $messages.find(item => item.id === posted.messageId && item.thread_id === threadId)?.chat_comments
+		const comment = $rows.find(item => item.id === posted.messageId && item.thread_id === threadId)?.chat_comments
 			?.findLast(item => item.from_off === posted.anchor.from_off && item.to_off === posted.anchor.to_off && item.note === note);
 		if (!comment) return;
 		if (marginComments) selectedCommentId = comment.id;
