@@ -1,0 +1,242 @@
+"""A link in a context or skills folder loads only a file the agent's file tools would open."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.test_project_fence import (  # noqa: F401
+    ALPHA_AGENT,
+    CORSIA_AGENT,
+    WORKSPACE_AGENT,
+    world,
+)
+
+MARK = "linked-file-text"
+SKILL = f"---\nname: linked\ndescription: Use when {MARK}.\n---\n\n{MARK}\n"
+
+
+@pytest.fixture
+def folders(world):  # noqa: F811
+    """Alpha's required context files, plus one file per place a link may point at."""
+    alpha = world.workspace / "projects" / "alpha"
+    (alpha / "context").mkdir()
+    for name in ("PROJECT.md", "COORDINATION-MODEL.md"):
+        (alpha / "context" / name).write_text(f"own {name}", encoding="utf-8")
+    world.targets = {
+        "other_project": world.workspace / "projects" / "beta" / "shared" / "doc.md",
+        "local_only": world.workspace / "projects" / "secret" / "shared" / "doc.md",
+        "state": world.workspace / "state" / "doc.md",
+        "own_project": alpha / "shared" / "doc.md",
+    }
+    for target in world.targets.values():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(MARK, encoding="utf-8")
+    world.scopes = {
+        "thread": alpha / ".threads" / ALPHA_AGENT,
+        "project": alpha,
+        "workspace": world.workspace,
+    }
+    return world
+
+
+def _collect(world, thread_id: str = ALPHA_AGENT, project_id: str | None = "id-alpha"):  # noqa: F811
+    from core.dynamic_context_registry import collect_context_sources
+
+    return collect_context_sources(
+        thread_id=thread_id, project_id=project_id, workspace=world.workspace, db=world.db,
+    ).sources
+
+
+def _link(folder: Path, name: str, target: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).unlink(missing_ok=True)
+    (folder / name).symlink_to(target)
+    return folder / name
+
+
+def _loaded(sources) -> bool:
+    return any(MARK in (source.prompt_content or "") for source in sources)
+
+
+@pytest.mark.parametrize("target", ["other_project", "local_only", "state"])
+@pytest.mark.parametrize("scope", ["thread", "project", "workspace"])
+def test_a_link_to_a_file_the_agent_cannot_open_is_left_out(folders, scope, target):
+    link = _link(folders.scopes[scope] / "context", "note.md", folders.targets[target])
+
+    sources = _collect(folders)
+
+    assert not _loaded(sources)
+    (row,) = [source for source in sources if "note.md" in source.label]
+    assert row.inclusion == "omitted" and row.prompt_content is None
+    assert row.reason == "links to a file this agent can't open"
+    assert row.metadata["path"] == str(link.parent.resolve() / link.name)
+    assert str(folders.targets[target]) not in json.dumps([row.stable_reference, row.metadata], default=str)
+
+
+@pytest.mark.parametrize("scope", ["thread", "project", "workspace"])
+def test_a_link_to_a_file_the_agent_can_open_still_loads(folders, scope):
+    _link(folders.scopes[scope] / "context", "note.md", folders.targets["own_project"])
+
+    assert _loaded(_collect(folders))
+
+
+@pytest.mark.parametrize("scope", ["thread", "project", "workspace"])
+def test_a_context_folder_that_is_itself_a_link_is_judged_by_its_files(folders, scope):
+    away = folders.workspace / "projects" / "beta" / "context"
+    away.mkdir()
+    for name in ("PROJECT.md", "COORDINATION-MODEL.md", "note.md"):
+        (away / name).write_text(MARK, encoding="utf-8")
+    context = folders.scopes[scope] / "context"
+    if context.is_dir():
+        for path in context.iterdir():
+            path.unlink()
+        context.rmdir()
+    context.parent.mkdir(parents=True, exist_ok=True)
+    context.symlink_to(away)
+
+    assert not _loaded(_collect(folders))
+
+
+def test_a_required_project_file_that_is_left_out_does_not_stop_the_chat(folders):
+    _link(folders.scopes["project"] / "context", "PROJECT.md", folders.targets["other_project"])
+
+    sources = _collect(folders)
+
+    assert not _loaded(sources)
+    assert any("own COORDINATION-MODEL.md" in (source.prompt_content or "") for source in sources)
+
+
+def test_a_file_on_the_saved_list_still_loads(folders):
+    _save_list(folders, folders.targets["other_project"].resolve())
+
+    assert _loaded(_collect(folders))
+
+
+def _save_list(world, *entries: Path) -> None:  # noqa: F811
+    world.db.execute(
+        "UPDATE threads SET bootloader_files = ? WHERE id = ?",
+        (json.dumps([str(entry) for entry in entries]), ALPHA_AGENT),
+    )
+    world.db.commit()
+
+
+def test_a_saved_file_replaced_by_a_link_is_left_out(folders):
+    context = folders.scopes["thread"].resolve() / "context"
+    saved = _link(context, "RESPONSIBILITY.md", folders.targets["other_project"])
+    _save_list(folders, saved)
+
+    sources = _collect(folders)
+
+    assert not _loaded(sources)
+    (row,) = [source for source in sources if "RESPONSIBILITY.md" in source.label]
+    assert row.inclusion == "omitted"
+
+
+def test_saving_the_list_again_keeps_the_path_that_was_chosen(folders):
+    from core.bootloader_management import BootloaderTarget, normalize_bootloader_entries
+
+    root = folders.workspace.resolve()
+    context = folders.scopes["thread"].resolve() / "context"
+    saved = _link(context, "RESPONSIBILITY.md", folders.targets["other_project"])
+    new = _link(context, "new.md", folders.targets["own_project"])
+
+    files = normalize_bootloader_entries(
+        [str(saved), str(new)], BootloaderTarget("thread", ALPHA_AGENT, context, (root,), True),
+        existing_entries={str(saved)},
+    )
+
+    assert files == [str(saved), str(folders.targets["own_project"].resolve())]
+
+
+def test_the_corsia_agent_keeps_a_link_it_may_open_and_loses_a_local_only_one(folders):
+    context = folders.workspace / ".threads" / CORSIA_AGENT / "context"
+    _link(context, "note.md", folders.targets["other_project"])
+    assert _loaded(_collect(folders, CORSIA_AGENT, None))
+
+    _link(context, "note.md", folders.targets["local_only"])
+    assert not _loaded(_collect(folders, CORSIA_AGENT, None))
+
+
+@pytest.mark.parametrize("target", ["other_project", "local_only", "state"])
+@pytest.mark.parametrize("scope", ["thread", "project", "workspace"])
+@pytest.mark.parametrize("body", [SKILL, f"---\nname: {MARK}\n---\n"], ids=["valid", "invalid"])
+def test_a_linked_skill_the_agent_cannot_open_is_left_out(folders, scope, target, body):
+    from core.skill_resolution import resolve_effective_skills
+
+    away = folders.targets[target].parent / "linked"
+    away.mkdir()
+    (away / "SKILL.md").write_text(body, encoding="utf-8")
+    skills = folders.scopes[scope] / "skills"
+    skills.mkdir(parents=True)
+    (skills / "mine").symlink_to(away)
+
+    resolved = resolve_effective_skills(
+        thread_id=ALPHA_AGENT, project_id="id-alpha", workspace=folders.workspace, db=folders.db,
+    )
+    assert MARK not in repr((resolved.included, resolved.errors, resolved.omitted))
+    assert [(row.name, row.errors) for row in resolved.omitted if row.name == "mine"] == [
+        ("mine", ["links to a file this agent can't open"]),
+    ]
+    assert MARK not in repr([(s.label, s.prompt_content, s.metadata) for s in _collect(folders)])
+
+
+def test_a_linked_skill_the_agent_can_open_still_resolves(folders):
+    from core.skill_resolution import resolve_effective_skills
+
+    own = folders.targets["own_project"].parent / "linked"
+    own.mkdir()
+    (own / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    skills = folders.scopes["thread"] / "skills"
+    skills.mkdir(parents=True)
+    (skills / "mine").symlink_to(own)
+
+    resolved = resolve_effective_skills(
+        thread_id=ALPHA_AGENT, project_id="id-alpha", workspace=folders.workspace, db=folders.db,
+    )
+    assert "linked" in {row.name for row in resolved.included}
+
+
+@pytest.mark.parametrize("scope", ["thread", "project"])
+@pytest.mark.parametrize("target", ["other_project", "own_project"])
+def test_the_library_tool_changes_a_linked_skill_only_where_the_agent_can_open_it(folders, scope, target):
+    from tools.skill_library_common import effective
+
+    away = folders.targets[target].parent / "linked"
+    away.mkdir()
+    (away / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    skills = folders.scopes[scope] / "skills"
+    skills.mkdir(parents=True)
+    (skills / "linked").symlink_to(away)
+
+    _included, local = effective(ALPHA_AGENT, "id-alpha", folders.workspace, folders.db, scope)
+
+    assert [row.name for row in local] == (["linked"] if target == "own_project" else [])
+
+
+def test_folders_without_links_never_compute_the_fence(folders, monkeypatch):
+    from tools import project_fence
+
+    for root in folders.scopes.values():
+        (root / "context").mkdir(parents=True, exist_ok=True)
+        (root / "context" / "plain.md").write_text("plain", encoding="utf-8")
+        (root / "skills" / "plain").mkdir(parents=True)
+        (root / "skills" / "plain" / "SKILL.md").write_text(
+            "---\nname: plain\ndescription: Use when plain.\n---\n\nplain\n", encoding="utf-8")
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("the fence was computed for a folder with no links")
+
+    monkeypatch.setattr(project_fence, "fence_for_thread", unexpected)
+    assert sum("plain" == (s.prompt_content or "").rsplit("\n", 1)[-1] for s in _collect(folders)) == 3
+
+
+def test_a_workspace_agent_follows_the_same_rule(folders):
+    context = folders.workspace / ".threads" / WORKSPACE_AGENT / "context"
+    _link(context, "note.md", folders.targets["other_project"])
+
+    assert not _loaded(_collect(folders, WORKSPACE_AGENT, None))
+    assert os.path.islink(context / "note.md")

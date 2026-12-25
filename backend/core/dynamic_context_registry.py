@@ -66,7 +66,7 @@ def _thread_context_dir_entries(
     """Dir-as-truth: ``.threads/{id}/context/*.md`` auto-load as thread bootloader.
 
     Mirrors the system/project ``context/`` dir-scan (Phase 1a) at thread scope.
-    Returns absolute-path strings so the loader treats them like any other entry.
+    Returns absolute-path strings, links not followed, so the loader can judge each link.
     """
     from core.workspace_context_sources import _context_dir_files
     from core.workspace_layout import (
@@ -83,7 +83,25 @@ def _thread_context_dir_entries(
     if scope_root is None:
         return []
     thread_root = resolve_thread_root(scope_root, thread_id)
-    return [str((thread_root / rel).resolve(strict=False)) for rel in _context_dir_files(thread_root)]
+    return [str(thread_root / rel) for rel in _context_dir_files(thread_root)]
+
+
+def _thread_bootloader_entries(
+    thread_id: str, project_id: str | None, workspace: Path, db,
+) -> list[tuple[str, Path]]:
+    """The saved list, then the folder's other files: each entry and its path as written."""
+    from core.bootloader_management import thread_bootloader_files
+
+    base = workspace.expanduser().resolve(strict=False)
+    entries = [(entry, base / Path(entry).expanduser()) for entry in thread_bootloader_files(thread_id, db=db)]
+    saved = {written for _entry, written in entries}
+    seen_names = {Path(entry).name for entry, _written in entries}
+    for written in _thread_context_dir_entries(thread_id, project_id, workspace, db):
+        extra = str(Path(written).resolve(strict=False))
+        if Path(written) not in saved and Path(extra).name not in seen_names:
+            entries.append((extra, Path(written)))
+            seen_names.add(Path(extra).name)
+    return entries
 
 
 def _thread_bootloader_sources(
@@ -92,7 +110,7 @@ def _thread_bootloader_sources(
     workspace: Path,
     db,
 ) -> list[ContextSourceEntry]:
-    from core.bootloader_management import thread_bootloader_files
+    from core.context_links import closed_links, left_out_source
     from core.workspace_layout import resolve_project_root, resolve_workspace_root
 
     scope_root = (
@@ -103,18 +121,18 @@ def _thread_bootloader_sources(
     if scope_root is None:
         return []
 
-    configured = thread_bootloader_files(thread_id, db=db)
-    seen_names = {Path(f).name for f in configured}
-    entries_list = list(configured)
-    for extra in _thread_context_dir_entries(thread_id, project_id, workspace, db):
-        if Path(extra).name not in seen_names:
-            entries_list.append(extra)
-            seen_names.add(Path(extra).name)
-
+    listed = _thread_bootloader_entries(thread_id, project_id, workspace, db)
+    closed = closed_links((path for _, path in listed), root=scope_root, thread_id=thread_id, db=db)
     entries: list[ContextSourceEntry] = []
-    for entry in entries_list:
-        p = Path(entry).expanduser()
-        resolved = p.resolve(strict=False) if p.is_absolute() else (workspace / p).resolve(strict=False)
+    for entry, written in listed:
+        if written in closed:
+            entries.append(left_out_source(
+                written, source_id=f"thread-bootloader:{thread_id}:{written}", origin_section="thread",
+                label=f"Thread bootloader: {written.name}",
+                metadata={"thread_id": thread_id, "repair_owner": "thread-settings"},
+            ))
+            continue
+        resolved = written.resolve(strict=False)
         exists = resolved.is_file()
         content = None
         if exists:
@@ -194,7 +212,7 @@ def _static_sources(
 
     sources: list[ContextSourceEntry] = []
     sources.extend(system_tier_sources(role_context.roles, workspace=workspace))
-    sources.extend(workspace_context_source_entries(workspace, db=db))
+    sources.extend(workspace_context_source_entries(workspace, db=db, thread_id=thread_id))
 
     project_cwd = None
     if project_id:
@@ -203,6 +221,7 @@ def _static_sources(
                 workspace,
                 project_id,
                 db=db,
+                thread_id=thread_id,
             )
         except (RuntimeError, sqlite3.Error, OSError) as exc:
             raise RuntimeError(
