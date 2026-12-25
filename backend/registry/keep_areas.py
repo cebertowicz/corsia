@@ -7,7 +7,7 @@ import logging
 import os
 import sqlite3
 
-from core.project_context import project_row_folder
+from core.project_context import project_row_folder, project_slug
 from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
@@ -89,6 +89,25 @@ def project_scope_rows(db) -> list:
     return db.execute("SELECT id,name,path FROM projects ORDER BY rowid").fetchall()
 
 
+def _has_no_folder(workspace: Path, row) -> bool:
+    """Whether a project row names no folder and nothing stands where its folder would be.
+
+    Such a project holds no files. A stored path that does not resolve, or a link or
+    file in the folder's place, is not that: files may be there that cannot be placed.
+    A place that cannot be read raises.
+    """
+    if row["path"]:
+        return False
+    slug = project_slug(row["name"])
+    if slug is None:
+        return True
+    try:
+        (workspace / "projects" / slug).lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def person_owned_paths(db) -> list[str]:
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
     return [row[0] for row in db.execute(
@@ -117,6 +136,8 @@ class WorkAreas:
             for row in self.project_rows:  # Keep the roots that resolved before a failure.
                 scope = project_row_folder(self.workspace, row)
                 if scope is None:
+                    if _has_no_folder(self.workspace, row):
+                        continue
                     raise ValueError("project root is unavailable")
                 self.scopes.append(scope.resolve(strict=False))
             if policy_invalid:
