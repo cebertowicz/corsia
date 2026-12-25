@@ -58,8 +58,8 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     RETIRED_WORKER_REASONS, SETTLED_WORKER_REASON,
     archive_settled_worker, archive_stopped_worker, reactivate_retired_worker,
 )
-from core.thread_lifecycle_paths import thread_dir as _thread_dir
-from core.thread_lifecycle_paths import remove_worker_start_dirs
+from core.correction_erase import erase_chat_corrections
+from core.thread_lifecycle_paths import remove_worker_start_dirs, thread_dir as _thread_dir
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
@@ -94,6 +94,7 @@ class RetentionReport:
     purge_cleanup_errors: int = 0
     ask_places_removed: int = 0
     ask_places_trim_errors: int = 0
+    document_corrections_erased: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -247,6 +248,7 @@ def _apply_purge(db, sid: str, now: datetime) -> None:
     delete_thread_presence(db, sid)
     delete_thread_updates(db, sid)
     delete_thread_history(db, sid)
+    erase_chat_corrections(db, sid)
     bump_history_epoch(db, sid)
     db.execute(
         "UPDATE threads SET lifecycle_state = 'purged', purged_at = ? WHERE id = ?",
@@ -380,10 +382,8 @@ def run_retention_sweep(
     """
     if db.in_transaction:
         raise TransactionOwnershipError("retention sweep requires a clean connection before filesystem work")
-    if now is None:
-        now = _now()
-    if config is None:
-        config = LifecycleConfig()
+    now = now or _now()
+    config = config or LifecycleConfig()
     if workspace is None:
         from infra.config import WORKSPACE
 
