@@ -20,8 +20,12 @@ def write_success_result(path: Path, size: int) -> str:
 
 
 def write_success_path(result: str) -> Path | None:
-    """Read the effective absolute path from a canonical native write receipt."""
-    match = _WRITE_SUCCESS.fullmatch(result.removesuffix(f"\n\n{BANNER_DROPPED_NOTE}"))
+    """Read the effective absolute path from a canonical native write receipt.
+
+    Only the receipt's own block is read: whatever another outcome adds after a blank line is
+    part of the reply, not of the path.
+    """
+    match = _WRITE_SUCCESS.fullmatch(result.split("\n\n", 1)[0])
     if match is None:
         return None
     path = Path(match.group("path")).expanduser()
