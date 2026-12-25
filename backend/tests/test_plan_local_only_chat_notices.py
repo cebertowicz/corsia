@@ -15,6 +15,7 @@ from infra import local_only
 from infra.database import write_transaction
 from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
 from plans import close_next, service, withheld_projection
+from plans.close_next_bounds import WAIT_MAX_BYTES
 from plans.current import read_current_plan, read_current_status
 from tests.test_plan_conductor_task_adds import (  # noqa: F401
     PLAIN_AGENT, PROJECT_CONDUCTOR, WORKSPACE_CONDUCTOR, _add, _mutate, db,
@@ -224,6 +225,34 @@ def test_a_wait_on_a_deleted_chats_failed_task_names_neither_the_task_nor_a_rule
                                else "blocked: Waiting for a task in a Local only chat's plan")
     assert TITLE not in _stored(db, "plain-agent")
     assert not [record for record in caplog.records if record.name == "plans.withheld_projection"]
+
+
+@pytest.mark.parametrize("model", ["cloud/model", LOCAL], ids=["cloud reader", "local reader"])
+@pytest.mark.parametrize("how", ["done", "failed"])
+def test_a_wait_on_a_deleted_chats_phase_does_not_say_it_failed(db, how, model):
+    """Deleting a chat leaves open a phase whose steps had all ended, so the wait on it stays."""
+    _model(db, "plain-agent", model)
+    plan = service.ensure_plan("thread", "lane", db=db)
+    phase = service.add_node(plan.id, kind="phase", title="Close the shop", acceptance_criteria="Checked", db=db)
+    step = service.add_node(plan.id, kind="task", title=TITLE, acceptance_criteria="Checked", parent_id=phase.id, db=db)
+    db.commit()
+    held = _task(db, "plain-agent", "Pay the baker")
+    _wait_on(db, PLAIN_AGENT, held, phase)
+    _end(db, plan.id, step.id, how)
+    db.execute("DELETE FROM messages WHERE thread_id='plain-agent'")
+    db.commit()
+    db.execute("PRAGMA foreign_keys=OFF")  # as on the app's own connections
+    with write_transaction(db, scope="test_delete_chat") as connection:
+        delete_thread_family(connection, ["lane"])
+
+    _wait_on(db, PLAIN_AGENT, _task(db, "plain-agent", "Sweep up"), last := _task(db, "project-conductor", "Open up"))
+    _mutate(db, last.plan_id, "close_node", {
+        "node_id": last.id, "expected_revision": last.revision, "reason": "Not needed"}, PROJECT_CONDUCTOR)
+
+    waits = {row["id"]: row["wait"] for row in _notice(db, "plain-agent", "prerequisite_settled")[1]["next"]["open_tasks"]}
+    assert waits[held.id] == "blocked: Waits on work in a deleted chat's plan; nobody will finish it"
+    assert len(waits[held.id].encode()) <= WAIT_MAX_BYTES
+    assert "Close the shop" not in _stored(db, "plain-agent")
 
 
 def test_an_archived_chat_keeps_the_ordinary_rule(db):

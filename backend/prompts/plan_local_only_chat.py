@@ -12,6 +12,11 @@ LOCAL_ONLY_CHAT_WAITS = {
     "dependency": "Waiting for a task in a Local only chat's plan",
     "dependency_failed": "A task in a Local only chat's plan failed",
 }
-#: What a listed task waits on when that chat was deleted. Deleting a chat closes its open tasks, so only a
-#: failed one is still waited on; also within ``WAIT_MAX_BYTES``.
-DELETED_CHAT_TASK_FAILED = "A task in a deleted chat's plan failed"
+#: The rule for a deleted chat, and what a listed task waits on there: a failed task, or a phase that deleting
+#: the chat left open because its steps had all ended. Nobody can write to that plan again, so neither wait
+#: ends by itself. Same keys and size.
+DELETED_CHAT = "This chat was deleted."
+DELETED_CHAT_WAITS = {
+    "dependency": "Waits on work in a deleted chat's plan; nobody will finish it",
+    "dependency_failed": "A task in a deleted chat's plan failed",
+}

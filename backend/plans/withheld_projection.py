@@ -14,7 +14,7 @@ from infra.project_fence import (
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
-from prompts.plan_local_only_chat import DELETED_CHAT_TASK_FAILED, LOCAL_ONLY_CHAT_WAITS
+from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
 from prompts.plan_tools import condition_text
 
 logger = logging.getLogger(__name__)
@@ -113,8 +113,7 @@ def fences_thread(
 def notice_words(db, *, recipient: str, owners: Iterable[str | None]) -> dict[str, str]:
     """Each of these owners whose own words a plan notice to ``recipient`` leaves out, and the rule that says so.
 
-    The value is also the text to send in their place, except ``WITHHELD_LOCAL_ONLY_CHAT``: it doesn't say
-    which chat it means, so the caller writes its line from ``prompts.plan_local_only_chat``.
+    Only ``WITHHELD_LOCAL_ONLY`` is also the text to send; for the others see ``prompts.plan_local_only_chat``.
 
     A notice is a message nobody typed, so a chat marked Local only is held to the rule of one it sends
     (``send_needs_hold``), and a rule that can't be read withholds its words. No reader gets a deleted chat's:
@@ -127,7 +126,7 @@ def notice_words(db, *, recipient: str, owners: Iterable[str | None]) -> dict[st
     found = {str(row["id"]): dict(row) for row in db.execute(
         f"""SELECT id,project_id,local_only,model,pending_model,switch_status FROM threads
             WHERE id IN ({",".join("?" for _ in asked)},?)""", (*asked, recipient))}
-    words = {owner: WITHHELD_LOCAL_ONLY if owner in found else DELETED_CHAT_TASK_FAILED
+    words = {owner: WITHHELD_LOCAL_ONLY if owner in found else DELETED_CHAT
              for owner in asked if owner not in found or found[owner]["project_id"] in withheld}
     # A chat Local only through its project alone has the project's rule, asked above.
     marked = [owner for owner in asked if owner not in words and found[owner]["local_only"]]
@@ -353,8 +352,9 @@ def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = Fal
         words = {owner: WITHHELD_LOCAL_ONLY for owner in owners if fences_thread(db, recipient, owner)}
     for item, condition, cause in waits:
         stand_in = words.get(cause.get("owner_id"))
-        if stand_in == WITHHELD_LOCAL_ONLY_CHAT:
-            stand_in = LOCAL_ONLY_CHAT_WAITS[cause["reason_key"]]
+        if stand_in in {WITHHELD_LOCAL_ONLY_CHAT, DELETED_CHAT}:
+            by_key = DELETED_CHAT_WAITS if stand_in == DELETED_CHAT else LOCAL_ONLY_CHAT_WAITS
+            stand_in = by_key[cause["reason_key"]]
         if stand_in:
             item["wait"] = stand_in if stand_in == WITHHELD_LOCAL_ONLY else condition_text(condition, stand_in)
     return block
