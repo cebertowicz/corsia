@@ -375,26 +375,52 @@ def test_kept_attributes_do_not_depend_on_whether_the_registry_is_loaded() -> No
     assert connection.execute("SELECT attributes FROM outcome_events").fetchone()[0] == '{"message_ref":"m1"}'
 
 
-@pytest.mark.parametrize("value", ["0", "801", "true", "30.5", "'30'"])
-def test_keep_days_must_be_a_whole_number_of_days_from_1_to_800(value: str) -> None:
-    text = MEASURES.replace("    dedupe: [message_ref, run_id]", f"    dedupe: [message_ref, run_id]\n    keep_days: {value}")
-    with pytest.raises(ValueError) as caught:
-        sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=text)
-    line = text.splitlines().index(f"    keep_days: {value}") + 1
-    assert str(caught.value).startswith(f"measures.yaml line {line}: event mail.triaged keep_days must be a whole number of days from 1 to 800")
-    assert str(caught.value).endswith("the default is 400.")
-
-
-def test_keep_days_defaults_to_400_and_takes_a_value_in_bounds() -> None:
+@pytest.mark.parametrize("value", ["30", "801", "forever"])
+def test_a_file_that_still_sets_keep_days_syncs_and_its_event_loads(value: str) -> None:
     connection = db()
-    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES)
-    assert REGISTRY.events["mail.triaged"].keep_days == 400
-    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES.replace("    dedupe: [message_ref, run_id]", "    dedupe: [message_ref, run_id]\n    keep_days: 800"))
-    assert REGISTRY.events["mail.triaged"].keep_days == 800
+    text = MEASURES.replace("    dedupe: [message_ref, run_id]", f"    dedupe: [message_ref, run_id]\n    keep_days: {value}")
+    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=text)
+    REGISTRY.reset()
+    REGISTRY.rebuild(connection)
+    assert set(REGISTRY.events) == {"mail.triaged"}
+
+
+def test_a_file_may_declare_any_number_of_events_attributes_and_enum_values() -> None:
+    attributes = "".join(f"      a{n}: id\n" for n in range(40))
+    values = ", ".join(f"v{n}" for n in range(60))
+    events = "".join(f"  mail.e{n}:\n    attributes:\n{attributes}      kind: {{enum: [{values}]}}\n    dedupe: [a0]\n" for n in range(100))
+    result = sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=f"schema: corsia.measures/1\nnamespace: mail\nevents:\n{events}")
+    assert [item["status"] for item in result["items"]] == ["added"] * 100
+
+
+def test_an_enum_with_no_values_is_still_refused() -> None:
+    with pytest.raises(ValueError, match="is not allowed; use id, login, count, num or enum"):
+        sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES.replace("[replied, archived]", "[]"))
+
+
+def picking(num: str) -> str:
+    return SMALL.format(header="", corroborate="", kpis=GOOD_KPI.format(body=(
+        f"title: Rate\n    unit: count\n    better: higher\n    formula: count\n    num: {num}\n    min_n: 1"))).replace(
+        "{pr: id, verdict:", "{pr: id, repo: id, lane: id, verdict:")
+
+
+@pytest.mark.parametrize("num", [
+    "{event: qa.done, where: {pr: present, repo: present, verdict: pass}}",
+    "{event: qa.done, latest: [pr, repo, lane]}",
+    "{event: qa.done, first: [pr, repo, verdict]}",
+])
+def test_a_kpi_may_filter_and_pick_by_any_number_of_attributes(num: str) -> None:
+    result = sync(db(), owner_thread_id="agent-qg", path=own("agent-qg"), text=picking(num))
+    assert {"name": "rate", "status": "added"} in result["items"]
+
+
+@pytest.mark.parametrize("field", ["latest", "first"])
+def test_latest_and_first_still_need_at_least_one_attribute(field: str) -> None:
+    with pytest.raises(ValueError, match=f"kpi rate {field} needs one or more id or enum attributes and an event"):
+        sync(db(), owner_thread_id="agent-qg", path=own("agent-qg"), text=picking(f"{{event: qa.done, {field}: []}}"))
 
 
 @pytest.mark.parametrize("bad", [
-    {"attributes": {"message_ref": "id"}, "dedupe": ["message_ref"], "keep_days": "forever"},
     {"attributes": {"message_ref": "id"}},
     {"dedupe": ["message_ref"]},
     ["not", "a", "mapping"],

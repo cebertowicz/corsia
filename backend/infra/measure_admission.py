@@ -60,7 +60,7 @@ def admit(
     stamps = {key: value for key, value in (("run_id", run_id), ("workflow_ref", workflow_ref), ("workflow_version", workflow_version)) if value}
     stripped = [key for key in attributes if key in STAMPED_ATTRIBUTES]
     merged = {**{k: v for k, v in attributes.items() if k not in STAMPED_ATTRIBUTES}, **stamps}
-    late = _time_problem(event_name, ts, entry)
+    late = _time_problem(event_name, ts)
     if late:
         return refuse("record_refused", late)
     event_ts = ts or datetime.now(timezone.utc).isoformat()
@@ -142,18 +142,18 @@ def _refuse(db: sqlite3.Connection, owner: str, label: str, counter: str, text: 
     return Admission(None, text)
 
 
-def _time_problem(event_name: str, ts: str | None, entry: DeclaredEvent) -> str | None:
+def _time_problem(event_name: str, ts: str | None) -> str | None:
+    """Why ``ts`` can't date an event: any past time can, a future or unreadable one can't."""
     if ts is None:
         return None
     try:
         parsed = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
         parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
-        if now - timedelta(days=entry.keep_days) <= parsed <= now + timedelta(minutes=5):
+        if parsed.astimezone(timezone.utc) <= datetime.now(timezone.utc) + timedelta(minutes=5):
             return None
-    except ValueError:
+    except (ValueError, OverflowError):  # OverflowError: its UTC instant falls outside years 1 to 9999
         pass
-    return f"{event_name}: time {_shown(ts)} is outside the window (not older than {entry.keep_days} days, not more than 5 minutes ahead); the record was dropped. Send a time inside the window, or leave time out to use now."
+    return f"{event_name}: time {_shown(ts)} can't be used (it must be an ISO 8601 time, not more than 5 minutes ahead); the record was dropped. Send a time that has passed, or leave time out to use now."
 
 
 def _dedupe_key(event_name: str, entry: DeclaredEvent, attributes: dict[str, Any]) -> tuple[str, str | None]:
