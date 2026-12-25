@@ -122,23 +122,10 @@ def print_report(measured: dict[str, dict[str, int]]) -> None:
 
 def main(argv: list[str]) -> int:
     """Check, report, or safely lower the token-compliance baseline."""
-    if set(argv) - {"--update-baseline", "--report", "--write-initial-baseline"}:
-        raise SystemExit(
-            "usage: design_token_ratchet.py [--update-baseline] [--report] "
-            "[--write-initial-baseline]"
-        )
-    if "--write-initial-baseline" in argv:
-        if _BASELINE.exists():
-            raise SystemExit(f"refusing to overwrite existing {_BASELINE}")
-        measured = counts(scan(_ROOT))
-        _BASELINE.parent.mkdir(parents=True, exist_ok=True)
-        _BASELINE.write_text(json.dumps(payload(measured), indent=2) + "\n", encoding="utf-8")
-        print(f"wrote initial baseline for {len(measured)} frontend files")
-        if "--report" in argv:
-            print_report(measured)
-        return 0
+    if set(argv) - {"--update-baseline", "--report"}:
+        raise SystemExit("usage: design_token_ratchet.py [--update-baseline] [--report]")
     if not _BASELINE.exists():
-        raise SystemExit(f"{_BASELINE} is missing; write it once with --write-initial-baseline")
+        raise SystemExit(f"{_BASELINE} is missing; restore the committed file (git restore quality/design-token-ratchet.json)")
     findings = scan(_ROOT)
     measured = counts(findings)
     baseline = load(_BASELINE)
