@@ -492,8 +492,8 @@ def probe(monkeypatch):
 
     Each read asks for the lock itself without waiting, on its own open file, as another process's
     save would. ``held`` lists the reads made while the saved-file line is built, each with whether
-    the lock was held; ``line_reads`` counts the workflow reads among them. The registry's own check
-    of who may create a shared file reads workflows inside the write, and is not this line's.
+    the lock was held; ``line_reads`` counts the workflow reads among them. ``reads`` lists whether
+    the lock was held at every workflow read of the save, the check of who may create it included.
     """
     import fcntl
     import os
@@ -502,7 +502,7 @@ def probe(monkeypatch):
     from registry import instruction_owners
     from tools import file_write_completion, workflow_owners
 
-    seen = {"locks": 0, "held": [], "line_reads": 0, "in_line": False}
+    seen = {"locks": 0, "held": [], "reads": [], "line_reads": 0, "in_line": False}
     lock_files: list[Path] = []
     real = {
         "acquire": guidance_git._acquire,
@@ -529,6 +529,7 @@ def probe(monkeypatch):
         return False
 
     def workflows(*args, **kwargs):
+        seen["reads"].append(held())
         if seen["in_line"]:
             seen["held"].append(("workflows", held()))
             seen["line_reads"] += 1
@@ -563,6 +564,43 @@ async def test_a_shared_files_workflows_are_read_after_the_guidance_lock(world, 
     assert json.loads(saved)["standards_check"] == "This file is a standard of this project's workflow \"ship\"."
     assert probe["locks"] >= 1, probe
     assert probe["held"] == [("workflows", False)], probe
+
+
+@pytest.mark.parametrize("project", ["alpha", None])
+async def test_who_may_create_a_shared_file_is_decided_before_the_guidance_lock(world, probe, project):
+    """The first save reads the lead's workflows twice, to choose who may create the file and for the
+    line, and neither read holds up another save. A later save has no creator to choose."""
+    _skill(world, "ship")
+    root, lead = (world / "projects" / project, "cond") if project else (world, "lead")
+    path = _standards_folder(root) / "ship.md"
+    scope = {"_thread_project_id": project} if project else {}
+
+    saved = await _save(world, path, "Be careful.\n", lead, **scope, **SHARED_ARGS)
+
+    assert "is a standard of" in json.loads(saved)["standards_check"]
+    assert probe["locks"] >= 1, probe
+    assert probe["reads"] == [False, False], probe
+    probe["reads"].clear()
+
+    await _save(world, path, "Be more careful.\n", lead, **scope, **SHARED_ARGS)
+
+    assert probe["reads"] == [False], probe
+
+
+async def test_a_file_its_creator_may_not_own_is_still_refused(world, probe):
+    """The check answers from the workflows read before the lock: a workflow with an owner keeps its
+    standards file from being created by anyone else."""
+    _skill(world, "ship")
+    sidecar = world / "skills" / "ship" / "corsia.yaml"
+    sidecar.write_text(sidecar.read_text().replace("workflow:\n", "workflow:\n  owner: agent-a\n"))
+    path = _standards_folder(world) / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert saved.startswith("Error: `shared/standards/ship.md` is an instruction file"), saved
+    assert "Ask Agent A to take it on" in saved
+    assert not path.exists()
+    assert probe["reads"] == [False], probe
 
 
 async def test_an_own_files_reads_never_hold_the_guidance_lock(own, probe):

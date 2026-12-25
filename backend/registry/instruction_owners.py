@@ -337,6 +337,7 @@ def _person_refusal(owners: tuple[str, ...], *, db) -> str:
 
 def check_owner_change(
     path: str | Path | None, new_owner: str | None, *, workspace: str | Path, db, to_person: bool = False,
+    workflows: dict | None = None,
 ) -> OwnerChangeCheck:
     """Judge giving the file at ``path`` to ``new_owner``; the refusal is None when it is allowed.
 
@@ -344,8 +345,8 @@ def check_owner_change(
     transaction (a standards file's workflow is resolved from disk). The tool and the rehome API
     name a document by its place, so one that moved since is not found there; the owner picker
     names it by id, so it asks the result inside the transaction whether the file moved.
-    ``to_person`` words the refusal for the owner picker. The result also carries the file's allowed
-    agents (``owners``), so a caller that needs both reads them once; ``new_owner`` None judges nothing.
+    ``to_person`` words the owner picker's refusal; ``workflows`` as :func:`workflow_owner`. The result
+    carries the file's allowed agents (``owners``), read once for both; ``new_owner`` None judges nothing.
     """
     from registry.document_supervisor import (
         AGENT_FILE_REFUSAL, INSTRUCTION_FILE_NO_LEAD_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL)
@@ -354,8 +355,7 @@ def check_owner_change(
     file = classify(path, workspace=workspace, db=db) if path else None
     if file is None:
         return OwnerChangeCheck(judged, None)
-    named = workflow_owner(file, db=db)
-    owners = _agent_owners(file, named, db=db)
+    owners = _agent_owners(file, named := workflow_owner(file, db=db, workflows=workflows), db=db)
     if new_owner is None or new_owner == UI_PRINCIPAL or new_owner in owners:
         return OwnerChangeCheck(judged, None, owners)
     if to_person:

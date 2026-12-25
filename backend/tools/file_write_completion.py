@@ -9,13 +9,15 @@ A completed save also says what the file it wrote is (``own_owner`` and
 workflow it is named after, so a standards file that no workflow uses is not mistaken for one
 that is in force. That read resolves skills from disk and may record an owner, so it runs after
 the save, outside the guidance lock: ``managed_write`` adds it when no caller holds the lock, and
-``save_guided_write`` adds it once ``save_with_history`` has released it.
+``save_guided_write`` adds it once ``save_with_history`` has released it. Who may create a shared
+standards file depends on the same skills, so ``save_guided_write`` reads them before the lock.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from contextlib import closing
 from pathlib import Path
 
 from infra.guidance_git import digest, save_with_history
@@ -230,7 +232,7 @@ def note_dropped_banner(result: str) -> str:
 def managed_write(
     path: Path, text: str, kwargs: dict, *, reviewed: bool, producer: str, success: str,
     description: str | None = None, owner: str | None = None,
-    update_trigger: str | None = None, handle=None, notify: bool = True,
+    update_trigger: str | None = None, handle=None, notify: bool = True, workflows: dict | None = None,
 ) -> str:
     """The agent file tools' one write: through the registry when a thread owns it, else in
     place through ``handle`` or a bound descriptor; then the context notice. Returns the result.
@@ -238,7 +240,8 @@ def managed_write(
     Blocking, so a coroutine runs it on a worker, the registry's notice to open tabs included.
     ``notify=False`` is the caller that finishes after its own lock: it leaves that notice to the
     caller's :func:`announce_published_write` and the saved-file line to the caller's
-    :func:`saved_file_line`."""
+    :func:`saved_file_line`, and passes the ``workflows`` it read before the lock
+    (:func:`creation_workflows`)."""
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
     from registry.registration_origin import origin_from_tool_context
@@ -249,7 +252,7 @@ def managed_write(
         path, text, thread_id=thread_id, project_id=kwargs.get("_thread_project_id"), workspace=WORKSPACE,
         description=description, owner=owner, update_trigger=update_trigger,
         reviewed=reviewed, origin=origin_from_tool_context(thread_id, kwargs, producer),
-        notify=notify,
+        notify=notify, workflows=workflows,
     ) if thread_id else None
     reported = None
     if isinstance(decision, dict):
@@ -309,6 +312,27 @@ def announce_published_write(result: str) -> None:
             service.notify_changed(artifact)
 
 
+def creation_workflows(path: Path, *, workspace: Path) -> dict | None:
+    """The workflows that decide who may create the shared standards file at ``path``.
+
+    Blocking: it resolves a lead's skills from disk, so the caller reads them before it takes the
+    guidance lock. None when the save asks nothing of them: the file exists, is no shared standards
+    file, or its place has no lead.
+    """
+    from infra.database import get_db
+    from registry.instruction_owners import classify, scope_lead
+    from tools.workflow_owners import thread_workflow_owners
+
+    if path.exists():
+        return None
+    with closing(get_db()) as db:
+        file = classify(path, workspace=workspace, db=db)
+        if file is None or file.workflow_ref is None or file.scope == "agent":
+            return None
+        lead = scope_lead(file, db=db)
+        return None if lead is None else thread_workflow_owners(lead, db)
+
+
 def save_guided_write(
     path: Path,
     text: str,
@@ -324,12 +348,14 @@ def save_guided_write(
     from infra.config import WORKSPACE
 
     results: list[str] = []
+    asks = kwargs.get("_thread_id") and not write_args["reviewed"]  # the writes whose creator is checked
+    workflows = creation_workflows(path, workspace=WORKSPACE) if asks else None
     saved = save_with_history(
         {path: text.encode()}, workspace=WORKSPACE, target=target,
         author=saver_author(thread_id=kwargs.get("_thread_id")), reason=kwargs.get("reason"),
         evidence=kwargs.get("evidence"), expected=None if expected is None else {path: digest(expected)},
         write=lambda target_path, data: results.append(
-            managed_write(target_path, data.decode(), kwargs, notify=False, **write_args)
+            managed_write(target_path, data.decode(), kwargs, notify=False, workflows=workflows, **write_args)
         ),
     )
     receipt = results[0] if results else None

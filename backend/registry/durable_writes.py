@@ -501,7 +501,7 @@ def write_text(
     origin: registration_writer.RegistrationOrigin | None = None,
     notify: bool = True,
     expected_sha256: str | None = None,
-    suppress_feedback: bool = False,
+    suppress_feedback: bool = False, workflows: dict | None = None,
 ) -> dict | WriteAuthority | None:
     """Publish governed shared text; for any other write, return the ownership decision to report.
 
@@ -525,7 +525,7 @@ def write_text(
             db=db,
             proposed_content=encoded,
             owner=owner,
-            update_trigger=update_trigger,
+            update_trigger=update_trigger, workflows=workflows,
         )
         if shared is None:
             return write_authority_unless_promoted(
