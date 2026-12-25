@@ -1881,6 +1881,34 @@ async def test_receipts_that_keep_failing_do_not_stop_or_repeat_the_batches(file
 
 
 @pytest.mark.asyncio
+async def test_a_failing_receipt_that_ends_a_batch_does_not_stop_the_ones_after_it(file_db, monkeypatch) -> None:
+    from infra import turn_usage_receipts
+
+    # The failing Turn stays pending, so the next batch reads it again and must still fill up.
+    monkeypatch.setattr(turn_usage_receipts, "USAGE_RECEIPT_BATCH", 4)
+    turns = [f"turn-{number}" for number in range(2, 14)]
+    for turn_id in turns:
+        file_db.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES (?,'thread-1',0,'test-model','completed','t0','boot-1')", (turn_id,),
+        )
+        _pending_receipts(file_db, 1, turn_id)
+    broken = turns[3]  # the last one of the first batch
+    project = turn_usage_receipts.project_turn_usage_receipt
+
+    def project_unless_broken(connection, turn_id, identity):
+        if turn_id == broken:
+            raise RuntimeError("cannot be projected")
+        return project(connection, turn_id, identity)
+
+    monkeypatch.setattr(turn_usage_receipts, "project_turn_usage_receipt", project_unless_broken)
+    await finish_pending_turn_usage()
+
+    left = file_db.execute("SELECT id FROM active_turns WHERE usage_receipts_json <> '{}'").fetchall()
+    assert [row[0] for row in left] == [broken]
+
+
+@pytest.mark.asyncio
 async def test_the_work_after_start_projects_receipts_startup_left(file_db, monkeypatch) -> None:
     from automation import restart_startup
 
