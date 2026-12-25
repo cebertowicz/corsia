@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
 import sys
@@ -54,12 +55,12 @@ def _mcp_cache_dir(name: str, workspace: Path, state_root: Path) -> Path:
     # The Safehouse profile reopens this directory for writes, so it must stay a
     # direct child of the cache root; a name resolving elsewhere would reopen it.
     if cache_dir.parent != cache_root:
-        raise MCPConfigError("local MCP cache must be one directory inside the MCP cache root")
+        raise MCPConnectionError("local MCP cache must be one directory inside the MCP cache root", "cannot_start")
     if any(
         cache_dir == root or cache_dir.is_relative_to(root) or root.is_relative_to(cache_dir)
         for root in (workspace.resolve(strict=False), state_root.resolve(strict=False))
     ):
-        raise MCPConfigError("local MCP cache must be outside CORSIA workspace and state")
+        raise MCPConnectionError("local MCP cache must be outside CORSIA workspace and state", "cannot_start")
     return cache_dir
 
 
@@ -133,6 +134,10 @@ def _checked_safehouse():
     except FileNotFoundError:
         from host_access.refusal_messages import safehouse_unavailable_refusal
 
+        # The lookup passes over a file this process may not run, as inside an agent's own shell.
+        if shutil.which("safehouse", mode=os.F_OK):
+            refusal = _mcp_setup_refusal("Agent Safehouse is installed, but CORSIA isn't allowed to run it")
+            raise MCPConnectionError(refusal, "cannot_start") from None
         raise MCPConnectionError(safehouse_unavailable_refusal(os.environ.get("PATH")), "cannot_start") from None
     if version_error := safehouse_version_error():
         raise MCPConnectionError(_mcp_setup_refusal(version_error), "cannot_start")
@@ -208,7 +213,7 @@ def safehouse_stdio_parameters(
             env_pass_names=set(server_env) | _SAFEHOUSE_INHERITED_ENV,
             executable=lambda: safehouse_path,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:  # the profile reads the Local only projects
         profile_path.unlink(missing_ok=True)
         raise MCPConnectionError(_mcp_setup_refusal(type(error).__name__), "cannot_start") from None
     return StdioServerParameters(command=argv[0], args=argv[1:], env=server_env, cwd=cwd), profile_path

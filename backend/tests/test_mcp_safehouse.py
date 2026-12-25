@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -354,6 +355,20 @@ async def test_missing_safehouse_refuses_stdio_without_spawning(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
+async def test_a_safehouse_that_is_there_but_may_not_be_run_is_not_called_missing(monkeypatch, tmp_path):
+    _configure_roots(monkeypatch, tmp_path)
+    (tmp_path / "safehouse").write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "safehouse").chmod(0o444)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    refusal = await _refused_start(tmp_path)
+
+    assert "isn't allowed to run it" in refusal and "Nothing ran" in refusal
+    assert "not found" not in refusal
+    assert refusal.failure_class == "cannot_start"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("probe", "said"), [
     # macOS words a refused fork this way; it is not a missing program.
     (BlockingIOError(35, "Resource temporarily unavailable"), "Resource temporarily unavailable"),
@@ -380,6 +395,55 @@ async def test_a_failed_safehouse_check_says_what_failed_and_that_the_app_did_no
     assert said in refusal and "Nothing ran" in refusal
     assert "not found" not in refusal
     assert refusal.failure_class == "cannot_start"
+
+
+def _runtime_not_prepared(monkeypatch, _workspace: Path) -> None:
+    from tools.managed_runtime import ManagedRuntimeError
+
+    def fail(*_args, **_kwargs):
+        raise ManagedRuntimeError("runtime is damaged")
+
+    monkeypatch.setattr("tools.mcp_local_transport.shutil.which", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("tools.managed_runtime.command_path", fail)
+
+
+def _profile_not_written(error: Exception):
+    def arrange(monkeypatch, _workspace: Path) -> None:
+        def fail(*_args):
+            raise error
+
+        monkeypatch.setattr("tools.safehouse_launch.mcp_private_state_profile", fail)
+
+    return arrange
+
+
+def _cache_inside_the_workspace(monkeypatch, workspace: Path) -> None:
+    monkeypatch.setattr("tools.mcp_local_transport.mcp_cache_root", lambda: workspace / "cache")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("arrange", "said"), [
+    (_runtime_not_prepared, "runtime is damaged"),
+    (_profile_not_written(PermissionError("no")), "PermissionError"),
+    (_profile_not_written(sqlite3.OperationalError("database is locked")), "OperationalError"),
+    (_cache_inside_the_workspace, "must be outside CORSIA workspace"),
+], ids=["runtime", "profile-file", "profile-database", "cache-folder"])
+async def test_a_confinement_that_cannot_be_prepared_is_an_app_that_did_not_start(
+    monkeypatch, tmp_path, arrange, said,
+):
+    from tools import shell_guard
+
+    workspace, state = _configure_roots(monkeypatch, tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(shell_guard, "_safehouse_executable", lambda: tmp_path / "safehouse")
+    monkeypatch.setattr(shell_guard, "safehouse_version_error", lambda: None)
+    arrange(monkeypatch, workspace)
+
+    refusal = await _refused_start(tmp_path)
+
+    assert said in refusal
+    assert refusal.failure_class == "cannot_start"
+    assert list(state.rglob("corsia-mcp-envelope-*")) == []
 
 
 @pytest.mark.asyncio
