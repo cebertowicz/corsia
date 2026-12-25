@@ -49,16 +49,32 @@ def _not_named(projects: Counter[str | None]) -> str:
     return f"not named here: held in {where} set to Local models only ({named}{rest})"
 
 
+def ask_about_unopened(reader: str, corsia_agent: str | None, name: str) -> str:
+    """What a reader does about a file in a Local only project that it can't open and still needs.
+
+    Only the CORSIA agent, called ``name`` on this install, can write to another project's conductor.
+    ``corsia_agent`` is None when this reader can't write to it.
+    """
+    if corsia_agent is None:
+        return "tell the person"
+    if reader == corsia_agent:
+        return "ask that project's conductor"
+    return f"ask {_agent_name(name)} (thread {corsia_agent}), who can reach that project's conductor"
+
+
 def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None, hidden: Mapping[str, str | None],
-                 days: int) -> str:
-    """One agent's note about all it is warned of. Of the paths in ``hidden``, each with its project, it gives a count."""
+                 days: int, unopened: str) -> str:
+    """One agent's note about all it is warned of. Of the paths in ``hidden``, each with its project, it gives a count.
+
+    ``unopened`` is the reader's ``ask_about_unopened``.
+    """
     counts = []
     for own in (True, False):
         found = [item for item in items if item.path in hidden and (item.agent is None) is own]
         if found:
             projects = Counter(hidden[item.path] for item in found)
             counts.append(f"{_whose(found)} due to leave within {days} days, {_not_named(projects)}. "
-                          f"{_next_step(projects, own)}")
+                          f"{_next_step(projects, own, unopened)}")
     ordered = sorted((item for item in items if item.path not in hidden),
                      key=lambda item: (not item.repository, item.when, item.path))
 
@@ -104,11 +120,16 @@ def _dated(item: Leaving, zone: tzinfo | None) -> str:
 def _from(agent: str | None) -> str:
     if agent is None:
         return "Yours:"
+    return f"From {_agent_name(agent)}, not active now:"
+
+
+def _agent_name(agent: str) -> str:
+    """An agent's name as quoted, cut to ``AGENT_NAME_MAX``."""
     name, kept = quoted(agent), agent[:AGENT_NAME_MAX]
     while len(name) > AGENT_NAME_MAX:
         kept = kept[:-1]
         name = quoted(f"{kept}...")
-    return f"From {name}, not active now:"
+    return name
 
 
 def _rest(items: Sequence[Leaving]) -> str:
@@ -142,11 +163,10 @@ def _whose(items: Sequence[Leaving]) -> str:
     return f"{entries}, {yours}from {_agents(folders)}, {_was(len(items))}"
 
 
-def _next_step(projects: Mapping[str | None, int], own: bool) -> str:
+def _next_step(projects: Mapping[str | None, int], own: bool, unopened: str) -> str:
     """What the reader can do about entries it is only given a count of."""
     if None not in projects:
-        return ("You can't open or keep these from here. If you still need one, ask that project's conductor; "
-                "otherwise do nothing.")
+        return f"You can't open or keep these from here. If you still need one, {unopened}; otherwise do nothing."
     folder = "your own folder" if own else "that agent's folder"
     return f"If you still need one, find it in {folder} and call keep_file with its path; otherwise do nothing."
 

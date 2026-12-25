@@ -141,7 +141,7 @@ def test_counts_name_five_projects_and_both_notes_can_mix_names_and_counts():
     assert 'It could not remove 13 entries, not named here: held in projects set to Local models only ' \
            '("b\\"": 4, "d": 3, "c": 2, "a": 1, "e": 1, and 2 more).' in note
     items = [Leaving(path, datetime(2026, 12, 26, tzinfo=timezone.utc), False, "/own", None) for path in ("/x", "/y", "/z")]
-    mixed = leaving_note(night, items, None, {"/x": "a", "/z": "a"}, 2)
+    mixed = leaving_note(night, items, None, {"/x": "a", "/z": "a"}, 2, "tell the person")
     assert '"/y" on or after' in mixed and "2 of your files or folders were due to leave within 2 days, not named" in mixed
 
 

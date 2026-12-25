@@ -18,6 +18,7 @@ def fetch_send_target(
     thread_id: str,
     user_id: str,
     sender_project_id: str | None = None,
+    db=None,
 ) -> dict | None:
     """Fetch only a same-user target and the live authority of every scope involved.
 
@@ -26,25 +27,26 @@ def fetch_send_target(
     project, so it is read here; a workspace sender is already covered by the
     workspace authority this fetch always returns.
     """
-    db = get_db()
+    _db = db or get_db()
     try:
-        target = get_thread_for_user(thread_id, user_id, db=db)
+        target = get_thread_for_user(thread_id, user_id, db=_db)
         if not target:
             return None
         project_id = target["project_id"] or None
         payload = {
             "thread_row": dict(target),
-            "target_authority": target_scope_authority(project_id, db=db),
-            "workspace_authority": target_scope_authority(None, db=db),
+            "target_authority": target_scope_authority(project_id, db=_db),
+            "workspace_authority": target_scope_authority(None, db=_db),
         }
         sender_project_id = sender_project_id or None
         if sender_project_id is not None and sender_project_id != project_id:
             payload["sender_authority"] = target_scope_authority(
-                sender_project_id, db=db,
+                sender_project_id, db=_db,
             )
         return payload
     finally:
-        db.close()
+        if not db:
+            _db.close()
 
 
 def native_send_scope_error(

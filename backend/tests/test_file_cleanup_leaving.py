@@ -9,6 +9,7 @@ import pytest
 from core.file_cleanup_state import load_state, save_state
 from infra.corsia_agent import set_corsia_agent
 from infra.passive_digest import NOTE_LINE_LIMIT
+from infra.queries import thread_is_available
 from jobs import file_cleanup_run as run
 from prompts import file_cleanup_text as text
 from tests.file_cleanup_helpers import (  # noqa: F401
@@ -18,12 +19,15 @@ from tests.test_file_cleanup_names import LEAVING, local_only, projects  # noqa:
 from tests.test_file_cleanup_night import local, state, thread
 from tests.test_file_cleanup_notes import OWNER, SUCCESSOR, consume, notes, owner, settle_night  # noqa: F401
 from tests.test_keep_file_tool import _keep, on_the_test_connection  # noqa: F401
+from tools import delegation_send_context as send_rule
 
 NIGHT = "2026-12-25"
 DATE = datetime(2026, 12, 26, tzinfo=timezone.utc)
 HOLDS = " (holds a Git repository; not checked for unsaved work)"
 KEEP = ("Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
         "Let the rest go; the person doesn't need to hear about it.")
+CANT_OPEN = "You can't open or keep these from here. If you still need one, "
+ASK = "ask that project's conductor"
 
 
 def finished(db, name, above=AGENT, *, title=None, project=None):
@@ -84,6 +88,107 @@ def test_a_finished_agent_in_a_local_only_project_is_named_only_inside_it(
             'now, was due to leave within 2 days, not named here: held in a project set to Local models only ("secret": '
             "1). You can't open or keep these from here. If you still need one, ask that project's conductor; "
             "otherwise do nothing.")
+
+
+def change(db, thread_id, **columns):
+    db.execute(f"UPDATE threads SET {','.join(f'{name}=?' for name in columns)} WHERE id=?", (*columns.values(), thread_id))
+    db.commit()
+
+
+def send_error(db):
+    """What the send tool answers when the agent writes to the CORSIA agent."""
+    sender = dict(db.execute("SELECT * FROM threads WHERE id=?", (AGENT,)).fetchone())
+    return send_rule.native_send_scope_error(
+        current=sender, target_payload=send_rule.fetch_send_target(OWNER, sender["user_id"], sender["project_id"], db=db),
+        from_thread_id=AGENT, target_thread_id=OWNER, requested_scope_id=None, backend_bound=True)
+
+
+@pytest.fixture
+def moved(db, projects):
+    """A registered agent now in another project, whose own file is still in the one set to Local models only."""
+    thread(db)
+    change(db, AGENT, project_id="id-plain", agent_enabled=1)
+    path = make_file(projects / "secret" / ".threads" / AGENT / "working" / "payroll.txt")
+    return local(newest(path) + 6 * DAY, time(18))
+
+
+@pytest.mark.parametrize(("title", "name"), [
+    (None, '"the CORSIA agent"'), ("CORSIA", '"CORSIA"'), ('The "front" desk', '"The \\"front\\" desk"')])
+def test_a_reader_that_cant_open_its_files_is_sent_to_the_corsia_agent_by_name(db, moved, owner, title, name):
+    change(db, OWNER, title=title)
+    settle_night(db, moved)
+    [note] = notes(db, AGENT, LEAVING)
+    assert note.endswith(f"1). {CANT_OPEN}ask {name} (thread {OWNER}), who can reach that project's conductor; "
+                         "otherwise do nothing.")
+
+
+ARCHIVED = {"lifecycle_state": "archived", "archived_reason": "user"}
+
+
+@pytest.mark.parametrize(("reader", "conducts", "corsia_agent", "named"), [
+    ({}, False, {}, True),
+    ({"agent_enabled": 0}, True, {}, True),
+    ({"agent_enabled": 0}, False, {}, False),
+    ({"agent_enabled": 0, "project_id": None}, False, {}, True),
+    ({}, False, ARCHIVED, False),
+    ({"project_id": None}, False, ARCHIVED, False),
+    ({}, False, {"agent_status": "finished"}, False),
+], ids=["registered", "conductor", "ordinary chat", "workspace chat", "archived", "archived, same scope", "finished"])
+def test_a_note_names_the_corsia_agent_only_to_a_reader_whose_message_would_go_through(
+        db, moved, owner, reader, conducts, corsia_agent, named):
+    if reader:
+        change(db, AGENT, **reader)
+    if conducts:
+        db.execute("UPDATE projects SET conductor_thread_id=? WHERE id='id-plain'", (AGENT,))
+        db.commit()
+    if corsia_agent:
+        change(db, OWNER, **corsia_agent)
+    settle_night(db, moved)
+    [note] = notes(db, AGENT, LEAVING)
+    assert (f"(thread {OWNER}), who can reach" in note) is named
+    assert note.endswith(f"{CANT_OPEN}tell the person; otherwise do nothing.") is not named
+    # The scope rule passes a message inside one scope; the send itself then refuses an archived thread.
+    available = thread_is_available(db.execute("SELECT * FROM threads WHERE id=?", (OWNER,)).fetchone())
+    assert (send_error(db) is None and available) is named
+
+
+def test_a_send_rule_nobody_can_read_leaves_the_person_to_tell_and_the_night_still_ends(
+        db, moved, owner, monkeypatch):
+    def unreadable(*_args, **_kwargs):
+        raise sqlite3.OperationalError("private")
+
+    monkeypatch.setattr(send_rule, "fetch_send_target", unreadable)
+    settle_night(db, moved)
+    [note] = notes(db, AGENT, LEAVING)
+    assert note.endswith(f"{CANT_OPEN}tell the person; otherwise do nothing.")
+    assert state(db, moved)[0] == "ok" and state(db, moved)[1]["notes_written"]
+
+
+def test_the_send_rule_is_not_read_for_a_note_that_names_everything(db, workspace, agent, owner, monkeypatch):
+    thread(db)
+    asked = []
+    monkeypatch.setattr(send_rule, "fetch_send_target", lambda *args, **_kwargs: asked.append(args))
+    path = make_file(agent / "working" / "own.txt")
+    settle_night(db, local(newest(path) + 6 * DAY, time(18)))
+    assert path.name in notes(db, AGENT, LEAVING)[0] and not asked
+
+
+def test_a_reader_that_cant_open_its_files_tells_the_person_when_there_is_no_corsia_agent(db, moved):
+    settle_night(db, moved)
+    [note] = notes(db, AGENT, LEAVING)
+    assert note.endswith(f"1). {CANT_OPEN}tell the person; otherwise do nothing.")
+
+
+def test_a_note_that_sends_its_reader_to_an_agent_with_a_long_name_still_fits():
+    named = [item("p" * 300 + str(index)) for index in range(5)]
+    counted = [item("own"), item("theirs", agent="A")]
+    ask = text.ask_about_unopened("me", "c" * 36, '"' * 200)
+    hidden = {entry.path: "secret" for entry in counted}
+    note = text.leaving_note(NIGHT, [*named, *counted], timezone.utc, hidden, 2, ask)
+    assert len(note) <= NOTE_LINE_LIMIT and note.count(" on or after ") >= 1
+    assert note.count(f"{CANT_OPEN}{ask}; otherwise do nothing.") == 2
+    name = json.JSONDecoder().raw_decode(ask, len("ask "))[0]
+    assert name.endswith("...") and len(text.quoted(name)) <= text.AGENT_NAME_MAX
 
 
 def test_a_setting_nobody_can_read_counts_own_and_finished_agents_entries_apart(
@@ -194,10 +299,10 @@ def item(path, *, agent=None, repository=False, days=0):
 
 
 def test_an_agents_own_note_keeps_its_one_sentence():
-    one = text.leaving_note(NIGHT, [item("a")], timezone.utc, {}, 2)
+    one = text.leaving_note(NIGHT, [item("a")], timezone.utc, {}, 2, ASK)
     assert one == (f"File cleanup, night of {NIGHT}: 1 of your files or folders was due to leave unless kept (dates are "
                    f'this computer\'s local dates): "/ws/.threads/me/a" on or after 2026-12-26. {KEEP}')
-    seven = text.leaving_note(NIGHT, [item(f"working/{name}") for name in "abcdefg"], timezone.utc, {}, 2)
+    seven = text.leaving_note(NIGHT, [item(f"working/{name}") for name in "abcdefg"], timezone.utc, {}, 2, ASK)
     assert f'; and 2 more, in "/ws/.threads/me/working". {KEEP}' in seven
 
 
@@ -205,7 +310,7 @@ def test_five_are_named_across_all_agents_repositories_first_and_grouped():
     items = [item("early"), item("late", days=2), item("clone", agent="B", repository=True, days=2),
              item("x", agent="A", days=1), item("y", agent="B", days=1), item("z", agent="C", days=2),
              item("w", agent="C", days=2)]
-    note = text.leaving_note(NIGHT, items, timezone.utc, {}, 2)
+    note = text.leaving_note(NIGHT, items, timezone.utc, {}, 2, ASK)
     assert note == (
         f"File cleanup, night of {NIGHT}: 7 files or folders, yours and from 3 agents not active now, were due to leave "
         "unless kept (dates are this computer's local dates). "
@@ -220,18 +325,18 @@ def test_five_are_named_across_all_agents_repositories_first_and_grouped():
 def test_a_long_name_is_cut_and_a_long_path_never_is():
     long_path = "p" * 900
     items = [item(long_path + str(index), agent='"' * 200) for index in range(3)]
-    note = text.leaving_note(NIGHT, items, timezone.utc, {}, 2)
+    note = text.leaving_note(NIGHT, items, timezone.utc, {}, 2, ASK)
     assert len(note) <= NOTE_LINE_LIMIT and note.count(long_path) == 1
     name = json.JSONDecoder().raw_decode(note, note.index("From ") + 5)[0]
     assert name.endswith("...") and len(text.quoted(name)) <= text.AGENT_NAME_MAX
     assert f"{text.quoted(items[0].path)} on or after" in note
-    too_long = text.leaving_note(NIGHT, [item("p" * 2500)], timezone.utc, {}, 2)
+    too_long = text.leaving_note(NIGHT, [item("p" * 2500)], timezone.utc, {}, 2, ASK)
     assert too_long.endswith("due to leave unless kept, with paths too long to name here.") and "ppp" not in too_long
 
 
 def test_counted_entries_say_whose_they_are_and_where_to_look():
     items = [item("a"), item("b", agent="A"), item("c", agent="B")]
-    note = text.leaving_note(NIGHT, items, timezone.utc, dict.fromkeys(entry.path for entry in items), 3)
+    note = text.leaving_note(NIGHT, items, timezone.utc, dict.fromkeys(entry.path for entry in items), 3, ASK)
     assert "1 of your files or folders was due to leave within 3 days" in note  # The days come from the caller.
     assert "2 files or folders, from 2 agents not active now, were due to leave within 3 days" in note
     assert "find it in your own folder and" in note and "find it in that agent's folder and" in note
@@ -261,7 +366,7 @@ def test_thousands_of_entries_from_hundreds_of_agents_fit_one_note_read_before_i
     assert list(warned.by_reader) == [AGENT] and warned.unwarned == 0
     assert len(reads) < 2 * agents and not any(reads)  # Each agent is read once, not once an entry.
 
-    note = text.leaving_note(NIGHT, warned.by_reader[AGENT], timezone.utc, {}, 2)
+    note = text.leaving_note(NIGHT, warned.by_reader[AGENT], timezone.utc, {}, 2, ASK)
     assert len(note) <= NOTE_LINE_LIMIT and note.count(" on or after ") == 5
     assert "5000 files or folders, from 300 agents not active now, were due to leave" in note
     assert f"4995 more from 300 agents not active now, in {text.quoted(str(workspace / '.threads'))}." in note
