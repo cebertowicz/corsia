@@ -47,6 +47,13 @@ def report_target(isolated_db, tmp_path, monkeypatch):
     db.close()
 
 
+def _as_the_tool_returns_it(report):
+    """The route's report, whose rows also name the files a version with no current file came from."""
+    rows = [{key: value for key, value in row.items() if key != "known_files"} for row in report["rows"]]
+    assert rows != report["rows"]
+    return {**report, "rows": rows}
+
+
 @pytest.mark.asyncio
 async def test_tool_and_http_share_scoped_result_without_writes(report_target):
     db, app, tool = report_target
@@ -55,7 +62,7 @@ async def test_tool_and_http_share_scoped_result_without_writes(report_target):
     with TestClient(app) as client:
         response = client.get("/api/measurement/lessons", params={"project": "project", "agent": "none"})
     assert response.status_code == 200, response.text
-    assert response.json() == tool_result
+    assert _as_the_tool_returns_it(response.json()) == tool_result
     assert list(db.iterdump()) == before
     assert len(tool_result["rows"]) == 20 and tool_result["known_versions"] == 24
     assert not {"foreign", "orphan"} & {row["id"] for row in tool_result["rows"]}
@@ -522,7 +529,7 @@ async def test_http_pages_summarize_only_their_slice_and_match_the_tool(report_t
     assert second.status_code == 200, second.text
     assert len(second.json()["rows"]) == 4 and summarized == [row["id"] for row in second.json()["rows"]]
     tool_second = json.loads(await tool.execute(_thread_id="owner", scope="project", project="project", cursor=cursor))
-    assert second.json() == tool_second
+    assert _as_the_tool_returns_it(second.json()) == tool_second
 
 
 def test_collection_cancellation_stops_after_first_count_chunk_and_closes_snapshot(report_target, monkeypatch, tmp_path):

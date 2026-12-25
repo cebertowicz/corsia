@@ -326,9 +326,11 @@ def test_installs_pinned_browser_cli_when_missing(env):
     assert (_local_bin(env) / "agent-browser").is_file()
 
 
-@pytest.mark.parametrize("distro, expected", [("ubuntu", "libasound2t64"), ("debian", "libasound2")])
-def test_browser_dependencies_match_the_distribution(env, distro, expected):
-    Path(env["CORSIA_INSTALL_OS_RELEASE"]).write_text(f'ID={distro}\nVERSION_ID="24.04"\n')
+@pytest.mark.parametrize("distro, version, expected", [
+    ("ubuntu", "24.04", "libasound2t64"), ("debian", "12", "libasound2"), ("debian", "13", "libasound2t64"),
+])
+def test_browser_dependencies_match_the_distribution(env, distro, version, expected):
+    Path(env["CORSIA_INSTALL_OS_RELEASE"]).write_text(f'ID={distro}\nVERSION_ID="{version}"\n')
     command = 'source "$1"; install_apt_linux() { printf "%s\\n" "$@"; }; linux_browser_deps'
     result = subprocess.run(["/bin/bash", "-c", command, "_", str(_script(env))],
                             env={**env, "CORSIA_INSTALL_SOURCE_ONLY": "1"},

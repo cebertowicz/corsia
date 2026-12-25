@@ -12,6 +12,15 @@ from tools.base import Tool
 from tools.tool_execution_context import native_turn_stop
 
 
+def _without_known_files(report: dict[str, Any]) -> dict[str, Any]:
+    """``report`` without the files its versions came from, which this tool does not judge for its caller."""
+    def row(lesson: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in lesson.items() if key != "known_files"}
+
+    out = {**report, "rows": [row(lesson) for lesson in report["rows"]]} if "rows" in report else dict(report)
+    return {**out, "detail": row(out["detail"])} if out.get("detail") else out
+
+
 class LessonReportTool(Tool):
     def __init__(self, workspace: Path):
         self._workspace = workspace
@@ -78,4 +87,4 @@ class LessonReportTool(Tool):
             else:
                 next_step = "Use the reported cause and tool schema to correct the request."
             return ToolResultText(json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":")), failed=True)
-        return json.dumps(result, separators=(",", ":"))
+        return json.dumps(_without_known_files(result), separators=(",", ":"))

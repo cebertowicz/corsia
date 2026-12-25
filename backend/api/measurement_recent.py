@@ -8,8 +8,8 @@ from fastapi import APIRouter, Depends, Query
 
 from api.measurement_kpi import Period, build_kpi
 from api.measurement_partial import grain_instant, stored_bound
-from api.measurement_prepared import DDL, PREPARED_SCOPE
-from api.measurement_scope import resolve_grain, scope_cte, validate_scope
+from api.measurement_queries import prepare_scope_threads
+from api.measurement_scope import resolve_grain, validate_scope
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -38,9 +38,7 @@ async def measurement_key_figures(
             params = {**selected_scope.params(user["id"]), "previous_from": previous.start, "current_to": current.end,
                       "from_ts": previous.start, "to_ts": current.end}
             # The scope closure under its canonical name for the usage read.
-            db.execute(DDL[PREPARED_SCOPE])
-            db.execute(f"DELETE FROM {PREPARED_SCOPE}")
-            db.execute(scope_cte() + f"INSERT INTO {PREPARED_SCOPE}(id,root_id) SELECT id,root_id FROM scope_threads", params)
+            prepare_scope_threads(db, params)
             kpi = build_kpi(db, current, previous, page_grain)
             for name, window in windows.items():
                 kpi[name].update({"from": window.first, "to": page_grain.period_end(window.last)})
