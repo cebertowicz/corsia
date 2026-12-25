@@ -1809,10 +1809,10 @@ def file_db(isolated_db) -> Generator[sqlite3.Connection, None, None]:
         yield connection
 
 
-def _pending_receipts(db, count: int) -> None:
+def _pending_receipts(db, count: int, turn_id: str = "turn-1") -> None:
     for index in range(count):
         assert store_turn_usage_receipt(
-            db, thread_id="thread-1", turn_id="turn-1", usage_key=f"provider-call:{index}",
+            db, thread_id="thread-1", turn_id=turn_id, usage_key=f"provider-call:{index}",
             model="test-model", measured={"total_tokens": index}, ttft_ms=None,
             source="conversation:native", now_iso=f"t{index + 1}",
         ) is not None
@@ -1835,6 +1835,27 @@ async def test_startup_projects_one_batch_and_the_rest_follow_after_start(file_d
     await finish_pending_turn_usage()
     assert _still_pending(file_db) == []
     assert file_db.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == total
+
+
+@pytest.mark.asyncio
+async def test_batches_that_end_inside_a_turn_reach_every_receipt_of_the_later_ones(file_db, monkeypatch) -> None:
+    from infra import turn_usage_receipts
+
+    # Receipt ids are hashes, so a later Turn's are often below the last one of the batch before it.
+    monkeypatch.setattr(turn_usage_receipts, "USAGE_RECEIPT_BATCH", 4)
+    held = [1, 7, 1, 4, 3, 1, 1, 1, 1, 1, 5]
+    for number, count in enumerate(held, start=2):
+        file_db.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+            "VALUES (?,'thread-1',0,'test-model','completed','t0','boot-1')", (f"turn-{number}",),
+        )
+        _pending_receipts(file_db, count, f"turn-{number}")
+
+    await finish_pending_turn_usage()
+    left = file_db.execute("SELECT COUNT(*) FROM active_turns WHERE usage_receipts_json <> '{}'").fetchone()[0]
+    assert left == 0
+    projected = file_db.execute("SELECT turn_id, COUNT(*) FROM llm_usage GROUP BY turn_id").fetchall()
+    assert dict(map(tuple, projected)) == {f"turn-{number}": count for number, count in enumerate(held, start=2)}
 
 
 @pytest.mark.asyncio

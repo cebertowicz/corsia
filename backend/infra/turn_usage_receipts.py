@@ -342,9 +342,10 @@ def reconcile_pending_turn_usage(db: Any | None = None) -> int:
 async def finish_pending_turn_usage() -> None:
     """Project every receipt still pending after start, one batch at a time.
 
-    The position only moves forward, so a receipt that fails again is passed
-    over and kept for the next startup. A live Turn's receipt is safe to meet
-    here: each one is consumed in one transaction, by whoever reaches it first.
+    The position only moves forward, so a receipt that fails here is passed
+    over and kept for the next startup; one that failed before the service
+    opened is tried again. A live Turn's receipt is safe to meet here: each is
+    consumed in one transaction, by whoever reaches it first.
     """
     position: tuple[int, str] | None = (0, "")
     projected = 0
@@ -361,7 +362,9 @@ def _project_batch(
     """Project one batch past ``after`` (turn order, receipt id).
 
     Returns how many ledger rows it wrote and the position to go on from, or
-    None when nothing is left past it.
+    None when nothing is left past it. Older SQLite sorts every receipt it is
+    given, so it gets only the next Turns: each holds one or more and only the
+    first can be used up, so one Turn more than the batch always fills it.
     """
     own_connection = db is None
     connection = db or get_db()
@@ -369,14 +372,13 @@ def _project_batch(
     try:
         pending = connection.execute(
             """SELECT turns.turn_order, turns.id, receipts.key
-               FROM active_turns AS turns,
+               FROM (SELECT turn_order, id, usage_receipts_json FROM active_turns
+                     WHERE usage_receipts_json <> '{}' AND turn_order >= ?
+                     ORDER BY turn_order LIMIT ?) AS turns,
                     json_each(turns.usage_receipts_json) AS receipts
-               WHERE turns.usage_receipts_json <> '{}'
-                 AND turns.turn_order >= ?
-                 AND (turns.turn_order > ? OR receipts.key > ?)
-               ORDER BY turns.turn_order,receipts.key
-               LIMIT ?""",
-            (order, order, last_receipt, USAGE_RECEIPT_BATCH),
+               WHERE turns.turn_order > ? OR receipts.key > ?
+               ORDER BY turns.turn_order,receipts.key LIMIT ?""",
+            (order, USAGE_RECEIPT_BATCH + 1, order, last_receipt, USAGE_RECEIPT_BATCH),
         ).fetchall()
         projected = 0
         for _, turn_id, identity in pending:
