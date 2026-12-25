@@ -1,10 +1,12 @@
 """Bot / self-author guard for event routing.
 
-What a bot writes (comments, reviews, pushes, labels) must NOT re-trigger work —
+What a bot writes (comments, reviews, pushes) must NOT re-trigger work —
 otherwise the reviewer's own PR comment re-triggers a review, which posts another
-comment, which re-triggers… the storm this guard exists to prevent. A pull
-request's end feeds no such loop, so the router delivers a merge or close by any
-bot that is not one of CORSIA's own accounts (signal 2 below).
+comment, which re-triggers… the storm this guard exists to prevent. Two things
+pass. A label change always reaches event rules (``github_mapper.label_wakes_nobody``).
+A merge or close by a bot that is not one of CORSIA's own accounts (signal 2
+below) is delivered: a merge is final, and a close can only come round again if
+someone reopens the pull request.
 
 Two signals, both checked:
 

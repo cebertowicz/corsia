@@ -21,7 +21,7 @@ from events.connectors.github import (
     github_routing_envelope,
     identity_from_check_pr_metadata,
 )
-from events.github_mapper import pr_terminal_state, reopens_artifact, unruled_reason
+from events.github_mapper import ends_artifact, pr_terminal_state, reopens_artifact, unruled_reason
 from events.connectors.github_route_preparation import (
     prepare_route_ordered, settle_routed_delivery, summary_facts,
 )
@@ -31,7 +31,6 @@ from registry import models as registry_models
 from registry.pr_lifecycle import record_pull_request_ended, record_pull_request_reopened
 
 _CHECK_EVENTS = CHECK_SUITE_COMPLETED_EVENTS
-_PR_END_EVENTS = frozenset({GITHUB_ROUTED_EVENTS["pr.merged"], GITHUB_ROUTED_EVENTS["pr.closed"]})
 
 _TERMINAL_FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "action_required"})
 
@@ -144,7 +143,7 @@ def _self_authored_result(
 ) -> RouteResult | None:
     if not guard.is_bot_or_self_authored(payload):
         return None
-    if internal_event in _PR_END_EVENTS and not guard.is_self_authored(payload):
+    if ends_artifact(internal_event) and not guard.is_self_authored(payload):
         return None  # a merge queue's or stale bot's end: the owner is waiting on it
     comment = payload.get("comment", {})
     comment_user = comment.get("user") if isinstance(comment, dict) else None
@@ -235,7 +234,7 @@ def _select_route(
             and routing_state.get("triage") is None):
         return _unowned_check_result(
             internal_event, payload, external_id, selected_pr), routing_state
-    if (identity is not None and internal_event in _PR_END_EVENTS
+    if (identity is not None and ends_artifact(internal_event)
             and guard.is_bot_or_self_authored(payload)):
         return _park_noise(internal_event, payload, external_id,
                            "bot_end_unowned", "bot_end_unowned"), routing_state
