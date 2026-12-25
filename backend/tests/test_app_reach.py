@@ -282,6 +282,38 @@ def test_a_handed_off_app_note_carries_the_per_chat_shape() -> None:
     }
 
 
+def test_a_busy_app_the_chat_cannot_use_does_not_push_out_a_note_it_is_owed() -> None:
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    mine = create_app(
+        "Mine", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    other = create_app(
+        "Other", {}, {"mode": "selected", "project_ids": ["b"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    append_app_notice(mine["id"], "Mine: failed", db=db, state="failed")
+    for index in range(300):
+        append_app_notice(other["id"], f"Other: state {index}", db=db, state="working")
+
+    _content, events = _digest_for(db, "a-thread")
+
+    assert [event["summary"] for event in events] == ["Mine: failed"]
+    _content, events = _digest_for(db, "b-thread")
+    assert [event["summary"] for event in events] == ["Other: state 299"]
+
+    # 300 rows that do not concern this chat must not set the overflow flag.
+    from infra.passive_relevant import relevant_changes
+
+    through = db.execute("SELECT COALESCE(MAX(seq),0) FROM context_change_journal").fetchone()[0]
+    _rows, overflow = relevant_changes(
+        db, thread_id="a-thread", user_id="person", project_id="a", after=0, through=through,
+    )
+    assert overflow is False
+
+
 def test_chats_that_had_a_deleted_app_still_read_removed() -> None:
     from connections.app_lifecycle import delete_app
 

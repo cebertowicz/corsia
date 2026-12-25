@@ -28,13 +28,17 @@ REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
 
 # One journal row per connected-app state change, however many chats it reaches.
 # The seq range holds this read to rows the chat has not seen, and the object
-# filter keeps it out of the other kinds the journal carries.
+# filter keeps it out of the other kinds the journal carries. No LIMIT here:
+# which rows concern the chat is decided per row, so a busy app the chat cannot
+# use must not push a note it is owed out of the window before that decision.
+# The rows are one per app change and each distinct reach snapshot is resolved
+# once; what the chat keeps is cut by the digest's own detail limit.
 APP_NOTE_READ_SQL = (
     "SELECT * FROM context_change_journal AS change "
     "WHERE change.seq>? AND change.seq<=? "
     "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
     "AND change.object_kind='connected_app' "
-    "ORDER BY change.seq DESC LIMIT ?"
+    "ORDER BY change.seq DESC"
 )
 
 # The reach snapshots an app row carries for deciding concern. They stay in the
@@ -145,9 +149,7 @@ def _addressed_notes(
             *notes,
             *_connected_app_notes(
                 db,
-                db.execute(
-                    APP_NOTE_READ_SQL, (after, through, thread_id, DETAIL_LIMIT + 1)
-                ).fetchall(),
+                db.execute(APP_NOTE_READ_SQL, (after, through, thread_id)).fetchall(),
                 thread_id=thread_id,
             ),
         ],

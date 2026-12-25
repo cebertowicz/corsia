@@ -90,7 +90,7 @@ def test_the_app_note_read_never_scans_the_whole_journal(db):
     plan = [
         str(row["detail"])
         for row in db.execute(
-            "EXPLAIN QUERY PLAN " + APP_NOTE_READ_SQL, (0, 1_000_000, "thread", 101)
+            "EXPLAIN QUERY PLAN " + APP_NOTE_READ_SQL, (0, 1_000_000, "thread")
         ).fetchall()
     ]
     assert any(
