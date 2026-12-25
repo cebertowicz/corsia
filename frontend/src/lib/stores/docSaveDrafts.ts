@@ -25,7 +25,7 @@ export interface DocSaveDraft {
 	 * Set only by that refusal; a failure for another reason (the network) leaves it as it was, and it ends only by a save or a choice.
 	 */
 	stale?: boolean;
-	/** How the last save failed, for a surface that must act on the cause. */
+	/** How the last save of this text failed, for a surface that must act on the cause. */
 	failure?: DocSaveFailure;
 	/** Revision the server reported for this draft's last successful write. */
 	savedRevision: string | null;

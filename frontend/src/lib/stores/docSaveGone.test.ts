@@ -125,6 +125,78 @@ describe('closing a document whose file is gone', () => {
 		expect(existingDraft(doc)?.editText).toBe('typed text');
 	});
 
+	it('keeps the text when the person typed again, until the refusal of that text has been up long enough', async () => {
+		show();
+		await flushDraft(doc);
+		await wait(60_000);
+		// Typing hides the message, and the close comes right after the last key.
+		setDraftText(doc, 'typed text and more');
+		expect(await close('tab')).toEqual({ closed: false });
+		expect(existingDraft(doc)?.editText).toBe('typed text and more');
+		await wait(GONE_READ_MS);
+		expect(await close('tab')).toEqual({ closed: true });
+	});
+
+	it('counts only the refusal now up, not one that flashed between two bursts of typing', async () => {
+		show();
+		await flushDraft(doc);
+		setDraftText(doc, 'typed text and more');
+		await wait(60_000);
+		setDraftText(doc, 'typed text and still more');
+		await wait(700);
+		expect(existingDraft(doc)).toMatchObject({ status: 'error', failure: { code: 'no_such_file' } });
+		expect(await close('tab')).toEqual({ closed: false });
+		expect(existingDraft(doc)?.editText).toBe('typed text and still more');
+	});
+
+	it('holds a close again when the person typed after an earlier one was held', async () => {
+		show();
+		expect(await close('list')).toEqual({ closed: false });
+		await wait(60_000);
+		setDraftText(doc, 'typed text and more');
+		await wait(60_000);
+		expect(await close('list')).toEqual({ closed: false });
+		await wait(GONE_READ_MS);
+		expect(await close('list')).toEqual({ closed: true });
+	});
+
+	it('keeps what was typed while the close was still saving', async () => {
+		show();
+		await flushDraft(doc);
+		await wait(60_000);
+		mocks.writeContent.mockImplementation(() => new Promise((_resolve, reject) => { setTimeout(() => reject(gone()), 50); }));
+		const closing = close('tab');
+		await wait(10);
+		setDraftText(doc, 'typed text and more');
+		await wait(200);
+		expect(await closing).toEqual({ closed: false });
+		expect(existingDraft(doc)?.editText).toBe('typed text and more');
+	});
+
+	it('does not count the time a slow retry of the same text hid the refusal', async () => {
+		show();
+		await flushDraft(doc);
+		await wait(100);
+		mocks.writeContent.mockImplementationOnce(() => new Promise((_resolve, reject) => { setTimeout(() => reject(gone()), 10_000); }));
+		const retry = flushDraft(doc);
+		await wait(10_000);
+		await retry;
+		expect(await close('tab')).toEqual({ closed: false });
+		expect(existingDraft(doc)?.editText).toBe('typed text');
+		await wait(GONE_READ_MS);
+		expect(await close('tab')).toEqual({ closed: true });
+	});
+
+	it('counts from when the document came back from behind another tab', async () => {
+		show();
+		await flushDraft(doc);
+		hide();
+		await wait(60_000);
+		show();
+		expect(await close('tab')).toEqual({ closed: false });
+		expect(existingDraft(doc)?.editText).toBe('typed text');
+	});
+
 	it('starts over when the text went back to what was saved', async () => {
 		show();
 		await flushDraft(doc);
@@ -174,5 +246,22 @@ describe('closing a live document whose file is gone', () => {
 		session.disconnected();
 		expect(await closing).toEqual({ closed: false });
 		expect(existingDraft(doc)).toMatchObject({ status: 'dirty', editText: 'typed server text' });
+	});
+
+	it('counts the refusal again once a lost connection is back', async () => {
+		show();
+		await flushDraft(doc);
+		await wait(60_000);
+		answers = false;
+		const closing = close();
+		await wait(0);
+		session.disconnected();
+		await closing;
+		await wait(60_000);
+		session.connection = 'connected';
+		answers = true;
+		await flushDraft(doc);
+		expect(existingDraft(doc)).toMatchObject({ status: 'error', failure: { code: 'no_such_file' } });
+		expect(await close('tab')).toEqual({ closed: false });
 	});
 });

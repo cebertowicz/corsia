@@ -5,7 +5,7 @@ import type { LiveDocumentSession } from './liveDocumentSession';
 import { flushPositions } from '$lib/stores/docComments';
 import { toasts } from '$lib/stores/toast';
 import { saveErrorCode, saveErrorMessage } from './docSaveError';
-import { goneHeld, goneNow, goneWasRead, saveFailure, type CloseFrom } from './docSaveGone';
+import { goneHeld, goneWasRead, saveFailure, type CloseFrom } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
 import { createDocSaveActivityProjection } from './docSaveActivity';
@@ -53,7 +53,8 @@ export function setDraftText(target: TargetIdentity, text: string): void {
 		status: matchesSaved ? 'idle' : refused ? 'error' : 'dirty',
 		error: matchesSaved ? '' : cur.error,
 		stale: matchesSaved ? false : cur.stale,
-		failure: matchesSaved ? undefined : cur.failure,
+		// A failure is about the text that failed to save, so new text drops it, unless its error stays up.
+		failure: refused ? cur.failure : undefined,
 	});
 	// A live document re-saves only for its own unacknowledged transactions, read when the flush returns.
 	if (inflight.has(key) && !get(liveDocumentBindings)[key]) needsResave.set(key, true);
@@ -117,6 +118,7 @@ async function runSave(key: string): Promise<boolean> {
 	// The file's text when this write was built on it; taken with the text it writes so the two cannot drift.
 	const baseAtStart = draft.savedText;
 	patchDraft(key, { status: 'saving' });
+	const startedAt = performance.now();
 	const p = (async () => {
 		try {
 			const result = live ? await live.flush() : await writeContent(draft.target.path, textAtStart, {
@@ -151,7 +153,7 @@ async function runSave(key: string): Promise<boolean> {
 			if (!live && draft.target.artifactId) void flushPositions(draft.target.artifactId, textAtStart);
 		} catch (e) {
 			if (live && live.connection !== 'connected' && live.writable) {
-				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '' });
+				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '', failure: undefined });
 				waitForLiveReconnect(key, live);
 				return false;
 			}
@@ -161,7 +163,7 @@ async function runSave(key: string): Promise<boolean> {
 			const message = stale ? EDITOR_STALE_STATUS : saveErrorMessage(e);
 			// `stale` is only ever set by the file-changed refusal: a failure for another reason (the network) leaves it as it was,
 			// so a person mid-choice keeps the chooser, and a save or a choice is what ends it.
-			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e), ...(stale ? { stale: true } : {}) });
+			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e, startedAt), ...(stale ? { stale: true } : {}) });
 			// The tab's save bar says it when that bar is on screen; a document closed or hidden behind another tab says it here.
 			if (!docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
 			return false;
@@ -279,7 +281,8 @@ export async function closeTabWithSaveGate(
 	// Read at the press: what the save below answers was not yet in front of anyone.
 	const read = goneWasRead(key, callbacks.from);
 	const ok = await flushDraft(target);
-	if (!ok && !(read && goneNow(key))) {
+	// Asked again after the save: text typed while it ran has a refusal nobody has read yet.
+	if (!ok && !(read && goneWasRead(key, callbacks.from))) {
 		callbacks.onBringIntoView();
 		if (callbacks.from) goneHeld(key);
 		return { closed: false };
