@@ -10,7 +10,9 @@ import json
 
 import pytest
 
+from core.thread_family import delete_thread_family
 from infra import local_only
+from infra.database import write_transaction
 from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
 from plans import close_next, service, withheld_projection
 from plans.current import read_current_plan, read_current_status
@@ -190,6 +192,46 @@ def test_a_rule_that_cannot_be_read_withholds_them_and_the_notice_still_arrives(
     logged = [record.getMessage() for record in caplog.records if record.name == "plans.withheld_projection"]
     assert logged and all("from lane to project-conductor" in message for message in logged)
     assert not any(word in message for message in logged for word in (ADDED, REASON))
+
+
+@pytest.mark.parametrize("model", ["cloud/model", LOCAL], ids=["cloud reader", "local reader"])
+@pytest.mark.parametrize("marked", [False, True], ids=["never marked", "marked"])
+def test_a_wait_on_a_deleted_chats_failed_task_names_neither_the_task_nor_a_rule(db, caplog, marked, model):
+    """No rule can be asked about a deleted chat, so every reader gets the same words; other chats keep their rule."""
+    db.execute("INSERT INTO threads (id,user_id,project_id,title,model,created_at,updated_at,local_only)"
+               " VALUES ('marked-lane','user','project-a','marked-lane',?,'t','t',1)", (LOCAL,))
+    _model(db, "plain-agent", model)
+    if marked:
+        _mark(db)
+    failed, beside = _task(db, "lane", TITLE), _task(db, "marked-lane", "Weigh the flour")
+    held, other = _task(db, "plain-agent", "Pay the baker"), _task(db, "plain-agent", "Order flour")
+    _wait_on(db, PLAIN_AGENT, held, failed)
+    _wait_on(db, PLAIN_AGENT, other, beside)
+    _end(db, failed.plan_id, failed.id, "failed")
+    db.execute("DELETE FROM messages WHERE thread_id='plain-agent'")
+    db.commit()
+    db.execute("PRAGMA foreign_keys=OFF")  # as on the app's own connections
+    with write_transaction(db, scope="test_delete_chat") as connection:
+        delete_thread_family(connection, ["lane"])
+
+    _wait_on(db, PLAIN_AGENT, _task(db, "plain-agent", "Sweep up"), last := _task(db, "project-conductor", "Open up"))
+    _mutate(db, last.plan_id, "close_node", {
+        "node_id": last.id, "expected_revision": last.revision, "reason": "Not needed"}, PROJECT_CONDUCTOR)
+
+    waits = {row["id"]: row["wait"] for row in _notice(db, "plain-agent", "prerequisite_settled")[1]["next"]["open_tasks"]}
+    assert waits[held.id] == "blocked: A task in a deleted chat's plan failed"
+    assert waits[other.id] == ("blocked: Waiting for Weigh the flour (marked-lane's plan)" if model == LOCAL
+                               else "blocked: Waiting for a task in a Local only chat's plan")
+    assert TITLE not in _stored(db, "plain-agent")
+    assert not [record for record in caplog.records if record.name == "plans.withheld_projection"]
+
+
+def test_an_archived_chat_keeps_the_ordinary_rule(db):
+    db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id='lane'")
+    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {}
+    _mark(db)
+    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
+        "lane": WITHHELD_LOCAL_ONLY_CHAT}
 
 
 # --- as before ---
