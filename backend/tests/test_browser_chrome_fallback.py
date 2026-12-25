@@ -118,15 +118,23 @@ async def test_a_session_started_again_after_its_stand_in_exited_checks_the_inst
     await fake.owner.shutdown()
 
 
-async def test_a_running_browser_answers_while_sessions_opening_share_one_check(synthetic_browser, chromes):
+async def test_a_running_browser_answers_while_sessions_opening_share_one_check(synthetic_browser, chromes, monkeypatch):
     fake = synthetic_browser
     chromes["failing"] = _timeout()
     await fake.owner.run("a", ["open", "about:blank"])
     chromes["hold"] = threading.Event()
+    joined, join = [], browser_chrome_choice.for_new_session
+
+    async def counted(owner):
+        joined.append(owner)
+        return await join(owner)
+
+    monkeypatch.setattr(browser_chrome_choice, "for_new_session", counted)
     opening = [asyncio.create_task(fake.owner.run(thread, ["open", "about:blank"])) for thread in ("b", "c", "d")]
     try:
         async with asyncio.timeout(10):
-            while len(chromes["checks"]) < 2:
+            # A session that comes after the check ends starts its own, so all three must be waiting on this one.
+            while len(chromes["checks"]) < 2 or len(joined) < 3:
                 await asyncio.sleep(0.01)
             await fake.owner.run("a", ["snapshot"])
             assert not await fake.owner.has_session("b")
