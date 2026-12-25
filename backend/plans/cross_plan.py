@@ -113,7 +113,7 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
 
 def _withheld(connection, ended, recipient: str) -> str | None:
     """Which rule leaves the words of ``ended``'s plan out of a notice (``notice_words``), or None to send them."""
-    from plans.withheld_projection import notice_words
+    from plans.notice_words import notice_words
 
     owner = str(ended["owner_id"]) if ended["owner_kind"] == "thread" else None
     return notice_words(connection, recipient=recipient, owners=[owner]).get(owner)

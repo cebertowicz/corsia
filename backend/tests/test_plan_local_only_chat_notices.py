@@ -14,7 +14,7 @@ from core.thread_family import delete_thread_family
 from infra import local_only
 from infra.database import write_transaction
 from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
-from plans import close_next, service, withheld_projection
+from plans import close_next, notice_words, service, withheld_projection
 from plans.close_next_bounds import WAIT_MAX_BYTES
 from plans.current import read_current_plan, read_current_status
 from tests.test_plan_conductor_task_adds import (  # noqa: F401
@@ -158,8 +158,8 @@ def test_a_block_with_several_waits_asks_the_readers_model_once(db, monkeypatch)
     for title in ("Pay the baker", "Order flour", "Mend the oven"):
         _wait_on(db, PROJECT_CONDUCTOR, _task(db, "project-conductor", title), _task(db, "lane", f"{TITLE} {title}"))
     asked = []
-    rule = withheld_projection.send_needs_hold
-    monkeypatch.setattr(withheld_projection, "send_needs_hold", lambda *a, **k: asked.append(a) or rule(*a, **k))
+    rule = notice_words.send_needs_hold
+    monkeypatch.setattr(notice_words, "send_needs_hold", lambda *a, **k: asked.append(a) or rule(*a, **k))
     plan_id = service.ensure_plan("thread", "project-conductor", db=db).id
     _mark(db)
 
@@ -177,7 +177,7 @@ def test_the_model_the_notice_will_run_on_decides(db, model, pending):
                (model, pending, pending and "preparing"))
     _mark(db)
 
-    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
+    assert notice_words.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
         "lane": WITHHELD_LOCAL_ONLY_CHAT}
 
 
@@ -190,7 +190,7 @@ def test_a_rule_that_cannot_be_read_withholds_them_and_the_notice_still_arrives(
 
     line, facts = _notice(db, "project-conductor", "conductor_task_settled")
     assert "Its words are withheld." in line and facts["task"]["node_id"] == node_id
-    logged = [record.getMessage() for record in caplog.records if record.name == "plans.withheld_projection"]
+    logged = [record.getMessage() for record in caplog.records if record.name == "plans.notice_words"]
     assert logged and all("from lane to project-conductor" in message for message in logged)
     assert not any(word in message for message in logged for word in (ADDED, REASON))
 
@@ -224,7 +224,7 @@ def test_a_wait_on_a_deleted_chats_failed_task_names_neither_the_task_nor_a_rule
     assert waits[other.id] == ("blocked: Waiting for Weigh the flour (marked-lane's plan)" if model == LOCAL
                                else "blocked: Waiting for a task in a Local only chat's plan")
     assert TITLE not in _stored(db, "plain-agent")
-    assert not [record for record in caplog.records if record.name == "plans.withheld_projection"]
+    assert not [record for record in caplog.records if record.name == "plans.notice_words"]
 
 
 @pytest.mark.parametrize("model", ["cloud/model", LOCAL], ids=["cloud reader", "local reader"])
@@ -257,9 +257,9 @@ def test_a_wait_on_a_deleted_chats_phase_does_not_say_it_failed(db, how, model):
 
 def test_an_archived_chat_keeps_the_ordinary_rule(db):
     db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id='lane'")
-    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {}
+    assert notice_words.notice_words(db, recipient="plain-agent", owners=["lane"]) == {}
     _mark(db)
-    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
+    assert notice_words.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
         "lane": WITHHELD_LOCAL_ONLY_CHAT}
 
 
