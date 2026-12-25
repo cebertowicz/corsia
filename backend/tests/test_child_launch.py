@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import fcntl
 import os
 import select
@@ -196,6 +197,95 @@ def test_a_cancelled_launch_without_its_own_group_signals_no_group(held):
         finally:
             sibling.kill()
             sibling.wait()
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+@pytest.mark.parametrize("error", [PermissionError(errno.EPERM, "killpg refused"), RuntimeError("group ownership changed")])
+def test_a_group_kill_that_fails_still_kills_the_process_and_cancels(error):
+    """A group kill that is refused or no longer matches still kills the new process, closes the pipes and raises the cancel."""
+
+    async def main() -> None:
+        from subagents import codex_process
+
+        seen = []
+
+        class RefusingGroup:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def send(self, selected_signal: signal.Signals) -> None:
+                raise error
+
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(codex_process, "CodexProcessGroup", RefusingGroup)
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(
+                "sleep", "600", stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
+            ))
+            try:
+                await asyncio.sleep(0)  # let the launch start, or a cancel before its first step skips it whole
+                assert seen, "the launch never reached the waiting caller"
+                launch.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await launch
+                child = seen[0]
+                popen = child.launched.result()
+                assert await child.exited == -signal.SIGKILL  # the single kill got the new process
+                # The pipes are sockets; a closed socket answers -1 from fileno().
+                assert all(pipe is not None and pipe.fileno() == -1 for pipe in (popen.stdin, popen.stdout, popen.stderr))
+            finally:
+                # A failing run must not leave the program running either.
+                if seen and not seen[0].launched.exception():
+                    proc = seen[0].launched.result()
+                    if proc.returncode is None:
+                        proc.kill()
+
+    _on_server_loop(main)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
+def test_a_binding_that_fails_never_strands_the_launch():
+    """Whatever the group binding does, the launch still hands the process to its caller."""
+
+    async def main() -> None:
+        from subagents import codex_process
+
+        seen = []
+        real = child_launch._Child.wait_launched
+
+        async def wait_launched(self):
+            seen.append(self)
+            return await real(self)
+
+        class Unbindable:
+            def __init__(self, pid: int) -> None:
+                raise OSError(errno.EACCES, "the leader could not be read")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(codex_process, "CodexProcessGroup", Unbindable)
+            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            # asyncio.wait, not wait_for: a launch whose future never completes cannot be cancelled
+            # either — wait_launched waits for the launch by design — so the bound wait must fail.
+            launch = asyncio.create_task(asyncio.create_subprocess_exec("true", start_new_session=True))
+            try:
+                done, _ = await asyncio.wait({launch}, timeout=10)
+                assert done, "the launch never handed its process over"
+                child = launch.result()
+                assert await child.wait() == 0
+            finally:
+                # A failing run must not leave a launch the runner cannot shut down.
+                for child in seen:
+                    if not child.launched.done():
+                        child.launched.set_exception(RuntimeError("the test is ending"))
+                await asyncio.gather(launch, return_exceptions=True)
 
     _on_server_loop(main)
 

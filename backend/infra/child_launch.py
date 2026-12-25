@@ -15,6 +15,7 @@ ignores, such as SIGHUP under ``nohup``, starts out ignored in the child too.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 import socket
@@ -24,8 +25,12 @@ from asyncio.base_subprocess import BaseSubprocessTransport
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+import psutil
+
 if TYPE_CHECKING:
     from subagents.codex_process import CodexProcessGroup
+
+log = logging.getLogger(__name__)
 
 
 def _launch(argv: list, options: dict[str, Any]) -> subprocess.Popen:
@@ -83,13 +88,12 @@ class _Child:
         """
         if os.name != "posix" or not options.get("start_new_session"):
             return
-        import psutil
-
         from subagents.codex_process import CodexProcessGroup
 
         try:
             self.family = CodexProcessGroup(popen.pid)
-        except psutil.Error:  # an unreadable leader must not strand the launch; the single kill still applies
+        except Exception as error:  # a failed binding must never strand the launch; the single kill still applies
+            log.warning("child_launch: could not bind the process group of pid %s: %r", popen.pid, error)
             self.family = None
 
     def _on_loop(self, call: Callable[..., Any], *args: Any) -> bool:
@@ -137,14 +141,17 @@ class _Child:
 
         A launch that led its own group kills the group: the program's children die with it, and the
         binding taken at launch proves the id is still the leader's, so no other group is signalled.
-        Any other launch kills only the new process; its group belongs to the launcher and is not ours.
+        A group the system refuses, or one that no longer matches, falls back to killing the new
+        process alone with the refusal logged: popen is this launch's own child, and killing it by
+        pid does nothing once it has been collected. Any other launch kills only the new process;
+        its group belongs to the launcher and is not ours.
         """
         if self.family is not None:
             try:
                 self.family.send(signal.SIGKILL)
-            except RuntimeError:
-                pass  # the id no longer leads this launch's group, so it is not this launch to signal
-            return
+                return
+            except (RuntimeError, OSError, psutil.Error) as error:
+                log.warning("child_launch: the group kill of pid %s failed (%r); killing the process alone", popen.pid, error)
         popen.kill()
 
 
