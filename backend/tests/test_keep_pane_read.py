@@ -165,10 +165,10 @@ def test_passed_estimate_hides_the_date_but_a_walked_one_shows(integration_clien
     monkeypatch.setattr(keep_pane, '_entry_time', lambda info: old)
     if walked:
         from registry import keep_state
-        monkeypatch.setattr(keep_state, 'entry_facts', lambda entry: (old, None))
+        monkeypatch.setattr(keep_state, 'entry_facts', lambda entry: (old, None, None))
         assert keep_facts.refresh_for_thread(thread)
     else:
-        monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None))
+        monkeypatch.setattr(keep_pane, 'entry_estimate', lambda entry: (old, None, None))
     node = _node(_open(integration_client, thread), entries[0])
     assert node['kept'] is False
     if walked:
