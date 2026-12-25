@@ -10,6 +10,7 @@ from core.turn_core import (
     commit_turn_terminal,
     persist_turn_settlement,
 )
+from infra.failed_child_admission import failed_child_hook
 from infra.thread_driver import TerminalSettlement
 from infra.thread_recovery import ambiguous_stale_writes
 from subagents.cc_runtime_state import Broadcast, _Live
@@ -73,6 +74,7 @@ async def commit_cc_terminal(
     error: str | BaseException | None = None,
     *,
     db=None,
+    failed_start: bool = False,  # without db: tell a delegated worker's owner
 ) -> TerminalSettlement:
     """Commit one CC terminal after recording its unsettled writes ambiguous.
 
@@ -88,6 +90,7 @@ async def commit_cc_terminal(
         )
     return await commit_turn_terminal(
         turn_id, outcome, error, quarantine=_UNSETTLED_AT_TERMINAL,
+        admission_failure_hook=failed_child_hook(error) if failed_start and outcome == "error" else None,
     )
 
 
