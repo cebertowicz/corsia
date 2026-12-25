@@ -21,16 +21,12 @@ import pytest
 
 from automation import managed_process_recovery
 from host_access import browser_identity as identity, browser_orphan, browser_owner_lock, browser_session_reap, group_probe, processes
+from infra.process_start import boot_id
 
 
 # A CORSIA that loaded psutil after the change sees no change, so (2, 0) is a record read after a restart.
 MOVES = [(0, 2), (0, -2), (2, 0), (-2, 0)]
 SESSION = "sessionclock"
-
-# On macOS the wall-clock value an older build saved is the start time itself while the clock is steady.
-# Linux counts start times from boot, so there the saved value stops matching once the clock moves.
-macos_old_record = pytest.mark.skipif(
-    sys.platform != "darwin", reason="on Linux an older build's record can't outlive a clock change")
 
 
 def _start_time(pid: int) -> float:
@@ -202,42 +198,6 @@ def test_a_saved_chrome_record_is_still_recognized(monkeypatch, tmp_path, move_c
             os.killpg(proc.pid, signal.SIGKILL)
 
 
-@macos_old_record
-@pytest.mark.parametrize("seconds", [2, -2])
-def test_a_chrome_record_an_older_build_saved_survives_a_clock_change(monkeypatch, tmp_path, move_clock, seconds):
-    """The record an older build wrote holds the wall-clock create time; it is still recognized."""
-    proc, _ = _spawn_chrome_orphan(monkeypatch, tmp_path)
-    try:
-        move_clock(0)
-        birth = psutil.Process(proc.pid).create_time()
-        path = _chrome_record(tmp_path, proc.pid, birth)
-        move_clock(seconds)
-
-        browser_orphan._stop_chrome(path, tmp_path / "sockets")
-        _wait_gone(proc.pid)
-    finally:
-        if psutil.pid_exists(proc.pid):
-            os.killpg(proc.pid, signal.SIGKILL)
-
-
-@pytest.mark.parametrize("seconds", [2, -2])
-def test_an_older_scale_record_is_matched_on_the_old_scale(monkeypatch, tmp_path, move_clock, seconds):
-    """With the clock stable but off since psutil loaded, the saved wall-clock value differs from the
-    start time, as the two scales do on Linux; the record is still recognized on that scale."""
-    proc, _ = _spawn_chrome_orphan(monkeypatch, tmp_path)
-    try:
-        move_clock(seconds)
-        birth = psutil.Process(proc.pid).create_time()
-        assert birth != _start_time(proc.pid)  # the two values differ, as on Linux
-        path = _chrome_record(tmp_path, proc.pid, birth)
-
-        browser_orphan._stop_chrome(path, tmp_path / "sockets")
-        _wait_gone(proc.pid)
-    finally:
-        if psutil.pid_exists(proc.pid):
-            os.killpg(proc.pid, signal.SIGKILL)
-
-
 # --- a group member recorded before the change ---------------------------------------------------
 
 
@@ -252,59 +212,77 @@ def test_a_recorded_group_member_is_still_the_same_member(sleeper, move_clock, w
     assert group_probe.holds_recorded_member(sleeper.pid, births) is True
 
 
-# --- records an older build saved: the background command ----------------------------------------
+# --- a record an older build saved ---------------------------------------------------------------
 
 
-def _legacy_fingerprint(pid: int) -> str:
-    return hashlib.sha256(f"{pid}\0{psutil.Process(pid).create_time():.6f}".encode()).hexdigest()
-
-
-@macos_old_record
-def test_a_record_an_older_build_saved_survives_a_clock_change(sleeper, move_clock):
-    move_clock(0)
-    legacy = _legacy_fingerprint(sleeper.pid)
+@pytest.mark.skipif(sys.platform != "darwin", reason="on Linux the older value is on another scale")
+def test_a_record_an_older_build_saved_still_matches_on_macos(sleeper, move_clock):
+    created = psutil.Process(sleeper.pid).create_time()
     move_clock(2)
-
-    row = {"pgid": sleeper.pid, "creation_fingerprint": legacy}
-    assert managed_process_recovery._reconcile_orphan_group(row) == "stopped"
-    _wait_gone(sleeper.pid)
-
-
-@pytest.mark.parametrize("seconds", [2, -2])
-def test_an_older_scale_record_of_a_background_command_is_matched_on_the_old_scale(sleeper, move_clock, seconds):
-    """Recorded and read with the clock stable but off: the saved wall-clock fingerprint differs
-    from the start-time one, and the record is still recognized on that scale."""
-    move_clock(seconds)
-    legacy = _legacy_fingerprint(sleeper.pid)
-    assert legacy != processes._process_creation_fingerprint(sleeper.pid)  # the two values differ
-
-    row = {"pgid": sleeper.pid, "creation_fingerprint": legacy}
-    assert managed_process_recovery._reconcile_orphan_group(row) == "stopped"
-    _wait_gone(sleeper.pid)
+    saved = hashlib.sha256(f"{sleeper.pid}\0{created:.6f}".encode()).hexdigest()
+    assert processes._process_creation_fingerprint(sleeper.pid) == saved
+    assert created == _start_time(sleeper.pid)  # the saved Chrome record holds this value itself
 
 
 # --- a reused process ID is refused, and nothing is signalled ------------------------------------
 
 
-def _fingerprint_of_start(pid: int, started: float) -> str:
-    """The fingerprint form the fingerprint functions hash, for a start time that is not the pid's."""
-    return hashlib.sha256(f"{pid}\0{started:.6f}".encode()).hexdigest()
+@pytest.fixture
+def recorded_with(monkeypatch):
+    """The fingerprint a command would have been recorded with, had one of the values it is made of been another."""
+    def fingerprint(pid: int, **values) -> str:
+        with monkeypatch.context() as patch:
+            for name, value in values.items():
+                patch.setattr(processes, name, lambda *_args, value=value: value)
+            return processes._process_creation_fingerprint(pid)
+    return fingerprint
 
 
-def test_a_reused_command_id_is_refused_when_stopping(sleeper):
+def test_a_reused_command_id_is_refused_when_stopping(sleeper, recorded_with):
     record = SimpleNamespace(
         pid=sleeper.pid, pgid=sleeper.pid,
-        creation_fingerprint=_fingerprint_of_start(sleeper.pid, _start_time(sleeper.pid) + 1.0))
+        creation_fingerprint=recorded_with(sleeper.pid, start_time=_start_time(sleeper.pid) + 1.0))
     with pytest.raises(processes.ProcessCleanupError, match="identity changed"):
         processes.ProcessOwner._assert_group_binding(None, record)
     assert _running(sleeper.pid)
 
 
-def test_a_reused_command_id_is_refused_after_a_restart(sleeper):
+def test_a_reused_command_id_is_refused_after_a_restart(sleeper, recorded_with):
     row = {"pgid": sleeper.pid,
-           "creation_fingerprint": _fingerprint_of_start(sleeper.pid, _start_time(sleeper.pid) + 1.0)}
+           "creation_fingerprint": recorded_with(sleeper.pid, start_time=_start_time(sleeper.pid) + 1.0)}
     assert managed_process_recovery._reconcile_orphan_group(row) == "already_gone"
     assert _running(sleeper.pid)  # the occupant of the recorded id was never signalled
+
+
+def test_the_same_id_and_start_in_another_boot_is_refused(sleeper, recorded_with):
+    """Linux counts start times from boot, so after a reboot another process can have both."""
+    row = {"pgid": sleeper.pid, "creation_fingerprint": recorded_with(sleeper.pid, boot_id="another boot")}
+    assert managed_process_recovery._reconcile_orphan_group(row) == "already_gone"
+    assert _running(sleeper.pid)
+
+
+def test_only_linux_names_the_boot():
+    assert bool(boot_id()) == (sys.platform == "linux")
+    assert boot_id() == boot_id()
+
+
+def test_a_helper_replaced_during_its_checks_is_refused(monkeypatch, tmp_path):
+    """macOS reads the start time of whichever process holds the pid now, so it is read before the checks."""
+    pid, started = os.getpid(), [1.0]
+
+    def replaced_meanwhile(_process):
+        started[0] = 2.0
+        return "helper", "helper fingerprint"
+
+    monkeypatch.setattr(identity, "start_time", lambda _process: started[0])
+    monkeypatch.setattr(identity, "executable_fingerprint_for_process", replaced_meanwhile)
+    monkeypatch.setattr(identity, "daemon_environment_matches", lambda *_args, **_kwargs: True)
+    created = psutil.Process(pid).create_time()
+    with pytest.raises(identity.BrowserIdentityChanged):
+        identity.browser_process_identity(
+            pid, sidecar_mtime=created, admitted_at=created, attempt_started_at=None, session=SESSION,
+            socket_dir=tmp_path, expected_executable="helper fingerprint", supported_version="1", version="1",
+            time_tolerance_seconds=2.0)
 
 
 def test_a_reused_helper_id_is_not_stopped_as_the_recorded_daemon():

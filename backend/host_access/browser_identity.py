@@ -215,7 +215,8 @@ def browser_process_identity(
     process = process_for_identity(pid)
     if is_zombie(pid):
         raise BrowserIdentityError("browser daemon identity is unavailable")
-    create_time = process_create_time(process)
+    # Read before the checks below: on macOS a later read would describe whichever process holds the pid by then.
+    started, create_time = process_start_time(process), process_create_time(process)
     if create_time + time_tolerance_seconds < admitted_at:
         raise BrowserIdentityError("browser daemon identity is stale")
     if (
@@ -235,9 +236,8 @@ def browser_process_identity(
         socket_dir=socket_dir,
     ):
         raise BrowserIdentityError("browser daemon environment identity changed")
-    observed_again = creation_fingerprint(pid)
-    fingerprint = creation_fingerprint_material(pid, process_start_time(process))
-    if observed_again != fingerprint:
+    fingerprint = creation_fingerprint_material(pid, started)
+    if creation_fingerprint(pid) != fingerprint:
         raise BrowserIdentityChanged("browser daemon identity changed")
     return fingerprint, executable_fingerprint
 

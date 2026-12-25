@@ -72,24 +72,17 @@ def _headless_mode(process: psutil.Process, profile: str) -> str:
     return _HEADLESS if "--headless=new" in argv else _VISIBLE
 
 
-def _birth_holds(process: psutil.Process, birth: float) -> bool:
-    """Whether the recorded birth is this process's. A record an older build saved holds the
-    wall-clock ``create_time()``; only a reused pid could match that by chance, and the rest of
-    the proof still has to hold. The start time a clock change doesn't move is the primary form."""
-    if identity.process_start_time(process) == birth:
-        return True
-    return identity.process_create_time(process) == birth
-
-
 def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
     """The one answer to whether an orphaned Chrome group, found or recorded, is ours to stop.
 
     True: our orphaned headless Chrome on this profile. False: a visible window, left for the
     person. None: anything not proven, a group leader that is gone included.
+    On Linux ``birth`` doesn't name the boot, and needn't: an orphaned headless Chrome on this
+    profile is ours whichever boot recorded it, and ``close_orphans`` stops one with no record.
     """
     try:
         process = identity.process_for_identity(pid)
-        if not (process.is_running() and _birth_holds(process, birth)
+        if not (process.is_running() and identity.process_start_time(process) == birth
                 and process.ppid() == 1 and process.uids().real == os.getuid() and os.getpgid(pid) == pid
                 and _is_chrome_main(process)):
             return None
@@ -232,7 +225,6 @@ def _stop_chrome(path: Path, directory: Path) -> None:
         if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1
                 or not isinstance(birth, (int, float)) or not isinstance(profile, str) or not profile):
             return
-        # The saved birth may be either value: an older build saved the wall-clock create time.
         _stop_record(pid, partial(_chrome_is_ours, pid, birth, profile))
     except (ValueError, KeyError, TypeError, psutil.Error, OSError, identity.BrowserIdentityError):
         if isinstance(pid, int):
