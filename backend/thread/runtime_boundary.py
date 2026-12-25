@@ -83,7 +83,7 @@ async def _quiesce_native_turn(
         identity = cancel_event.turn_identity
     except (AttributeError, RuntimeError) as exc:
         raise ThreadQuiescenceError(
-            f"Native turn on session {thread_id} has no exact identity"
+            f"Native turn on thread {thread_id} has no exact identity"
         ) from exc
     if expected_turn is not None and identity != expected_turn:
         raise ThreadQuiescenceError(
@@ -192,7 +192,7 @@ async def quiesce_thread_runtimes(
         )
     except Exception as exc:
         raise ThreadQuiescenceError(
-            f"Provider runtime on session {thread_id} did not stop cleanly"
+            f"Provider runtime on thread {thread_id} did not stop cleanly"
         ) from exc
     return {"native_cancelled": native_cancelled, **effects}
 
