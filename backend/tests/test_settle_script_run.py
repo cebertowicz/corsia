@@ -589,6 +589,7 @@ async def test_a_step_run_that_fails_for_its_own_reasons_does_not_wake_the_owner
     pytest.param({"stdout": line()}, id="passed"),
     pytest.param({"stdout": line("fail", "Totals off for refunds.")}, id="sent-back"),
     pytest.param({"stdout": ""}, id="no-verdict"),
+    pytest.param({"stdout": line(version="v2")}, id="work-moved-on"),
 ])
 async def test_an_idle_authors_turn_starts_once_the_script_settles(queued, monkeypatch, report):
     """However the script settles the review, its idle author is driven, once (#4757)."""
