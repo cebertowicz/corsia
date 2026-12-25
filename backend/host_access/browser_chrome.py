@@ -29,11 +29,14 @@ CHROME_NOT_STARTED = "managed Chrome did not start its reserved listener"
 
 # agent-browser 0.31.2 native Chrome defaults, captured from a normal launch.
 # Keep the normal flags here: managed sessions attach rather than launching again.
+# DeclarativePerformanceObserver is ours: Chrome opens that store at its lowest priority, and the first delete of a
+# site's data after a start waited for it. A site clear deletes the store's file (browser_launch.delete_page_reports).
 CHROME_FLAGS = (
     "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
     "--disable-backgrounding-occluded-windows", "--disable-component-update", "--disable-default-apps",
     "--disable-hang-monitor", "--disable-popup-blocking", "--disable-prompt-on-repost", "--disable-sync",
-    "--disable-features=Translate", "--enable-features=NetworkService,NetworkServiceInProcess",
+    "--disable-features=Translate,DeclarativePerformanceObserver",
+    "--enable-features=NetworkService,NetworkServiceInProcess",
     "--metrics-recording-only", "--password-store=basic", "--use-mock-keychain",
 )
 
@@ -50,7 +53,15 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
         # Headless Chrome sizes its window from the screen; keep the size it had on its 800x600 one (#3897).
         if not browser_launch.has_switch(flags, "window-size"):
             flags.append("--window-size=756,556")
-    return [executable, *flags]
+    return [executable, *_one_disabled_list(flags)]
+
+
+def _one_disabled_list(flags: list[str]) -> list[str]:
+    """Join every ``--disable-features`` into the first, so that an inherited one can't replace ours."""
+    lists = [flag for flag in flags if flag.startswith(("--disable-features=", "-disable-features="))]
+    names = ",".join(flag.partition("=")[2] for flag in lists)
+    first = flags.index(lists[0])
+    return [*flags[:first], f"--disable-features={names}", *(flag for flag in flags[first:] if flag not in lists)]
 
 
 def require_listener(pid: int, port: int) -> None:
