@@ -250,7 +250,7 @@ def endpoint_listings(db) -> dict[str, str]:
     return listings
 
 
-def _listing(model: str, listings: Mapping[str, str]) -> str | None:
+def endpoint_listing(model: str, listings: Mapping[str, str]) -> str | None:
     harness = model.partition("/")[0]
     return listings.get(harness.removeprefix("external@")) if harness.startswith("external@") else None
 
@@ -264,7 +264,7 @@ def is_unpriced(model: str, listings: Mapping[str, str]) -> bool:
     (a plan's usage-recording failures and unmeasured turns) asks it too, so a
     model is never priced one way and judged another.
     """
-    return is_not_api_priced(model, _listing(model, listings))
+    return is_not_api_priced(model, endpoint_listing(model, listings))
 
 
 def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -280,7 +280,7 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
         if is_unpriced(model, listings):
             classified.append({**row, "outcome": "not_api_priced", "dollars": None})
             continue
-        listing = _listing(model, listings)
+        listing = endpoint_listing(model, listings)
         reason = "no_list_price" if price_identity(model, listing) is None else (
             None if row["admission"] == "ok" else row["admission"])
         if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing):

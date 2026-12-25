@@ -61,9 +61,10 @@ _SHORT_FILL_TRIGGERS = {
     "llm_usage_node_groups_update": "609a20e7ffa4f52f03cd0eedec1f361b31947e0360fa1f9c2b9b6a3afbba986a",
     "llm_usage_node_groups_delete": "cecd6cd2b1482e8623c422c80043eb103dcd9533970b2e41097cd74f1bdc4c6f",
 }
-#: This build's definition, which the short fill marks current. A test pins it: if the
-#: classification changes without a new literal, the fill declines and the full rebuild
-#: runs, which is the behavior before the fill existed.
+#: This build's definition, which the short fill marks current. Never update it for a later
+#: change: the fill adds only the 1-hour sum, so groups classified the old way would be
+#: marked current. A test fails when the definition changes; delete the short fill then.
+#: Until it is deleted the fill declines and the full rebuild runs.
 _SHORT_FILL_TO = "f041078e62abc97f"
 #: Ledger rows before this date hold no 1-hour count, so their groups' 0 is already right.
 _SPLIT_SINCE = "2026-12-23"

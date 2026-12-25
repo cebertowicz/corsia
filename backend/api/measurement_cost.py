@@ -28,7 +28,7 @@ from api.measurement_scope import validate_scope
 from api.measurement_size import size_period_totals
 from api.usage_rollup import usage_params, usage_source
 from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
-from core.measurement_pricing import classify_usage_rows, endpoint_listings
+from core.measurement_pricing import classify_usage_rows, endpoint_listing, endpoint_listings
 from core.measurement_scope import Grain, Window
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -246,8 +246,7 @@ def _cache_write_marks(db, grain: Grain, classified: list[dict[str, Any]], serie
     listings = endpoint_listings(db)
     def has_rate(row: dict[str, Any]) -> bool:
         model = str(row["model"])
-        harness = model.partition("/")[0]
-        listing = listings.get(harness.removeprefix("external@")) if harness.startswith("external@") else None
+        listing = endpoint_listing(model, listings)
         return api_equivalent(model, 0, 0, 1, 0, one_hour_cache_write=1, listing=listing) is not None
     before = any(row["outcome"] == "priced" and row["period"] < period
                  and row["cache_creation_tokens"] > 0 and has_rate(row) for row in classified)

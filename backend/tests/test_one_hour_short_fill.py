@@ -143,7 +143,10 @@ def test_another_start_completing_fill_before_lock_is_current(db, monkeypatch):
 
 def test_this_builds_definition_literal_is_not_stale():
     """The short fill declines, and the full rebuild runs, if this literal goes stale."""
-    assert groups.definition() == groups._SHORT_FILL_TO
+    assert groups.definition() == groups._SHORT_FILL_TO, (
+        "The usage groups' definition changed. Do not copy the new hash into _SHORT_FILL_TO: the short "
+        "fill would mark groups built under the old classification as current. Delete the short fill "
+        "and its tests; the full rebuild then covers every older install.")
 
 
 def test_a_failed_step_leaves_the_dump_and_version_unchanged(monkeypatch):
