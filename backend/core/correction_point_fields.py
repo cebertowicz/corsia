@@ -7,11 +7,15 @@ missing ``went_wrong`` has to be enough to send the call again.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+from core.correction_point_facts import over_size
+
 WENT_WRONG_TIERS = ("note", "miss", "serious")
+TRIAGE_TOO_LONG = "Name fewer tasks in about, or shorten went_wrong, and call again."
 
 
 def read_said(
@@ -38,10 +42,15 @@ def _went_wrong(tier: str, value: object) -> str | None:
 
 def _about(db: sqlite3.Connection, thread_id: str, value: object) -> list[dict[str, str]]:
     """The tasks a point is about, each one the agent can read; empty when it could not tell."""
+    from infra.outcome_event_attributes import MAX_ATTRIBUTES_BYTES
+
     if value is None:
         return []
     if not isinstance(value, list) or not all(_names_task(entry) for entry in value):
         raise ValueError("about must be a list of tasks, each with task_id and, when known, step_id")
+    # The caller holds the write lock, so a list no record can hold is refused before its tasks are looked up.
+    if len(json.dumps(value, separators=(",", ":")).encode("utf-8")) > MAX_ATTRIBUTES_BYTES:
+        raise ValueError(over_size("triage", TRIAGE_TOO_LONG))
     for entry in value:
         task_id, step_id = entry["task_id"], entry.get("step_id")
         if not _readable_work(db, thread_id, task_id):

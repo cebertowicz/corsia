@@ -35,7 +35,7 @@ One correction can make several points. An agent records one triage for each: `n
 
 The agent can record one terminal outcome for each point: `fixed`, `instruction`, `watch`, `lesson`, `workflow` or `dropped`. Dropping requires a reason, and an outcome can name the file an instruction was written into (`backend/core/correction_learning.py`, `backend/core/correction_point_fields.py`).
 
-Measurement serves the corrections agents were asked to triage, as counts and as lists of waiting, sorted and set-aside points. A correction made in a Local only chat, or on a document in a Local only project, is listed with its place and time and nothing an agent wrote (`backend/core/correction_points.py`, `backend/core/correction_points_private.py`).
+Measurement serves the corrections agents were asked to triage, as counts and as lists of waiting, sorted and set-aside points. A correction made in a Local only chat, or on a document in a Local only project, is listed with its place and time and nothing an agent wrote. A standing agent keeps its name there; an ordinary chat, whose name its model can write from what was said, has none (`backend/core/correction_points.py`, `backend/core/correction_points_private.py`).
 
 What an agent recorded is erased with the chat the correction was made in, and 30 days after the file of the document it was made on is gone; the reads leave it out from the moment the file is gone. The bare record stays, so counts that ask only whether a correction was triaged don't change (`backend/core/correction_erase.py`).
 

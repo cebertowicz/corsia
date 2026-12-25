@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from core.correction_point_facts import read_point, record_point_fact, refuse_recorded
-from core.correction_point_fields import read_instruction_file, read_said, refuse_gone_document
+from core.correction_point_fields import TRIAGE_TOO_LONG, read_instruction_file, read_said, refuse_gone_document
 from core.lesson_case import CORRECTION_CAUSES as CAUSES
 
 TRIAGE_EVENT = "learning_loop.correction_triage"
@@ -216,7 +216,7 @@ def record_triage(
     refuse_recorded(db, TRIAGE_EVENT, subject_key, point_number, "triage")
     event_id = record_point_fact(
         db, event_name=TRIAGE_EVENT, kind="triage", thread_id=thread_id, subject_key=subject_key,
-        too_long="Name fewer tasks in about, or shorten went_wrong, and call again.",
+        too_long=TRIAGE_TOO_LONG,
         point=point_number, ts=_now(), attributes=_present({
             "tier": tier_value, "cause": cause_value, "new_work": None if new_work is None else str(new_work),
             "new_work_signal": signal, "target_file": target,

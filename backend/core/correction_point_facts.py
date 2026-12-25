@@ -46,6 +46,11 @@ def _recorded(kind: str, point: int) -> str:
     )
 
 
+def over_size(kind: str, too_long: str) -> str:
+    """The refusal of a fact its store can't hold; ``too_long`` names what to shorten."""
+    return f"this {kind} is over the 4 KB one record can hold; nothing was recorded. {too_long}"
+
+
 def record_point_fact(
     db: sqlite3.Connection, *, event_name: str, kind: str, too_long: str, thread_id: str,
     subject_key: str, point: int, ts: str, attributes: dict[str, Any],
@@ -64,7 +69,7 @@ def record_point_fact(
             agent_thread_id=thread_id, attributes={**attributes, "point": point},
         )
     except OutcomeInputRefusal as exc:
-        raise ValueError(f"this {kind} is over the 4 KB one record can hold; nothing was recorded. {too_long}") from exc
+        raise ValueError(over_size(kind, too_long)) from exc
     if not result.inserted:
         raise ValueError(_recorded(kind, point))
     if result.dropped_keys:

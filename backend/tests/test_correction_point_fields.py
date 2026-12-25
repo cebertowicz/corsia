@@ -217,6 +217,15 @@ def test_a_call_over_the_size_one_record_holds_names_what_to_shorten(db):
     assert _none_stored(db)
 
 
+def test_a_list_no_record_can_hold_is_refused_before_its_tasks_are_looked_up(db):
+    # Unknown ids: looking up the first would refuse it by name instead.
+    assert _refusal({**SORTED, "about": [{"task_id": f"no-such-task-{number}"} for number in range(200)]}) == (
+        "this triage is over the 4 KB one record can hold; nothing was recorded. "
+        "Name fewer tasks in about, or shorten went_wrong, and call again."
+    )
+    assert _none_stored(db)
+
+
 def test_the_second_record_for_a_point_names_the_way_to_record_another(db):
     for call, kind in ((SORTED, "triage"), (CLOSED, "outcome")):
         assert not _call(call).startswith("Error")

@@ -118,3 +118,38 @@ def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp
 
     (item,) = listed(db, "waiting")["items"]
     assert item["private"] is False and item["source"]["title"] == SECRETS["title"]
+
+
+@pytest.mark.parametrize("thread", ["switched", "inside", "moved-out"])
+def test_a_local_only_chat_keeps_its_own_name_out_and_a_standing_agent_keeps_its_role_name(db, thread):
+    seed.message(db, "m1", thread)
+    (item,) = listed(db, "waiting")["items"]
+    assert (item["private"], item["agent_name"]) == (True, f"{thread} title")
+
+    # An ordinary chat is named by its own model from what was said in it.
+    db.execute("UPDATE threads SET agent_enabled=0 WHERE id=?", (thread,))
+    reply = listed(db, "waiting")
+    assert reply["items"][0]["agent_name"] is None and f"{thread} title" not in json.dumps(reply)
+
+
+def test_an_ordinary_chat_outside_local_only_work_is_named(db):
+    db.execute("UPDATE threads SET agent_enabled=0 WHERE id='agent'")
+    seed.message(db, "m1", "agent")
+    (item,) = listed(db, "waiting")["items"]
+    assert (item["private"], item["agent_name"]) == (False, "agent title")
+
+
+def test_the_projects_are_read_once_however_many_files_a_page_names(db, tmp_path):
+    def project_reads(names: range) -> int:
+        for number in names:
+            letter = seed.document(db, "agent", tmp_path / "projects" / "home" / f"letter-{number}.md")
+            seed.doc_comment(db, f"d{number}", "agent", letter)
+        statements: list[str] = []
+        db.set_trace_callback(statements.append)
+        try:
+            assert len(listed(db, "waiting")["items"]) == names.stop
+        finally:
+            db.set_trace_callback(None)
+        return sum("FROM projects" in statement and "WHERE" not in statement for statement in statements)
+
+    assert project_reads(range(1)) == project_reads(range(1, 6)) == 1

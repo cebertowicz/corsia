@@ -175,13 +175,16 @@ def correction_list(
 
 
 def _item(
-    row: sqlite3.Row, agents: dict[str, str], endings: dict[str | None, dict[str, Any]], tasks: _Tasks, private: LocalOnly,
+    row: sqlite3.Row, agents: dict[str, tuple[str, bool]], endings: dict[str | None, dict[str, Any]], tasks: _Tasks, private: LocalOnly,
 ) -> dict[str, Any]:
     hidden = private.correction(row["agent_id"], row["path"])
+    agent_name, standing = agents[row["agent_id"]]
     item = {
         "subject_key": row["subject_key"], "point": row["point"], "points": row["points"],
         "made_at": utc_storage_iso_to_api(row["made_at"]),
-        "agent_id": row["agent_id"], "agent_name": agents[row["agent_id"]], "private": hidden,
+        "agent_id": row["agent_id"], "private": hidden,
+        # An ordinary chat's name can be its model's summary of what was said in it; a standing agent's is its role.
+        "agent_name": agent_name if standing or not hidden else None,
         "source": {
             "kind": row["kind"], "thread_id": row["agent_id"],
             **{name: row[name] for name in _SOURCE_IDS[row["kind"]]},
@@ -212,12 +215,15 @@ def _instruction_file(path: str | None, private: LocalOnly) -> dict[str, Any] | 
     return {"path": path, "name": PurePath(path).name, "private": False}
 
 
-def _agent_names(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str, str]:
+def _agent_names(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[str, tuple[str, bool]]:
+    """Each listed chat's name, and whether it is a standing agent."""
     from infra.thread_title_constants import DEFAULT_THREAD_TITLE
 
     ids = json.dumps(sorted({row["agent_id"] for row in rows}))
-    named = db.execute("SELECT id,title FROM threads WHERE id IN (SELECT value FROM json_each(?))", (ids,))
-    return {row["id"]: (row["title"] or "").strip() or DEFAULT_THREAD_TITLE for row in named}
+    named = db.execute("SELECT id,title,agent_enabled FROM threads WHERE id IN (SELECT value FROM json_each(?))", (ids,))
+    return {
+        row["id"]: ((row["title"] or "").strip() or DEFAULT_THREAD_TITLE, bool(row["agent_enabled"])) for row in named
+    }
 
 
 def _ending_key(row: sqlite3.Row) -> str | None:
