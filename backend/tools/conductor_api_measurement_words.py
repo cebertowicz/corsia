@@ -1,0 +1,192 @@
+"""Withhold Local only words from what ``corsia_api``'s Measurement reads return.
+
+Measurement's figures cover every chat, so its answers name chats, projects, workflows, steps, lessons
+and KPIs. Here the ones written in Local only work give way to the words that stand in for them; the
+rows, ids, figures, counts and order stay. Like ``tools.conductor_api_words``, which calls this, it runs
+on the agent's copy and holds no rule of its own (``plans.withheld_projection``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+import json
+from typing import Any
+
+from plans.public import DocumentWords, Withheld, project_withheld
+
+#: A lesson row's parts in the report's own words. The rest is the lesson's, its id included: an agent
+#: names a lesson by its id.
+_LESSON_FACTS = ("kind", "version", "state", "source_status", "source_scope", "source_scope_reason",
+                 "lifecycle_reason", "review_after", "correction_status", "project_ids_reason",
+                 "carrying_cost", "source_bytes_reason", "evidence_kind", "identity_reason")
+
+
+def _named(row: dict, words: str | None, *keys: str) -> dict:
+    """``row`` with ``words`` in place of the texts under these keys; a missing one stays missing."""
+    if words is None:
+        return row
+    return {**row, **{key: words for key in keys if row.get(key) is not None}}
+
+
+def agents(withheld: Withheld, answer: dict) -> dict:
+    """The Agents table, its findings and the projects beside it."""
+    chats = withheld.chats(row["agent"]["id"] for part in ("rows", "findings") for row in answer[part])
+
+    def project(row: dict) -> dict:
+        return _named(row, withheld.owner("project", row["id"]), "name")
+
+    def agent(row: dict) -> dict:
+        who = row["agent"]
+        return {**row, "agent": {**_named(who, chats.get(who["id"]), "name"), "project": project(who["project"])}}
+
+    return {**answer, **{part: [agent(row) for row in answer[part]] for part in ("rows", "findings")},
+            "project_summaries": [{**row, "project": project(row["project"])} for row in answer["project_summaries"]],
+            "inactive_projects": [project(row) for row in answer["inactive_projects"]]}
+
+
+def no_task_calls(withheld: Withheld, answer: dict) -> dict:
+    chats = withheld.chats(row["id"] for row in answer["agents"])
+    return {**answer, "agents": [_named(row, chats.get(row["id"]), "label") for row in answer["agents"]]}
+
+
+def where_to_look(withheld: Withheld, answer: dict) -> dict:
+    """What moved most: a row's subject is an agent, a model, or the scope asked for, which may be a project."""
+    kinds = {"agent": "thread", "scope": "project"}
+    withheld.chats(row["subject"]["id"] for part in ("worse", "improved") for row in answer[part]
+                   if row["subject"]["kind"] == "agent")
+
+    def moved(row: dict) -> dict:
+        who = row["subject"]
+        return {**row, "subject": _named(who, withheld.owner(kinds.get(who["kind"]), who["id"]), "name")}
+
+    return {**answer, **{part: [moved(row) for row in answer[part]] for part in ("worse", "improved")}}
+
+
+def agent_kpis(withheld: Withheld, answer: dict) -> dict:
+    """One agent's KPIs, whose names and formulas that agent wrote."""
+    words = withheld.owner("thread", answer["scope"]["agent"])
+    if words is None:
+        return answer
+    return {**answer, "kpis": [{**row, "name": words, "spec": project_withheld(row["spec"], words=words),
+                                "workflow": row["workflow"] and words} for row in answer["kpis"]]}
+
+
+class _WorkflowWriters:
+    """Which chats ran each workflow of one answer and which wrote each step title.
+
+    A workflow, and a step title many runs share, is not one chat's. It is withheld only when every chat
+    that used it is, because otherwise the reader has the same words from a chat it may read.
+    """
+
+    def __init__(self, withheld: Withheld, refs: list[str], *, db):
+        self._withheld = withheld
+        self._runners: dict[str, set[str]] = {}
+        self._titles: dict[tuple[str, str], set[str]] = {}
+        for row in db.execute(
+            "SELECT DISTINCT run.workflow_ref AS ref, p.owner_id AS owner, step.title AS title"
+            " FROM plan_nodes run JOIN plans p ON p.id=run.plan_id AND p.owner_kind='thread'"
+            " LEFT JOIN plan_nodes step ON step.plan_id=run.plan_id AND step.parent_id=run.id"
+            " AND step.workflow_step IS NOT NULL"
+            " WHERE run.workflow_ref IN (SELECT value FROM json_each(?))", (json.dumps(refs),),
+        ).fetchall():
+            self._runners.setdefault(row["ref"], set()).add(row["owner"])
+            if row["title"] is not None:
+                self._titles.setdefault((row["ref"], row["title"]), set()).add(row["owner"])
+        self._chats = withheld.chats(owner for owners in self._runners.values() for owner in owners)
+
+    def _words(self, owners: Iterable[str]) -> str | None:
+        """The words standing in for what all of these chats wrote, or None when the reader may read one."""
+        hidden = [self._chats.get(owner) for owner in sorted(owners)]
+        return hidden[0] if hidden and all(hidden) else None
+
+    def ref(self, ref: str) -> str | None:
+        return self._words(self._runners.get(ref, ()))
+
+    def step(self, ref: str, title: str) -> str | None:
+        """A title no step carries any more (renamed since the answer) is judged by whether any runner is withheld."""
+        if owners := self._titles.get((ref, title)):
+            return self._words(owners)
+        return next((self._chats[owner] for owner in sorted(self._runners.get(ref, ())) if owner in self._chats), None)
+
+
+def workflows(withheld: Withheld, answer: dict, *, db) -> dict:
+    """The Workflows table, or one opened workflow with its steps and runs."""
+    rows = answer.get("workflows") or []  # coverage alone lists none
+    if not rows:
+        return answer
+    writers = _WorkflowWriters(withheld, [row["ref"] for row in rows], db=db)
+    chats = withheld.chats([*(row["owner"]["id"] for row in rows if row["owner"]),
+                            *(run["agent"]["id"] for row in rows for run in row.get("history", ()) if run["agent"])])
+
+    def run(item: dict) -> dict:
+        who = item["agent"]
+        words = chats.get(who["id"]) if who else None
+        return {**_named(item, words, "failed_step"), "agent": _named(who, words, "label")} if words else item
+
+    def workflow(row: dict) -> dict:
+        out = _named(row, writers.ref(row["ref"]), "ref")
+        if row["owner"] and (words := chats.get(row["owner"]["id"])):
+            out = _owner_withheld(out, words)
+        if "steps" in row:
+            out = {**out, "steps": [writers.step(row["ref"], title) or title for title in row["steps"]]}
+        if "history" in row:
+            out = {**out, "history": [run(item) for item in row["history"]]}
+        return out
+
+    return {**answer, "workflows": [workflow(row) for row in rows]}
+
+
+def _owner_withheld(row: dict, words: str) -> dict:
+    """A workflow whose owner is withheld: its label, and the KPI of its own a verdict can wait on."""
+    out = {**row, "owner": _named(row["owner"], words, "label")}
+    verdict: dict[str, Any] = row["verdict"] or {}
+    kpi = (verdict.get("inputs") or {}).get("kpi")
+    if kpi is None:
+        return out
+    out["verdict"] = {**verdict, "inputs": {**verdict["inputs"], "kpi": words}}
+    if "summary" in row:
+        out["summary"] = [words if kpi in line else line for line in row["summary"]]
+    return out
+
+
+def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> dict:
+    """The lesson report: its lessons, the file reads it could not match to one, and the files it could not read.
+
+    A lesson is withheld with any chat that owns or reviews it, or with the project or chat whose folder its
+    file is in. A read of a file is withheld with the chat that read it, or with the file.
+    """
+    detail = answer.get("detail")
+    listed = [*answer.get("rows", ()), *answer.get("unidentified_reads", ()), *([detail] if detail else ())]
+    unread = (answer.get("coverage") or {}).get("unavailable_sources") or []
+    hidden = documents({row["path"] for row in [*listed, *unread] if row.get("path")})
+    withheld.chats([thread for row in listed for _kind, thread in _lesson_places(row)])
+
+    def words_for(row: dict) -> str | None:
+        return (next(filter(None, (withheld.owner(*place) for place in _lesson_places(row))), None)
+                or hidden.get(row.get("path") or ""))
+
+    def lesson(row: dict) -> dict:
+        words = words_for(row)
+        if words is None:
+            return row
+        return {**project_withheld(row, words=words), **{key: row[key] for key in _LESSON_FACTS if key in row},
+                "id": row["id"] and words}
+
+    out = dict(answer)
+    for part in ("rows", "unidentified_reads"):
+        if part in answer:
+            out[part] = [lesson(row) for row in answer[part]]
+    if detail:
+        out["detail"] = lesson(detail)
+    if unread:
+        out["coverage"] = {**answer["coverage"], "unavailable_sources": [
+            _named(item, hidden.get(item["path"]), "path") for item in unread]}
+    return out
+
+
+def _lesson_places(row: dict) -> list[tuple[str | None, str | None]]:
+    """The chats and project a report row belongs to, as (kind, id): a lesson's, or the one chat of a file read."""
+    if "owner_ids" not in row:
+        return [("thread", row["thread_id"])]
+    place = row["source_scope"] or {}
+    return [*(("thread", owner) for owner in row["owner_ids"]), (place.get("scope"), place.get("scope_id"))]
