@@ -138,7 +138,7 @@ class EmailDraftTool(Tool):
             "reply_to_message_id, a message id from the same account, to thread the email under "
             "that message. A replaced draft stays a reply to its earlier message unless you pass "
             "another one; for an email that is not a reply, start a new draft without draft_id. "
-            "Pass workspace file paths in attachments to include them. "
+            "To attach files, pass their paths in attachments; each must be in your exact .threads/<id>/working/ tray. "
             f"{AFTER_DRAFT} "
             "To take back a draft you no longer want sent, call draft_withdraw with its draft_id."
         )
@@ -155,7 +155,7 @@ class EmailDraftTool(Tool):
                 "subject": {"type": "string", "description": "One line."},
                 "body": {"type": "string", "description": "The message text, without a signature."},
                 "reply_to_message_id": {"type": "string", "description": "The message id (not the thread id), from email_search or email_read on this account, to reply under. On a mail host the recipient defaults to the message's Reply-To, else its sender, and the subject gets Re: when it lacks it."},
-                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Workspace file paths to attach."},
+                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root."},
                 "account_id": MAIL_ACCOUNT_PARAM,
                 **due_fields(),
             },

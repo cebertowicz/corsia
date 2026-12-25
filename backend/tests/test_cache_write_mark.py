@@ -166,11 +166,11 @@ def test_where_to_look_drops_only_cost_measures_during_break():
 
 def test_migration_is_idempotent(isolated_db):
     from infra.database import get_db
-    from infra.migration_232_to_233_one_hour_writes import migrate_232_to_233
+    from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
     db = get_db()
     try:
-        migrate_232_to_233(db)
-        migrate_232_to_233(db)
+        migrate_234_to_235(db)
+        migrate_234_to_235(db)
         assert db.execute("SELECT count(*) FROM sqlite_master WHERE name='idx_llm_usage_cache_write_split_start'").fetchone()[0] == 1
     finally:
         db.close()

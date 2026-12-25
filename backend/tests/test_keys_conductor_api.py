@@ -15,20 +15,14 @@ from infra.conductor import (
 )
 
 import json
-import re
-import sqlite3
-from contextlib import closing
 
 import pytest
 
 from infra import key_store
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from infra.database_migrations import MIGRATIONS
-from infra.migration_96_to_97_key_store import migrate_96_to_97
-from infra.migration_106_to_107_key_store_credentials import _add_value_ref
-from infra.schema import SCHEMA_VERSION
 from tests.registry_helpers import make_thread
+from tests.v041_database import assert_upgrade_matches_fresh
 from tools.conductor_api_policy import off_limits
 from tools.corsia_api import CorsiaApiTool
 
@@ -95,34 +89,5 @@ async def test_every_value_route_is_off_limits(conductor, method, path, body):
     assert key_store.entry_metadata("web-search")["is_set"] is False
 
 
-def test_the_key_store_step_is_registered_at_96_on_the_current_ladder():
-    assert SCHEMA_VERSION == 233
-    assert MIGRATIONS[96] is migrate_96_to_97
-
-
-def test_the_steps_add_both_tables_idempotently_and_match_a_fresh_schema():
-    from infra.database import initialize_schema
-
-    def tables(db: sqlite3.Connection) -> dict[str, str]:
-        return {
-            # ALTER TABLE ADD COLUMN splices in its own spacing; only the tokens matter.
-            name: re.sub(r"\s*([,()])\s*", r"\1", " ".join(sql.split()))
-            for name, sql in db.execute(
-                "SELECT name, sql FROM sqlite_master WHERE type='table'"
-                " AND name IN ('key_store_entries', 'key_write_attempts')"
-            )
-        }
-
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE auth_tokens (token_hash TEXT PRIMARY KEY)")
-        migrate_96_to_97(db)
-        migrate_96_to_97(db)
-        # The 105 -> 106 step adds value_ref; the fresh schema has it from the start.
-        _add_value_ref(db)
-        _add_value_ref(db)
-        migrated = tables(db)
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        fresh = tables(db)
-    assert set(migrated) == {"key_store_entries", "key_write_attempts"}
-    assert migrated == fresh
+def test_an_upgraded_database_has_the_fresh_key_tables():
+    assert_upgrade_matches_fresh("key_store_entries", "key_write_attempts")

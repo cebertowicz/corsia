@@ -5,6 +5,7 @@
 	import type { CostMark } from '$lib/stores/measurementCost';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { humanTokens } from '$lib/format';
+	import { stackWhenTooWide } from '$lib/actions/stackWhenTooWide';
 	import Button from './ui/Button.svelte';
 
 	type Row = ModelsState['rows'][number];
@@ -100,7 +101,7 @@
 	{:else}
 		<div class="body">
 			<div class="table-wrap">
-				<table>
+				<table use:stackWhenTooWide>
 					<thead>
 						{#if sizeColumns.length}
 							<tr>
@@ -196,8 +197,9 @@
 </section>
 
 <style>
-	/* No card of its own: the Cost card around it supplies the surface. */
+	/* No card of its own: the Cost card around it supplies the surface. It is a container because the side navigation changes its width in the same window. */
 	.models {
+		container: models / inline-size;
 		display: grid;
 		gap: 10px;
 		min-width: 0;
@@ -242,7 +244,7 @@
 	.qualifier { display: block; font-size: var(--text-footnote); font-weight: 400; color: var(--text-secondary); }
 	.share { min-width: 0; align-self: start; }
 	/* The approved chart-heading style, as the other Measurement charts. */
-	.share h4 { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
+	.share h4 { margin: 0 0 var(--space-2); color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
 	.pie-row { display: grid; gap: 14px; align-items: center; min-width: 0; }
 	.pie {
 		width: min(300px, 100%);
@@ -258,7 +260,7 @@
 		font-size: 13px;
 		color: var(--text-primary);
 	}
-	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; min-height: var(--list-row-min-height); }
+	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-2); min-height: var(--list-row-min-height); }
 	.legend span { overflow-wrap: anywhere; }
 	.legend i { width: 12px; height: 12px; }
 	.legend b { font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -274,13 +276,16 @@
 	.note,
 	.refreshing { font-size: var(--text-footnote); }
 	@keyframes pulse { to { opacity: 0.55; } }
+	/* The legend goes beside the pie in a window of 760px or more, as before, but only where that leaves it about 200px: with less, its names break inside a word. */
 	@media (min-width: 760px) {
-		.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
-		.pie { margin: 0; }
+		@container models (min-width: 530px) {
+			.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
+			.pie { margin: 0; }
+		}
 	}
-	/* Narrow: each model is a block, its name and task count on one line, then one short line per size class. */
-	@media (max-width: 600px) {
-		table,
+	/* On a phone, or where the table doesn't fit (stackWhenTooWide): each model is a block, its name and task count on one line, then one short line per size class. */
+	table:global(.stacked) {
+		&,
 		tbody { display: block; }
 		thead {
 			position: absolute;

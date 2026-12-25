@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from infra.migration_142_to_143_decision_source_index import migrate_142_to_143
+from infra.database_migrations import migrate_to_current
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 _INDEX = "idx_artifact_identities_decision_source"
 
@@ -14,18 +16,9 @@ def _index_sql(db):
     return None if row is None else row[0]
 
 
-def test_a_full_v142_install_takes_the_step_and_ends_where_a_fresh_install_starts():
-    from infra.database import initialize_schema
-    from infra.database_migrations import MIGRATIONS, migrate_to_current
-    from infra.schema import SCHEMA_VERSION
-
-    assert SCHEMA_VERSION == 233 and MIGRATIONS[142] is migrate_142_to_143
-    fresh = sqlite3.connect(":memory:")
-    initialize_schema(fresh)
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    db.execute("DROP TABLE activity_draft_acknowledgements")  # Added after schema 142.
-    db.execute(f"DROP INDEX {_INDEX}")
+def test_an_upgrade_keeps_decisions_whose_details_are_not_json():
+    assert_upgrade_matches_fresh("artifact_identities")
+    db = v041_database()
     rows = [
         ("d1", "plan-decision", json.dumps({"plan_decision": {"source_node_id": "n1", "node_id": "r1"}})),
         ("d2", "plan-decision", "not json"),
@@ -36,23 +29,13 @@ def test_a_full_v142_install_takes_the_step_and_ends_where_a_fresh_install_start
         " VALUES (?,'local',?,?,?,'t','t')",
         [(row_id, kind, row_id, metadata) for row_id, kind, metadata in rows],
     )
-    db.execute("PRAGMA user_version=142")
     db.commit()
 
-    result = migrate_to_current(db, SCHEMA_VERSION)
+    migrate_to_current(db, SCHEMA_VERSION)
 
-    assert (result.migrated, result.from_version, result.to_version) == (True, 142, 233)
-    # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:
-    # that table is compared by columns, every other object by its SQL.
-    schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
-              "AND NOT (type='table' AND name='action_drafts') ORDER BY type,name")
-    drafts = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('action_drafts') ORDER BY name"
-    assert db.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-    assert db.execute(drafts).fetchall() == fresh.execute(drafts).fetchall()
     assert _index_sql(db) is not None
-    assert db.execute("SELECT COUNT(*) FROM artifact_identities").fetchone()[0] == 3
-    migrate_142_to_143(db)  # a second run changes nothing
-    assert not migrate_to_current(db, SCHEMA_VERSION).migrated
+    kept = db.execute("SELECT id,type,metadata FROM artifact_identities WHERE integration='local' ORDER BY id").fetchall()
+    assert [tuple(row) for row in kept] == rows
 
 
 def test_a_task_finds_its_decisions_through_the_index():

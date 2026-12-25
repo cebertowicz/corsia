@@ -56,8 +56,14 @@ def atomic_rename_noreplace_at(
     parent_fd: int,
     source_name: str,
     destination_name: str,
+    *,
+    destination_fd: int | None = None,
 ) -> None:
-    """Atomically rename two entries through one already-bound parent fd."""
+    """Atomically rename an entry through already-bound parent handles.
+
+    Both names are in ``parent_fd`` unless ``destination_fd`` names the folder
+    the entry moves to.
+    """
     if (
         Path(source_name).name != source_name
         or Path(destination_name).name != destination_name
@@ -96,7 +102,7 @@ def atomic_rename_noreplace_at(
     result = rename(
         parent_fd,
         os.fsencode(source_name),
-        parent_fd,
+        parent_fd if destination_fd is None else destination_fd,
         os.fsencode(destination_name),
         flags,
     )

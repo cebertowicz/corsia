@@ -1,8 +1,7 @@
-"""Schema v84 gives existing databases the write-hold indexes fresh installs have.
+"""An upgraded database has the write-hold indexes fresh installs have.
 
-Two claims matter. A database that reaches v84 through migration 83 -> 84
-carries exactly the indexes the fresh schema creates, from one shared
-definition; and the reads made under the write lock actually search them with
+Two claims matter. An upgraded database carries exactly the indexes the fresh
+schema creates; and the reads made under the write lock actually search them with
 no planner statistics, which is how production databases run. The plans are
 read from the statements the real functions execute, not from copied SQL, so
 an edited query that stops using its index fails here.
@@ -18,9 +17,8 @@ import pytest
 
 from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_83_to_84_write_hold_indexes import migrate_83_to_84
 from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
+from tests.v041_database import v041_database
 
 #: sqlite records an index's own statement text, minus its ``IF NOT EXISTS``;
 #: each value here is one flattened line of that text.
@@ -48,27 +46,6 @@ def _fresh_indexes() -> dict[str, str]:
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
         return _write_hold_indexes(db)
-
-
-def _build_existing_v83_database(path) -> None:
-    """Write a v83 database: current tables, live rows, no write-hold indexes."""
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        rewind_to_v88_policy(db)
-        db.execute(
-            "INSERT INTO threads (id,user_id,title,model,next_message_seq,"
-            "created_at,updated_at) VALUES ('t-1','u','T','m',2,'t0','t0')"
-        )
-        db.execute(
-            "INSERT INTO messages (id,thread_id,role,content,created_at,seq,input_order,"
-            "delivery_state) VALUES ('m-1','t-1','user','body','t0',1,1,'queued')"
-        )
-        for name in _EXPECTED_INDEXES:
-            db.execute(f"DROP INDEX {name}")
-        db.execute("PRAGMA user_version=83")
-        db.commit()
-        # Without this the upgrade below would prove nothing.
-        assert _write_hold_indexes(db) == {}
 
 
 def _connection_with_thread() -> sqlite3.Connection:
@@ -103,11 +80,6 @@ def _searches(db: sqlite3.Connection, statements: list[str], alias: str) -> list
     """Every plan step that reads ``alias`` across the statements."""
     return [step for sql in statements for step in _plan(db, sql)
             if step.startswith((f"SEARCH {alias} ", f"SCAN {alias}"))]
-
-
-def test_the_step_is_registered_at_83_and_84_is_current() -> None:
-    assert SCHEMA_VERSION == 233
-    assert MIGRATIONS[83] is migrate_83_to_84
 
 
 def test_fresh_install_carries_exactly_the_write_hold_indexes() -> None:
@@ -238,45 +210,34 @@ def test_queued_index_wins_whichever_index_was_created_first() -> None:
         db.rollback()
 
 
-def test_v83_upgrade_lands_the_same_indexes_a_fresh_install_has(tmp_path) -> None:
-    path = tmp_path / "write-hold-indexes-v83.db"
-    _build_existing_v83_database(path)
+def test_an_upgrade_lands_the_same_write_hold_indexes_a_fresh_install_has() -> None:
+    with closing(v041_database()) as db:
+        db.execute(
+            "INSERT INTO messages (id,thread_id,role,content,created_at,seq,input_order,"
+            "delivery_state) VALUES ('m-1','thread-1','user','body','t0',9,1,'queued')"
+        )
+        db.commit()
+        migrate_to_current(db, SCHEMA_VERSION)
 
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        assert (result.migrated, result.from_version, result.to_version) == (True, 83, SCHEMA_VERSION)
-        assert _write_hold_indexes(db) == _fresh_indexes()
-        assert db.execute("SELECT content, delivery_state FROM messages WHERE id='m-1'").fetchone() == (
+        assert _write_hold_indexes(db) == _fresh_indexes() == _EXPECTED_INDEXES
+        assert tuple(db.execute("SELECT content, delivery_state FROM messages WHERE id='m-1'").fetchone()) == (
             "body", "queued",
         )
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated
 
 
-def test_the_step_skips_tables_a_database_lacks() -> None:
-    """A partial database indexes what it has instead of failing the whole ladder."""
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE active_turns (id TEXT, thread_id TEXT, status TEXT)")
-        migrate_83_to_84(db)
-
-        assert _write_hold_indexes(db) == {
-            "idx_active_turns_thread_status": _EXPECTED_INDEXES["idx_active_turns_thread_status"],
-        }
-
-
-def test_the_step_repeats_cleanly_and_never_claims_the_version(tmp_path) -> None:
-    """A half-applied 83 -> 84 must be safe to run again on the next startup."""
-    path = tmp_path / "write-hold-indexes-retry.db"
-    _build_existing_v83_database(path)
-
-    with closing(sqlite3.connect(path)) as db:
-        migrate_83_to_84(db)
-        migrate_83_to_84(db)
+def test_the_queue_read_step_repeats_cleanly_and_never_claims_the_version() -> None:
+    """A half-applied step must be safe to run again on the next startup."""
+    names = "SELECT name FROM sqlite_master WHERE type='index' ORDER BY name"
+    with closing(v041_database(version=210)) as db:
+        before = [row[0] for row in db.execute(names)]
+        MIGRATIONS[210](db)
+        once = [row[0] for row in db.execute(names)]
+        MIGRATIONS[210](db)
         db.commit()
 
-        assert _write_hold_indexes(db) == _EXPECTED_INDEXES
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 83
-        result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 83, SCHEMA_VERSION)
+        assert len(once) == len(before) + 2
+        assert [row[0] for row in db.execute(names)] == once
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 210
+        assert migrate_to_current(db, SCHEMA_VERSION).from_version == 210
         assert _write_hold_indexes(db) == _fresh_indexes()
-        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1

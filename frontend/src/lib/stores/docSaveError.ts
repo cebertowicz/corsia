@@ -42,10 +42,11 @@ export function saveErrorIsGeneric(error: unknown): boolean {
 }
 
 /**
- * The stable reason a save was refused (`detail.code`), or null when it names none.
+ * The stable reason a save was refused (`detail.code`, or a live refusal's kind), or null when it names none.
  * A caller that must behave differently for one refusal keys on this, never on wording.
  */
 export function saveErrorCode(error: unknown): string | null {
+	if (error instanceof LiveOperationError) return error.kind ?? null;
 	const detail = refusalDetail(error);
 	return detail && typeof detail === 'object' && typeof detail.code === 'string' ? detail.code : null;
 }

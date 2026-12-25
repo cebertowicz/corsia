@@ -1,5 +1,6 @@
 """Connected-app reach and trusted context assembly for tool execution."""
 
+import asyncio
 from copy import deepcopy
 from typing import Any, Callable
 
@@ -32,6 +33,23 @@ async def mcp_reach_refusal(tool: Tool, thread_context: dict[str, Any]) -> str |
 def strip_reserved_context(params: dict[str, Any], reserved: Callable[[object], bool]) -> dict[str, Any]:
     """Copy provider arguments without backend-owned identity or lease keys."""
     return {key: value for key, value in deepcopy(params).items() if not reserved(key)}
+
+
+def native_turn_stop(context: dict[str, Any]) -> asyncio.Event | None:
+    """The stop event of the exact native turn that made this call, or None on any other route.
+
+    The native loop lets a running tool finish after a Stop, so a write is never cut
+    short. A tool that can end early without losing anything watches this event.
+    """
+    from infra import state
+
+    event = state._active_turns.get(context.get("_thread_id"))
+    if event is None:
+        return None
+    identity = context.get("_host_access_turn_identity")
+    if identity is not None and getattr(event, "turn_identity", None) == identity:
+        return event
+    return None
 
 
 def inject_context(

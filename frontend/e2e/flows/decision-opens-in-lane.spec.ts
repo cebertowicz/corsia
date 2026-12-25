@@ -213,9 +213,11 @@ test('a status notice arriving over an open decision leaves its words where they
 		await page.waitForTimeout(400);
 		const box = (await notice.boundingBox())!;
 		expect(Math.abs((await option.boundingBox())!.y - before), `the option stays put at ${width}, motion ${motion}`).toBeLessThan(1);
-		// The pane makes room for the notice once: its own tab row starts right below, not a second notice's height down.
+		// Beside the chat the notice ends before the pane starts. A pane that fills the window makes room for it once:
+		// its own tab row starts right below, not a second notice's height down.
 		const strip = (await page.locator('.decision-leaf .panel-strip').boundingBox())!;
-		expect(strip.y).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
+		if (width === 1440) expect(strip.x, 'the notice covers no part of the pane').toBeGreaterThanOrEqual(box.x + box.width - 0.5);
+		else expect(strip.y).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
 		const canvas = (await page.locator('.decision-leaf .canvas').boundingBox())!;
 		expect(canvas.y - strip.y, `one notice's room at ${width}`).toBeLessThan(box.height + strip.height);
 		if (motion === 'reduce') await shot(page, `notice-${width}`);

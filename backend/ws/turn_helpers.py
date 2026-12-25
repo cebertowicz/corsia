@@ -89,10 +89,9 @@ async def settle_preadmitted_failure(
         terminal_failure = receipt_error
     hook = None
     if outcome == "error" and request.settle_delivery_terminal is not None:
-        from infra.failed_child_admission import record_failed_child
+        from infra.failed_child_admission import failed_child_hook
 
-        def hook(db, thread_id, turn_id):
-            return record_failed_child(db, thread_id, detail, turn_id=turn_id)
+        hook = failed_child_hook(detail)
     try:
         await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release,
                                          admission_failure_hook=hook)

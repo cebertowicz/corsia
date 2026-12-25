@@ -10,7 +10,6 @@ unchanged reading); and the 97 -> 98 migration on an existing database.
 from __future__ import annotations
 
 from contextlib import closing
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -19,17 +18,16 @@ from connections import harness_usage
 from core.turn_core import TurnIdentity
 from core.turns_util import usage_call_fields
 from external_harness_usage_helpers import persist_turn
-from infra.database import get_db, initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
+from infra.database import get_db
+from infra.database_migrations import migrate_to_current
 from infra.llm_usage import record_llm_usage
-from infra.migration_97_to_98_effort_and_limit_history import migrate_97_to_98
-from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.schema import SCHEMA_VERSION
 from plans import usage_calls
 from subagents import cc_event_usage, codex_usage_calls
 from subagents.cc_runtime_state import _Live
 from subagents.codex_runtime_state import _LiveCodex
 from subagents.usage_model import usage_effort
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 from vendor_account_fixtures import default_receipt
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
@@ -204,51 +202,24 @@ def test_the_history_index_serves_an_account_window_between_two_times(isolated_d
 # -- migration ----------------------------------------------------------------
 
 
-def test_the_step_is_registered_at_97() -> None:
-    assert SCHEMA_VERSION == 233
-    assert MIGRATIONS[97] is migrate_97_to_98
-
-
-def test_the_migration_upgrades_an_existing_database_and_keeps_its_rows() -> None:
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        db.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
-        db.execute("DROP TABLE limit_observations")
+def test_an_upgrade_keeps_usage_with_and_without_an_effort() -> None:
+    with closing(v041_database()) as db:
         db.execute(
-            "INSERT INTO llm_usage (id,thread_id,model,created_at) VALUES ('old','t','m','2026-10-01')")
-        db.execute("PRAGMA user_version=97")
+            "INSERT INTO llm_usage (id,thread_id,model,created_at,reasoning_effort) VALUES ('high','t','m','2026-10-01','high')")
         db.commit()
 
         migrate_to_current(db, SCHEMA_VERSION)
 
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert db.execute("SELECT reasoning_effort FROM llm_usage WHERE id='old'").fetchone() == (None,)
-        assert db.execute("SELECT COUNT(*) FROM limit_observations").fetchone() == (0,)
+        rows = db.execute("SELECT id, reasoning_effort FROM llm_usage ORDER BY id").fetchall()
+        assert [tuple(row) for row in rows] == [("high", "high"), ("usage-1", None)]
         index = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_limit_observations_window'"
         ).fetchone()
         assert index is not None
 
 
-def test_the_migration_matches_a_fresh_install() -> None:
-    def shape(db: sqlite3.Connection) -> tuple:
-        columns = [tuple(r[1:3]) for r in db.execute("PRAGMA table_info(llm_usage)")]
-        history = [tuple(r[1:3]) for r in db.execute("PRAGMA table_info(limit_observations)")]
-        return columns, history
-
-    with closing(sqlite3.connect(":memory:")) as fresh, closing(sqlite3.connect(":memory:")) as old:
-        initialize_schema(fresh)
-        initialize_schema(old)
-        old.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
-        # The split columns move to the tail when step 98 re-adds the dropped one,
-        # so drop them here and let step 230 re-add them in declared order.
-        old.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
-        old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
-        old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
-        old.execute("DROP TABLE limit_observations")
-        migrate_97_to_98(old)
-        migrate_230_to_231(old)
-        assert shape(old) == shape(fresh)
+def test_upgraded_usage_and_limit_history_match_a_fresh_install() -> None:
+    assert_upgrade_matches_fresh("llm_usage", "limit_observations")
 
 
 def test_a_reset_only_frame_on_a_read_window_appends_nothing(account) -> None:

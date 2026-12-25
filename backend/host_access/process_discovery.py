@@ -8,6 +8,7 @@ tools that validate and signal a discovered process.
 from __future__ import annotations
 
 import math
+import os
 from typing import Sequence
 
 import psutil
@@ -72,7 +73,7 @@ def discover_processes(
         searchable = " ".join(
             (
                 metadata.name,
-                metadata.executable,
+                metadata.executable or "",
                 *metadata.arguments,
             )
         ).casefold()
@@ -96,22 +97,34 @@ def metadata_for_process(process: psutil.Process, values: frozenset[str] | None)
     """One process's metadata, its arguments with every saved value blanked as out of a command's output.
 
     ``values`` comes from :func:`saved_values`; when it is None (they couldn't be read) the arguments are empty.
+    When the system denies the executable of a process of CORSIA's own account (macOS withholds a hardened app's),
+    its other fields are kept, with ``executable`` and ``executable_fingerprint`` None; nothing can signal it without
+    a fingerprint. Any other process whose executable can't be read is unavailable, as Linux denies it for every
+    other account's process.
     """
     try:
         arguments = process.cmdline()
         parent_pid = process.ppid()
         name = process.name()
         create_time = process.create_time()
+        own_account = process.uids().real == os.getuid()
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
         raise ProcessBindingError("process metadata is unavailable") from exc
     if not math.isfinite(create_time):
         raise ProcessBindingError("process creation time is unavailable")
-    executable, executable_fingerprint = fingerprint_executable(process)
+    executable: str | None
+    executable_fingerprint: str | None
+    try:
+        executable, executable_fingerprint = fingerprint_executable(process)
+    except ProcessBindingError as exc:
+        if not (own_account and isinstance(exc.__cause__, psutil.AccessDenied)):
+            raise
+        executable = executable_fingerprint = None
     return ProcessMetadata(
         pid=process.pid,
         parent_pid=parent_pid,
         name=name[:200],
-        executable=executable[:1024],
+        executable=executable and executable[:1024],
         arguments=() if values is None else tuple(
             script_blanking.text(argument, values) for argument in _redact_arguments(arguments)),
         create_time=create_time,
@@ -131,4 +144,7 @@ def describe_bound_process(
         create_time=create_time,
         executable_fingerprint=executable_fingerprint,
     )
-    return metadata_for_process(process, saved_values())
+    target = metadata_for_process(process, saved_values())
+    if target.executable_fingerprint is None:
+        raise ProcessBindingError("process executable identity is unavailable")
+    return target

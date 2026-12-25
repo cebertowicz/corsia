@@ -74,15 +74,6 @@ def _listed(config: dict, field: str) -> list[str]:
     return names
 
 
-def referenced_entries(server: str, config: dict) -> set[str]:
-    """Every store entry ``config`` refers to."""
-    return {
-        entry_name(server, field, var)
-        for field in _KINDS
-        for var in _listed(config, field)
-    }
-
-
 def split_scheme(value: str) -> tuple[str | None, str]:
     """``(scheme, token)`` for ``<known scheme> <token>``; ``(None, value)`` for anything else."""
     match = _SCHEMED_VALUE.fullmatch(value.strip())

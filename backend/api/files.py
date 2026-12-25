@@ -24,7 +24,7 @@ from doceditor import health_records
 from infra import config
 from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 from registry import service as registry_service
 from registry.path_access import path_allowed
 
@@ -110,8 +110,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         result["history"] = False
     notification = result.pop("_notification")
     if thread_id:
-        # Outside the db worker: the WS nudge needs the running event loop.
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result
 
 
@@ -210,7 +209,8 @@ async def write_content(token: str, body: WriteBody):
         if word := _REFUSED_SAVE_WORDS.get(exc.kind):
             await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
-            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+            # The tab keys on the code: once the person has read this, closing drops the text, as it says.
+            raise HTTPException(404, {"code": exc.kind, "message": MISSING_SAVE_MESSAGE}) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.
             # Typed text is different: nothing retries, the tab keeps it, and the person decides.
@@ -265,5 +265,5 @@ async def register(token: str, body: RegisterBody):
     result = await run_in_db(_register)
     notification = result.pop("_notification")
     if body.thread_id:
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result

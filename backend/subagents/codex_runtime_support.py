@@ -11,6 +11,7 @@ from typing import Any
 
 from infra.database import get_db
 from infra.db_async import run_in_db
+from subagents.codex_process import family_exited
 from subagents.codex_runtime_state import (
     _APP_SESSIONS,
     _CODEX_THREADS,
@@ -19,6 +20,8 @@ from subagents.codex_runtime_state import (
 
 log = logging.getLogger(__name__)
 
+# App-servers that left their thread's slot before their exit was confirmed, by id(): (thread id, session).
+_SET_ASIDE_SESSIONS: dict[int, tuple[str, object]] = {}
 
 
 def require_owned_accept_db(db) -> None:
@@ -299,6 +302,22 @@ def request_exact_stop(thread_id: str, turn_id: str, expected_live=None):
     return live, session, wait_requests_idle
 
 
+def set_aside_closing_session(thread_id: str) -> bool:
+    """Free the thread's slot of an app-server that is being stopped, or whose stop failed.
+
+    A turn that is starting calls this instead of stopping that app-server again, which can hang or
+    fail. It stays tracked until its exit is confirmed: here, by the stop still waiting for it, or at shutdown.
+    """
+    session = _APP_SESSIONS.get(thread_id)
+    live = _LIVE.get(thread_id)
+    if not getattr(session, "closing", False) or (live is not None and live.session is session):
+        return False
+    _APP_SESSIONS.pop(thread_id)
+    if not family_exited(session):
+        _SET_ASIDE_SESSIONS[id(session)] = (thread_id, session)
+    return True
+
+
 async def terminate_app_session(thread_id: str) -> bool:
     session = _APP_SESSIONS.get(thread_id)
     if session is None:
@@ -310,6 +329,7 @@ async def terminate_app_session(thread_id: str) -> bool:
     if terminate is None:
         return False
     await terminate()
+    _SET_ASIDE_SESSIONS.pop(id(session), None)
     if _APP_SESSIONS.get(thread_id) is not session:
         return False
     _APP_SESSIONS.pop(thread_id, None)
@@ -324,7 +344,8 @@ async def retire_stale_login_session(thread_id: str) -> None:
     if session is None or not await run_in_db(session_login_stale, session, db=None):
         return
     # Stop can abandon the caller's lock during the check, and a newer turn store its own session.
-    if _APP_SESSIONS.get(thread_id) is session:
+    # One already being stopped is left alone: its exit can hang or fail, and must not hold up this turn.
+    if _APP_SESSIONS.get(thread_id) is session and not getattr(session, "closing", False):
         await terminate_app_session(thread_id)
 
 

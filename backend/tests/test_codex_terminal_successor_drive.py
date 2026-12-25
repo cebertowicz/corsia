@@ -59,13 +59,14 @@ def _delivery_state(where: str, *args: str) -> str:
 async def _drain_terminal_under_the_steer_lock(live, terminal: dict):
     """Deliver ``terminal`` behind a steer's barrier, drain it under the lock, then let its drives run."""
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_runtime_event_delivery import (
         arm_delivery_event_barrier,
         release_delivery_event_barrier,
     )
     from subagents.codex_runtime_state import drain_detached_drives
 
-    on_event = codex_runtime._make_on_event(live, THREAD, MagicMock())
+    on_event = codex_turn_spawn._make_on_event(live, THREAD, MagicMock())
     fresh = _make_mock_app_session("provider-writer")
     conn = {"status": "available", "config": {"binary": "codex", "app_server": True}}
     with (

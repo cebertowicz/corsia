@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from contextlib import closing
 
 from core.guidance_manifest import record_dispatch_manifest
 from core.installed_context import persist_prepared_installed_context
@@ -356,14 +357,13 @@ async def _request_active_boundary(thread_id: str) -> None:
     from infra.send_service import request_safe_boundary
     from llm.resolution import resolve_execution_target
 
-    connection = get_db()
-    try:
-        row = connection.execute(
-            "SELECT model FROM active_turns WHERE thread_id=? AND status='running'",
-            (thread_id,),
-        ).fetchone()
-    finally:
-        connection.close()
+    def running_turn():
+        with closing(get_db()) as connection:
+            return connection.execute(
+                "SELECT model FROM active_turns WHERE thread_id=? AND status='running'", (thread_id,),
+            ).fetchone()
+
+    row = await run_in_db(running_turn)
     if row is None:
         return
     target = await run_in_db(resolve_execution_target, str(row["model"]))

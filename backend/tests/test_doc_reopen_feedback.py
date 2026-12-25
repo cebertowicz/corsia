@@ -7,11 +7,10 @@ from contextlib import closing
 
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches
-from infra.database import get_db, initialize_schema, write_transaction
-from infra.database_migrations import migrate_to_current
-from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
+from infra.database import get_db, write_transaction
 from plans import service
+from tests.v041_database import upgraded_v041
+import pytest
 
 
 def _resolved_comment(db, artifact_id: str, *, replacement: str | None = None) -> dict:
@@ -299,32 +298,12 @@ def test_feedback_title_matches_delivery_categories_for_mixed_batch():
     )
 
 
-def test_startup_migrates_existing_feedback_items_to_event_columns(tmp_path):
-    path = tmp_path / "feedback-events-v80.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        db.execute("DROP TABLE doc_feedback_batch_items")
-        db.execute(
-            """CREATE TABLE doc_feedback_batch_items (
-                batch_id TEXT NOT NULL REFERENCES doc_feedback_batches(id) ON DELETE CASCADE,
-                comment_id TEXT NOT NULL REFERENCES doc_comments(id) ON DELETE CASCADE,
-                PRIMARY KEY (batch_id, comment_id)
-            )"""
-        )
-        rewind_to_v88_policy(db)
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("PRAGMA user_version=80")
-        db.commit()
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        assert SCHEMA_VERSION == 233
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+def test_an_upgraded_database_keeps_its_feedback_items_with_the_event_columns():
+    with closing(upgraded_v041()) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(doc_feedback_batch_items)")}
         assert columns == {"batch_id", "comment_id", "event", "event_at", "event_by", "answered_at"}
-        assert "'reopened'" in db.execute(
-            "SELECT sql FROM sqlite_master WHERE name='doc_feedback_batch_items'"
-        ).fetchone()[0]
-        assert "'rejected'" not in db.execute(
-            "SELECT sql FROM sqlite_master WHERE name='doc_feedback_batch_items'"
-        ).fetchone()[0]
-        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
+        items = db.execute("SELECT batch_id,comment_id,event FROM doc_feedback_batch_items").fetchall()
+        assert [tuple(row) for row in items] == [("batch-1", "comment-1", None)]
+        db.execute("UPDATE doc_feedback_batch_items SET event='reopened'")
+        with pytest.raises(sqlite3.IntegrityError, match="event"):
+            db.execute("UPDATE doc_feedback_batch_items SET event='rejected'")

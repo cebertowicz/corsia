@@ -1333,7 +1333,10 @@ def test_serious_correction_subject_requires_permanent_placement(env: Env, tiers
             provenance="agent_recorded", ts="2026-10-20T00:00:00+00:00", subject_key=subject,
             agent_thread_id=THREAD, attributes={"label": "correction"},
         )
-        record_triage(env.db, thread_id=THREAD, subject_key=subject, tier=tier, cause="process_gap", new_work="no")
+        record_triage(
+            env.db, thread_id=THREAD, subject_key=subject, tier=tier, cause="process_gap", new_work="no",
+            went_wrong="It used an old figure.",
+        )
     env.db.commit()
     reply = _place(env, _entry(env))
     if refused:
@@ -1365,7 +1368,10 @@ async def test_serious_triage_added_after_capture_is_not_lost_on_retry(env: Env)
         provenance="agent_recorded", ts="2026-10-20T00:00:00+00:00", subject_key=subject,
         agent_thread_id=THREAD, attributes={"label": "correction"},
     )
-    record_triage(env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no")
+    record_triage(
+        env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
+        went_wrong="It used an old figure.",
+    )
     env.db.execute("UPDATE active_turns SET status='completed' WHERE id='turn-capture'")
     env.db.commit()
     reply = _place(env, entry)
@@ -1392,7 +1398,10 @@ def test_revision_keeps_the_original_serious_correction(env: Env) -> None:
         provenance="agent_recorded", ts="2026-10-20T00:00:00+00:00", subject_key=subject,
         agent_thread_id=THREAD, attributes={"label": "correction"},
     )
-    record_triage(env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no")
+    record_triage(
+        env.db, thread_id=THREAD, subject_key=subject, tier="serious", cause="process_gap", new_work="no",
+        went_wrong="It used an old figure.",
+    )
     env.db.commit()
     reply = _place(env, _entry(env))
     assert "serious" in reply and "permanent" in reply
