@@ -93,6 +93,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import infra.startup_progress as startup_progress
+from infra.db_hold_spans import span
 from infra.sqlite_clone import (
     CloneUnsupported,
     bytes_freed_by_deleting,
@@ -167,6 +168,7 @@ from infra.migration_227_to_228_registration_origin_index import migrate_227_to_
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
 from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.migration_231_to_232_parked_event_index import migrate_231_to_232
+from infra.migration_232_to_233_stored_thread_names import migrate_232_to_233
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -367,6 +369,7 @@ MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 MIGRATIONS[229] = migrate_229_to_230
 MIGRATIONS[230] = migrate_230_to_231
 MIGRATIONS[231] = migrate_231_to_232
+MIGRATIONS[232] = migrate_232_to_233
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -692,6 +695,7 @@ def _backup_foreign_key_violations(
         backup.close()
 
 
+@span("validate")
 def _validate(
     conn: sqlite3.Connection,
     changed_tables: list[str],
@@ -824,7 +828,7 @@ def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> Migrati
                 before_tables = _table_entries(conn)
                 violations_before = _foreign_key_violations(conn) if backup_path is None else None
                 for done, version in enumerate(steps, start=1):
-                    with sanctioned_plan_write():
+                    with sanctioned_plan_write(), span(f"step_{version}"):
                         MIGRATIONS[version](conn)
                     startup_progress.mark("migrating", done=done, total=len(steps))
                 conn.execute(f"PRAGMA user_version={target_version}")

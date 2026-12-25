@@ -296,7 +296,8 @@ async def test_guided_writes_nudge_once_and_keep_guidance_receipt(file_scope, mo
     notifications = []
 
     def notify_changed(artifact):
-        asyncio.get_running_loop()
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
         notifications.append(artifact)
 
     monkeypatch.setattr(service, "notify_changed", notify_changed)

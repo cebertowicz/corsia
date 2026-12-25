@@ -53,14 +53,45 @@ describe('toast anchor', () => {
 
 	it('lets the chat column take over from the main area and hand back', () => {
 		const anchor = createToastAnchorStore();
-		const unregisterMain = anchor.register(column({ left: 280, right: 1440 }));
-		const unregisterChat = anchor.register(column({ left: 280, right: 912 }));
+		const main = anchor.register(column({ left: 280, right: 1440 }));
+		const chat = anchor.register(column({ left: 280, right: 912 }));
 		expect(get(anchor)).toEqual({ x: 596, width: 632 });
 
-		unregisterChat();
+		chat.destroy();
 		expect(get(anchor)).toEqual({ x: 860, width: 1160 });
-		unregisterMain();
+		main.destroy();
 		expect(get(anchor)).toBeNull();
+	});
+
+	it('keeps the chat column when the main area around it registers after it, as both do on a first load', () => {
+		const anchor = createToastAnchorStore();
+		const main = column({ left: 280, right: 1440 });
+		const chat = column({ left: 280, right: 912 });
+		main.append(chat);
+		const chatSurface = anchor.register(chat);
+		anchor.register(main);
+		expect(get(anchor)).toEqual({ x: 596, width: 632 });
+
+		chatSurface.destroy();
+		expect(get(anchor)).toEqual({ x: 860, width: 1160 });
+	});
+
+	it('centres on the part of a column that an overlaid panel leaves showing, and back when it goes', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+		const anchor = createToastAnchorStore();
+		// The panel still sits beside the column when the shell first says how much will show, and then
+		// moves over it. The column is back at its old width by the next frame, so nothing re-measures.
+		const node = column({ left: 280, right: 968 });
+		const main = anchor.register(node, 688);
+		expect(get(anchor)).toEqual({ x: 624, width: 688 });
+		vi.mocked(node.getBoundingClientRect).mockImplementation(
+			() => ({ left: 280, right: 1280, width: 1000 }) as DOMRect,
+		);
+		main.update(688);
+		expect(get(anchor)).toEqual({ x: 624, width: 688 });
+
+		main.update(1000);
+		expect(get(anchor)).toEqual({ x: 780, width: 1000 });
 	});
 
 	it('follows a column that resizes', () => {

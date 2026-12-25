@@ -60,7 +60,7 @@ def test_the_step_is_registered_with_the_full_check_and_the_version_is_current()
     assert MIGRATIONS[222] is migrate_222_to_223
     # It writes existing rows (the delivered-edit backfill), so it is not additive.
     assert 222 not in ADDITIVE_STEPS
-    assert SCHEMA_VERSION == 232
+    assert SCHEMA_VERSION == 233
 
 
 def test_the_claim_table_and_its_indexes_exist():

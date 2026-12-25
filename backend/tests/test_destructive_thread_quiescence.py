@@ -365,7 +365,7 @@ async def test_destructive_boundary_rejects_unretired_idle_provider(
     with pytest.raises(HTTPException) as exc_info:
         await _call_boundary(thread_id)
     assert exc_info.value.status_code == 409
-    assert "did not stop cleanly" in str(exc_info.value.detail)
+    assert f"on thread {thread_id} did not stop cleanly" in str(exc_info.value.detail)
     assert retired == [provider]
     assert _row_count("threads", "id", thread_id) == 1
     assert _row_count("messages", "id", anchor_id) == 1

@@ -16,6 +16,7 @@ if _BACKEND_DIR not in sys.path:
 import infra.config as config  # noqa: E402
 from infra.database import get_db  # noqa: E402
 from subagents import codex_runtime  # noqa: E402
+from subagents import codex_turn_spawn
 from subagents.codex_app_server_events import (  # noqa: E402
     failed_event,
     item_completed_event,
@@ -57,7 +58,7 @@ async def _codex_on_event(thread_id: str, bcast=noop_bcast, *, return_live=False
         name="Codex test",
         corsia_turn=identity,
     )
-    on_event = codex_runtime._make_on_event(live, thread_id, bcast)
+    on_event = codex_turn_spawn._make_on_event(live, thread_id, bcast)
     return (live, on_event) if return_live else on_event
 
 

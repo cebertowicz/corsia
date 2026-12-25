@@ -39,8 +39,8 @@ def _human(user_id: str = "user-1") -> PlanActor:
     return PlanActor(None, user_id, None, kind="user")
 
 
-def _raised_decision(db, *, title: str = "Where should decision state live?"):
-    """Raise one decision that 'owner' authors in its own plan.
+def _raised_decision(db, *, title: str = "Where should decision state live?", parent_id: str | None = None):
+    """Raise one decision that 'owner' authors in its own plan, under ``parent_id`` if given.
 
     Only a plan's owner authors its decisions. 'owner' is a root thread with no
     parent tier, so it also reviews and raises the decision itself.
@@ -48,7 +48,7 @@ def _raised_decision(db, *, title: str = "Where should decision state live?"):
     from plans import decisions
 
     plan = service.ensure_plan("thread", "owner", db=db)
-    source = _task(plan.id, "Implement decisions", db=db)
+    source = _task(plan.id, "Implement decisions", parent_id=parent_id, db=db)
     db.commit()
     decision = decisions.draft(
         plan.id, source_node_id=source.id, mutation_id=_mid(),
