@@ -16,6 +16,7 @@ import errno
 import json
 from pathlib import Path
 import sqlite3
+from traceback import extract_tb
 
 from infra.database import write_transaction
 
@@ -41,21 +42,22 @@ class CleanupReport:
     finished: list[Path] = field(default_factory=list)  # recorded by an earlier run, bytes deleted now
     put_back: list[Path] = field(default_factory=list)  # moved aside, then returned to its place
     kept: list[Path] = field(default_factory=list)  # due when judged, not when checked again; never moved
-    held: list[Path] = field(default_factory=list)  # still in a holding folder
-    left_alone: list[Path] = field(default_factory=list)  # named like a holding folder and not one
+    held: list[Path] = field(default_factory=list)  # still in a holding folder, or named like one and not one
     unread: list[Path] = field(default_factory=list)
     refused: list[Path] = field(default_factory=list)
     leaving: dict[str, list[tuple[Path, datetime]]] = field(default_factory=dict)  # by agent, within 2 days
 
 
 def failure_category(error: BaseException) -> str:
-    """What went wrong, with a file system error's code name and nothing else from the error."""
+    """What went wrong: a file system error's code name, or another error's type and code line. Never its text."""
     if isinstance(error, sqlite3.Error):
         return "a database error"
     if isinstance(error, OSError):
         name = errno.errorcode.get(error.errno) if isinstance(error.errno, int) else None
         return f"a file system error ({name})" if name else "a file system error"
-    return "an unexpected error"
+    frames = extract_tb(error.__traceback__)
+    where = f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+    return f"an unexpected error ({type(error).__name__}{where})"
 
 
 def parse_instant(value: str) -> datetime:

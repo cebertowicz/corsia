@@ -64,7 +64,7 @@ def _settle(_request: dict) -> dict:
 
     report = settle_held(get_db())
     return {name: [str(path) for path in getattr(report, name)]
-            for name in ("finished", "put_back", "held", "left_alone", "unread")}
+            for name in ("finished", "put_back", "held", "unread")}
 
 
 def _look(request: dict) -> dict:

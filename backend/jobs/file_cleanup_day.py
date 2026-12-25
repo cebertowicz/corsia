@@ -13,6 +13,7 @@ from infra.settings import get_update_schedule
 
 _PREFIX = "file-cleanup:"
 _END = "file-cleanup;"
+#: FK8, approved file keep and cleanup design, project owner's decision 2026-12-01: a failed night retries once.
 MAX_ATTEMPTS = 2
 
 
@@ -21,6 +22,7 @@ def record_key(day: date) -> str:
 
 
 def planned_start(day: date, activated_at: str) -> datetime:
+    """When the night's cleanup may start: after the default 03:00 update. It is due from then until midnight."""
     offset = int(hashlib.sha256(activated_at.encode()).hexdigest(), 16) % 60
     return datetime.combine(day, time(4, 10)) + timedelta(minutes=offset)
 

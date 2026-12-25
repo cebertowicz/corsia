@@ -165,14 +165,14 @@ def test_a_working_copy_git_lists_after_the_reading_is_kept(db, workspace, agent
 
 # --- when the registry cannot be settled --------------------------------------
 
-def test_a_registry_that_changes_at_every_try_returns_the_entry_unchecked(db, agent, monkeypatch):  # noqa: F811
+def test_a_registry_that_keeps_changing_is_read_until_it_holds_still(db, agent, monkeypatch):  # noqa: F811
     entry = make_file(agent / "working" / "draft.md")
     artifact = register(db, entry)
     real, tries = remover.write_transaction, []
 
     @contextmanager
     def changed_first(*args, **kwargs):
-        tries.append(register(db, agent / "working" / f"other-{len(tries)}.md"))
+        tries.append(len(tries) < 5 and register(db, agent / "working" / f"other-{len(tries)}.md"))
         with real(*args, **kwargs) as connection:
             yield connection
 
@@ -180,9 +180,9 @@ def test_a_registry_that_changes_at_every_try_returns_the_entry_unchecked(db, ag
 
     report = cleanup.run_cleanup(db, now=SOON)
 
-    assert len(tries) == 3 and entry.read_text() == "work" and state_of(db, artifact) == "active"
-    assert report.put_back == report.unread == [entry] and report.removed == report.refused == []
-    assert removals(db) == [] and holding_folders(agent) == []
+    assert len(tries) == 6 and report.removed == [entry] and report.put_back == report.unread == report.refused == []
+    assert removals(db) == [str(entry)] and state_of(db, artifact) != "active"
+    assert not entry.exists() and holding_folders(agent) == []
 
 
 def test_a_reading_that_failed_is_not_kept_for_the_next_entry(db, agent, monkeypatch):  # noqa: F811

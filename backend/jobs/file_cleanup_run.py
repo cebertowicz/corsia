@@ -18,11 +18,13 @@ from core.file_cleanup_notes import write_night_notes
 from core.file_cleanup_state import CleanupReport, failure_category, load_state
 from core.workspace_top_entries import undeclared_top_entries
 from infra.database import write_transaction
+from infra.outcome_events import record_outcome_event
 from jobs import file_cleanup_day as day
 
 _CUT_SHORT = "the cleanup was cut short"
 _COUNTS = ("removed", "put_back", "kept", "held", "unread", "refused")
 _TERMINAL = ("ok", "ended")
+_ATTEMPTED = "document.file_cleanup.attempted"
 
 
 @contextmanager
@@ -62,8 +64,9 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) ->
         # Retirement uses the plan API. Load it before a cold child acquires any write lock.
         import_module("plans.public")
         _recover(db, current)
-        if not _finish_notes(db, current, zone) or recovery_only:
-            return  # Notes still owed go first. A new night would leave them behind.
+        _finish_notes(db, current, zone)  # Notes still owed go before a new night.
+        if recovery_only:
+            return
         current = now or datetime.now().astimezone()
         result = day.claim(db, current)
         if result is not None:
@@ -138,37 +141,55 @@ def _counts(result: dict, report: CleanupReport, seconds: float) -> None:
 
 
 def _finish_attempt(db, key: str, now: datetime, result: dict, failure: str | None) -> None:
-    result["failure"] = failure
-    result["failed_twice"] = bool(failure and result["attempt"] >= day.MAX_ATTEMPTS)
     result["notes_written"] = False
-    status = "ended" if result["failed_twice"] else "error" if failure else "ok"
     if failure:
         logger.warning("file cleanup attempt {}: {}", result["attempt"], failure)
+    status = _outcome(result, failure)
     with write_transaction(db, scope="finish_file_cleanup") as connection:
         day.save(connection, key, status, result, now)
+        if status == "error":
+            _record_attempt(connection, key, result, now)
+
+
+def _outcome(result: dict, failure: str | None) -> str:
+    """The attempt's status: a first failure is retried once that day (FK8), a second ends the night."""
+    result["failure"] = failure
+    result["failed_twice"] = bool(failure and result["attempt"] >= day.MAX_ATTEMPTS)
+    return "ended" if result["failed_twice"] else "error" if failure else "ok"
+
+
+def _record_attempt(connection, key: str, result: dict, now: datetime) -> None:
+    """One health record per attempt, in the write that ends it. The counts are the night's so far."""
+    record_outcome_event(
+        connection, dedupe_key=f"{_ATTEMPTED}:{day.night_label(key)}:{result['attempt']}", event_name=_ATTEMPTED,
+        source="corsia", provenance="instrumented", ts=now.isoformat(),
+        attributes={"result": "failed" if result["failure"] else "ok", "attempt": result["attempt"],
+                    "seconds": round(result["seconds"], 3), "stuck": len(result.get("stuck", [])),
+                    **{field: result[field] for field in _COUNTS}},
+    )
 
 
 def _needs_notes(latest) -> bool:
     status, result = latest[1:]
-    return (status in _TERMINAL and not result.get("notes_written")
-            and result.get("note_failures", 0) < day.MAX_ATTEMPTS)
+    return status in _TERMINAL and not result.get("notes_written") and not result.get("notes_failed")
 
 
-def _finish_notes(db, now: datetime, zone) -> bool:
-    """Write the last night's notes. False while they are owed; after two failures the night ends without them."""
+def _finish_notes(db, now: datetime, zone) -> None:
+    """Write the last night's notes. A night whose notes can't be written has failed, like any other failure."""
     latest = day.latest(db)
     if latest is None or not _needs_notes(latest):
-        return True
+        return
     key, status, result = latest
     unnamed = counted_only(db, result)
     try:
         with write_transaction(db, scope="file_cleanup_night_notes") as connection:
             write_night_notes(connection, day.night_label(key), result, zone, unnamed)
             day.save(connection, key, status, {**result, "notes_written": True}, now)
-        return True
+            _record_attempt(connection, key, result, now)
     except Exception as error:
-        result["note_failures"] = result.get("note_failures", 0) + 1
-        logger.warning("file cleanup notes, failure {}: {}", result["note_failures"], failure_category(error))
+        logger.warning("file cleanup notes: {}", failure_category(error))
+        status = _outcome(result, f"its notes could not be written: {failure_category(error)}")
+        result["notes_failed"] = status == "ended"
         with write_transaction(db, scope="file_cleanup_note_failure") as connection:
             day.save(connection, key, status, result, now)
-    return not _needs_notes((key, status, result))
+            _record_attempt(connection, key, result, now)

@@ -8,8 +8,8 @@ from datetime import datetime, tzinfo
 
 from infra.passive_digest import NOTE_LINE_LIMIT
 
-LEAVING_NAMED_MAX = 5
-PROJECTS_NAMED_MAX = 3
+#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 and counts the rest.
+NAMED_MAX = 5
 KEEP_ACTION = "To keep one, call keep_file with its path exactly as quoted here."
 
 
@@ -24,8 +24,8 @@ def _not_named(projects: Counter[str | None]) -> str:
     if None in projects:
         return "not named here: cleanup could not check which projects are set to Local models only"
     ordered = sorted(projects.items(), key=lambda item: (-item[1], str(item[0])))
-    named = ", ".join(f"{quoted(str(name))}: {count}" for name, count in ordered[:PROJECTS_NAMED_MAX])
-    more = len(ordered) - PROJECTS_NAMED_MAX
+    named = ", ".join(f"{quoted(str(name))}: {count}" for name, count in ordered[:NAMED_MAX])
+    more = len(ordered) - NAMED_MAX
     rest = f", and {more} more" if more > 0 else ""
     where = "a project" if len(ordered) == 1 else "projects"
     return f"not named here: held in {where} set to Local models only ({named}{rest})"
@@ -36,8 +36,8 @@ def leaving_note(night: str, items: dict[str, str], zone: tzinfo | None, unnamed
     if items:
         ordered = sorted((datetime.fromisoformat(when), path) for path, when in items.items())
         named = "; ".join(f"{quoted(path)} on or after {when.astimezone(zone).date().isoformat()}"
-                          for when, path in ordered[:LEAVING_NAMED_MAX])
-        more = len(ordered) - LEAVING_NAMED_MAX
+                          for when, path in ordered[:NAMED_MAX])
+        more = len(ordered) - NAMED_MAX
         rest = f"; and {more} more" if more > 0 else ""
         lines.append(f"{_yours(len(ordered))} due to leave unless kept "
                      f"(dates are this computer's local dates): {named}{rest}. {KEEP_ACTION}")

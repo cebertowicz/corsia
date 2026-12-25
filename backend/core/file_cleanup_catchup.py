@@ -13,7 +13,7 @@ from infra.message_link_keep import LINK_VISIBILITY_PATH
 from registry.keep_store import write_resolved_keep
 from registry.path_cards import reference_cards, targets
 
-_BATCH = 256
+#: FK4, approved file keep and cleanup design, project owner's decision 2026-12-01: how long a shown link keeps a file.
 _KEEP_PERIOD = timedelta(days=90)
 _WINDOW = "m.role='assistant' AND julianday(m.created_at)>julianday(?)"
 _COLUMNS = f"m.id,m.created_at,{VISIBLE_CONTENT} AS text,t.user_id,t.project_id"
@@ -39,54 +39,58 @@ def catch_up_message_links(db, now: datetime) -> None:
         after = 0
     through = bounds[0] or 0
     _new_messages(db, lower, after, through)
-    _promotions(db, lower, after, bounds[1] or 0)
+    first = _first_promotable(db, lower, previous.get("promotion"))
+    _promotions(db, lower, after, first[0], bounds[1] or 0)
     with write_transaction(db, scope="file_cleanup_message_catchup") as connection:
         state = load_state(connection)
-        state["message_catchup"] = {"message": [through, bounds[2]]}
+        state["message_catchup"] = {"message": [through, bounds[2]], "promotion": first}
         save_state(connection, state)
 
 
 def _new_messages(db, lower: str, after: int, through: int) -> None:
-    while after < through:
-        rows = db.execute(
-            f"SELECT m.rowid AS position,{_COLUMNS} FROM messages m {VISIBLE_CONTENT_JOIN} "
-            "JOIN threads t ON t.id=m.thread_id "
-            f"WHERE m.rowid>? AND m.rowid<=? AND {_WINDOW} "
-            "AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata,?) END,1) != 0 "
-            "ORDER BY m.rowid LIMIT ?",
-            (after, through, lower, LINK_VISIBILITY_PATH, _BATCH),
-        ).fetchall()
-        if not rows:
-            break
-        for row in rows:
-            _keep_message(db, row)
-        after = rows[-1]["position"]
+    _keep_linked(
+        db,
+        f"SELECT {_COLUMNS} FROM messages m {VISIBLE_CONTENT_JOIN} "
+        "JOIN threads t ON t.id=m.thread_id "
+        f"WHERE m.rowid>? AND m.rowid<=? AND {_WINDOW} "
+        "AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata,?) END,1) != 0 "
+        "ORDER BY m.rowid",
+        (after, through, lower, LINK_VISIBILITY_PATH),
+    )
 
 
-def _promotions(db, lower: str, last_message: int, through: int) -> None:
-    after = 0
-    while last_message and after < through:
-        rows = db.execute(
-            f"SELECT s.rowid AS position,{_COLUMNS} FROM message_update_state s "
-            f"JOIN messages m ON m.id=s.message_id AND m.thread_id=s.thread_id {VISIBLE_CONTENT_JOIN} "
-            "JOIN threads t ON t.id=m.thread_id "
-            f"WHERE s.rowid>? AND s.rowid<=? AND s.update_kind='reminder_fallback' "
-            f"AND m.rowid<=? AND {_WINDOW} ORDER BY s.rowid LIMIT ?",
-            (after, through, last_message, lower, _BATCH),
-        ).fetchall()
-        if not rows:
-            break
-        for row in rows:
-            _keep_message(db, row)
-        after = rows[-1]["position"]
+def _first_promotable(db, lower: str, previous: list | None) -> list:
+    """The first update row still inside the Keep period. Those before it can never matter again."""
+    first, message_id = previous or [0, None]
+    if first and not db.execute("SELECT 1 FROM message_update_state WHERE rowid=? AND message_id=?",
+                                (first, message_id)).fetchone():
+        first, message_id = 0, None  # Deleted since, so its rowid may be another row's now.
+    row = db.execute("SELECT rowid,message_id FROM message_update_state WHERE rowid>=? "
+                     "AND julianday(posted_at)>julianday(?) ORDER BY rowid LIMIT 1", (first, lower)).fetchone()
+    return [row[0], row[1]] if row else [first, message_id]
+
+
+def _promotions(db, lower: str, last_message: int, first: int, through: int) -> None:
+    _keep_linked(
+        db,
+        f"SELECT {_COLUMNS} FROM message_update_state s "
+        f"JOIN messages m ON m.id=s.message_id AND m.thread_id=s.thread_id {VISIBLE_CONTENT_JOIN} "
+        "JOIN threads t ON t.id=m.thread_id "
+        "WHERE s.rowid>=? AND s.rowid<=? AND s.update_kind='reminder_fallback' "
+        f"AND m.rowid<=? AND {_WINDOW} ORDER BY s.rowid",
+        (first, through, last_message, lower),
+    )
+
+
+def _keep_linked(db, sql: str, parameters: tuple) -> None:
+    """Keep the files these messages name. The read ends before the first write, holding only messages that name one."""
+    for row in [row for row in db.execute(sql, parameters) if targets(row["text"] or "")]:
+        _keep_message(db, row)
 
 
 def _keep_message(db, row) -> None:
-    text = row["text"] or ""
-    if not targets(text):
-        return
     origin, bases, fallback = card_roots(row["project_id"], db)
-    cards = reference_cards(db, text, bases, row["user_id"], origin=origin, fallback_origin=fallback, strict=True)
+    cards = reference_cards(db, row["text"], bases, row["user_id"], origin=origin, fallback_origin=fallback, strict=True)
     paths = [str(Path(card["path"]).resolve()) for card in cards if _local_available(card)]
     if not paths:
         return

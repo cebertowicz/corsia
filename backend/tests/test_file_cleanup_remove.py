@@ -7,14 +7,17 @@ change or failure returns the entry; after it, only the bytes are left to go.
 from __future__ import annotations
 
 from datetime import timedelta
+import errno
 import fcntl
 import os
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from core import file_cleanup as cleanup, file_cleanup_remove as remover
+from core.file_cleanup_registry import Snapshot
 from core.file_cleanup_remove import settle_held
 from core.workspace_scaffolding import atomic_rename_noreplace_at
 from infra.database import TransactionOwnershipError
@@ -22,11 +25,11 @@ from registry import models
 from registry.holding import holding_name
 from registry.keep_removals import is_recorded, record_removal, removed_for_thread
 from registry.keep_store import write_keep
-from registry.keep_walk import DIRECTORY_FLAGS
+from registry.keep_walk import DIRECTORY_FLAGS, open_directory
 from registry.ownership import release_artifact
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, MOMENTS, SOON, STARTED, WHEN, agent, at, db, holding_folders, make_file, make_folder, register,
-    removals, state_of, workspace,
+    AGENT, MOMENTS, SOON, STARTED, WHEN, agent, at, db, holding_folders, just_before, make_file, make_folder,
+    register, removals, state_of, workspace,
 )
 
 BEFORE_MOVE = ["after the second walk", "before the move"]
@@ -281,30 +284,21 @@ def test_an_entry_nobody_can_check_after_the_move_is_unread_and_not_refused(db, 
     assert report.unread == report.put_back == [entry] and report.refused == [] and removals(db) == []
 
 
-def test_expired_receipt_is_removed_once_before_its_held_entry_is_restored(db, agent, monkeypatch):  # noqa: F811
+def test_a_recorded_entry_still_held_after_30_days_is_deleted_and_never_put_back(db, agent):  # noqa: F811
     work = agent / "working"
-    path = work / "expired.md"
+    path = work / "expired"
     expired = SOON - timedelta(days=31)
-    holding = work / holding_name(expired)
-    held = make_file(holding / path.name, "recover me")
-    os.utime(held, (SOON.timestamp(), SOON.timestamp()))
-    record_removal(path, owner_thread_id=AGENT, is_folder=False, db=db, now=expired)
-    assert is_recorded(db, path, expired)
-    due = [make_file(work / name) for name in ("old-a.md", "old-b.md")]
+    held = make_folder(work / holding_name(expired) / path.name)
+    record_removal(path, owner_thread_id=AGENT, is_folder=True, db=db, now=expired)
+    (held / "sub").chmod(0o555)
 
-    expire = remover.expire_removals
-    expirations = []
+    stuck = settle_held(db, now=SOON)
 
-    def expiry(connection, now):
-        expirations.append(now)
-        expire(connection, now)
-
-    monkeypatch.setattr(remover, "expire_removals", expiry)
-    report = cleanup.run_cleanup(db, now=SOON)
-
-    assert expirations == [SOON]
-    assert report.put_back == [path] and set(report.removed) == set(due)
-    assert path.read_text() == "recover me" and not holding.exists()
+    assert stuck.held == [path] and stuck.put_back == [] and not path.exists()
+    assert is_recorded(db, path, expired) and removed_for_thread(db, AGENT, SOON) == []
+    (held / "sub").chmod(0o755)
+    settled = settle_held(db, now=SOON)
+    assert settled.finished == [path] and settled.put_back == [] and holding_folders(agent) == []
     assert not is_recorded(db, path, expired)
 
 
@@ -326,7 +320,69 @@ def test_bytes_the_disk_will_not_delete_stay_held_and_go_at_the_next_settling(db
     assert settled.finished == [entry] and settled.held == [] and holding_folders(agent) == []
 
 
+def _mount(monkeypatch, folder: Path) -> None:
+    """Make ``folder`` read as another volume's root, as a disk mounted there does."""
+    inode = folder.stat().st_ino
+    for name in ("stat", "fstat"):
+        def read(*args, _real=getattr(os, name), **kwargs):
+            info = _real(*args, **kwargs)
+            if info.st_ino != inode:
+                return info
+            fields = {field: getattr(info, field) for field in dir(info) if field.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_dev": info.st_dev + 1})
+        monkeypatch.setattr(os, name, read)
+
+
+def test_an_entry_with_another_volume_mounted_inside_is_reported_and_stays(db, agent, monkeypatch):  # noqa: F811
+    entry = make_folder(agent / "working" / "draft")
+    _mount(monkeypatch, entry / "sub")
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert report.unread == [entry] and report.removed == report.put_back == [] and removals(db) == []
+    assert (entry / "sub" / "result.txt").read_text() == "work"
+
+
+def test_a_volume_mounted_after_the_record_is_never_deleted_into(db, agent, at, monkeypatch):  # noqa: F811
+    entry = make_folder(agent / "working" / "draft")
+    just_before(monkeypatch, remover, "_delete", lambda: _mount(
+        monkeypatch, holding_folders(agent)[0] / entry.name / "sub"))
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    (holding,) = holding_folders(agent)
+    assert report.held == [entry] and (holding / entry.name / "sub" / "result.txt").read_text() == "work"
+
+
+def test_a_real_volume_under_another_is_not_opened():
+    root = os.open("/", DIRECTORY_FLAGS)
+    try:
+        info = os.stat("dev", dir_fd=root, follow_symlinks=False)
+        if info.st_dev == os.fstat(root).st_dev:
+            pytest.skip("/dev is no volume of its own here")
+        with pytest.raises(OSError) as refused:
+            open_directory("dev", root, info)
+        assert refused.value.errno == errno.EXDEV
+    finally:
+        os.close(root)
+
+
 # --- the record --------------------------------------------------------------
+
+def test_a_removal_reads_the_registry_again_for_as_long_as_others_change_it(db, agent, monkeypatch):  # noqa: F811
+    entry = make_folder(agent / "working" / "draft")
+    real, reads = Snapshot.is_current, []
+
+    def is_current(snapshot, connection):
+        reads.append(True)
+        return len(reads) > 9 and real(snapshot, connection)
+
+    monkeypatch.setattr(Snapshot, "is_current", is_current)
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert report.removed == [entry] and len(reads) == 10 and removals(db) == [str(entry)]
+
 
 def test_a_folder_has_one_record_and_takes_what_was_registered_inside(db, agent):  # noqa: F811
     entry = make_folder(agent / "working" / "draft")
@@ -352,17 +408,30 @@ def _hold(area: Path, *names: str, at=STARTED) -> Path:
     return holding
 
 
-def test_settling_leaves_alone_what_only_looks_like_a_holding_folder(db, workspace, agent):  # noqa: F811
+def test_settling_reports_what_only_looks_like_a_holding_folder_and_leaves_it(db, workspace, agent):  # noqa: F811
     area = agent / "working"
     link = area / holding_name(SOON)
     link.symlink_to(make_folder(workspace / "elsewhere"), target_is_directory=True)
-    odd = [link, make_folder(area / ".corsia-removing-notes"), _hold(area, "one", "two"),
+    odd = [link, make_folder(area / ".corsia-removing-notes"),
            make_file(area / holding_name(WHEN)), make_folder(area / ".corsia-removing-20261399T000000000000Z")]
 
     report = cleanup.run_cleanup(db, now=WHEN)
 
-    assert sorted(report.left_alone) == sorted(odd) and all(path.exists() for path in odd)
+    assert sorted(report.held) == sorted(odd) and all(path.exists() for path in odd)
     assert report.removed == [] and report.put_back == []
+
+
+def test_a_stray_file_in_a_holding_folder_stops_neither_a_return_nor_a_deletion(db, agent):  # noqa: F811
+    area, loose = agent / "working", agent
+    _hold(area, "draft.md", ".DS_Store")
+    _hold(loose, "gone.md", ".DS_Store", at=SOON)
+    record_removal(loose / "gone.md", owner_thread_id=AGENT, is_folder=False, db=db, now=SOON)
+
+    report = settle_held(db, now=SOON)
+
+    assert sorted(report.put_back) == sorted([area / "draft.md", area / ".DS_Store", loose / ".DS_Store"])
+    assert report.finished == [loose / "gone.md"] and not (loose / "gone.md").exists()
+    assert report.held == [] and holding_folders(agent) == []
 
 
 def test_settling_needs_no_activation_and_clears_an_empty_holding_folder(db, agent):  # noqa: F811
@@ -386,7 +455,7 @@ def test_settling_passes_over_a_removal_still_in_progress(db, agent):  # noqa: F
     finally:
         os.close(fd)
 
-    assert (holding / "draft.md").exists() and report.put_back == report.held == report.left_alone == []
+    assert (holding / "draft.md").exists() and report.put_back == report.held == []
     assert settle_held(db).put_back == [agent / "working" / "draft.md"]
 
 

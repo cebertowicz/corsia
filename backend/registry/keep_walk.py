@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -34,21 +35,27 @@ def item_signature(info: os.stat_result) -> tuple:
 def open_directory(name: str, dir_fd: int, expected: os.stat_result) -> int:
     """Open ``name`` under ``dir_fd`` as the very directory ``expected`` describes.
 
-    Raises ``OSError`` for a link, a non-directory or a different directory.
+    Raises ``OSError`` for a link, a non-directory or a different directory, and
+    ``EXDEV`` for another volume mounted there: its files are not the entry's.
     """
     fd = os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
-    opened = os.fstat(fd)
-    if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+            raise OSError("a folder changed while it was opened")
+        if opened.st_dev != os.fstat(dir_fd).st_dev:
+            raise OSError(errno.EXDEV, "another volume is mounted here")
+    except OSError:
         os.close(fd)
-        raise OSError("a folder changed while it was opened")
+        raise
     return fd
 
 
 def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     """Every item of entry ``name`` in the directory open as ``dir_fd``, by its parts below the entry.
 
-    The entry itself is under ``()``. Walks by handle, never through a link, with
-    handles open only along the current path. An I/O error propagates.
+    The entry itself is under ``()``. Walks by handle, never through a link or into
+    another volume, with handles open only along the current path. An I/O error propagates.
     """
     found: dict[tuple[str, ...], os.stat_result] = {(): os.stat(name, dir_fd=dir_fd, follow_symlinks=False)}
 

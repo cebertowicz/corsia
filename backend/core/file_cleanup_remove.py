@@ -54,9 +54,6 @@ from registry.keep_walk import DIRECTORY_FLAGS, item_signature, open_directory, 
 #: A rename the folder or its volume refuses.
 _REFUSED = (OSError, AtomicRenameUnavailableError)
 
-#: How often a removal reads a registry that keeps changing before it gives the entry back.
-_TRIES = 3
-
 
 def _signatures(found: dict) -> dict:
     """What must not differ across the move, which itself changes only the top item's change time."""
@@ -158,11 +155,12 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
     """Write the Deleted record unless something holds the entry now; say whether it was written.
 
     The registry is read before the write lock is taken. Under it the reading is only
-    checked: one that is out of date gives the lock up and is made again.
+    checked: one that is out of date gives the lock up and is made again. Each new
+    reading follows a change someone else committed, so it waits on no one.
     """
     where = {entry.path: held}
     protected: set[str] = set()
-    for _try in range(_TRIES):
+    while True:
         snapshot = registry.current(where)
         due, drafts = snapshot.still_due(db, entry, facts, now, rollout, where)
         if not due:
@@ -171,7 +169,8 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
         evidence = retirement_candidates(db, taken)
         with write_transaction(db, scope="file_cleanup_record") as connection:
             if not snapshot.live_inputs_match(connection, drafts):
-                break
+                report.kept.append(entry.path)
+                return False
             current = identity_evidence(connection, evidence)
             protected.update(artifact_id for artifact_id, _, _ in taken
                              if artifact_id not in evidence or current.get(artifact_id) != evidence[artifact_id])
@@ -188,11 +187,6 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
         # Set after commit. While the lock was held, only this removal changed the snapshot.
         snapshot.stamp = stamp
         return True
-    else:
-        logger.warning("file cleanup: the registry changed at every try to record a removal")
-        raise Unchecked
-    report.kept.append(entry.path)
-    return False
 
 
 def _after_failure(db, entry: Entry, at: datetime, error: Exception, report: CleanupReport) -> bool | None:
@@ -271,11 +265,11 @@ def settle_held(db, report: CleanupReport | None = None, *, now: datetime | None
 
     An entry with its Deleted record is deleted; one without goes back to its
     place, to be judged again like any other. A removal in progress is passed over.
+    What only looks like a holding folder is reported as held and not touched.
     """
     if db.in_transaction:
         raise TransactionOwnershipError("settling held entries requires a clean connection")
     report = report if report is not None else CleanupReport()
-    expire_removals(db, now or datetime.now(timezone.utc))
     areas = WorkAreas(db)
     if not areas.valid:
         report.stopped = INVENTORY  # The scopes read before the failure are still settled.
@@ -291,6 +285,7 @@ def settle_held(db, report: CleanupReport | None = None, *, now: datetime | None
         except OSError as error:
             _log("could not be settled", error)
             report.unread.append(folder.path)
+    expire_removals(db, now or datetime.now(timezone.utc))
     return report
 
 
@@ -301,7 +296,7 @@ def _settle_one(db, folder: WorkFolder, folder_fd: int, holding: str, report: Cl
         return  # Its removal finished meanwhile.
     at = holding_instant(holding)
     if at is None or not stat.S_ISDIR(info.st_mode):
-        report.left_alone.append(folder.path / holding)
+        report.held.append(folder.path / holding)
         return
     held_fd = open_directory(holding, folder_fd, info)
     try:
@@ -309,11 +304,8 @@ def _settle_one(db, folder: WorkFolder, folder_fd: int, holding: str, report: Cl
             fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return  # Its removal is still working.
-        names = os.listdir(held_fd)
-        if len(names) > 1:
-            report.left_alone.append(folder.path / holding)
-            return
-        for name in names:
+        # Another program can add to the folder, as Finder does. Each item has its own record or none.
+        for name in sorted(os.listdir(held_fd)):
             _settle_entry(db, folder, folder_fd, held_fd, name, at, report)
     finally:
         os.close(held_fd)

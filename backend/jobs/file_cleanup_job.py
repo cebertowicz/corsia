@@ -50,8 +50,8 @@ async def _launch(recovery_only: bool) -> None:
         )
         assert process.stdin is not None
         try:
-            if await process.wait() != 0:
-                logger.warning("file cleanup worker stopped: {}", failure_category(RuntimeError()))
+            if (status := await process.wait()) != 0:
+                logger.warning("file cleanup worker stopped with exit status {}", status)
         finally:
             process.stdin.close()
     except Exception as error:
@@ -70,8 +70,8 @@ def _exit_when_parent_closes() -> None:
 def main() -> int:
     from infra.agent_pool_child import lower_priority
 
-    if lower_priority() != "lowered":
-        logger.warning("file cleanup worker CPU priority: {}", failure_category(OSError()))
+    if (priority := lower_priority()) != "lowered":
+        logger.warning("file cleanup worker CPU priority: {}", priority)
     try:
         from infra.database import get_db
         from jobs.file_cleanup_run import run_once

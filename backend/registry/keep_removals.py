@@ -11,6 +11,7 @@ from pathlib import Path
 
 from infra.database import write_transaction
 from registry import models
+from registry.holding import holding_name
 from registry.keep_facts import invalidate
 from registry.path_spelling import Respelling
 from registry.view import _pane_visible_where
@@ -152,13 +153,21 @@ def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: 
 
 
 def expire_removals(db, now: datetime) -> None:
-    """Expire Deleted records and their pane entries before settling held bytes."""
+    """Expire Deleted records and their pane entries, except one whose bytes are still held.
+
+    Without its record a held entry reads as never removed, and settling would put
+    back whatever is left of it. The list stops showing a record at 30 days either way.
+    """
     # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
     cutoff = (now - timedelta(days=30)).isoformat()
+    old = db.execute("SELECT id,path,removed_at FROM file_removals WHERE julianday(removed_at)<julianday(?)",
+                     (cutoff,)).fetchall()
+    gone = json.dumps([row[0] for row in old if _names_nothing(
+        os.path.join(os.path.dirname(row[1]), holding_name(datetime.fromisoformat(row[2]))))])
     with write_transaction(db, scope="file_cleanup_expire_receipts") as connection:
-        connection.execute("DELETE FROM file_removal_panes WHERE removal_id IN "
-                           "(SELECT id FROM file_removals WHERE julianday(removed_at)<julianday(?))", (cutoff,))
-        connection.execute("DELETE FROM file_removals WHERE julianday(removed_at)<julianday(?)", (cutoff,))
+        connection.execute("DELETE FROM file_removal_panes WHERE removal_id IN (SELECT value FROM json_each(?))",
+                           (gone,))
+        connection.execute("DELETE FROM file_removals WHERE id IN (SELECT value FROM json_each(?))", (gone,))
 
 
 def removed_for_thread(db, thread_id: str, now: datetime) -> list[dict]:

@@ -2,12 +2,13 @@
 
 from collections import Counter
 from datetime import time
+import json
 import sqlite3
 
 import pytest
 
 from core.file_cleanup_names import counted_only
-from jobs import file_cleanup_run as run
+from jobs import file_cleanup_day as day, file_cleanup_run as run
 from prompts.file_cleanup_text import corsia_note, leaving_note, quoted
 from tests.file_cleanup_helpers import AGENT, DAY, WHEN, agent, db, make_file, newest, workspace  # noqa: F401
 from tests.test_file_cleanup_night import local, state, thread
@@ -131,14 +132,14 @@ def test_a_local_only_project_whose_folder_is_lost_closes_every_folder_no_projec
     assert set(counted_only(db, {"stuck": [lost, claimed]}).stuck) == {lost}
 
 
-def test_counts_name_three_projects_and_both_notes_can_mix_names_and_counts():
-    held = Counter({"a": 1, 'b"': 4, "c": 2, "d": 3, "e": 1})
+def test_counts_name_five_projects_and_both_notes_can_mix_names_and_counts():
+    held = Counter({"a": 1, 'b"': 4, "c": 2, "d": 3, "e": 1, "f": 1, "g": 1})
     night = "2026-12-25"
     note, named = corsia_note(night, {"failures": {}, "stuck": {"/x": None}, "undeclared": {}}, Counter(), {},
                               {"stuck": held, "undeclared": Counter()})
     assert named == [("stuck", "/x")]
-    assert 'It could not remove 11 entries, not named here: held in projects set to Local models only ' \
-           '("b\\"": 4, "d": 3, "c": 2, and 2 more).' in note
+    assert 'It could not remove 13 entries, not named here: held in projects set to Local models only ' \
+           '("b\\"": 4, "d": 3, "c": 2, "a": 1, "e": 1, and 2 more).' in note
     mixed = leaving_note(night, {"/y": "2026-12-26T00:00:00+00:00"}, None, Counter({"a": 2}))
     assert '"/y" on or after' in mixed and "2 of your files or folders were due to leave within 2 days, not named" in mixed
 
@@ -157,40 +158,52 @@ def break_notes(monkeypatch, times):
     return calls
 
 
-def test_notes_that_fail_once_are_written_before_a_new_night_starts(db, workspace, owner, monkeypatch):
+def attempts(db):
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='document.file_cleanup.attempted' ORDER BY rowid")]
+
+
+def test_a_night_whose_notes_fail_is_retried_once_that_day(db, workspace, owner, monkeypatch):
     make_file(workspace / "stray.txt")
-    calls = break_notes(monkeypatch, times=1)
-    now, later = local(WHEN), local(WHEN + DAY)
+    break_notes(monkeypatch, times=1)
+    now = local(WHEN)
     run.run_once(db, now)
+    status, result = state(db, now)
+    assert status == "error" and "its notes could not be written" in result["failure"]
+    assert "KeyError" in result["failure"] and "private" not in result["failure"]
     assert run.needs_worker(db, now) and not notes(db)
     assert db.execute("SELECT 1 FROM settings WHERE key='half-written'").fetchone() is None
-    run.run_once(db, later)
-    assert len(calls) == 3 and len(notes(db)) == 2  # the owed night, then the new one
-    assert state(db, now)[1]["notes_written"] and state(db, later)[0] == "ok"
+    run.run_once(db, now)
+    assert state(db, now)[0] == "ok" and state(db, now)[1]["notes_written"] and len(notes(db)) == 1
+    assert [(event["attempt"], event["result"]) for event in attempts(db)] == [(1, "failed"), (2, "ok")]
 
 
-def test_a_night_whose_notes_never_write_ends_and_the_next_night_runs(db, workspace, owner, monkeypatch):
+def test_a_night_whose_notes_fail_twice_ends_and_the_next_night_runs(db, workspace, owner, monkeypatch):
     make_file(workspace / "stray.txt")
     calls = break_notes(monkeypatch, times=2)
     now = local(WHEN)
     run.run_once(db, now)
     run.run_once(db, now)
     status, result = state(db, now)
-    assert (status, result["note_failures"], result["notes_written"], len(calls)) == ("ok", 2, False, 2)
+    assert (status, result["attempt"], result["notes_written"], len(calls)) == ("ended", 2, False, 2)
     assert not run.needs_worker(db, now)
     run.run_once(db, now)
-    assert len(calls) == 2
+    assert len(calls) == 2 and [event["result"] for event in attempts(db)] == ["failed", "failed"]
     run.run_once(db, now + DAY)
     assert quoted("stray.txt") in notes(db)[-1]
 
 
-def test_no_new_night_starts_while_the_last_ones_notes_are_owed(db, workspace, owner, monkeypatch):
+def test_notes_the_app_stopped_before_are_written_before_the_new_night(db, workspace, owner, monkeypatch):
     now, later = local(WHEN), local(WHEN + DAY)
     with monkeypatch.context() as patch:
-        patch.setattr(run, "_finish_notes", lambda *_: True)  # The app stopped before the notes.
+        patch.setattr(run, "_finish_notes", lambda *_: None)  # The app stopped before the notes.
         run.run_once(db, now)
-    break_notes(monkeypatch, times=1)
+    assert attempts(db) == []
+    written = []
+    real = run.write_night_notes
+    monkeypatch.setattr(run, "write_night_notes", lambda connection, night, *rest: (
+        written.append(night), real(connection, night, *rest)))
     run.run_once(db, later)
-    assert run.needs_worker(db, later) and state(db, later) == (None, {})
-    run.run_once(db, later)
+    assert written == [day.night_label(day.record_key(at.date())) for at in (now, later)]
     assert state(db, now)[1]["notes_written"] and state(db, later)[0] == "ok"
+    assert [event["result"] for event in attempts(db)] == ["ok", "ok"]

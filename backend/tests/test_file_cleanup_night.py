@@ -199,6 +199,26 @@ def test_catchup_finds_an_older_message_flipped_after_the_watermark(db, workspac
     assert db.execute("SELECT kept_at FROM file_keeps WHERE path=?", (str(path),)).fetchone()[0] == STARTED.isoformat()
 
 
+def test_catchup_stops_reading_update_rows_older_than_the_keep_period(db, workspace, agent):
+    from core.file_cleanup_catchup import _first_promotable
+    from infra.message_update_state import register
+
+    thread(db)
+    rows = []
+    for posted in (STARTED - 200 * DAY, STARTED - 100 * DAY, STARTED, STARTED + DAY):
+        message = insert_message(AGENT, "assistant", "Words.", {"turn_id": "t"}, created_at=posted.isoformat(), db=db)
+        register(db, message, AGENT, "reminder_fallback")
+        rows.append([db.execute("SELECT rowid FROM message_update_state WHERE message_id=?", (message,)).fetchone()[0],
+                     message])
+    db.commit()
+    run.catch_up_message_links(db, STARTED + 2 * DAY)
+    assert load_state(db)["message_catchup"]["promotion"] == rows[2]
+    lower = (STARTED + SECOND).isoformat()
+    assert _first_promotable(db, lower, rows[2]) == rows[3]
+    assert _first_promotable(db, (STARTED + 5 * DAY).isoformat(), rows[3]) == rows[3]  # Nothing newer yet.
+    assert _first_promotable(db, lower, [rows[3][0], "deleted"]) == rows[3]  # Another row's now: read from the start.
+
+
 def test_failed_catchup_leaves_the_watermark_and_files_intact(db, agent, monkeypatch):
     from core import file_cleanup_catchup
 

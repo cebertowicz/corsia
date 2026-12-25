@@ -103,3 +103,33 @@ def test_worker_lowers_disk_priority_for_walk_and_delete_but_not_writes(db, agen
         for scope, policy in enumerate(initial):
             if read_policy()[scope] != policy:
                 assert libc.setiopolicy_np(0, scope, policy) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_dies_leaves_its_exit_status_in_the_log(tmp_path, monkeypatch):
+    from loguru import logger
+
+    from jobs import file_cleanup_job
+
+    script = tmp_path / "dies"
+    script.write_text("#!/bin/sh\nkill -9 $$\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(script))
+    lines = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]))
+    try:
+        await file_cleanup_job._launch(False)
+    finally:
+        logger.remove(sink)
+    assert lines == ["file cleanup worker stopped with exit status -9"]
+
+
+def test_an_unexpected_failure_is_logged_by_its_type_and_never_its_text():
+    from core.file_cleanup_state import failure_category
+
+    assert failure_category(KeyError("/private/name.txt")) == "an unexpected error (KeyError)"
+    try:
+        raise KeyError("/private/name.txt")
+    except KeyError as error:
+        line = error.__traceback__.tb_lineno
+        assert failure_category(error) == f"an unexpected error (KeyError at test_file_cleanup_worker.py:{line})"
