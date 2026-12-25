@@ -671,39 +671,34 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('the row left with its line, the other list stayed open, and the heading took the focus');
 		});
 		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
-			// Reads a height on every frame, and gives each different one with the time since the frame before it. A busy computer
-			// can draw no frame for as long as the whole move takes (180 ms), and then a jump says nothing about the page.
-			type Drawn = { height: number; after: number };
+			// Reads a height on every frame, and gives the different ones. A busy computer can draw no frame for as long as a move
+			// takes (180 ms), so one jump proves nothing: a move is done up to five times, and one that really pops never shows a height between.
 			const over = async (selector: string, press: () => Promise<void>) => {
 				await page.evaluate((target) => {
 					const el = document.querySelector<HTMLElement>(target)!;
-					const heights: Drawn[] = [];
-					(window as unknown as { heights: Drawn[] }).heights = heights;
-					let last = performance.now();
-					const look = () => { const now = performance.now(); heights.push({ height: Math.round(el.getBoundingClientRect().height), after: Math.round(now - last) }); last = now; if (heights.length < 240) requestAnimationFrame(look); };
+					const heights: number[] = [];
+					(window as unknown as { heights: number[] }).heights = heights;
+					const look = () => { heights.push(Math.round(el.getBoundingClientRect().height)); if (heights.length < 240) requestAnimationFrame(look); };
 					requestAnimationFrame(look);
 				}, selector);
 				await press();
 				await page.waitForTimeout(700);
-				return await page.evaluate(() => (window as unknown as { heights: Drawn[] }).heights.filter((value, index, all) => value.height !== all[index - 1]?.height));
+				return await page.evaluate(() => (window as unknown as { heights: number[] }).heights.filter((value, index, all) => value !== all[index - 1]));
 			};
-			const said = (heights: Drawn[]) => heights.map(({ height, after }, index) => index ? `${height} (${after} ms)` : `${height}`).join(', ');
 			const group = '[data-list="sorted"]';
-			const opened = await over(group, () => countButton(page, 'sorted').click());
-			seen.push(`list opening, heights drawn: ${said(opened)}`);
-			const closed = await over(group, () => countButton(page, 'sorted').click());
-			seen.push(`list closing, heights drawn: ${said(closed)}`);
-			await openList(page, 'sorted');
-			await settle(page);
+			const press = () => over(group, () => countButton(page, 'sorted').click());
+			const moves: Record<string, number[][]> = { 'list opening': [], 'list closing': [], 'error line arriving': [] };
+			const shown = (what: string) => moves[what].some((heights) => heights.length > 2);
 			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
-			const line = await over(group, () => link(page, 1).click());
-			seen.push(`error line arriving, heights drawn: ${said(line)}`);
-			await page.unroute('**/api/delegation/threads/*/status*');
-			for (const [what, heights] of [['opening', opened], ['closing', closed], ['the error line', line]] as const) {
-				if (heights.length > 2) continue;
-				expect(heights[1]?.after ?? 0, `${what} was drawn in one jump, between frames too close for the computer to be the cause`).toBeGreaterThanOrEqual(150);
-				seen.push(`${what}: NOT SHOWN, no frame was drawn while it moved`);
+			for (let turn = 0; turn < 5 && !Object.keys(moves).every(shown); turn++) {
+				moves['list opening'].push(await press());
+				moves['error line arriving'].push(await over(group, () => link(page, 1).click()));
+				await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toBeVisible();
+				moves['list closing'].push(await press());
 			}
+			await page.unroute('**/api/delegation/threads/*/status*');
+			for (const [what, turns] of Object.entries(moves)) seen.push(`${what}, heights drawn: ${turns.map((heights) => heights.join(', ')).join(' / again: ')}`);
+			for (const what of Object.keys(moves)) expect(shown(what), `${what} was drawn in one jump every time`).toBe(true);
 		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
 			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
