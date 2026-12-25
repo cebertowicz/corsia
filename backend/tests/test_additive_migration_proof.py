@@ -161,6 +161,19 @@ _PINNED_BODIES = {
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "dead_letter_events" in tables:
             db.execute(CREATE_INDEX)
+''',
+    234: '''
+    def step(conn):
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("llm_usage_hourly", "llm_usage_node_groups"):
+            if table not in tables:
+                continue
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "cache_creation_1h_tokens" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0")
+        if "llm_usage" in tables:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_cache_write_split_start ON llm_usage(created_at) "
+                         "WHERE cache_creation_1h_tokens IS NOT NULL")
     ''',
     233: '''
     def step(conn):
@@ -171,7 +184,7 @@ _PINNED_BODIES = {
             return
         conn.execute(CREATE_NOTE_INDEX)
     ''',
-    234: '''
+    235: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "activity_rank_nudges" not in tables:
@@ -426,7 +439,7 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "ON dead_letter_events(internal_event, external_id)"
     )
 
-    from infra.migration_234_to_235_activity_reviews import COLUMNS as REVIEW_COLUMNS
+    from infra.migration_235_to_236_activity_reviews import COLUMNS as REVIEW_COLUMNS
     assert REVIEW_COLUMNS == (
         ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
         ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),

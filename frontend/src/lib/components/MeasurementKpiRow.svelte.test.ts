@@ -131,6 +131,13 @@ describe('MeasurementKpiRow', () => {
 		expect(host.querySelector('h2')).toBeNull();
 	});
 
+	it('gives the cost tile the served reason instead of a change when its windows do not compare', async () => {
+		measurementCost.update((s) => ({ ...s, data: { ...costData(costPeriod(1.55, 399)), notCompared: { period: '2026-09-30', date: '2026-09-30', reason: 'calculation changed' } } }));
+		await render(state({ current: period(), previous: before }));
+		expect(tile('cost')).toBe('Cost per person-hour of work delivered $1.49 Sep 28 to Oct 4, n 1,187, not compared: calculation changed, Sep 30');
+		expect(tile('minutes')).toContain('-69% vs Sep 21 to Sep 27');
+	});
+
 	it('keeps dates and sample counts together', async () => {
 		await render(state({ current: period(), previous: before }));
 		expect(host.querySelector('[data-kpi="work"] small')!.textContent).toContain('Sep\u00a028 to Oct\u00a04, n\u00a01,349, +206% vs Sep\u00a021 to Sep\u00a027 (n\u00a0451)');

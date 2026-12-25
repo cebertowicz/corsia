@@ -1,4 +1,4 @@
-"""Schema 234 -> 235: where a lead's review of the person's Activity stands.
+"""Schema 235 -> 236: where a lead's review of the person's Activity stands.
 
 ``activity_rank_nudges`` holds one row per (person, scope). These columns keep the scope's review
 and its lead's read of new asks (``plans.ask_review``): when the next review is due, whose review is
@@ -28,7 +28,7 @@ COLUMNS = (
 )
 
 
-def migrate_234_to_235(conn: sqlite3.Connection) -> None:
+def migrate_235_to_236(conn: sqlite3.Connection) -> None:
     """Add the review columns where the scope row lacks them."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "activity_rank_nudges" not in tables:

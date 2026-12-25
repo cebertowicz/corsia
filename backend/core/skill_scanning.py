@@ -6,6 +6,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from core.context_links import LEFT_OUT
 from core.lesson_files import trial_from_validation
 from core.role_context_sources import RoleName, RoleScopeRoot
 from core.skill_registry_types import SkillRow, SkillScope
@@ -147,6 +148,23 @@ def role_skill_root_error(
         status="error",
         errors=[f"role skill root unavailable: {error}"],
         role=role,
+    )
+
+
+def closed_skill_row(row: SkillRow) -> SkillRow:
+    """The omitted row for a skill whose file the agent can't open: its folder's name, nothing read from it."""
+    return SkillRow(
+        name=row.found_at.parent.name,
+        description="",
+        scope=row.scope,
+        scope_id=row.scope_id,
+        path=row.found_at,
+        body_path=row.found_at,
+        metadata={},
+        status="omitted",
+        errors=[LEFT_OUT],
+        role=row.role,
+        found_at=row.found_at,
     )
 
 
