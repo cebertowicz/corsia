@@ -296,6 +296,127 @@ def test_a_read_or_unreadable_file_of_a_local_only_project_is_not_named(measured
     assert out["coverage"]["unavailable_sources"][1] == answer["coverage"]["unavailable_sources"][1]
 
 
+def _installed(db, thread, version, path, *, owner=None):
+    """One chat's installed copy of the lesson at an earlier version, from this file."""
+    from core.installed_context import INSTALLED_SOURCES, RESPONSIBILITY_MAP_SNAPSHOT
+
+    lesson = {"id": LESSON, "behavioral_sha256": version, "name": "sealed-lesson", "path": str(path), "raw_sha256": "b" * 64,
+              "index_line": f"- sealed-lesson: SEALED line ({path})", **({"scope": "thread", "scope_id": owner} if owner else {})}
+    db.execute("INSERT INTO messages(id, thread_id, seq, role, content, created_at, metadata)"
+               " VALUES (?,?,9000,'system','','2026-10-01T00:00:00Z',?)", (
+        f"installed-{thread}", thread, json.dumps({
+            RESPONSIBILITY_MAP_SNAPSHOT: {}, INSTALLED_SOURCES: [
+                {"source_id": "dynamic:skills-index", "inclusion": "included", "metadata": {"lessons": [lesson]}}]})))
+    db.commit()
+
+
+async def _versions(version):
+    """The earlier version's row in the list, and the same version opened, as the plain agent reads them."""
+    path, query = CALLS["lessons (opened)"]
+    person = _person(*CALLS["lessons"])["rows"]
+    rows = (await _agent("agent", *CALLS["lessons"]))["rows"]
+    [row] = [row for row, whole in zip(rows, person, strict=True) if whole["version"] == version]
+    return row, (await _agent("agent", path, {**query, "version": version}))["detail"]
+
+
+@pytest.mark.parametrize("file", ["changed", "deleted"])
+@pytest.mark.parametrize("reviewed_by", [None, "plain"])
+async def test_an_earlier_version_is_withheld_with_the_file_it_came_from(measured, file, reviewed_by):
+    """No current file matches it, and its only owner, if it has one, is a chat the reader may read."""
+    db, path = measured["db"], measured["root"] / "projects" / "beta" / "skills" / "sealed-lesson" / "SKILL.md"
+    _installed(db, "plain", "a" * 64, path)
+    if reviewed_by:
+        path.write_text(path.read_text().replace("owner: sealed", f"owner: {reviewed_by}"))
+    if file == "deleted":
+        path.unlink()
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == LESSON and "SEALED line" in json.dumps(detail)  # nothing is Local only yet
+    _cloud_off(db)
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == detail["id"] == WITHHELD_LOCAL_ONLY
+    assert not _sealed([row, detail])
+    assert row["source_status"] == {"changed": "changed", "deleted": "unavailable"}[file] and detail["reference_count"] == 1
+
+
+async def test_an_earlier_version_from_a_marked_chats_own_folder_is_withheld(measured):
+    db = measured["db"]
+    _mark(db)
+    _installed(db, "plain", "a" * 64, measured["root"] / ".threads" / "sealed" / "skills" / "sealed-lesson" / "SKILL.md", owner="sealed")
+    (measured["root"] / "projects" / "beta" / "skills" / "sealed-lesson" / "SKILL.md").unlink()
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == detail["id"] == WITHHELD_LOCAL_ONLY_CHAT and not _sealed([row, detail])
+
+
+async def test_an_earlier_version_of_a_readable_file_stays(measured):
+    db = measured["db"]
+    _cloud_off(db)
+    folder = measured["root"] / "projects"
+    (folder / "beta" / "skills" / "sealed-lesson" / "SKILL.md").unlink()
+    _installed(db, "plain", "a" * 64, folder / "alpha" / "skills" / "moved" / "SKILL.md")
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == detail["id"] == LESSON and "SEALED line" in json.dumps(detail)
+
+
+async def test_an_earlier_version_from_several_files_is_withheld_with_any_of_them(measured):
+    """Installed from a readable project's file and from a Local only project's: either one's words are the version's."""
+    db = measured["db"]
+    folder = measured["root"] / "projects"
+    path = folder / "beta" / "skills" / "sealed-lesson" / "SKILL.md"
+    _installed(db, "agent", "a" * 64, folder / "alpha" / "skills" / "moved" / "SKILL.md")
+    _installed(db, "plain", "a" * 64, path)
+    path.unlink()
+    row, detail = await _versions("a" * 64)
+    assert {file["path"] for file in row["known_files"]} == {
+        str(folder / "alpha" / "skills" / "moved" / "SKILL.md"), str(path)}
+    _cloud_off(db)
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == detail["id"] == WITHHELD_LOCAL_ONLY and not _sealed([row, detail])
+    assert "moved" not in json.dumps([row, detail])
+
+
+async def test_the_lesson_report_tool_does_not_name_a_versions_files(measured):
+    from tools.lesson_report import LessonReportTool
+
+    _installed(measured["db"], "plain", "a" * 64, measured["root"] / "projects" / "beta" / "skills" / "old" / "SKILL.md")
+    tool = LessonReportTool(measured["root"])
+    for call in ({}, {"lesson_id": LESSON, "version": "a" * 64}):
+        answer = json.loads(str(await tool.execute(_thread_id="agent", scope="all", **call)))
+        assert "error" not in answer and "known_files" not in json.dumps(answer)
+        assert "a" * 64 in json.dumps(answer)
+
+
+def _report_row(**facts):
+    return {"id": LESSON, "name": LESSON, "version": "a" * 64, "owner_ids": [], "source_scope": None, **facts}
+
+
+async def test_a_version_with_no_known_file_or_owner_carries_no_words(measured):
+    """Its installed copies are gone, so a call's offer is all there is: an id and figures, for any reader."""
+    db = measured["db"]
+    db.execute("INSERT INTO context_manifests(id,harness,entries_json,entry_count,created_at) VALUES('old','native',?,1,'t')", (
+        json.dumps([{"source_id": "dynamic:skills-index", "lessons": [{"id": LESSON, "behavioral_sha256": "a" * 64}]}]),))
+    db.execute("INSERT INTO llm_usage(id,thread_id,turn_id,model,context_manifest_id,created_at) VALUES('call','plain','t','m','old',?)",
+               ((datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+    (measured["root"] / "projects" / "beta" / "skills" / "sealed-lesson" / "SKILL.md").unlink()
+    _cloud_off(db)
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == row["name"] == LESSON and not _sealed([row, detail])
+    assert (row["owner_ids"], row["source_scope"], row["known_files"], row["review_after"]) == ([], None, [], None)
+
+
+def test_a_readable_lessons_reference_to_a_local_only_file_is_withheld(measured):
+    """The same words may have been installed from, or read in, a Local only project before the lesson moved."""
+    _cloud_off(measured["db"])
+    folder = measured["root"] / "projects"
+    paths = [str(folder / "beta" / "skills" / "SEALED" / "SKILL.md"), str(folder / "alpha" / "skills" / "a" / "SKILL.md")]
+    answer = {"detail": _report_row(owner_ids=["plain"], references=[
+        {"kind": "installed_boundary", "value": {"path": path, "name": "a", "index_line": f"- a ({path})", "message_id": "m"}}
+        for path in paths] + [{"kind": "indexed", "value": {"id": LESSON, "usage_id": "u"}}])}
+    out = READS["/api/measurement/lessons"](conductor_api_words._Reader("agent", {}, measured["db"]), answer)["detail"]
+    assert out["id"] == LESSON and not _sealed(out) and _shape(out) == _shape(answer["detail"])
+    assert out["references"][0]["value"]["message_id"] == "m"
+    assert out["references"][1:] == answer["detail"]["references"][1:]
+
+
 def test_withholding_reads_no_more_for_more_rows(measured):
     db = measured["db"]
 

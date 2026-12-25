@@ -184,17 +184,21 @@ def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> di
     """The lesson report: its lessons, the file reads it could not match to one, and the files it could not read.
 
     A lesson is withheld with any chat that owns or reviews it, or with the project or chat whose folder its
-    file is in. A read of a file is withheld with the chat that read it, or with the file.
+    file is in. A version no current file matches goes by the files it is known from; one with none, and no
+    owner, carries only its id (a UUID) and figures. A read of a file is withheld with the chat that read it, or
+    with the file.
     """
     detail = answer.get("detail")
     listed = [*answer.get("rows", ()), *answer.get("unidentified_reads", ()), *([detail] if detail else ())]
     unread = (answer.get("coverage") or {}).get("unavailable_sources") or []
-    hidden = documents({row["path"] for row in [*listed, *unread] if row.get("path")})
+    references = (detail or {}).get("references", ())
+    hidden = documents({path for row in [*listed, *unread, *(item["value"] for item in references)]
+                        for path in _lesson_paths(row)})
     withheld.chats([thread for row in listed for _kind, thread in _lesson_places(row)])
 
     def words_for(row: dict) -> str | None:
-        return (next(filter(None, (withheld.owner(*place) for place in _lesson_places(row))), None)
-                or hidden.get(row.get("path") or ""))
+        return next(filter(None, (*(withheld.owner(*place) for place in _lesson_places(row)),
+                                  *map(hidden.get, _lesson_paths(row)))), None)
 
     def lesson(row: dict) -> dict:
         words = words_for(row)
@@ -203,12 +207,17 @@ def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> di
         return {**project_withheld(row, words=words), **{key: row[key] for key in _LESSON_FACTS if key in row},
                 "id": row["id"] and words}
 
+    def reference(item: dict) -> dict:
+        """One record of a lesson the reader may read, which may name a file it may not: the lesson has moved."""
+        words = next(filter(None, map(hidden.get, _lesson_paths(item["value"]))), None)
+        return item if words is None else {**item, "value": project_withheld(item["value"], words=words)}
+
     out = dict(answer)
     for part in ("rows", "unidentified_reads"):
         if part in answer:
             out[part] = [lesson(row) for row in answer[part]]
     if detail:
-        out["detail"] = lesson(detail)
+        out["detail"] = lesson({**detail, **({"references": [reference(item) for item in references]} if references else {})})
     if unread:
         out["coverage"] = {**answer["coverage"], "unavailable_sources": [
             _named(item, hidden.get(item["path"]), "path") for item in unread]}
@@ -216,8 +225,14 @@ def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> di
 
 
 def _lesson_places(row: dict) -> list[tuple[str | None, str | None]]:
-    """The chats and project a report row belongs to, as (kind, id): a lesson's, or the one chat of a file read."""
+    """The chats and projects a report row belongs to, as (kind, id): a lesson's, or the one chat of a file read."""
     if "owner_ids" not in row:
         return [("thread", row["thread_id"])]
-    place = row["source_scope"] or {}
-    return [*(("thread", owner) for owner in row["owner_ids"]), (place.get("scope"), place.get("scope_id"))]
+    scopes = [row["source_scope"], *(file["source_scope"] for file in row.get("known_files", ()))]
+    return [*(("thread", owner) for owner in row["owner_ids"]),
+            *((scope.get("scope"), scope.get("scope_id")) for scope in scopes if scope)]
+
+
+def _lesson_paths(row: dict) -> list[str]:
+    """The files a report row, or one record of a lesson, names."""
+    return [path for path in (row.get("path"), *(file["path"] for file in row.get("known_files", ()))) if path]

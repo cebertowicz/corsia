@@ -96,6 +96,15 @@ def _review_work(row: dict[str, Any], now: str) -> None:
     row["due_work"] = True if True in known_due else None if None in known_due else False
 
 
+def _known_files(candidates: list[dict[str, Any]], retained: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Where a version with no one current file came from: the lesson's files now, and those it was recorded in."""
+    places = [(source.get("path"), source.get("source_scope")) for source in candidates]
+    places += [(fact.get("path"), {"scope": "thread", "scope_id": fact["owner_id"]} if fact.get("owner_id") else None)
+               for fact in retained]
+    files = [{"path": path, "source_scope": scope} for path, scope in places if path]
+    return [file for index, file in enumerate(files) if file not in files[:index]]
+
+
 def build_inventory(
     *, history: list[dict[str, Any]], sources: list[dict[str, Any]],
     retained: list[dict[str, Any]], now: str,
@@ -162,6 +171,8 @@ def build_inventory(
         elif candidates:
             row["source_status"] = "changed"
             row["lifecycle_reason"] = "current source has a different behavioral version"
+        if row["current_source"] is None:
+            row["known_files"] = _known_files(candidates, row["retained"])
         _review_work(row, now)
     return sorted(rows.values(), key=lambda row: (
         row["due_work"] is not True, row["review_after"] or "9999",
