@@ -1389,6 +1389,7 @@ async def test_a_green_head_with_a_cancelled_duplicate_wakes_nobody(gh, wakes, p
     gh.runs(H, run("success", workflow_id=1, id=11), run("cancelled", workflow_id=1, id=12))
     gh.reviewer(H, "success", present="success")
     _received(H, suite=11)
+    _received(H, suite=12)
 
     await _sweep(gh, T0 + timedelta(minutes=46), monkeypatch)
 

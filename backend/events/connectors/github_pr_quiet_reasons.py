@@ -82,8 +82,8 @@ class PrView:
 @dataclass(frozen=True, slots=True)
 class CiState:
     """The head's latest run of each Actions workflow: started, and finished at
-    ``completed_at``. ``cancelled`` names the ones cancelled with no rerun or
-    successor, as ``(workflow name, run id)``. ``suites`` is each finished run's
+    ``completed_at``. ``cancelled`` names the ones whose latest run was cancelled
+    and counts (``ci_state``), as ``(workflow name, run id)``. ``suites`` is each finished run's
     ``(check suite id, latest attempt started at)``; ``attempt`` fingerprints
     them, so a rerun or a new run is a new CI attempt.
     """
@@ -159,8 +159,9 @@ def _passed_or_going(run: dict | None) -> bool:
 def ci_state(body: Any) -> CiState:
     """Summarize ``GET actions/runs?head_sha=H`` by each workflow's latest run.
 
-    A cancelled run superseded by a newer run of its workflow drops out; one
-    with no successor is a non-green ``cancelled`` result, never a pass.
+    A cancelled run drops out when a newer run of its workflow and trigger
+    superseded it, or when an older one passed or is still going. Any other is a
+    non-green ``cancelled`` result, never a pass.
     """
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     latest = _latest_per_workflow([run for run in runs or [] if isinstance(run, dict)])
