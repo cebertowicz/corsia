@@ -2,8 +2,8 @@
 
 The plan's menu and its Pause rule go by it. ``requires_user_action`` means owed now, so it is false for an ask
 whose agent set its own task aside, which Activity still lists in Later. Every case puts one ask through both real
-reads, Activity's route and the plan's projection. They agree on an open leaf of a chat's own plan; Activity
-lists no parent task, so there the menu's own read has the last word.
+reads, Activity's route and the plan's projection. They agree on every ask that is a leaf of its plan. Activity
+lists no step with open work under it, so there the menu's own read has the last word.
 """
 
 from __future__ import annotations
@@ -157,20 +157,23 @@ def test_a_finished_task_has_no_open_ask(db, person, monkeypatch, kind, parked):
 
 
 @pytest.mark.parametrize("parked", [False, True])
-def test_a_parent_tasks_open_ask_has_no_row_in_activity_and_its_menu_read_says_so(db, person, monkeypatch, parked):  # noqa: F811
+def test_a_step_with_open_work_under_it_has_no_row_in_activity_and_its_menu_read_says_so(db, person, monkeypatch, parked):  # noqa: F811
     """Activity lists the person's leaves only. The row then has nothing to set aside, and no Pause either."""
     client = _client(db, monkeypatch)
-    ask = ASKS["task"](db)
-    service.add_node(ask["plan"], kind="task", title="Find the branch", acceptance_criteria="Found",
-                     parent_id=ask["node"], db=db)
+    plan_id = service.ensure_plan("thread", "owner", db=db).id
+    run = service.add_node(plan_id, kind="phase", title="Open the account", acceptance_criteria="Open",
+                           workflow_ref="example", intent="Open the account", db=db)
+    step = _add_user_task(db, plan_id, parent_id=run.id, workflow_step="sign", difficulty="routine")["node"]["id"]
+    service.add_node(plan_id, kind="task", title="Find the branch", acceptance_criteria="Found", parent_id=step, db=db)
     db.commit()
     if parked:
-        _park(db, ask)
+        _park(db, {"plan": plan_id, "node": step, "parks": step})
 
-    row = _plan_row(db, ask["node"])
+    row = _plan_row(db, step)
     assert row.get("ask_open") is True
-    assert _listed(client, ask["key"])[0] is None
-    assert client.get(f"/api/attention/places/nodes/{ask['node']}").json()["ask"] is None
+    assert row["requires_user_action"] is not parked
+    assert _listed(client, f"task:{step}")[0] is None
+    assert client.get(f"/api/attention/places/nodes/{step}").json()["ask"] is None
     assert row["user_actions"] == ["reorder", "mark_done", "close_node"]
 
 
