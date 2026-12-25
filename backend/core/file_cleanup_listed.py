@@ -1,6 +1,6 @@
 """What earlier nights warned of: nothing leaves an agent's folder before its warning had time to be read.
 
-Each night's record keeps the entries it listed as leaving, and when. A listing counts when
+Each night's record keeps the entries it told an agent are leaving, and when. A listing counts when
 that night's notes were written, one of them told an agent of the entry, none of its warnings was
 withdrawn unread, and the entry is still to leave at the very same instant: any change or Keep
 since moves that instant. An entry nobody could be told of stays, and is listed again each night.
@@ -38,6 +38,13 @@ def _told(result: dict) -> Iterator[tuple[str, tuple]]:
         for path, item in items.items():
             if not folders.isdisjoint(map(str, Path(path).parents)):
                 yield path, item
+
+
+def told_only(result: dict) -> dict[str, dict[str, tuple]]:
+    """What a night listed, less the entries no agent was told of: they are listed again each night, and can be many."""
+    told = dict(_told(result))
+    return {owner: kept for owner, items in result.get("leaving", {}).items()
+            if (kept := {path: item for path, item in items.items() if path in told})}
 
 
 def first_listings(db, leaving: Mapping[Path, datetime], today: date) -> dict[Path, date]:

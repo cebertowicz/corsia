@@ -169,7 +169,7 @@ def test_entries_nobody_was_warned_of_are_not_counted_as_warned(db, workspace, a
     listed = local(newest(path) + 6 * DAY, time(18))
     run.run_once(db, listed)
     run.run_once(db, listed + DAY)
-    assert state(db, listed)[1]["leaving"] and records(db)[-1]["warned"] == 0
+    assert state(db, listed)[1]["leaving"] == {} and records(db)[-1]["warned"] == 0
 
 
 @pytest.mark.parametrize("attempts", [2])

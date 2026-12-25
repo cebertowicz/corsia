@@ -13,7 +13,7 @@ from loguru import logger
 
 from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
-from core.file_cleanup_listed import WARNING_OUTCOME, warning_outcome
+from core.file_cleanup_listed import WARNING_OUTCOME, told_only, warning_outcome
 from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
 from core.file_cleanup_notes import leaving_notes, remember_failure, write_night_notes
 from core.file_cleanup_start import EVERYTHING, start, waits_for_tomorrow
@@ -234,10 +234,12 @@ def _finish_notes(db, now: datetime, zone) -> None:
             rules = sorting_rules(db)
             warned = find_warnings(db, result.get("leaving", {}))
             unnamed, leaving = counted_only(db, result), leaving_notes(night, warned, zone)
+            noted = {**result, "notes_written": True, "readers": warned.readers}
+            noted["leaving"] = told_only(noted)  # Until its notes are written, a night needs the whole list.
             with write_transaction(db, scope="file_cleanup_night_notes") as connection:
                 if written := still_sorted(connection, rules, warned.projects):
                     write_night_notes(connection, night, result, leaving, unnamed, warned.unwarned)
-                    day.save(connection, key, status, {**result, "notes_written": True, "readers": warned.readers}, now)
+                    day.save(connection, key, status, noted, now)
                     _record_attempt(connection, key, result, now)
     except Exception as error:
         logger.warning("file cleanup notes: {}", failure_category(error))

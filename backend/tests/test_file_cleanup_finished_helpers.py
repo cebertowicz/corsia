@@ -469,6 +469,43 @@ def test_a_corsia_agent_that_is_gone_is_told_nothing_and_the_notes_are_sorted_on
     assert (told, left) == ({}, {}) and entry.exists() and notes(fresh, OWNER, LEAVING) == []
 
 
+@pytest.mark.usefixtures("real_listings")
+def test_a_finished_nights_record_keeps_only_what_an_agent_was_told_of(
+        fresh, workspace, begun, owner, monkeypatch):  # noqa: F811
+    """The CORSIA agent is not active, so nobody is above the second helper."""
+    add(fresh, "other", spawned_by=None)
+    fresh.execute("UPDATE threads SET spawned_by='nobody' WHERE id='other'")
+    assert archive_settled_worker(fresh, "other")
+    fresh.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (OWNER,))
+    fresh.commit()
+    told_of, untold = helpers_file(workspace), make_file(workspace / ".threads" / "other" / "scratch" / "old.md")
+    run.run_once(fresh, begun)
+    nights(fresh, begun, 1, 4)
+
+    both, one = {HELPER: {str(told_of)}, "other": {str(untold)}}, {HELPER: {str(told_of)}}
+
+    def listed(night):
+        status, result = state(fresh, begun + night * DAY)
+        return status, {owner: set(items) for owner, items in result["leaving"].items()}
+
+    with monkeypatch.context() as patch:  # A night whose notes could not be written yet still has the whole list.
+        break_notes(patch, times=1)
+        run.run_once(fresh, begun + 5 * DAY + timedelta(hours=1))
+        assert listed(5) == ("error", both)
+    seen, find_warnings = [], run.find_warnings
+    monkeypatch.setattr(run, "find_warnings", lambda db, leaving: seen.append(
+        {owner: set(items) for owner, items in leaving.items()}) or find_warnings(db, leaving))
+    _told, left = nights(fresh, begun, 5, 8)
+
+    assert seen == [both, both, {"other": {str(untold)}}, {"other": {str(untold)}}]
+    assert [listed(night) for night in (5, 6, 7, 8)] == [("ok", one), ("ok", one), ("ok", {}), ("ok", {})]
+    assert left == {7: [str(told_of)]} and untold.exists()
+    reports = notes(fresh, OWNER)
+    assert len(reports) == 4
+    assert all("It left 1 entry in place that was due to leave, because it found no agent to warn." in note
+               for note in reports)
+
+
 @pytest.fixture
 def local_helpers_file(fresh, projects, owner):  # noqa: F811
     """A finished helper's file in a project set to Local models only, its starter not active."""
