@@ -19,10 +19,12 @@ SENT = "sent"
 DECLINED = "declined"
 NOT_SENT = "not_sent"
 DELIVERY_KEY_PREFIX = "held-reply:"
-# True for a message ``m`` the person approved: ``delivery_key``, read from the message's side.
+# True for a message ``m`` from thread ``s`` that the person approved: ``delivery_key``, read from the
+# message's side. Each half finds its one row by an index, however many replies were ever held.
 APPROVED_MESSAGE_SQL = (
-    "EXISTS (SELECT 1 FROM held_replies h WHERE h.recipient_thread_id=m.thread_id "
-    f"AND h.state IN ('{APPROVED}','{SENT}') AND COALESCE(h.idempotency_key,'{DELIVERY_KEY_PREFIX}'||h.id)=m.id)"
+    f"EXISTS (SELECT 1 FROM held_replies h WHERE h.state IN ('{APPROVED}','{SENT}') AND ("
+    "(h.sender_thread_id=s.id AND h.recipient_thread_id=m.thread_id AND h.idempotency_key=m.id) OR "
+    f"(h.id=substr(m.id,{len(DELIVERY_KEY_PREFIX) + 1}) AND m.id='{DELIVERY_KEY_PREFIX}'||h.id)))"
 )
 
 
