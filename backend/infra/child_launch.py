@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import socket
 import subprocess
 import threading
 from asyncio.base_subprocess import BaseSubprocessTransport
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from subagents.codex_process import CodexProcessGroup
 
 
 def _launch(argv: list, options: dict[str, Any]) -> subprocess.Popen:
@@ -53,6 +57,8 @@ class _Child:
         self.launched: asyncio.Future[subprocess.Popen] = loop.create_future()
         self.exited: asyncio.Future[int] = loop.create_future()
         self.transport: _LaunchedTransport | None = None
+        # The program's own group, bound while the launch is still its id; None unless the launch led one.
+        self.family: CodexProcessGroup | None = None
         # A daemon, so a child that outlives the server does not hold up the server's exit.
         threading.Thread(target=self._run, args=(argv, options), name="child-process", daemon=True).start()
 
@@ -62,10 +68,29 @@ class _Child:
         except BaseException as error:  # handed to the caller, whatever it is
             self._on_loop(self.launched.set_exception, error)
             return
+        self._own_group(popen, options)
         self._on_loop(self.launched.set_result, popen)
         _wait_for_exit(popen)
         if not self._on_loop(self._reap, popen):
             popen.wait()
+
+    def _own_group(self, popen: subprocess.Popen, options: dict[str, Any]) -> None:
+        """Bind the program's own process group here, while this launch is certainly its leader.
+
+        Only a launch that asked for ``start_new_session`` leads a group of its own; any other launch
+        shares the launcher's group, whose id must never be signalled. Binding now keeps a cancelled
+        caller from ever signalling an id another process may have taken by the time it acts.
+        """
+        if os.name != "posix" or not options.get("start_new_session"):
+            return
+        import psutil
+
+        from subagents.codex_process import CodexProcessGroup
+
+        try:
+            self.family = CodexProcessGroup(popen.pid)
+        except psutil.Error:  # an unreadable leader must not strand the launch; the single kill still applies
+            self.family = None
 
     def _on_loop(self, call: Callable[..., Any], *args: Any) -> bool:
         try:
@@ -101,11 +126,26 @@ class _Child:
             return self.launched.result()
         if self.launched.exception() is None:
             popen = self.launched.result()
-            popen.kill()
+            self._stop_started(popen)
             for pipe in (popen.stdin, popen.stdout, popen.stderr):
                 if pipe is not None:
                     pipe.close()
         raise cancelled
+
+    def _stop_started(self, popen: subprocess.Popen) -> None:
+        """Kill the started program whole, so a cancelled launch leaves nothing of it running (#4909).
+
+        A launch that led its own group kills the group: the program's children die with it, and the
+        binding taken at launch proves the id is still the leader's, so no other group is signalled.
+        Any other launch kills only the new process; its group belongs to the launcher and is not ours.
+        """
+        if self.family is not None:
+            try:
+                self.family.send(signal.SIGKILL)
+            except RuntimeError:
+                pass  # the id no longer leads this launch's group, so it is not this launch to signal
+            return
+        popen.kill()
 
 
 def _wait_for_exit(popen: subprocess.Popen) -> None:
