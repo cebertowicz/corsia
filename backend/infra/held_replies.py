@@ -18,6 +18,12 @@ APPROVED = "approved"
 SENT = "sent"
 DECLINED = "declined"
 NOT_SENT = "not_sent"
+DELIVERY_KEY_PREFIX = "held-reply:"
+# True for a message ``m`` the person approved: ``delivery_key``, read from the message's side.
+APPROVED_MESSAGE_SQL = (
+    "EXISTS (SELECT 1 FROM held_replies h WHERE h.recipient_thread_id=m.thread_id "
+    f"AND h.state IN ('{APPROVED}','{SENT}') AND COALESCE(h.idempotency_key,'{DELIVERY_KEY_PREFIX}'||h.id)=m.id)"
+)
 
 
 def recipient_label(title: str | None) -> str:
@@ -72,6 +78,11 @@ def get(held_id: str, user_id: str, *, db: sqlite3.Connection) -> dict[str, Any]
         "SELECT * FROM held_replies WHERE id=? AND user_id=?", (held_id, user_id),
     ).fetchone()
     return None if row is None else dict(row)
+
+
+def delivery_key(held: dict[str, Any]) -> str:
+    """The message id an approval delivers under: the sender's own key, or the hold's."""
+    return held["idempotency_key"] or f"{DELIVERY_KEY_PREFIX}{held['id']}"
 
 
 def recover_interrupted() -> None:

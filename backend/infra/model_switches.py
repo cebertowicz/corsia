@@ -12,6 +12,7 @@ from connections.account_selection import bind_model_account
 from infra.model_switch_inputs import retarget_unwritten_suffix as _retarget_unwritten_suffix
 from infra.model_switch_inputs import (
     carry_passive_source_inputs,
+    hold_redirected_sends,
     log_switch_choice,
     return_unstarted_suffix_to_source,
     rides_switch,
@@ -170,12 +171,14 @@ def _replace_pending_switch(
         "AND active_turn_id IS NULL RETURNING id",
         (destination, thread_id, destination_epoch),
     ).fetchall()
+    redirected = tuple(str(item[0]) for item in changed_destination)
+    held = hold_redirected_sends(db, thread_id, redirected)
     current = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
     current, changed = _retarget_unwritten_suffix(db, current)
     _log_requested_choice(thread_id, current, checkpoint_choice)
     return _request_value(
         db, thread_id, current, str(row["model"]), destination, duplicate=False,
-        updated_input_ids=tuple(str(item[0]) for item in changed_destination) + changed,
+        updated_input_ids=redirected + changed, held_sends=held,
     )
 
 
@@ -188,6 +191,7 @@ def _request_value(
     *,
     duplicate: bool,
     updated_input_ids: tuple[str, ...] = (),
+    held_sends: tuple[dict, ...] = (),
 ) -> SwitchRequest:
     return SwitchRequest(
         str(row["switch_operation_id"]), thread_id, source, destination,
@@ -202,6 +206,7 @@ def _request_value(
         _source_work_remains(db, row),
         duplicate,
         updated_input_ids,
+        held_sends,
     )
 
 
@@ -366,7 +371,8 @@ def fail_switch(
         ).fetchone()
         # The destination will never run, so its unstarted inputs return to the
         # source in this same transaction rather than waiting for an owner.
-        return_unstarted_suffix_to_source(connection, row)
+        returned = return_unstarted_suffix_to_source(connection, row)
+        held = hold_redirected_sends(connection, thread_id, returned)
     return SwitchTransition(
         thread_id,
         operation_id,
@@ -374,4 +380,5 @@ def fail_switch(
         str(row["model"]),
         str(row["pending_model"]),
         error=str(recorded["switch_error"]) if recorded is not None else error,
+        held_sends=held,
     )
