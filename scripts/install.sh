@@ -488,13 +488,16 @@ as_admin() {
     if [ "$(id -u)" -eq 0 ]; then "$@"; else "$SUDO_COMMAND" "$@"; fi
 }
 
+ask_admin_linux() {
+    [ "$(id -u)" -ne 0 ] || return 0
+    say "     This needs administrator access (sudo); you may be asked for your password."
+    "$SUDO_COMMAND" -v < "$PROMPT_INPUT" \
+        || stop "Installing system packages needs an administrator account. Sign in with one, then run this again."
+}
+
 install_apt_linux() {
     say "     Installing with apt: $*"
-    if [ "$(id -u)" -ne 0 ]; then
-        say "     This needs administrator access (sudo); you may be asked for your password."
-        "$SUDO_COMMAND" -v < "$PROMPT_INPUT" \
-            || stop "Installing system packages needs an administrator account. Sign in with one, then run this again."
-    fi
+    ask_admin_linux
     as_admin env DEBIAN_FRONTEND=noninteractive apt-get update -qq \
         || stop "apt couldn’t refresh its package lists. Run: sudo apt-get update"
     as_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" \
@@ -568,7 +571,7 @@ linux_install_needed() {
 }
 
 linux_browser_deps() {
-    local distro packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
+    local distro package missing=() packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
     distro="$( (. "$LINUX_OS_RELEASE"; printf '%s' "${ID:-}") )"
     if [ "$distro" = ubuntu ]; then
         packages+=(libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64)
@@ -576,7 +579,10 @@ linux_browser_deps() {
         packages+=(libasound2 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2)
     fi
     if linux_userns_restricted; then packages+=(apparmor); fi
-    install_apt_linux "${packages[@]}"
+    for package in "${packages[@]}"; do
+        if apt_package_missing "$package"; then missing+=("$package"); fi
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then install_apt_linux "${missing[@]}"; fi
 }
 
 # Ubuntu's AppArmor blocks unprivileged user namespaces, which Chromium's sandbox needs;
@@ -585,8 +591,25 @@ linux_userns_restricted() {
     [ "$(cat "$LINUX_USERNS_RESTRICT" 2> /dev/null)" = 1 ]
 }
 
+linux_browser_rule() {
+    printf '%s\n' '#include <tunables/global>' 'profile corsia-chromium /opt/corsia/chromium/chrome flags=(unconfined) {' '  userns,' '}'
+}
+
+# Runs before a browser install and whenever one ends, finished or stopped: puts back a browser
+# that was moved aside and not replaced, then removes the working folders.
+linux_browser_tidy() {
+    local folder
+    for folder in /opt/corsia/.browser-*; do
+        [ -d "$folder" ] || continue
+        if [ ! -e /opt/corsia/chromium ] && as_admin test -d "$folder/previous"; then
+            as_admin mv "$folder/previous" /opt/corsia/chromium || return 1
+        fi
+        as_admin rm -rf "$folder" || return 1
+    done
+}
+
 linux_install_chromium() {
-    local arch url digest archive_dir staging parent owner mode
+    local arch url digest archive_dir staging parent owner mode want_browser=1 want_rule=0
     arch="$(linux_arch)"
     if [ "$arch" = arm64 ]; then
         url='https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-linux-arm64.zip'
@@ -607,27 +630,48 @@ linux_install_chromium() {
         owner="$(stat -c %u /opt/corsia)"; mode="$(stat -c %a /opt/corsia)"
         [ "$owner" = 0 ] && (( (8#$mode & 0022) == 0 )) || stop "The browser install path is not safe. Check /opt/corsia, then run this again."
     fi
-    as_admin install -d -m 0755 /opt/corsia
-    staging="$(as_admin mktemp -d /opt/corsia/.browser-XXXXXXXX)"
-    as_admin curl -fsSL "$url" -o "$staging/chrome.zip" || stop "Couldn’t download the browser. Check your connection, then run this again."
-    as_admin sh -c 'printf "%s  %s\n" "$1" "$2" | sha256sum -c -' _ "$digest" "$staging/chrome.zip" \
-        || stop "Couldn’t verify the browser download. Run the installer again."
-    as_admin unzip -q "$staging/chrome.zip" -d "$staging"
-    as_admin chmod -R go-w "$staging/$archive_dir"
-    if [ -e /opt/corsia/chromium ]; then as_admin mv /opt/corsia/chromium "$staging/previous"; fi
-    as_admin mv "$staging/$archive_dir" /opt/corsia/chromium
-    if ! linux_userns_restricted; then
-        as_admin rm -rf "$staging"
+    # The browser folder names the archive it came from.
+    if [ -x /opt/corsia/chromium/chrome ] && [ "$(cat /opt/corsia/chromium/.corsia-archive 2> /dev/null)" = "$digest" ]; then
+        want_browser=0
+    fi
+    if linux_userns_restricted; then
+        [ ! -L /etc/apparmor.d/corsia-chromium ] || stop "The browser rule path is not safe. Check /etc/apparmor.d/corsia-chromium, then run this again."
+        # A rule file from an earlier installer doesn't prove the rule loaded, so a browser install always loads it.
+        [ "$want_browser" -eq 0 ] && [ "$(cat /etc/apparmor.d/corsia-chromium 2> /dev/null)" = "$(linux_browser_rule)" ] || want_rule=1
+    fi
+    if [ "$want_browser" -eq 0 ] && [ "$want_rule" -eq 0 ]; then
         say '     The browser is ready.'
         return
     fi
-    [ ! -L /etc/apparmor.d/corsia-chromium ] || stop "The browser rule path is not safe. Check /etc/apparmor.d/corsia-chromium, then run this again."
-    printf '%s\n' '#include <tunables/global>' 'profile corsia-chromium /opt/corsia/chromium/chrome flags=(unconfined) {' '  userns,' '}' \
-        | as_admin tee "$staging/corsia-chromium" > /dev/null
-    as_admin install -m 0644 "$staging/corsia-chromium" /etc/apparmor.d/corsia-chromium
-    as_admin apparmor_parser -r /etc/apparmor.d/corsia-chromium \
-        || stop "Couldn’t enable the browser sandbox. Check AppArmor, then run the installer again."
-    as_admin rm -rf "$staging"
+    # apt usually asked a moment ago; ask again only when that no longer counts.
+    "$SUDO_COMMAND" -n true 2> /dev/null || ask_admin_linux
+    trap linux_browser_tidy EXIT
+    linux_browser_tidy
+    as_admin install -d -m 0755 /opt/corsia
+    staging="$(as_admin mktemp -d /opt/corsia/.browser-XXXXXXXX)"
+    if [ "$want_rule" -eq 1 ]; then
+        linux_browser_rule | as_admin tee "$staging/corsia-chromium" > /dev/null
+        as_admin apparmor_parser -r "$staging/corsia-chromium" \
+            || stop "Couldn’t enable the browser sandbox. Check AppArmor, then run the installer again."
+        as_admin install -m 0644 "$staging/corsia-chromium" /etc/apparmor.d/corsia-chromium
+    fi
+    if [ "$want_browser" -eq 1 ]; then
+        as_admin curl -fsSL "$url" -o "$staging/chrome.zip" || stop "Couldn’t download the browser. Check your connection, then run this again."
+        as_admin sh -c 'printf "%s  %s\n" "$1" "$2" | sha256sum -c -' _ "$digest" "$staging/chrome.zip" \
+            || stop "Couldn’t verify the browser download. Run the installer again."
+        as_admin unzip -q "$staging/chrome.zip" -d "$staging"
+        as_admin chmod -R go-w "$staging/$archive_dir"
+        printf '%s\n' "$digest" | as_admin tee "$staging/$archive_dir/.corsia-archive" > /dev/null
+        # Only now, with the new browser complete, is the working one replaced.
+        if [ -e /opt/corsia/chromium ]; then as_admin mv /opt/corsia/chromium "$staging/previous"; fi
+        as_admin mv "$staging/$archive_dir" /opt/corsia/chromium
+    fi
+    linux_browser_tidy
+    trap - EXIT
+    if ! linux_userns_restricted; then
+        say '     The browser is ready.'
+        return
+    fi
     say '     The browser is ready. Remove its AppArmor rule with sudo apparmor_parser -R /etc/apparmor.d/corsia-chromium && sudo rm /etc/apparmor.d/corsia-chromium.'
 }
 
