@@ -30,6 +30,12 @@ export interface DocContent {
 	email_draft?: EmailDraftInfo | null;
 }
 
+/**
+ * Why a document this reader may open has no file at the tab's path: deleted or moved outside CORSIA
+ * (`missing`), or moved by CORSIA (`moved`). Null for one retired, not shared with them or unknown.
+ */
+export type DocGone = 'missing' | 'moved' | null;
+
 export interface DocRevision {
 	exists: boolean;
 	/** Authoritative current path — differs when the document relocated. */
@@ -42,4 +48,5 @@ export interface DocRevision {
 	artifact_id: string | null;
 	artifact: ArtifactRow | null;
 	freshness: DocumentFreshness | null;
+	gone?: DocGone;
 }

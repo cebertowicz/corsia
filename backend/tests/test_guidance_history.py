@@ -857,7 +857,7 @@ def _unborn_workspace(tmp_path, name: str, *bootloader_files: str) -> Path:
 def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     """Every reader of the workspace repository must survive a repo with no commit and invent none."""
     from infra.guidance_git import (
-        GitFault, file_version, find_commit, recorded_blob_reader, startup_sweep, workspace_repository,
+        GitFault, file_version, recorded_blob_reader, startup_sweep, workspace_repository,
     )
     from infra.guidance_history_paths import history_git
 
@@ -866,7 +866,6 @@ def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     assert _git(["rev-list", "--all", "--count"], cwd=workspace).strip() == "0"
     assert workspace_repository(workspace) == (workspace.resolve(), None)
     assert history_git(workspace, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)) == b""
-    assert find_commit(workspace, "Reason: unrecorded", _history(workspace)) is None
     reader, reason = recorded_blob_reader(workspace)
     assert reason is None and reader is not None
     try:

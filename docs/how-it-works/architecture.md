@@ -41,7 +41,8 @@ flowchart TB
 The schema version is stored in the database (`PRAGMA user_version`) and compared with the code's version (`backend/infra/schema.py`) at every start.
 
 - An empty database with version zero or the current version gets the current schema. An empty database marked with another version is refused.
-- An older database is migrated forward in place by registered steps (`backend/infra/database_migrations.py`).
+- An older database is migrated forward in place by registered steps (`backend/infra/database_migrations.py`), starting from version 166, which v0.4.1 wrote.
+- A database older than that is refused before anything is locked, backed up or written, and the message names the release that still upgrades it (`backend/infra/migration_plan.py`).
 - A database with no registered path to the current version, or written by a newer build, is refused with a named error rather than guessed at.
 
 ### Startup order

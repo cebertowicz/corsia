@@ -252,6 +252,7 @@ async def test_codex_admitted_failure_keeps_one_owner_and_drives_after_unlock(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import codex_runtime as runtime
+    from subagents import codex_turn_spawn
     from tests.codex_runtime_fixtures import _codex_target
     import infra.input_writes as writes
     import infra.send_dispatch as dispatch
@@ -389,12 +390,12 @@ async def test_codex_admitted_failure_keeps_one_owner_and_drives_after_unlock(
 
     monkeypatch.setattr(runtime, "_prepare_dispatch_context", prepare_context)
     monkeypatch.setattr(runtime, "_dispatch_prepared_codex", spawn_locked)
-    monkeypatch.setattr(runtime, "_reusable_app_session", reusable)
-    monkeypatch.setattr(runtime, "_resolve_app_server_tools", resolve_tools)
+    monkeypatch.setattr(codex_turn_spawn, "_reusable_app_session", reusable)
+    monkeypatch.setattr(codex_turn_spawn, "_resolve_app_server_tools", resolve_tools)
     monkeypatch.setattr("llm.resolution.resolve_execution_target", lambda _model, **_kwargs: target)
-    monkeypatch.setattr(runtime, "_configure_spec_app_server_input", configure)
-    monkeypatch.setattr(runtime, "_maintain_codex_initial_boundary", boundary)
-    monkeypatch.setattr(runtime, "_resolve_spawn_payload", lambda **kw: SimpleNamespace(
+    monkeypatch.setattr(codex_turn_spawn, "_configure_spec_app_server_input", configure)
+    monkeypatch.setattr(codex_turn_spawn, "_maintain_codex_initial_boundary", boundary)
+    monkeypatch.setattr(codex_turn_spawn, "_resolve_spawn_payload", lambda **kw: SimpleNamespace(
         provider_text=kw["text"], history_items=(), tool_registry=object(), dynamic_tools=(),
         continuity_accounting=ContinuityAccounting.not_delivered(),
         reconstruction=SimpleNamespace(snapshot=SimpleNamespace(to_dict=lambda: {})),
@@ -756,6 +757,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_turn_spawn
     from subagents import codex_live_fence
     import infra.input_writes as input_writes
     import infra.send_dispatch as send_dispatch
@@ -944,9 +946,9 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
         return session
 
     monkeypatch.setattr(send_dispatch, "dispatch", dispatch_codex)
-    monkeypatch.setattr(codex_runtime, "_reusable_app_session", reusable)
+    monkeypatch.setattr(codex_turn_spawn, "_reusable_app_session", reusable)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_spawn_payload",
         lambda **kwargs: SimpleNamespace(
             provider_text=kwargs["text"],
@@ -960,14 +962,14 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
         ),
     )
     monkeypatch.setattr(
-        codex_runtime, "_resolve_app_server_tools", lambda *_a, **_k: (object(), ()),
+        codex_turn_spawn, "_resolve_app_server_tools", lambda *_a, **_k: (object(), ()),
     )
-    monkeypatch.setattr(codex_runtime, "_configure_spec_app_server_input", configure)
+    monkeypatch.setattr(codex_turn_spawn, "_configure_spec_app_server_input", configure)
     monkeypatch.setattr(
-        codex_runtime, "_maintain_codex_initial_boundary", initial_boundary,
+        codex_turn_spawn, "_maintain_codex_initial_boundary", initial_boundary,
     )
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_failed_spawn,
     )
     monkeypatch.setattr(
         codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,

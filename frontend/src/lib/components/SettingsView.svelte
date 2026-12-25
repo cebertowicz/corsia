@@ -123,7 +123,7 @@
 			<div class="nav-group">
 				{#each group as s}
 					<button
-						class="nav-item"
+						class="nav-item press-tint"
 						data-settings-section={s.id}
 						class:active={section === s.id}
 						aria-current={section === s.id ? 'page' : undefined}

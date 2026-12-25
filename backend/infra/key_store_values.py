@@ -154,31 +154,6 @@ def present(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
         return {name for name, ref in rows if values.get(ref)}
 
 
-def store_missing(conn: sqlite3.Connection, values: dict[str, str], now: str) -> list[str]:
-    """Store each value whose entry has none yet, row and all; return the names stored. For migrations."""
-    stored = []
-    for name in sorted(values):
-        if conn.execute(
-            "SELECT 1 FROM key_store_entries WHERE name = ? AND value_ref IS NOT NULL", (name,),
-        ).fetchone():
-            continue
-        ref = put(conn, name, values[name])
-        conn.execute(
-            "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(name) DO UPDATE SET set_at = COALESCE(set_at, excluded.set_at),"
-            " value_ref = excluded.value_ref",
-            (name, now, now, ref),
-        )
-        stored.append(name)
-    return stored
-
-
-def flat_values() -> dict[str, str]:
-    """Values the earlier flat format kept under the entry name itself. For the 106 -> 107 step."""
-    with _lock:
-        return {name: value for name, value in _read().items() if _REF_SEPARATOR not in name}
-
-
 def sweep(conn: sqlite3.Connection | None = None) -> int:
     """Delete every value no committed row references; return how many went.
 

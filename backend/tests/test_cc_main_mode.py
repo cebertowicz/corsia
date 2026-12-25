@@ -1075,6 +1075,57 @@ class TestLoudFailure:
         assert live.session.session_id != cc_sid
         await rt.retire("main-1")
 
+    @pytest.mark.parametrize("exit_reason", ["refused_resume", "crash"])
+    @pytest.mark.asyncio
+    async def test_a_launch_that_dies_before_its_exit_is_observed_is_replaced(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch, exit_reason
+    ):
+        """The replacement needs its own context: the dead launch already registered the first one."""
+        from pathlib import Path
+
+        import subagents.cc_runtime as rt
+        from subagents import cc_startup_process
+        from subagents.cc_stream import CCStreamSession
+
+        launches, cc_sid = _seed_native_resume(main_db, tmp_path, monkeypatch)
+        if exit_reason == "crash":
+            fake = Path(fake_claude_reject_resume_once)
+            fake.write_text(fake.read_text().replace("No conversation found with session ID", "provider crashed"))
+        replaced = asyncio.Event()
+        start, observe_exit = CCStreamSession.start, cc_startup_process._handle_process_exit
+
+        async def start_then_die(session):
+            if len(launches) > 1:
+                replaced.set()
+            await start(session)
+            if len(launches) == 1:
+                assert session._proc is not None
+                await asyncio.wait_for(session._proc.wait(), timeout=RESUME_HOLD_SECONDS)
+
+        async def observe_exit_after_replacement(*args, **kwargs):
+            await asyncio.wait_for(replaced.wait(), timeout=RESUME_HOLD_SECONDS)
+            await observe_exit(*args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "start", start_then_die)
+        monkeypatch.setattr(cc_startup_process, "_handle_process_exit", observe_exit_after_replacement)
+        casts: list[tuple[str, dict]] = []
+        turn_id = str(uuid.uuid4())
+        await _feed_main(
+            "main-1", "resume after death", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"),
+            broadcast=lambda sid, m: casts.append((sid, m)),
+            turn_id=turn_id, fenced_write=True,
+        )
+        assert await _wait(lambda: any(
+            sid == "main-1" and m.get("type") == "step_text"
+            and (m.get("content") or "").startswith("echo:resume after death")
+            for sid, m in casts
+        )), "the turn did not go on after its launch died"
+        assert launches == [1, 2]
+        assert _write_outcome(main_db, turn_id) == "accepted"
+        assert rt._LIVE.get("main-1").session.session_id != cc_sid
+        await rt.retire("main-1")
+
     @pytest.mark.asyncio
     async def test_non_refusal_exit_before_write_ends_the_turn(
         self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch

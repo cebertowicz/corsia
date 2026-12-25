@@ -13,7 +13,7 @@ from tests.test_plan_read_other_thread import _reader_tool, _threads, db  # noqa
 def _cloud_reader(db):
     db.execute(
         "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-        (json.dumps({"session_id": "reader"}),),
+        (json.dumps({"thread_id": "reader"}),),
     )
     db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('project-b',1)")
     db.commit()
@@ -110,3 +110,17 @@ def test_own_plan_text_reads_no_caller_facts(db, monkeypatch):
     _threads(db, owner_project="project-b")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda **_kwargs: pytest.fail("caller read"))
     assert for_thread({"title": "mine"}, recipient="owner", owner="owner", db=db) == {"title": "mine"}
+
+
+def test_a_chat_in_an_open_project_costs_two_reads_beside_a_local_only_one(db):  # noqa: F811
+    from plans.withheld_projection import fences_thread
+
+    _threads(db, owner_project="project-a")
+    _cloud_reader(db)
+    reads = []
+    db.set_trace_callback(reads.append)
+    try:
+        assert not fences_thread(db, "reader", "owner")
+    finally:
+        db.set_trace_callback(None)
+    assert len(reads) == 2, reads

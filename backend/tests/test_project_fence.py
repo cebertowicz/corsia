@@ -60,7 +60,7 @@ def world(isolated_db, monkeypatch):
         )
     db.execute(
         "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        (json.dumps({"session_id": CORSIA_AGENT}),),
+        (json.dumps({"thread_id": CORSIA_AGENT}),),
     )
     db.commit()
     yield SimpleNamespace(workspace=workspace, db=db)

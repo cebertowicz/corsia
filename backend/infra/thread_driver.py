@@ -374,25 +374,3 @@ def consume_idle_checkpoint_marker(connection: sqlite3.Connection, turn_id: str)
         (turn_id,),
     )
     return updated.rowcount == 1
-
-
-def retire_legacy_waiting_retry_turns(conn: sqlite3.Connection) -> None:
-    """Migration-only: return legacy waiting-retry rows to dead-boot recovery."""
-
-    legacy_turn_ids = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM active_turns WHERE status='waiting_retry'"
-        ).fetchall()
-    ]
-    for turn_id in legacy_turn_ids:
-        conn.execute(
-            "UPDATE messages SET delivery_attempt_id=NULL,write_started_at=NULL,"
-            "write_outcome=NULL,next_attempt_at=NULL WHERE active_turn_id=? "
-            "AND delivery_state='queued' AND write_outcome='proved_no_write'",
-            (turn_id,),
-        )
-    conn.execute(
-        "UPDATE active_turns SET status='running',retry_at=NULL "
-        "WHERE status='waiting_retry'"
-    )

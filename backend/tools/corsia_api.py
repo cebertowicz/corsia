@@ -164,6 +164,9 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
         data = json.loads(response)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ApiCallError("Route did not return JSON; use its native file or download tool") from exc
+    from tools.conductor_api_words import withhold_words
+
+    data = await run_in_db(withhold_words, actor, route, scope, data)
     return {"status": status, "data": safe_response(data)}
 
 

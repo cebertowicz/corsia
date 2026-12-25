@@ -142,6 +142,11 @@ class CodexAppServerSession:
         """Expose the exact provider Turn currently owned by this session."""
         return self._active_turn_id
 
+    @property
+    def closing(self) -> bool:
+        """Whether a stop has begun; the process can still be exiting, but takes no new turn."""
+        return self._closing
+
     def build_cmd(self) -> list[str]:
         from subagents.codex_launch_policy import build_cmd
 
@@ -165,10 +170,7 @@ class CodexAppServerSession:
 
     def retain_completed_tool_failure(self, error: BaseException) -> None:
         """Latch ordered completed results for the existing transport-exit owner."""
-        from tools.recorded_call import (
-            CompletedToolFailure,
-            combine_completed_failures,
-        )
+        from tools.recorded_call import CompletedToolFailure, combine_completed_failures
 
         if not isinstance(error, CompletedToolFailure):
             raise TypeError("terminal tool failure must retain completed results")
@@ -220,7 +222,7 @@ class CodexAppServerSession:
         if self._closing:
             raise RuntimeError("Codex app-server terminated before process spawn")
         from infra.db_async import run_in_db
-        from subagents.codex_confinement import prepare_launch, verify_version
+        from subagents.codex_confinement import assert_captured_launch, prepare_launch, verify_version
 
         await run_in_db(prepare_launch, self)
         if self.confined:
@@ -249,6 +251,7 @@ class CodexAppServerSession:
         await self._initialize()
         if self.control_only:
             return True
+        await assert_captured_launch(self)
         await self._start_or_resume_thread()
         if self.task is not None:
             return await self.start_turn(
@@ -358,8 +361,7 @@ class CodexAppServerSession:
             params["excludeTurns"] = True
             method = "thread/resume"
         else:
-            # Dynamic tools register only on thread/start. Flatten the registry's
-            # OpenAI-nested shape into Codex DynamicToolSpec objects.
+            # Only thread/start registers dynamic tools, as flat DynamicToolSpec objects.
             if self.dynamic_tools:
                 params["dynamicTools"] = ev.to_dynamic_tool_specs(self.dynamic_tools)
             params["environments"] = []
@@ -595,9 +597,7 @@ class CodexAppServerSession:
             try:
                 await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning(
-                    "codex_app_server: interrupt did not complete in %ss", timeout
-                )
+                log.warning("codex_app_server: interrupt did not complete in %ss", timeout)
                 return False
         self._active_turn_id = None
         return True

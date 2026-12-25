@@ -22,8 +22,6 @@ from connections.app_reach import (
     get_reach,
 )
 from infra.database import initialize_schema
-from infra.migration_122_to_123_connected_apps import migrate_122_to_123
-from tools.mcp_secrets import entry_name
 
 
 def _db() -> sqlite3.Connection:
@@ -186,46 +184,3 @@ def test_expired_proposals_are_read_as_expired_and_lazily_declined() -> None:
         "SELECT actor_kind,action FROM connected_app_audit WHERE app_id=? ORDER BY rowid DESC", (app["id"],)
     ).fetchone()
     assert tuple(audit) == ("system", "expire")
-
-
-def test_migration_moves_name_config_and_key_reference_to_app_id() -> None:
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    db.executescript(
-        """
-        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE key_store_entries (
-            name TEXT PRIMARY KEY, label TEXT, description TEXT, added_by_thread_id TEXT,
-            added_by_name TEXT, created_at TEXT NOT NULL, set_at TEXT, value_ref TEXT
-        );
-        """
-    )
-    config = {"command": "example", "secret_env": ["TOKEN"]}
-    db.execute(
-        "INSERT INTO settings(key,value,updated_at) VALUES ('tools',?, 't')",
-        (json.dumps({"mcpServers": {"GitHub": config}, "other": True}),),
-    )
-    old_entry = entry_name("GitHub", "secret_env", "TOKEN")
-    db.execute(
-        "INSERT INTO key_store_entries(name,created_at,set_at,value_ref) VALUES (?, 't', 't', 'opaque-ref')",
-        (old_entry,),
-    )
-
-    migrate_122_to_123(db)
-
-    app = db.execute("SELECT id,name,config_json,reach_mode,outside_projects FROM connected_apps").fetchone()
-    assert app["name"] == "GitHub"
-    assert json.loads(app["config_json"]) == {
-        "command": "example", "key_refs": [{"kind": "env", "name": "TOKEN"}],
-    }
-    assert (app["reach_mode"], app["outside_projects"]) == ("all", 0)
-    assert db.execute("SELECT project_id FROM connected_app_reach").fetchall() == []
-    assert json.loads(db.execute("SELECT value FROM settings WHERE key='tools'").fetchone()[0]) == {"other": True}
-    assert db.execute("SELECT 1 FROM key_store_entries WHERE name=?", (old_entry,)).fetchone() is None
-    new_entry = entry_name(app["id"], "secret_env", "TOKEN")
-    assert db.execute("SELECT value_ref FROM key_store_entries WHERE name=?", (new_entry,)).fetchone()[0] == "opaque-ref"
-    from connections.app_reach import runtime_app_config
-
-    name, runtime = runtime_app_config(app["id"], db=db)
-    assert (name, runtime["secret_env"], runtime["secret_headers"]) == ("GitHub", ["TOKEN"], [])

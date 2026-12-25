@@ -18,6 +18,7 @@ import plans.boundary_fields as fields
 from plans import followups, service
 from plans.models import PlanNode
 from plans.mutations import _assert_revision
+from plans.revision_walk import REVISION_FROM
 
 log = logging.getLogger(__name__)
 
@@ -238,10 +239,7 @@ def _send_back(
 def _revision_of(connection, node_id: str) -> tuple[PlanNode, str | None] | None:
     """The revision a rejection of this node already created, with its feedback."""
     row = connection.execute(
-        """SELECT n.*, e.payload_json AS created_json FROM plan_nodes n
-           JOIN plan_node_events e ON e.node_id=n.id AND e.event='revision_created'
-           WHERE n.follow_up_of=? AND n.archived_at IS NULL
-           ORDER BY n.rowid DESC LIMIT 1""",
+        f"SELECT n.*, e.payload_json AS created_json {REVISION_FROM.format(node='?')}",
         (node_id,),
     ).fetchone()
     if row is None:

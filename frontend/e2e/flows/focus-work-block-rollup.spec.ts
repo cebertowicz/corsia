@@ -132,7 +132,7 @@ for (const theme of ['light', 'dark'] as const) {
 			const block = page.locator('.live-work');
 			const divider = block.locator('[data-visit-divider]');
 			await expect(block.locator('.fold-toggle')).toHaveAttribute('aria-label', /^Expand current work: Working$/);
-			await expect(divider).toBeVisible();
+			await expect(divider, 'a collapsed live block shows no marker').toHaveCount(0);
 			await expect(block.locator('.live-step')).toHaveText(/^Working$/);
 			await captureAtBreakpoints(page, testInfo, theme, `${state}-collapsed`);
 			await block.locator('.fold-toggle').click();

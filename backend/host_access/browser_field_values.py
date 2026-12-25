@@ -47,6 +47,13 @@ def _name(match: re.Match[str]) -> str | None:
         return None
 
 
+def _numbers(text: str) -> set[float]:
+    """Each number in a text. A page writes a field's number in the browser's language, 19,99 or \u0661\u0669\u066b\u0669\u0669, but without
+    a mark between thousands, so the text is also read with a comma as the decimal mark."""
+    readings = {text, text.replace("\u066b", ".").replace(",", ".")}
+    return {_single(number) for reading in readings for number in _NUMBER.findall(reading)}
+
+
 def _single(number: str) -> float:
     """A number at the precision a field's line prints it with: 19.99 comes back as 19.989999771118164."""
     return ctypes.c_float(float(number)).value
@@ -79,7 +86,7 @@ class _Typed:
     def shown_in(self, name: str) -> bool:
         key = _key(name)
         return any(text in key for text in self.texts) or (
-            bool(self.numbers) and any(_single(number) in self.numbers for number in _NUMBER.findall(name)))
+            bool(self.numbers) and not self.numbers.isdisjoint(_numbers(name)))
 
 
 def _listed_ref(match: re.Match[str] | None, refs: dict[str, Any]) -> str:

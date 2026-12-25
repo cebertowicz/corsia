@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from infra.database import write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.ownership_authority import AUTHORITY_PARAMETER
@@ -159,7 +159,7 @@ class ArtifactRehomeTool(Tool):
         if event is not None:
             broadcast_artifact_removal_event(event)
         result.pop("removal_event", None)
-        service.notify_changed(result["artifact"])
+        await run_read(service.notify_changed, result["artifact"])
         return to_json(result)
 
 
@@ -271,7 +271,7 @@ class ArtifactReleaseTool(Tool):
         event = result.pop("removal_event", None)
         if event is not None:
             broadcast_artifact_removal_event(event)
-        service.notify_changed(
-            dict(integration=integration, type=type_, external_id=external_id)
+        await run_read(
+            service.notify_changed, dict(integration=integration, type=type_, external_id=external_id),
         )
         return to_json(result)

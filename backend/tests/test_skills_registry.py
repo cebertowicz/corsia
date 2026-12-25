@@ -632,7 +632,7 @@ def test_corsia_agent_role_skill_explicitly_overrides_agent_role_in_the_same_sco
     conn.execute("INSERT INTO threads (id, agent_enabled) VALUES ('conductor', 0)")
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
-        ("corsia_agent_thread_id", '{"session_id": "conductor"}', "t"),
+        ("corsia_agent_thread_id", '{"thread_id": "conductor"}', "t"),
     )
 
     resolved = resolve_effective_skills(

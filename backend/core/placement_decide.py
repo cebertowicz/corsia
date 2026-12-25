@@ -288,9 +288,10 @@ MIN_QUOTE = 12
 def says(text: str, quote: str) -> bool:
     """Whether ``text`` carries ``quote``, ignoring list markers and spacing.
 
-    The one test of "this destination says the lesson": an in-turn place, a
-    fork's ``already``, the worker's duplicate and fold checks, and a make-room
-    basis all decide with it.
+    The one test of a quoted passage: an in-turn place, a fork's ``already``,
+    the worker's duplicate and fold checks, and a make-room basis all decide
+    with it. A lesson nobody quoted needs a whole line
+    (``placement_plan._already_says``).
     """
     needle = squash(quote.lstrip("-* "))
     return len(needle) >= MIN_QUOTE and needle in squash(text)

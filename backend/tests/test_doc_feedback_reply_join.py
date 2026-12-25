@@ -184,7 +184,7 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
         wake = db.execute("SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'").fetchone()
         context = json.loads(wake[0].split("\n", 1)[1])["thread_context"]
         assert len(context.encode("utf-8")) <= WORDS_MAX_BYTES
-        assert all(f'doc_comments_list(comment_id="{root["id"]}")' in context for root in roots)
+        assert all(f'doc_comments_list(artifact_id="{artifact_id}", comment_id="{root["id"]}")' in context for root in roots)
     finally:
         db.close()
 

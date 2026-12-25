@@ -35,7 +35,7 @@ button.press-tint:not(:disabled):where(:not([aria-disabled="true"])):active,
   background: var(--press-bg) !important;
   transition-duration: 0s;
 }
-.pressable-row:where(:not([aria-disabled="true"])):active {
+.pressable-row:has(> .press-tint:where(:not(:disabled, [aria-disabled="true"])):active) {
   background: var(--press-bg) !important;
   transition-duration: 0s;
 }

@@ -8,6 +8,7 @@ from typing import Any, Awaitable
 import litellm
 
 from llm.error_cause import mark_own_server, USAGE_LIMIT, native_error_kind, reset_iso
+from llm.first_call_modules import load_first_call_modules
 from llm.providers.omlx_messages import shape_messages
 
 litellm.suppress_debug_info = True
@@ -192,6 +193,7 @@ async def _dispatch_openai(
     retry_transient_errors: bool,
 ) -> LLMResponse:
     """Delegate an ``openai/`` model to the Responses API client."""
+    await load_first_call_modules("openai")
     from llm.providers.openai import openai_completion
     return await openai_completion(
         messages, tools,
@@ -221,6 +223,7 @@ async def _dispatch_anthropic(
     retry_transient_errors: bool,
 ) -> LLMResponse:
     """Delegate an ``anthropic/`` model to the Anthropic client."""
+    await load_first_call_modules("anthropic")
     from llm.providers.anthropic import anthropic_completion
     return await anthropic_completion(
         messages, tools,
@@ -316,6 +319,7 @@ async def chat_completion(
             retry_transient_errors=retry_transient_errors,
         ), external_model_identity)
 
+    await load_first_call_modules("litellm")
     extra_body = (
         _omlx_prompt_extras(messages, reasoning_effort, preserve_thinking, model)
         if is_omlx else _listed_effort(reasoning_effort, reasoning_levels)

@@ -720,7 +720,9 @@ positioning transforms); row-shaped buttons opt out by carrying
 `class="press-tint"` in markup — ONE central rule whose `!important`
 background deterministically beats scoped `:hover`/state backgrounds.
 Never hand-roll a scoped `:active` tint; the class is the mechanism
-(scaling a full-width row reads as wobble). `app.html` registers an empty passive `touchstart`
+(scaling a full-width row reads as wobble). A row that holds its button beside
+other parts, such as a chevron, carries `class="pressable-row"` and takes the
+same tint while that button is pressed. `app.html` registers an empty passive `touchstart`
 listener (iOS only activates `:active` when a touch listener exists).
 The iOS gray tap flash is disabled app-wide; pressed states replace it.
 
@@ -807,6 +809,10 @@ icon tile: its title says what happens.
 **Backdrop is light dim only** — `rgba(0, 0, 0, 0.28)` solid. The modal
 panel does the glass; the backdrop just de-emphasizes content. Liquid
 Glass principle: the surface IS the focus, not a black scrim over it.
+
+**Every dialog has a name** for screen readers. `title` is the name unless
+`ariaLabel` or `ariaLabelledBy` is passed, and the props require one of the
+three. A dialog that draws its own `head` passes the text of its heading.
 
 **Do:** Use this for any dialog. Pass `head` only if you need to render a
 custom header (icons, multi-line, status). Otherwise pass `title`.

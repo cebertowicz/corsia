@@ -135,20 +135,22 @@ def test_turning_tonight_off_clears_the_pending_choice(isolated_db):
     assert get_update_schedule()["tonight_at"] is None
 
 
-def test_scheduled_update_migration_preserves_existing_operation_rows():
-    from infra.migration_114_to_115_scheduled_updates import migrate_114_to_115
+def test_an_upgrade_preserves_existing_update_operations():
+    from infra.database_migrations import migrate_to_current
+    from infra.schema import SCHEMA_VERSION
+    from tests.v041_database import v041_database
 
-    db = sqlite3.connect(":memory:")
+    db = v041_database()
     db.execute(
-        "CREATE TABLE self_restart_requests (id TEXT PRIMARY KEY, status TEXT, kind TEXT, requested_at TEXT)"
+        "INSERT INTO self_restart_requests (id,status,kind,requested_at) "
+        "VALUES ('legacy', 'complete', 'update', '2026-10-14T03:00:00+00:00')"
     )
-    db.execute(
-        "INSERT INTO self_restart_requests VALUES ('legacy', 'complete', 'update', '2026-10-14T03:00:00+00:00')"
-    )
+    db.commit()
 
-    migrate_114_to_115(db)
+    migrate_to_current(db, SCHEMA_VERSION)
 
-    assert db.execute("SELECT status FROM self_restart_requests WHERE id='legacy'").fetchone()[0] == "complete"
+    row = db.execute("SELECT status,kind,requested_at FROM self_restart_requests WHERE id='legacy'").fetchone()
+    assert tuple(row) == ("complete", "update", "2026-10-14T03:00:00+00:00")
     indexes = {row[1] for row in db.execute("PRAGMA index_list(self_restart_requests)")}
     assert "idx_self_restart_requests_update_attempts" in indexes
 

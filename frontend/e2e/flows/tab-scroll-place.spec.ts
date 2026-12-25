@@ -356,7 +356,8 @@ async function armImageSampler(page: Page, durationMs: number, noticeAtFrame = 0
 			target.__imageSamples = new Promise<ImageFrame[]>((resolve) => {
 				const frames: ImageFrame[] = [];
 				const startedAt = performance.now();
-				const name = (el: HTMLElement) => el.querySelector('[role="tab"]')?.textContent?.trim() ?? '';
+				// The tab name element's title attribute holds the full name; its text can draw shortened (MiddleName).
+				const name = (el: HTMLElement) => el.querySelector<HTMLElement>('.tab-title')?.getAttribute('title') ?? '';
 				const measure = (): ImageFrame => {
 					const scroller = document.querySelector<HTMLElement>('.cm-scroller');
 					const box = scroller?.getBoundingClientRect();

@@ -23,12 +23,24 @@ def working_root(tmp_path, monkeypatch):
 def test_attachment_must_be_inside_thread_working_root(working_root, tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
-    with pytest.raises(DraftRefused, match="missing or unreadable"):
-        attachments.inspect("thread", [str(outside)], 100)
     link = working_root / "link"
     link.symlink_to(outside)
-    with pytest.raises(DraftRefused, match="missing or unreadable"):
-        attachments.inspect("thread", ["link"], 100)
+    where = (
+        f"Attachments must be files in {working_root}, where relative paths also start. "
+        "Copy a file from anywhere else there and attach the copy."
+    )
+    for value, name in ((str(outside), "outside.txt"), ("link", "link")):
+        with pytest.raises(DraftRefused) as refused:
+            attachments.inspect("thread", [value], 100)
+        assert str(refused.value) == f"Attachment {name} is outside the folder attachments come from. {where}"
+    # A path relative to the project root, even to a file already in the tray, lands nowhere under it.
+    (working_root / "a.pdf").write_text("here")
+    for value in ("shared/c.pdf", ".threads/thread/working/a.pdf"):
+        with pytest.raises(DraftRefused) as refused:
+            attachments.inspect("thread", [value], 100)
+        assert str(refused.value) == (
+            f"Attachment {value.rsplit('/', 1)[1]}: there is no file at {working_root / value}. {where}"
+        )
     with pytest.raises(DraftRefused, match="missing or unreadable"):
         attachments.add("thread", EmailMessage(), [{"path": str(outside), "size": 6}])
 

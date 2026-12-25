@@ -289,7 +289,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="scroll" bind:this={listEl} onkeydown={onListKeys}>
 			{#each versions as version, index (version.id)}
-				<button type="button" class="vrow" class:open={open === index} aria-current={open === index ? 'true' : undefined} onclick={() => openAt(index)}>
+				<button type="button" class="vrow press-tint" class:open={open === index} aria-current={open === index ? 'true' : undefined} onclick={() => openAt(index)}>
 					<span class="line1"><span class="who">{version.author}</span>{#if index === 0}<span class="current">Current</span>{/if}<span class="when">{when(version)}</span></span>
 					<span class="why">{version.reason ?? 'No reason given'}</span>
 				</button>

@@ -3,8 +3,11 @@
 import asyncio
 import os
 import signal
+import subprocess
 import sys
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from subagents.codex_app_server import CodexAppServerSession
@@ -131,17 +134,166 @@ async def test_fatal_failure_releases_writer_and_preserves_sibling(tmp_path, mon
         await cleanup(sibling, sibling_child)
 
 
-def test_reused_group_leader_is_never_signalled(monkeypatch):
+@pytest.fixture
+def other_process():
+    """A process that leads its own group and isn't Codex's."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(300)"], start_new_session=True,
+    )
+    yield process
+    process.kill()
+    process.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [-5, 5])
+@pytest.mark.parametrize("parent_exit", [False, True])
+async def test_teardown_is_unaffected_by_a_clock_change(tmp_path, monkeypatch, seconds, parent_exit):
+    session, lock, child = await launch(tmp_path, monkeypatch, parent_exit=parent_exit)
+    before = psutil.Process(child).create_time()
+    boot_time = psutil._psplatform.boot_time
+    monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: boot_time() + seconds)
+    try:
+        assert abs(psutil.Process(child).create_time() - before) > 1  # psutil sees the change.
+        await session.terminate(timeout=1)
+        assert session._process_group.released
+        assert_writer_released(lock)
+    finally:
+        await cleanup(session, child)
+
+
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("ask", ["send", "_alive"])
+def test_reused_group_leader_is_never_signalled(monkeypatch, other_process, bound, ask):
+    from subagents.codex_process import CodexProcessGroup
+
+    gone = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, start_new_session=True)
+    if bound:
+        owned = CodexProcessGroup(gone.pid)
+    gone.communicate(b"\n")
+    if not bound:  # It exited before the group could record it.
+        owned = CodexProcessGroup(gone.pid)
+    owned.pid = other_process.pid  # The system gave its ID to another process.
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
+    if ask == "send":
+        owned.send(signal.SIGKILL)
+    else:
+        assert owned._alive() is False
+    assert owned.released
+    assert signals == []
+
+
+def test_unreadable_leader_is_not_taken_for_a_reused_id(monkeypatch):
     from subagents.codex_process import CodexProcessGroup
 
     owned = CodexProcessGroup(os.getpid())
-    assert owned.created is not None
-    owned.created -= 1
     signals = []
     monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
-    with pytest.raises(RuntimeError, match="identity changed"):
+
+    def denied(self, monotonic=False):
+        raise psutil.AccessDenied(self.pid)
+
+    monkeypatch.setattr(psutil._psplatform.Process, "create_time", denied)
+    with pytest.raises(psutil.AccessDenied):
         owned.send(signal.SIGKILL)
+    assert not owned.released
     assert signals == []
+
+
+def test_process_that_does_not_lead_its_group_is_refused(monkeypatch):
+    from subagents.codex_process import CodexProcessGroup
+
+    follower = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda *args: signals.append(args))
+    try:
+        owned = CodexProcessGroup(follower.pid)
+        with pytest.raises(RuntimeError, match="ownership changed"):
+            owned.send(signal.SIGKILL)
+        assert not owned.released
+        assert signals == []
+    finally:
+        follower.communicate(b"\n")
+
+
+@pytest.fixture
+def stored():
+    """Store a session as the thread's idle app-server."""
+    from codex_runtime_fixtures import _reset_runtime
+    from subagents import codex_runtime
+
+    _reset_runtime()
+    yield lambda session: codex_runtime._APP_SESSIONS.__setitem__("process-family", session)
+    _reset_runtime()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("set_aside", [False, True])
+async def test_shutdown_finishes_when_the_id_of_an_exited_app_server_is_reused(
+    tmp_path, monkeypatch, stored, other_process, set_aside,
+):
+    from subagents import codex_runtime, codex_runtime_support
+
+    session, lock, child = await launch(tmp_path, monkeypatch)
+    try:
+        stored(session)
+        session._request_terminate()  # A Stop that returned without waiting for the exit.
+        if set_aside:
+            assert codex_runtime_support.set_aside_closing_session("process-family")
+            assert len(codex_runtime_support._SET_ASIDE_SESSIONS) == 1
+        await asyncio.wait_for(session._proc.wait(), 5)
+        session._process_group.pid = other_process.pid
+        await codex_runtime.shutdown_all()
+        assert codex_runtime._APP_SESSIONS == {}
+        assert codex_runtime_support._SET_ASIDE_SESSIONS == {}
+        assert other_process.poll() is None
+    finally:
+        await cleanup(session, child)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child_runs", [False, True])
+async def test_exited_app_server_is_kept_only_while_its_children_run(
+    tmp_path, monkeypatch, stored, child_runs,
+):
+    from subagents import codex_runtime, codex_runtime_support
+
+    session, lock, child = await launch(tmp_path, monkeypatch, parent_exit=True)
+    try:
+        stored(session)
+        session._closing = True
+        if not child_runs:
+            os.kill(child, signal.SIGKILL)
+            async with asyncio.timeout(5):
+                while session._process_group._alive():
+                    await asyncio.sleep(.01)
+            session._process_group.released = False  # Nobody has confirmed the exit yet.
+        assert session.returncode == 0
+        assert codex_runtime_support.set_aside_closing_session("process-family")
+        assert codex_runtime._APP_SESSIONS == {}
+        assert len(codex_runtime_support._SET_ASIDE_SESSIONS) == child_runs
+        await codex_runtime.shutdown_all()
+        assert_writer_released(lock)
+    finally:
+        await cleanup(session, child)
+
+
+@pytest.mark.parametrize("refused", ["getsid", "create_time"])
+def test_app_server_whose_group_cannot_be_checked_stays_tracked(monkeypatch, stored, other_process, refused):
+    from subagents import codex_runtime, codex_runtime_support
+    from subagents.codex_process import CodexProcessGroup
+
+    session = SimpleNamespace(closing=True, returncode=0, _process_group=CodexProcessGroup(other_process.pid))
+    stored(session)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("refused")
+
+    monkeypatch.setattr(os if refused == "getsid" else psutil._psplatform.Process, refused, refuse)
+    assert codex_runtime_support.set_aside_closing_session("process-family")
+    assert codex_runtime._APP_SESSIONS == {}
+    assert list(codex_runtime_support._SET_ASIDE_SESSIONS.values()) == [("process-family", session)]
 
 
 @pytest.mark.asyncio

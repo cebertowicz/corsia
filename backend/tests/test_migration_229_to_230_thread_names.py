@@ -25,12 +25,11 @@ from api.audit_tool_results import read_tool_results
 from core.installed_context import INSTALLED_SOURCES, _superseded_sources_drop_sql
 from history.scoped_source import ScopedSource, scan_before_scope
 from infra.audit_plan_activity import _activity_daily
-from infra.database_migrations import migrate_to_current
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
-from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from infra.schema import SCHEMA_SQL
 from infra.tool_retention_marker import TOOL_TRIM_MARKER
 from jobs.machinery_cost import TOOL_ROWS_SQL
-from tests.test_migration_224_to_225_declared_indexes import _canonical_78
+from tests.v041_database import upgraded_v041
 from thread.model_row import _model_switch_transcript_version
 
 THREAD = "idx_llm_usage_thread"
@@ -142,9 +141,8 @@ def test_llm_usage_a_database_without_the_ledger_is_left_alone() -> None:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name IN (?, ?)", (THREAD, SESSION)).fetchone() is None
 
 
-def test_llm_usage_a_canonical_database_upgraded_to_head_has_the_same_indexes_as_a_fresh_one() -> None:
-    with closing(_canonical_78()) as db, closing(_fresh()) as fresh:
-        migrate_to_current(db, SCHEMA_VERSION)
+def test_llm_usage_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
         assert _ledger_indexes(db) == _ledger_indexes(fresh)
 
 
@@ -183,9 +181,8 @@ def test_artifact_receipts_a_database_without_the_table_is_left_alone() -> None:
         ).fetchone() is None
 
 
-def test_artifact_receipts_a_canonical_database_upgraded_to_head_has_the_same_indexes_as_a_fresh_one() -> None:
-    with closing(_canonical_78()) as db, closing(_fresh()) as fresh:
-        migrate_to_current(db, SCHEMA_VERSION)
+def test_artifact_receipts_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
         assert _indexes_on(db, RECEIPTS_TABLE) == _indexes_on(fresh, RECEIPTS_TABLE)
 
 
@@ -287,9 +284,8 @@ def test_messages_a_second_run_changes_nothing() -> None:
     assert list(db.iterdump()) == before
 
 
-def test_messages_a_canonical_database_upgraded_to_head_has_the_same_indexes_as_a_fresh_one() -> None:
-    with closing(_canonical_78()) as db, closing(_fresh()) as fresh:
-        migrate_to_current(db, SCHEMA_VERSION)
+def test_messages_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
         assert _indexes_on(db, "messages") == _indexes_on(fresh, "messages")
 
 

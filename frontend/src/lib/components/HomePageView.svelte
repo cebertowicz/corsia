@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { ms } from '$lib/popoverMotion';
 	import { fade } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import { get } from 'svelte/store';
@@ -112,19 +113,15 @@
 		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
-	function duration(node: Element, name: '--dur-tight' | '--dur-standard') {
-		return Number.parseFloat(getComputedStyle(node).getPropertyValue(name)) || 0;
-	}
-
 	function authGateExit(node: Element) {
-		return fade(node, { duration: duration(node, reduceMotion() ? '--dur-tight' : '--dur-standard'), easing: easeOutQuint });
+		return fade(node, { duration: ms(reduceMotion() ? '--dur-tight' : '--dur-standard'), easing: easeOutQuint });
 	}
 
 	function appGateEnter(node: Element) {
 		const reduced = reduceMotion();
 		return fade(node, {
-			duration: duration(node, reduced ? '--dur-tight' : '--dur-standard'),
-			delay: reduced ? 0 : duration(node, '--dur-tight'),
+			duration: ms(reduced ? '--dur-tight' : '--dur-standard'),
+			delay: reduced ? 0 : ms('--dur-tight'),
 			easing: easeOutQuint,
 		});
 	}

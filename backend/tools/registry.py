@@ -207,8 +207,9 @@ class ToolRegistry(ToolStore):
         execution_params = inject_context(model_params, thread_context, tool_name=name)
         if review_request_id is not None:
             execution_params["_review_request_id"] = review_request_id
-            if name == 'doc_comments_list':
-                execution_params['_review_reader_model'] = review_reader_model
+        # A comment side run names its model too, with no review request.
+        if name == 'doc_comments_list' and (review_request_id is not None or review_reader_model is not None):
+            execution_params['_review_reader_model'] = review_reader_model
         return execution_params
 
     async def _execute_unredacted(

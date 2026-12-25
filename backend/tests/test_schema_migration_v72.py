@@ -6,9 +6,9 @@ import sqlite3
 from contextlib import closing
 
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_71_to_72_doc_feedback import migrate_71_to_72
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 # Schema 82 replaced v72's doc_comment_views with per-thread stamps.
 _TABLES = {
@@ -41,19 +41,8 @@ def test_current_schema_retains_v72_feedback_tables_and_indices():
         assert "idx_doc_feedback_batch_items_comment" in indices
 
 
-def test_v71_startup_migration_adds_feedback_schema_idempotently():
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        db.executescript("""
-            DROP TABLE doc_feedback_batch_items;
-            DROP TABLE doc_feedback_batches;
-            PRAGMA user_version=71;
-        """)
-        db.commit()
-
-        result = migrate_to_current(db, 72)
-
-        assert MIGRATIONS[71] is migrate_71_to_72
-        assert (result.migrated, result.from_version, result.to_version) == (True, 71, 72)
+def test_an_upgraded_database_has_the_feedback_tables():
+    assert_upgrade_matches_fresh(*_TABLES)
+    with closing(upgraded_v041()) as db:
         assert _TABLES <= _tables(db)
-        assert not migrate_to_current(db, 72).migrated
+        assert not migrate_to_current(db, SCHEMA_VERSION).migrated

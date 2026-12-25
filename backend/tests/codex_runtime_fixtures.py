@@ -31,6 +31,7 @@ def _make_mock_app_session(thread_id: str = "app_thread_123"):
     s = MagicMock()
     s.codex_thread_id = thread_id
     s.returncode = None
+    s.closing = False
     s.transport_generation_id = str(uuid4())
     s.start = AsyncMock(return_value=True)
     s.start_turn = AsyncMock(return_value=True)
@@ -41,7 +42,8 @@ def _make_mock_app_session(thread_id: str = "app_thread_123"):
 
 
 def _reset_runtime():
-    from subagents import codex_runtime
+    from subagents import codex_runtime, codex_runtime_support
+    codex_runtime_support._SET_ASIDE_SESSIONS.clear()
     codex_runtime._LIVE.reset()
     codex_runtime._DEAD.clear()
     codex_runtime._CODEX_THREADS.clear()

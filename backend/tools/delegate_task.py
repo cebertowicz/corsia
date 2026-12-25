@@ -175,7 +175,8 @@ async def _spawn(
         return effort_error
     receipt: dict[str, str] = {}
     if effort is None or rule_start is not None:
-        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+        own = rule_start is not None and requested_model == parent.get("model")  # its chat's, not a choice
+        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, own=own, **scope))
         refusal = refusal and f"Error: {refusal}"
     else:
         model, receipt, refusal = await admit_effort(requested_model, effort, scope)

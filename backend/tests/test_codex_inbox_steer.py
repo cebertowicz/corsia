@@ -80,7 +80,7 @@ def _enqueue(
             "reasoning_effort": None,
             "accepted_effects": accepted_effects,
             "broadcast_input": True,
-            "touch_session_on_insert": None,
+            "touch_thread_on_insert": None,
         },
     )
     assert admission.batch is None

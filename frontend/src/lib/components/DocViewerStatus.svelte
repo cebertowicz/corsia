@@ -263,7 +263,7 @@
 	<!-- The pickers and review controls keep one instance while Details is closed. It drops over the document. -->
 	<div class="doc-panel" id={panelId} role="region" aria-label="Document details" hidden={!panelOpen} bind:this={panelEl} style:--panel-max={panelMax ? `${panelMax}px` : undefined}>
 		<div class="p-section">
-			{#if touchReading}<button type="button" class="p-row p-edit" style:min-height="var(--touch-target)" disabled={!canEdit || editing} onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { panelOpen = false; onEnterEdit?.(); }}>Edit</button>{/if}
+			{#if touchReading}<button type="button" class="p-row p-edit press-tint" style:min-height="var(--touch-target)" disabled={!canEdit || editing} onpointerdown={(event) => event.preventDefault()} onmousedown={(event) => event.preventDefault()} onclick={() => { panelOpen = false; onEnterEdit?.(); }}>Edit</button>{/if}
 			{#if ask && (!ask.onCard || askCovered)}<div class="p-ask" data-details-ask>
 				<span class="p-who"><strong><MiddleName name={ask.who} /></strong></span>
 				<span class="p-full">{ask.text}</span>
@@ -283,9 +283,9 @@
 			<span class="p-label-row">Review</span>
 			{#if artifactId}<span class="p-row p-review"><DocReviewControls {artifactId} {viewingThreadId} targetKey={reviewTargetKey ?? targetInstanceId} restoreTo={() => detailsEntry} /></span>{/if}
 			{#if commentTaskBar && taskStep}<div class="p-row"><CommentTaskDismiss bar={commentTaskBar} menu /></div>{/if}
-			{#if historyAvailable && onOpenHistory}<button type="button" class="p-row history-tool" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
+			{#if historyAvailable && onOpenHistory}<button type="button" class="p-row history-tool press-tint" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
 		</div>{/if}
-		{#if paneHere}<div class="p-section"><button type="button" class="p-row" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
+		{#if paneHere}<div class="p-section"><button type="button" class="p-row press-tint" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
 	</div>
 	<DocLiveStatus session={liveSession} {openRefusal} {liveUnavailable} {tabText} {onReopen} {onRead} connectionStatusId={connectionDescriptionId} />
 	<span class="metadata-status" class:sr-only={!verificationError} class:metadata-error={!!verificationError} role="status">{verificationError || verificationNotice || staleAnnouncement}</span>

@@ -107,6 +107,39 @@ def test_dirty_unbuilt_and_stale_coverage(audit):
     assert next(row for row in raw['agent_hours']['rows'] if row['row_type'] == 'all')['calls'] == 3
 
 
+class _PlanRecorder:
+    """A connection that keeps the query plan of every statement that reads usage."""
+
+    def __init__(self, db):
+        self._db, self.plans = db, []
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def execute(self, sql, params=()):
+        if "llm_usage u" in sql:
+            self.plans.append([row[3] for row in self._db.execute(f"EXPLAIN QUERY PLAN {sql}", params)])
+        return self._db.execute(sql, params)
+
+
+@pytest.mark.parametrize("metric", ["agent_hours", "agent_day_levels", "usage_by_kind"])
+def test_raw_hours_are_found_by_time_not_by_thread(audit, metric):
+    """These reads cover every thread the caller owns, so a lookup per thread grows with the install."""
+    from api.audit_metric_readers import READERS
+    path, _ = audit
+    with sqlite3.connect(path) as raw:
+        raw.row_factory = sqlite3.Row
+        raw.execute("UPDATE llm_usage_hourly_state SET built_through='2026-09-20T23'")
+        raw.execute("INSERT INTO llm_usage_hourly_dirty(hour) VALUES ('2026-09-20T01')")
+        db = _PlanRecorder(raw)
+        scope = ("owner",) if metric == "usage_by_kind" else (metric, "owner", "p1")
+        READERS[metric](db, *scope, START, END, 100)
+    assert len(db.plans) == 1
+    lookups = [step for step in db.plans[0] if step.startswith(("SEARCH u ", "SCAN u ")) and "llm_usage" in step]
+    assert len(lookups) == 2, db.plans[0]  # the hours past the summary, and the dirty hours
+    assert all("idx_llm_usage_created_at" in step for step in lookups), lookups
+
+
 def test_missing_reader_refuses_only_agent_metrics(audit):
     from infra.audit_reads import AuditReadError, read_audit_metric
     for metric in ('agent_hours', 'agent_day_levels'):

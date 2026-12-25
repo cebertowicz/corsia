@@ -1170,6 +1170,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
 def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     reconstruction = _fake_codex_reconstruction(
         "frozen cold task",
@@ -1208,7 +1209,7 @@ def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() ->
             side_effect=AssertionError("runtime must consume the frozen destination"),
         ),
             patch.object(
-                codex_runtime,
+                codex_turn_spawn,
                 "_spawn_app_server_turn",
                 new=spawn,
             ),
@@ -1251,6 +1252,7 @@ def test_explicit_spawn_binary_still_validates_codex_connection() -> None:
 
 def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     prepared = _prepared_codex_context(
         _fake_codex_reconstruction("frozen task"),
@@ -1266,7 +1268,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
             return_value={"status": "available"},
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_spawn_app_server_turn",
             new=spawn,
         ),
@@ -1294,6 +1296,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
 def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     frozen_registry = object()
@@ -1324,7 +1327,7 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
             side_effect=app_ctor,
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_start_live_turn",
             new=AsyncMock(return_value=TurnIdentity("frozen-turn", 1)),
         ),
@@ -1339,7 +1342,7 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
     ):
         result = _run(
             locked_spawn(
-                codex_runtime._spawn_app_server_turn,
+                codex_turn_spawn._spawn_app_server_turn,
                 "prepared-thread",
                 "frozen task",
                 current_user_text="frozen task",
@@ -1658,6 +1661,7 @@ class TestFeedMain:
         from core.turn_core import TurnIdentity
         from infra.database import get_db
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         def persisted_identity(thread_id: str) -> TurnIdentity:
             db = get_db()
@@ -1681,7 +1685,7 @@ class TestFeedMain:
         ):
             app_identity = _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "s-app",
                     "hi",
                     current_user_text="hi",
@@ -1702,6 +1706,7 @@ class TestFeedMain:
 
     def test_transport_receives_exact_unprefixed_codex_model(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         _seed_runtime_threads("app-sol")
         successor_turn_id = _successor_turn_id()
@@ -1719,7 +1724,7 @@ class TestFeedMain:
         ):
             assert _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "app-sol",
                     "hi",
                     current_user_text="hi",
@@ -1759,7 +1764,7 @@ class TestFeedMain:
                 return_value=recon,
             ),
             patch(
-                "subagents.codex_runtime._spawn_app_server_turn",
+                "subagents.codex_turn_spawn._spawn_app_server_turn",
                 new=AsyncMock(return_value=True),
             ),
         ):
@@ -1809,7 +1814,7 @@ class TestFeedMain:
                 "subagents.codex_spawn_preflight.build_codex_reconstruction",
                 return_value=recon,
             ),
-            patch("subagents.codex_runtime._spawn_app_server_turn", new=_capture),
+            patch("subagents.codex_turn_spawn._spawn_app_server_turn", new=_capture),
         ):
             _run(
                 locked_spawn(
@@ -1926,7 +1931,7 @@ class TestFeedMain:
                     return_value=_fake_codex_reconstruction("task"),
                 ),
                 patch(
-                    "subagents.codex_runtime._spawn_app_server_turn",
+                    "subagents.codex_turn_spawn._spawn_app_server_turn",
                     new=spawn,
                 ),
             ):

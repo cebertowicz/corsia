@@ -26,7 +26,7 @@ Every entry ends in exactly one logged outcome with its own reason:
   (``destination-changed``), Git history off, a failed commit, and any cause that can outlast every wake:
   someone else's uncommitted edits, GitHub unavailable, a worker error;
 * deferred (stays ``selected``): a held lock, a destination that changed
-  mid-write.
+  mid-write, a lesson that is in its file but could not be recorded as placed.
 """
 
 from __future__ import annotations

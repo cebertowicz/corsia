@@ -53,7 +53,8 @@ const MANY: Rule[] = [
     { source_label: 'Agent started by a trigger', event_label: 'the agent stops without a result' }),
 ];
 
-const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quarter-end reconciliation and vendor statement matching';
+// A short last word, so it fits beside "Northwind" at phone width whichever fonts the machine has.
+const LONG_CHAT = 'Northwind regional supply cooperative: accounts payable quarter-end reconciliation and vendor statement audit';
 const LONG_RULE = rule('github', 'pr.ready_for_review', LONG_CHAT, [
   is('repo', 'northwind-regional-supply-cooperative/accounts-payable-reconciliation-and-reporting-service'),
   { field: 'head_branch', op: 'prefix', value: 'release/accounts-payable-quarter-end-reconciliation-' },

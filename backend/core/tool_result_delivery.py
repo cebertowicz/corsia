@@ -26,6 +26,28 @@ def synthetic_result_identity(
     return f"synthetic:{reason or 'unknown'}:{tool_use_id}", metadata
 
 
+class ToolCallAlreadyAnswered(delivery_support.ToolResultBindingError):
+    """The call a stand-in result was meant for has its real result."""
+
+
+def refuse_stand_in_for_answered_call(
+    db, thread_id: str, assistant_step_id: str | None, provider_tool_call_id: str,
+) -> None:
+    """Refuse a stand-in once its exact call has a real result.
+
+    The mirror of ``_reject_terminal_synthetic_result``. The caller checks and writes in one
+    write transaction, so of a stand-in and a real result only the first to commit is kept.
+    """
+    if db.execute(
+        "SELECT 1 FROM messages WHERE thread_id=? AND role='tool' "
+        "AND json_valid(metadata) AND json_extract(metadata,'$.assistant_step_id')=? "
+        "AND json_extract(metadata,'$.tool_call_id')=? "
+        "AND COALESCE(json_extract(metadata,'$.synthetic_tool_result'),0)=0 LIMIT 1",
+        (thread_id, assistant_step_id, provider_tool_call_id),
+    ).fetchone():
+        raise ToolCallAlreadyAnswered("provider tool call already has its real result")
+
+
 def _reject_terminal_synthetic_result(
     *,
     db,

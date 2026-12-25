@@ -141,6 +141,7 @@ async def _checkpoint_continuation(monkeypatch) -> None:
     from llm.context_window import WindowFacts
     from registry.service import register_codex_thread
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_turn_spawn
     from tests.test_checkpoint_codex_continuation import _checkpoint_tail_context
 
     identity = TurnIdentity(OLD_TURN, 1)
@@ -163,8 +164,8 @@ async def _checkpoint_continuation(monkeypatch) -> None:
         await asyncio.to_thread(register_codex_thread, THREAD, "provider-replacement")
         return identity
 
-    monkeypatch.setattr(codex_runtime, "_spawn_app_server_turn", start_provider)
-    monkeypatch.setattr(codex_runtime, "_spawn_binary", lambda binary, _db: binary)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", start_provider)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_binary", lambda binary, _db: binary)
     monkeypatch.setattr("llm.resolution.resolve_execution_target", lambda _model, **_k: target)
     lock = codex_runtime._LIVE.lock(THREAD)
     async with lock:
@@ -344,16 +345,18 @@ async def test_lock_abandoned_while_the_old_process_terminates_keeps_the_newer_i
 
 async def test_lock_abandoned_while_a_failed_start_is_fenced_keeps_the_newer_id(isolated_db, monkeypatch):
     from subagents import codex_runtime
+    from subagents import codex_live_fence
+    from subagents import codex_turn_spawn
 
     await asyncio.to_thread(_seed, "provider-old")
-    real_fence = codex_runtime._fence_exact_live
+    real_fence = codex_live_fence._fence_exact_live
 
     async def fence(*args, **kwargs):
         fenced = await real_fence(*args, **kwargs)
         await _abandon_and_register_a_newer_turn()
         return fenced
 
-    monkeypatch.setattr(codex_runtime, "_fence_exact_live", fence)
+    monkeypatch.setattr(codex_turn_spawn, "_fence_exact_live", fence)
     await _missing_rollout(monkeypatch)
 
     assert _active_registrations() == {"provider-newer"}

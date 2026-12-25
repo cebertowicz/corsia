@@ -12,6 +12,27 @@ def log_switch_choice(thread_id: str, choice: str) -> None:
     logger.info("model switch checkpoint choice for {}: {}", thread_id, choice)
 
 
+def switch_takes_new_input(switch_status: str | None) -> bool:
+    """Whether a pending switch's destination still receives new input.
+
+    A failed switch keeps its pending columns for display and history, but that
+    destination will never write again, so new input stays on the source.
+    """
+    return switch_status != "failed"
+
+
+def next_input_model(thread: dict) -> str | None:
+    """The model an input accepted now runs on, by the rule admission routes with.
+
+    A thread passed with ``pending_model`` must carry ``switch_status`` too:
+    without it the answer would be a guess.
+    """
+    pending = thread.get("pending_model")
+    if pending and switch_takes_new_input(thread["switch_status"]):
+        return pending
+    return thread.get("model")
+
+
 def _wholly_unstarted(item: sqlite3.Row) -> bool:
     return not (
         item["delivery_state"] != "queued"

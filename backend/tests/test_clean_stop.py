@@ -1933,6 +1933,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_turn_spawn
     from subagents import codex_runtime_retire
     from subagents import codex_live_fence
     from subagents import codex_runtime_broadcast
@@ -2052,7 +2053,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         codex_turn_transitions, "_require_provider_fit", lambda *_args: None,
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_spawn_payload",
         lambda **_kwargs: SimpleNamespace(
             provider_text="checkpoint continuation",
@@ -2066,18 +2067,18 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         ),
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure_replacement,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure_replacement,
     )
     monkeypatch.setattr(
-        codex_runtime, "_accept_spec_app_server_input", accept_replacement,
+        codex_turn_spawn, "_accept_spec_app_server_input", accept_replacement,
     )
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
         codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
@@ -2152,6 +2153,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-before-replacement-configure"
@@ -2210,20 +2212,20 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
         return original_request_stop(*args, **kwargs)
 
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
-    monkeypatch.setattr(codex_runtime, "_accept_spec_app_server_input", accept)
+    monkeypatch.setattr(codex_turn_spawn, "_accept_spec_app_server_input", accept)
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(codex_runtime, "_request_exact_stop", request_stop)
     monkeypatch.setattr(
@@ -2238,7 +2240,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "checkpoint continuation",
         current_user_text="continue",
@@ -2298,6 +2300,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-during-replacement-start"
@@ -2368,19 +2371,19 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
         delivery_events.append("accepted")
 
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
         codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
@@ -2392,7 +2395,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "checkpoint continuation",
         current_user_text="continue",
@@ -2454,6 +2457,7 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
     """A Stop latch cannot erase observed provider-write ambiguity."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     thread_id = "codex-stop-postwrite-start"
     session = SimpleNamespace(_closing=True)
@@ -2473,7 +2477,7 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
 
     try:
         with pytest.raises(RuntimeError, match="response lost after write"):
-            await codex_runtime._accept_app_server_input(
+            await codex_turn_spawn._accept_app_server_input(
                 thread_id,
                 live,
                 fail_after_write,
@@ -2576,6 +2580,8 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
     """A published successor is not Stop-addressable until its Turn binds."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
+    from subagents import codex_turn_spawn
 
     thread_id = "codex-stale-stop-unbound-successor"
     successor_identity = TurnIdentity("turn-successor", 2)
@@ -2591,7 +2597,7 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
         request_log = ()
 
     session = Session()
-    original_start_live_turn = codex_runtime._start_live_turn
+    original_start_live_turn = codex_turn_settlement._start_live_turn
 
     async def pause_before_bind(thread_id, live, text, **kwargs):
         assert live.corsia_turn is None
@@ -2610,24 +2616,24 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
 
         return session, start_input
 
-    monkeypatch.setattr(codex_runtime, "_start_live_turn", pause_before_bind)
+    monkeypatch.setattr(codex_turn_spawn, "_start_live_turn", pause_before_bind)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
 
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "successor input",
         current_user_text="successor input",

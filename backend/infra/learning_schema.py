@@ -11,10 +11,8 @@ a query use a partial index when its own text implies that predicate, so
 :func:`installed_boundary_guard` writes both spellings from one definition: an
 index whose ``WHERE`` drifts from the query is an index nothing reads.
 
-One definition serves both the fresh schema and the v95 -> v96 migration, so
-fresh and migrated databases carry identical indexes. Production databases never
-run ANALYZE, so the index is shaped to win the planner's default estimates; the
-v96 tests pin that.
+Production databases never run ANALYZE, so the index is shaped to win the
+planner's default estimates; ``tests/test_schema_migration_v96.py`` pins that.
 """
 
 from __future__ import annotations

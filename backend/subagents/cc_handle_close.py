@@ -183,7 +183,7 @@ async def _settle_retired_turn(
         if identity is not None and live.tool_step_ids:
             await settle_missing_tool_results(
                 live=live, child_id=child_thread_id,
-                identity=identity, bcast=broadcast, db=db,
+                identity=identity, bcast=broadcast, db=db, ends_turn=True,
             )
         if live.corsia_turn == identity and live.turn_active:
             terminal = await interrupt_open_turn(

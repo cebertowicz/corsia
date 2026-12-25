@@ -183,7 +183,7 @@
 	>
 		<button
 			type="button"
-			class="scoped-item-trigger"
+			class="scoped-item-trigger press-tint"
 			disabled={!conductorClickable}
 			aria-label={`${entryLabel}${conductorSummary ? `. Latest update: ${conductorSummary}` : ''}`}
 		>
@@ -228,7 +228,7 @@
 			title={agent.agent_responsibility ?? agent.title}
 		>
 			<div
-				class="scoped-item-trigger"
+				class="scoped-item-trigger press-tint"
 				role="button"
 				tabindex="0"
 				onkeydown={(event) => onAgentKeydown(event, agent.id)}

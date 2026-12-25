@@ -1,7 +1,7 @@
 import { writable, get } from 'svelte/store';
 import {
 	applyLoadSignal, applyOwnSave, applyRevisionCheck, closeTab, consumeLanding, emptyWorkspace, newInstanceId, openTab,
-	resolveTabArtifact, restoreWorkspace, tabKey, type ArtifactTab, type ArtifactTabStatus,
+	resolveTabArtifact, tabKey, type ArtifactTab, type ArtifactTabStatus,
 	type OpenArtifactInput, openLegacyDiscussionTab, type OpenLegacyDiscussionInput,
 	openSubagentTab, type OpenSubagentInput, type RevisionCheck, type TabLoadSignal,
 	type ThreadArtifactWorkspace,
@@ -9,9 +9,10 @@ import {
 import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
 import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
-import { openedByAgent, openedByPerson, withoutVisit } from '$lib/artifactVisitTabs';
+import { openedByAgent, openedByPerson } from '$lib/artifactVisitTabs';
+import { loadPersisted, savePersisted } from '$lib/stores/artifactWorkspaceStorage';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
-import { closeLiveDocument } from '$lib/stores/liveDocuments';
+import { closeLiveDocument, liveDocumentBindings } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
 import { clearTabViewState } from '$lib/stores/tabViewState';
 
@@ -23,65 +24,13 @@ export type {
 	ThreadArtifactWorkspace,
 } from '$lib/artifactTabs';
 
-const STORAGE_KEY = 'corsia:artifactWorkspace:v1';
-
-interface PersistedShape {
-	threads: Record<string, ThreadArtifactWorkspace>;
-	splitWidth: number | null;
-}
-
-function loadPersisted(): PersistedShape {
-	if (typeof localStorage === 'undefined') return { threads: {}, splitWidth: null };
-	try {
-		const raw = localStorage.getItem(STORAGE_KEY);
-		if (!raw) return { threads: {}, splitWidth: null };
-		const parsed = JSON.parse(raw);
-		if (!parsed || typeof parsed !== 'object') return { threads: {}, splitWidth: null };
-		const threads: Record<string, ThreadArtifactWorkspace> = {};
-		for (const [threadId, value] of Object.entries(parsed.threads ?? {})) {
-			const restored = restoreWorkspace(value);
-			if (restored && restored.tabs.length) threads[threadId] = restored;
-		}
-		const splitWidthValue = typeof parsed.splitWidth === 'number' ? parsed.splitWidth : null;
-		return { threads, splitWidth: splitWidthValue };
-	} catch {
-		return { threads: {}, splitWidth: null };
-	}
-}
-
 const persisted = loadPersisted();
 
 export const threadWorkspaces = writable<Record<string, ThreadArtifactWorkspace>>(persisted.threads);
 export const splitWidth = writable<number | null>(persisted.splitWidth);
 
-function persistentWorkspace(current: ThreadArtifactWorkspace): ThreadArtifactWorkspace | null {
-	const workspace = withoutVisit(current);
-	// A link still resolving has no file to reopen.
-	const tabs = workspace.tabs.filter((tab) => tab.kind === 'document' && !tab.link);
-	if (tabs.length === 0) return null;
-	const activeTabId = tabs.some((tab) => tab.instanceId === workspace.activeTabId)
-		? workspace.activeTabId
-		: tabs[0].instanceId;
-	return { ...workspace, tabs, activeTabId };
-}
-
-function persistentThreads(): Record<string, ThreadArtifactWorkspace> {
-	const kept: Record<string, ThreadArtifactWorkspace> = {};
-	for (const [threadId, workspace] of Object.entries(get(threadWorkspaces))) {
-		const persistent = persistentWorkspace(workspace);
-		if (persistent) kept[threadId] = persistent;
-	}
-	return kept;
-}
-
 function persist(): void {
-	if (typeof localStorage === 'undefined') return;
-	try {
-		const payload: PersistedShape = { threads: persistentThreads(), splitWidth: get(splitWidth) };
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-	} catch {
-		// Best-effort — quota or private-mode failures leave in-memory state intact.
-	}
+	savePersisted({ threads: get(threadWorkspaces), splitWidth: get(splitWidth) });
 }
 
 /** Through `mutate`, so each stripped tab also takes what was held for it, an unsent answer included. */
@@ -268,7 +217,17 @@ export function applyTabLoadSignal(threadId: string, signal: TabLoadSignal): voi
 	mutateWithDraftAwareMerge(threadId, (ws) => applyLoadSignal(ws, signal, canMergeDuplicateTabs));
 }
 
+/**
+ * Whether a tab's text stays beside the message saying where its file went. Typing gets the refusal of its save.
+ * An open live document gets the file-gone line, which is never shown for a move CORSIA made itself.
+ */
+function tabKeepsText(instanceId: string, gone: RevisionCheck['gone']): boolean {
+	if (!gone) return false;
+	return draftBlocksMerge(instanceId) || (gone === 'missing' && !!get(liveDocumentBindings)[instanceId]);
+}
+
 export function applyTabRevisionCheck(threadId: string, instanceId: string, check: RevisionCheck): void {
+	if (!check.exists && tabKeepsText(instanceId, check.gone)) return;
 	mutateWithDraftAwareMerge(threadId, (ws) => applyRevisionCheck(ws, instanceId, check, canMergeDuplicateTabs));
 }
 

@@ -390,6 +390,32 @@ describe("AdaptiveDrawer", () => {
     }
   });
 
+  it.each([
+    { reduce: true },
+    { reduce: false },
+  ])("eases a content height change, or cuts it with nothing fading (reduced motion: $reduce)", async ({ reduce }) => {
+    const observers: Array<{ node: Element; notify: () => void }> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private notify: () => void) {}
+      observe(node: Element) { observers.push({ node, notify: this.notify }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      reduced.current = reduce;
+      component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
+      await settle();
+      const panel = host.querySelector(".drawer-panel") as HTMLElement;
+      const animated = vi.spyOn(Element.prototype, "animate");
+      panel.getBoundingClientRect = () => ({ height: 240 }) as DOMRect;
+      for (const { node, notify } of observers) if (node === panel) notify();
+      const inPanel = animated.mock.contexts.filter((node) => panel.contains(node as Node));
+      expect(inPanel).toEqual(reduce ? [] : [panel]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("closes from its explicit control and Escape", async () => {
     const close = vi.fn();
     component = mount(AdaptiveDrawerHarness, {

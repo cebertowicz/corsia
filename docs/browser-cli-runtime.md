@@ -179,7 +179,10 @@ for Testing directly from Google's HTTPS manifest/archive into a fresh private
 Existing writable cache downloads are never trusted. An unsuccessful private
 installation refuses setup with a clear Chrome requirement and removes its temporary
 home once the installer has exited. A pending spawn retains its home until settlement;
-an unverified exit retains it for investigation. Completed installations record the
+an unverified exit retains it until a later backend start. The backend and the installer
+share a lock on the folder that holds these homes, so it stays locked until both have
+exited. A backend start that finds it free removes every home left there, such as one
+from a backend that was killed during a download; otherwise a later start does. Completed installations record the
 pinned agent-browser version beside the copy. A missing, invalid or mismatched marker
 discards the completed copy and installs fresh. The installer fetches the live Stable
 manifest; it has no pinned Chrome version. There is no startup network freshness

@@ -12,12 +12,8 @@ EMPTY = {
 }
 
 
-def read(node_ids: list[str], *, db) -> dict[str, dict]:
-    """Resolve worker parents and canonical intent references in one database read."""
-    if not node_ids:
-        return {}
-    rows = db.execute(
-        f"""WITH RECURSIVE
+#: ``opened``: each asked node and the task that delegated its plan. ``chain``: the nodes its intent runs through.
+_SOURCES_SQL = f"""WITH RECURSIVE
         opened AS (
           SELECT n.id, n.workflow_step, n.parent_id,
                  CASE WHEN p.owner_kind = 'thread'
@@ -32,7 +28,34 @@ def read(node_ids: list[str], *, db) -> dict[str, dict]:
           LEFT JOIN plan_nodes run ON run.id = selected.parent_id AND selected.workflow_step IS NOT NULL
             AND run.kind = 'phase' AND run.workflow_ref IS NOT NULL
         ),
-        {intent_creation.CANONICAL_CHAIN_SQL}
+        {intent_creation.CANONICAL_CHAIN_SQL}"""
+
+
+def owners(node_ids: list[str], *, db) -> dict[str, set[tuple[str, str]]]:
+    """Each node's ``(owner_kind, owner_id)`` of every plan its intent, or its delegating task, belongs to."""
+    if not node_ids:
+        return {}
+    found: dict[str, set[tuple[str, str]]] = {}
+    for row in db.execute(
+        f"""{_SOURCES_SQL},
+        named(opened_id, node_id) AS (
+          SELECT opened_id, source_id FROM chain
+          UNION SELECT id, delegated_from FROM opened WHERE delegated_from IS NOT NULL
+        )
+        SELECT named.opened_id, p.owner_kind, p.owner_id FROM named
+          CROSS JOIN plan_nodes n ON n.id = named.node_id JOIN plans p ON p.id = n.plan_id""",
+        (json.dumps(node_ids),),
+    ).fetchall():
+        found.setdefault(str(row["opened_id"]), set()).add((row["owner_kind"], str(row["owner_id"])))
+    return found
+
+
+def read(node_ids: list[str], *, db) -> dict[str, dict]:
+    """Resolve worker parents and canonical intent references in one database read."""
+    if not node_ids:
+        return {}
+    rows = db.execute(
+        f"""{_SOURCES_SQL}
         SELECT opened.id, source.intent, parent.title AS parent_title,
                CASE WHEN parent.id IS NULL THEN NULL ELSE COALESCE(owner.title, ?) END AS owner_name,
                CASE WHEN parent.id IS NULL AND opened.workflow_step IS NOT NULL

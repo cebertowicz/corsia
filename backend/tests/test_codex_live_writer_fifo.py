@@ -339,7 +339,7 @@ async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> No
     session.revoke_dynamic_tool_admission = MagicMock()
     session.wait_dynamic_tool_requests_idle = AsyncMock()
     live = _active_live(THREAD, session, pending_tool=False)
-    real_release = codex_runtime._release_exact_live
+    real_release = codex_live_fence._release_exact_live
 
     def release_after_a_refused_successor(thread_id, exited):
         _refuse_successor_while_registered()  # between the terminal commit and the removal

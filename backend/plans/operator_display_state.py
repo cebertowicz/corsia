@@ -92,9 +92,15 @@ def node_paused_sql(node_id_sql: str) -> str:
     )"""
 
 
-def ask_deferred_sql(node_id_sql: str, *, plan_state_sql: str) -> str:
-    """SQL twin of ``ask_deferred`` for a linked plan node and its plan."""
-    return f"({plan_state_sql}='paused' OR {node_paused_sql(node_id_sql)} OR EXISTS (SELECT 1 FROM plan_nodes later_node WHERE later_node.id={node_id_sql} AND later_node.later=1))"
+def ask_deferred_sql(node_id_sql: str, *, plan_state_sql: str, later_asks: bool = False) -> str:
+    """SQL twin of ``ask_deferred`` for a linked plan node and its plan.
+
+    ``later_asks`` leaves only the pauses: Activity's own list keeps an ask whose agent set
+    its task aside and places it in the person's Later (``plans.ask_place_read``).
+    """
+    later = "" if later_asks else (
+        f" OR EXISTS (SELECT 1 FROM plan_nodes later_node WHERE later_node.id={node_id_sql} AND later_node.later=1)")
+    return f"({plan_state_sql}='paused' OR {node_paused_sql(node_id_sql)}{later})"
 
 
 def asks_user_from_facts(

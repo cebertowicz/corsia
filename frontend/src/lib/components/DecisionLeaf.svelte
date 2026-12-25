@@ -11,6 +11,7 @@
 	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
+	import { ms } from '$lib/popoverMotion';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { decisionOpenRequest, returnDecisionFocus, takeDecisionOpen } from '$lib/decisionLeafFocus';
 	import type { DecisionDraft } from './activity/activityItems';
@@ -108,7 +109,7 @@
 	}
 	let tightMs = 120;
 	onMount(() => {
-		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
+		tightMs = ms('--dur-tight') || 120;
 		if (entering) void focusHeading();
 		else void readOnRestore();
 	});

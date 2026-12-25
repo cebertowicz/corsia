@@ -19,6 +19,7 @@
 
 <script lang="ts">
 	import { fade } from 'svelte/transition';
+	import { ms } from '$lib/popoverMotion';
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import { Button, ListRow, Spinner, StatePill, Toggle } from '$lib/components/ui';
 	import { LOCAL_ONLY_MODEL_GUIDANCE } from '$lib/setupLocalPresentation';
@@ -26,10 +27,9 @@
 	const { rows, disableRetry = false }: { rows: AiRow[]; disableRetry?: boolean } = $props();
 
 	function disclosureMotion(node: Element, _params: undefined, { direction }: { direction: 'in' | 'out' | 'both' }) {
-		const style = getComputedStyle(node);
-		const tight = Number.parseFloat(style.getPropertyValue('--dur-tight')) || 0;
+		const tight = ms('--dur-tight');
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return fade(node, { duration: tight });
-		const duration = Number.parseFloat(style.getPropertyValue('--dur-standard')) || 0;
+		const duration = ms('--dur-standard');
 		return {
 			duration: direction === 'out' ? duration * 0.7 : duration,
 			css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${t}`,

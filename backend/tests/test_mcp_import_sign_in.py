@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import types
 
 import httpx
 import pytest
@@ -23,6 +22,7 @@ from infra.auth import require_user, require_user_header_only
 from infra.database import get_db
 from oauth_fake_as import BASE, MCP_URL
 from oauth_fixtures import SESSION, browse, env  # noqa: F401
+from tests.httpx_stand_in import replace_async_client
 from tests.mcp_import_fixtures import seed_project
 from tools import mcp_http_transport, mcp_import, mcp_runtime
 import tools.mcp_oauth_flow as flow
@@ -54,14 +54,11 @@ def journey(env, tmp_path, monkeypatch):  # noqa: F811
     ):
         monkeypatch.setattr(mcp_runtime, name, value)
     monkeypatch.setattr(state, "_agent", None)
-    real_client = httpx.AsyncClient
 
     def to_fake_app(**options):
-        return real_client(transport=httpx.ASGITransport(app=env.fake.app), **options)
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=env.fake.app), **options)
 
-    routed = types.SimpleNamespace(**{name: getattr(httpx, name) for name in dir(httpx) if not name.startswith("_")})
-    routed.AsyncClient = to_fake_app
-    monkeypatch.setattr(mcp_http_transport, "httpx", routed)
+    replace_async_client(monkeypatch, mcp_http_transport, to_fake_app)
     _claude_json(tmp_path, {"Tracker": {"type": "http", "url": MCP_URL, "oauth": {}, "headers": {"Authorization": "old-token"}}})
     actor = {"who": AGENT}
     app = FastAPI()

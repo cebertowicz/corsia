@@ -23,7 +23,8 @@ def _no_presence_state():
 @pytest.fixture(autouse=True)
 def _no_frame_listing(monkeypatch):
     # These page fakes contain no frames and do not implement flattened CDP sessions.
-    async def empty_walk(page):
+    async def empty_walk(page, *, limited=True):
+        assert limited, "an action with the pane open keeps the frame limit"
         page.attached = []
         return browser_dom_frames.FrameWalk([], 0)
 
@@ -503,7 +504,8 @@ async def test_a_target_still_covered_after_scrolling_is_refused_naming_only_the
     with pytest.raises(browser_dom_write.DomWriteRefused, match=r"another element covers it \(a <dialog>\)") as refused:
         await browser_dom_write.shared_action(_recording_run(commands), "ws://page.test", ("click", "@e2"))
     assert refused.value.reason == "covered"
-    assert commands.count(("scrollintoview", "@e2")) == 1 and "Runtime.callFunctionOn" not in cdp.calls
+    # A click may ask the page for the target's lines, but a write starts by resolving the target.
+    assert commands.count(("scrollintoview", "@e2")) == 1 and "DOM.resolveNode" not in cdp.calls
 
 
 @pytest.mark.asyncio

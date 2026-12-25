@@ -53,6 +53,9 @@ def relevant_changes(
     ).fetchall()
     kept = notes[:DETAIL_LIMIT]
     kinds = ",".join("?" for _ in REVIEWER_CHANGE_KINDS)
+    # ``+object_kind`` keeps this read on the seq range the thread missed. Production never runs
+    # ANALYZE, and without it the planner walks every artifact and plan row the journal ever had,
+    # under the write lock each input is admitted in.
     others = db.execute(
         "SELECT change.*, change.object_kind='artifact' AND NOT EXISTS ("
         " SELECT 1 FROM artifact_registrations AS owner "
@@ -61,22 +64,22 @@ def relevant_changes(
         "WHERE change.seq>? AND change.seq<=? "
         "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
         "AND ("
-        " (change.object_kind='artifact' "
+        " (+change.object_kind='artifact' "
         f" AND change.change_kind NOT IN ({kinds}) AND EXISTS ("
         "  SELECT 1 FROM artifact_registrations AS registration "
         "  WHERE registration.artifact_id=change.object_id "
         "  AND registration.parent_thread_id=?))"
-        " OR (change.object_kind='artifact' "
+        " OR (+change.object_kind='artifact' "
         f"  AND change.change_kind IN ({kinds}) AND EXISTS ("
         "  SELECT 1 FROM json_each(?) AS watch "
         "  WHERE json_extract(watch.value,'$.id')=change.object_id "
         "  AND julianday(change.created_at)>=julianday(json_extract(watch.value,'$.since'))))"
-        " OR (change.object_kind='plan' AND EXISTS ("
+        " OR (+change.object_kind='plan' AND EXISTS ("
         "  SELECT 1 FROM plans WHERE plans.id=change.object_id "
         "  AND plans.owner_kind='thread' AND plans.owner_id=?))"
-        " OR (change.object_kind='project_context' AND change.object_id=?)"
-        " OR change.object_kind IN ('workspace_context', 'global_context')"
-        " OR (change.object_kind='agent_roster' AND ("
+        " OR (+change.object_kind='project_context' AND change.object_id=?)"
+        " OR +change.object_kind IN ('workspace_context', 'global_context')"
+        " OR (+change.object_kind='agent_roster' AND ("
         "  change.object_id=? OR (change.object_id=? AND ? IS NOT NULL)"
         " ))"
         ") ORDER BY change.seq DESC LIMIT ?",

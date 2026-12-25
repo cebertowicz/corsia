@@ -52,7 +52,7 @@ def _ends_retries(connection, thread_id: str, error: str) -> bool:
     return stalled_why(connection, thread_id) not in ("model", "account", "locality")
 
 
-def _successor_claimed(connection, thread_id: str, turn_id: str | None) -> bool:
+def successor_claimed(connection, thread_id: str, turn_id: str | None) -> bool:
     """Whether a successor Turn already claimed for this thread will answer for this Turn's end."""
     if turn_id is None:
         return False
@@ -72,7 +72,7 @@ def _tell_stopped_open(connection, thread_id: str, turn_id: str | None, after) -
 
     if not (_stopped_open(after) or _stopped_below_cut(connection, thread_id, after)):
         return
-    if _successor_claimed(connection, thread_id, turn_id):
+    if successor_claimed(connection, thread_id, turn_id):
         return
     wake_id = str(after["id"]) if after is not None else f"later:{thread_id}"
     public.notify_stopped_open(connection, thread_id, wake_id=wake_id)
@@ -93,7 +93,7 @@ def _runs_again(connection, thread_id: str, turn_id: str | None, error: str) -> 
     return (
         rerun_queued(turn_id, db=connection)
         or will_retry_once(connection, thread_id, turn_id, error)
-        or _successor_claimed(connection, thread_id, turn_id)
+        or successor_claimed(connection, thread_id, turn_id)
     )
 
 

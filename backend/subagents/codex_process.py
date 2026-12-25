@@ -10,6 +10,16 @@ import signal
 import psutil
 
 
+def _identified(pid: int) -> psutil.Process:
+    """The process with this ID; raises if its start time can't be read.
+
+    Compare two with ==: that ignores changes to the system clock, and create_time() does not.
+    """
+    process = psutil.Process(pid)
+    process.create_time()
+    return process
+
+
 class CodexProcessGroup:
     """A private POSIX group; never signal a reused leader or a released group."""
 
@@ -18,17 +28,18 @@ class CodexProcessGroup:
         self.released = False
         self.killed = False
         try:
-            self.created: float | None = psutil.Process(pid).create_time()
+            self._leader: psutil.Process | None = _identified(pid)
         except psutil.NoSuchProcess:
-            # A fast launcher can exit before binding; an absent leader is safe,
-            # but any later occupant must be rejected because it is unbound.
-            self.created = None
+            # A fast launcher can exit before binding; any later occupant is another process.
+            self._leader = None
 
     def _assert_binding(self) -> None:
+        """Release the group if another process has its ID; raise if the leader no longer leads it."""
         try:
-            leader = psutil.Process(self.pid)
-            if self.created is None or leader.create_time() != self.created:
-                raise RuntimeError("Codex process group leader identity changed")
+            if _identified(self.pid) != self._leader:
+                # POSIX reserves a group's ID until its last member is gone, so the group is gone.
+                self.released = True
+                return
             if os.getpgid(self.pid) != self.pid or os.getsid(self.pid) != self.pid:
                 raise RuntimeError("Codex process group ownership changed")
         except (psutil.NoSuchProcess, ProcessLookupError):
@@ -40,6 +51,8 @@ class CodexProcessGroup:
         if self.released or self.killed:
             return
         self._assert_binding()
+        if self.released:
+            return
         try:
             os.killpg(self.pid, selected_signal)
         except ProcessLookupError:
@@ -51,6 +64,8 @@ class CodexProcessGroup:
         if self.released:
             return False
         self._assert_binding()
+        if self.released:
+            return False
         # Query only the group we created; protected hosts can deny global
         # process enumeration. Permission denial is not proof of cleanup.
         try:
@@ -67,6 +82,17 @@ class CodexProcessGroup:
         async with asyncio.timeout(timeout):
             while self._alive():
                 await asyncio.sleep(.02)
+
+
+def family_exited(session) -> bool:
+    """Whether the session's app-server and all its children are confirmed gone."""
+    group = getattr(session, "_process_group", None)
+    if group is None or session.returncode is None:
+        return False
+    try:
+        return not group._alive()
+    except (RuntimeError, OSError, psutil.Error):
+        return False
 
 
 def signal_process(proc, group: CodexProcessGroup | None, *, force: bool) -> None:

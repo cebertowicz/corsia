@@ -27,6 +27,7 @@ READ_SNAPSHOTS = [
     ("subagents/harness_checkpoint_context.py", "read_external_checkpoint_context"),
     ("thread/model_source.py", "_read_model_switch_start"),
     ("thread/model_source.py", "_read_model_switch_candidates"),
+    ("tools/continuity.py", "_read_snapshot"),
 ]
 
 

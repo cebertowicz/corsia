@@ -96,7 +96,7 @@ def _delivery_options(
         "reasoning_effort": reasoning_effort,
         "accepted_effects": accepted_effects,
         "broadcast_input": broadcast_input,
-        "touch_session_on_insert": touch_thread_on_insert,
+        "touch_thread_on_insert": touch_thread_on_insert,
     }
 
 

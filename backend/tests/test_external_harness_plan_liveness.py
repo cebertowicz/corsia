@@ -68,6 +68,7 @@ def test_codex_terminal_calls_the_shared_hook_unless_interrupted(
     parent (F1), matching the Claude Code seam. Only an interrupt skips it."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread(f"codex-plan-{expected_calls}-{event['kind']}")
@@ -88,7 +89,7 @@ def test_codex_terminal_calls_the_shared_hook_unless_interrupted(
         ):
             _run(
                 _deliver_codex_terminal(
-                    codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                    codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                     event,
                     live,
                 )
@@ -121,6 +122,7 @@ def test_codex_turn_failed_carries_the_error_text_to_plan_liveness(isolated_db):
     """
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread("codex-plan-auth-error")
@@ -138,7 +140,7 @@ def test_codex_turn_failed_carries_the_error_text_to_plan_liveness(isolated_db):
     ):
         _run(
             _deliver_codex_terminal(
-                codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                 {
                     "kind": "turn_failed",
                     "cause": "auth_failed",
@@ -164,6 +166,7 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
     """A plan-side failure must never hide the user-visible failure marker."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime, codex_runtime_events
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread(f"codex-plan-order-{event['kind']}")
@@ -191,7 +194,7 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
         ), patch("automation.turn_end_effects.queue_unanswered_input_wake"):
             _run(
                 _deliver_codex_terminal(
-                    codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                    codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                     event,
                     live,
                 )
@@ -224,6 +227,7 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 def test_codex_terminal_surfaces_plan_completion_failure(isolated_db):
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread("codex-plan-write-failure")
@@ -241,7 +245,7 @@ def test_codex_terminal_surfaces_plan_completion_failure(isolated_db):
     ), pytest.raises(RuntimeError, match="plan write failed"):
         _run(
             _deliver_codex_terminal(
-                codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                 {"kind": "result", "is_error": False},
                 live,
             )

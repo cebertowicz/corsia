@@ -1,3 +1,5 @@
+import { readerPlaced } from '$lib/components/messageListScrollControl';
+
 /** The nearest ancestor that scrolls on its own, or null when the page itself is the scroller. */
 export function scroller(node: HTMLElement): HTMLElement | null {
 	for (let parent = node.parentElement; parent; parent = parent.parentElement) {
@@ -69,7 +71,8 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * in) is never scrolled for its own or the viewport's change of size: that would move the text under the reader. There
  * the field is brought back only for its own growth, for typing at its end, and for the on-screen keyboard coming up
  * over it: while the field has focus and the viewport got shorter, a field now outside the scroller's visible band is
- * scrolled back by the least that shows it. The person tapped to type, so that move is theirs.
+ * scrolled back by the least that shows it. The person tapped to type, so that move is theirs. Every such move is said
+ * to the transcript (`readerPlaced`), so its follow of the newest message never undoes it.
  */
 export function keepInView(node: HTMLElement, options: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
 	let { enabled, whole, clearAfter } = options;
@@ -92,8 +95,10 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		const view = owner?.getBoundingClientRect() ?? { top: 0, bottom: window.visualViewport?.height ?? window.innerHeight };
 		endShown = end >= view.top && end <= view.bottom - held + 1;
 	};
+	const placedFrom = (from: number) => { if (owner && reading && topOf() !== from) readerPlaced(owner); };
 	const reveal = () => {
 		if (!enabled) return;
+		const from = topOf();
 		const room = owner ? roomOf(owner) + held : window.visualViewport?.height ?? window.innerHeight;
 		const fits = whole !== undefined && owner !== null && whole.getBoundingClientRect().height + scrollMargins(whole) <= room;
 		const target = fits ? whole! : node;
@@ -119,6 +124,7 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		}
 		endShown = true;
 		revealedTop = topOf();
+		placedFrom(from);
 	};
 	const schedule = () => {
 		cancelAnimationFrame(frame);
@@ -145,7 +151,9 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		const bottom = Math.min(box.bottom - (parseFloat(style.scrollPaddingBottom) || 0), vBottom);
 		const rect = node.getBoundingClientRect();
 		const shift = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0;
+		const from = topOf();
 		if (shift) owner.scrollTop += shift;
+		placedFrom(from);
 	};
 	const keyboard = () => {
 		const now = viewportHeight(), shorter = now < lastViewport;

@@ -58,7 +58,7 @@ def db():
     )
     connection.execute(
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
-        ("corsia_agent_thread_id", json.dumps({"session_id": "workspace-conductor"}), "t"),
+        ("corsia_agent_thread_id", json.dumps({"thread_id": "workspace-conductor"}), "t"),
     )
     connection.commit()
     try:

@@ -6,7 +6,7 @@ import math
 from typing import Literal
 
 from host_access import browser_cdp_frames, browser_dom_hit
-from host_access.browser_cdp import Rect
+from host_access.browser_cdp_box import Rect
 from host_access.browser_session_state import BrowserSessionError
 
 log = logging.getLogger(__name__)

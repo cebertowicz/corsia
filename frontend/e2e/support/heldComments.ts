@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { closeComments, openComments } from './commentDrawer';
 
 // Held-comment delivery: a held comment waits for a person's Send. Its one sender is the surface that owns its lane:
@@ -68,6 +68,16 @@ export async function setMockCorsiaAgentModel(request: APIRequestContext): Promi
 		data: { model: 'mock/test-model' },
 	});
 	expect(selected.ok(), await selected.text()).toBeTruthy();
+}
+
+/** A chat bound to a Claude Code model. The disposable server has no such model to choose, so the chat starts on the mock model and its stored model is set after. */
+export async function createClaudeThread(request: APIRequestContext, title: string) {
+	const threadId = await createThread(request, title);
+	isolatedDb([
+		'changed = connection.execute("UPDATE threads SET model=? WHERE id=?", ("claude-code/opus", sys.argv[2])).rowcount',
+		'assert changed == 1, changed',
+	], threadId);
+	return threadId;
 }
 
 /** Keep developer provenance visible in normal source-checkout use, but exclude it from person-facing capture evidence. */

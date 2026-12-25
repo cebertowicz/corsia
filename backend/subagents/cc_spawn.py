@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 import subagents.cc_trust as cc_trust
 from core.turn_core import BOOT_EPOCH
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.thread_driver import InputAdmission, admit_input
 from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
@@ -139,7 +139,7 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
         cwd=prepared.working_dir,
         invocation=session.invocation(),
     )
-    notify_cc_session(prepared.child_id, prepared.child_id, session_row)
+    await run_read(notify_cc_session, prepared.child_id, prepared.child_id, session_row)
     lock = _LIVE.lock(prepared.child_id)
     async with lock:
         _LIVE.publish(prepared.child_id, live, held=lock)

@@ -174,6 +174,29 @@ def test_pause_node_defers_a_decision_and_resume_restores_it(db):
     assert _decision_surfaces(db, plan.id, decision, sibling) == both
 
 
+def test_an_item_in_later_defers_its_decision_and_bringing_it_back_restores_it(db):
+    plan = service.ensure_plan("thread", "owner", db=db)
+    item = service.add_node(plan.id, kind="phase", title="One item", acceptance_criteria="done", db=db)
+    _plan, _source, decision = _raised_decision(db, parent_id=item.id)
+    _same_plan, _sibling_source, sibling = _raised_decision(db, title="Keep this decision visible")
+    both = _decision_surfaces(db, plan.id, decision, sibling)
+    assert both[:3] == (2, 2, 2)
+
+    _node_lifecycle(db, plan.id, item.id, "edit", later=True)
+
+    assert _decision_surfaces(db, plan.id, decision, sibling) == (
+        1, 1, 1, [sibling["id"]], {sibling["node_id"]}, [sibling["node_id"]],
+    )
+    # Deferred, not removed: still raised and answerable.
+    assert decision["id"] in {
+        item["id"] for item in decision_projection.raised_decisions([plan.id], db=db)
+    }
+
+    _node_lifecycle(db, plan.id, item.id, "edit", later=False)
+
+    assert _decision_surfaces(db, plan.id, decision, sibling) == both
+
+
 def test_paused_only_decision_leaves_chat_list_and_status_unowed(db):
     plan, _source, decision = _raised_decision(db)
     _node_lifecycle(db, plan.id, decision["node_id"], "pause_node")

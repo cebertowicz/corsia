@@ -5,8 +5,8 @@ import { createThread, loginByUrl, saveEvidenceScreenshot, sidebarThread, waitFo
 /**
  * A status notice, the pane's tab strip and a toast never overlap.
  *
- * The strip lives in the shared header band and the notice floats just under it. The pane's content makes room
- * for the notice at its top, and a toast lands under the notice once its entrance ends.
+ * The strip lives in the shared header band and the notice floats just under it, over the chat. The pane beside the
+ * chat takes no room for it and is not covered by it, and a toast lands under the notice once its entrance ends.
  */
 test.describe('@flow:status-notice-tab-strip tab strip stays in the header band', () => {
 	test('the Reconnecting notice sits below the open tab pill and above the content and toasts', async ({ page, request }, testInfo) => {
@@ -28,6 +28,8 @@ test.describe('@flow:status-notice-tab-strip tab strip stays in the header band'
 		const pill = page.locator('.canvas-header-strip .tab-wrap');
 		await expect(pill).toBeVisible();
 		const before = (await pill.boundingBox())!;
+		const body = page.locator('.leaf-body');
+		const bodyBefore = (await body.boundingBox())!;
 
 		// Lose the authenticated socket and leave the replacement handshake pending.
 		holdReconnect = true;
@@ -46,9 +48,10 @@ test.describe('@flow:status-notice-tab-strip tab strip stays in the header band'
 		const after = (await pill.boundingBox())!;
 		expect(after.y + after.height).toBeLessThanOrEqual(noticeBox.y + 0.5);
 		expect(Math.abs(after.y - before.y)).toBeLessThan(1);
-		// The pane's content starts below the notice, so nothing at its top is covered.
-		const body = (await page.locator('.leaf-body').boundingBox())!;
-		expect(body.y).toBeGreaterThanOrEqual(noticeBottom - 0.5);
+		// The notice stays over the chat: the pane's content keeps its place, and the notice ends before the pane starts.
+		const bodyAfter = (await body.boundingBox())!;
+		expect(Math.abs(bodyAfter.y - bodyBefore.y), 'the pane stays put').toBeLessThan(1);
+		expect(bodyAfter.x, 'the notice covers no part of the pane').toBeGreaterThanOrEqual(noticeBox.x + noticeBox.width - 0.5);
 		const retry = page.getByRole('button', { name: 'Retry' });
 		const retryBox = (await retry.boundingBox())!;
 		expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent?.trim(), [retryBox.x + retryBox.width / 2, retryBox.y + retryBox.height / 2])).toBe('Retry');

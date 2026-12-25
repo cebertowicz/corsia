@@ -14,10 +14,10 @@ from infra.activity_queue_base import clip_title
 from infra.auth import may_access_artifact
 
 
-def _due_person_tasks(db, plans):
-    """The person's open task leaves that are waiting on them now."""
+def _due_person_tasks(db, plans, later_asks):
+    """The person's open task leaves that ask them; with ``later_asks``, one its agent set aside too (LP9)."""
     compact = activity_facts.compact_nodes(list(plans), db=db)
-    _, human, waits = activity_facts.decision_indexes(list(plans), db=db)
+    _, _, waits = activity_facts.decision_indexes(list(plans), db=db)
     task_nodes = []
     for plan_id, nodes in compact.items():
         work = node_states.work_ids(nodes)
@@ -26,21 +26,24 @@ def _due_person_tasks(db, plans):
         for node in leaves:
             if node["assignee"] != "user" or node["kind"] != "task" or node["state"] not in ("pending", "active"):
                 continue
-            reduced = activity_reducer.reduce_node(node, plans[plan_id], review_kind=activity_facts.review_kind(node, plans[plan_id], human), decision_wait=node["id"] in waits, child_cause=None, executor_stop_fact=None)
-            _, causes, *_ = activity_reducer._execution_facts(
+            condition, causes, *_ = activity_reducer._execution_facts(
                 node, plans[plan_id], decision_wait=node['id'] in waits, child_cause=None,
             )
             # A linked ask may need the person while the task itself is blocked.
             task_due = operator_display_state.asks_user_from_facts(
-                node['state'], reduced.condition, node['assignee'], None,
+                node['state'], condition, node['assignee'], None,
                 has_attention=False, causes=causes,
             )
-            if reduced.requires_user_action and task_due:
+            if task_due and not operator_display_state.ask_deferred(
+                plan_paused=operator_display_state.plan_defers_asks(plans[plan_id]["state"]),
+                node_paused=bool(node["has_user_pause"]), later=bool(node["later"]) and not later_asks,
+            ):
                 task_nodes.append(node)
     return task_nodes
 
 
-def rows(db, user_id, annotated):
+def rows(db, user_id, annotated, later_asks=False):
+    """Activity's plan rows; ``later_asks`` as in ``ask_deferred_sql``: keep an ask whose agent set its task aside."""
     actor = PlanActor(None, user_id, None, kind="user")
     reviews = [item for item in annotated if item.get("hold_ids") and not item.get("deferred")
                and item["identity"]["type"] in {"document", "image"}]
@@ -54,7 +57,7 @@ def rows(db, user_id, annotated):
         ask_rows = [dict(r) for r in db.execute(user_ask.open_asks_sql(
             "l.artifact_id, h.id AS hold_id, h.created_at AS raised_at, h.reason, p.id AS plan_id, p.owner_id AS asker_id, p.owner_kind",
             by="all") + " AND l.artifact_id IN (SELECT value FROM json_each(?))"
-            + " AND NOT " + operator_display_state.ask_deferred_sql('n.id', plan_state_sql='p.state')
+            + " AND NOT " + operator_display_state.ask_deferred_sql('n.id', plan_state_sql='p.state', later_asks=later_asks)
             + " ORDER BY h.created_at DESC,h.id DESC", (json.dumps([v["id"] for v in ids.values()]),))]
     eligible = activity_projection.counted_plan_ids({r["plan_id"] for r in ask_rows}, actor=actor, db=db)
     asks = defaultdict(list)
@@ -69,7 +72,7 @@ def rows(db, user_id, annotated):
         "AND " + node_states.in_work_sql("n"), (user_id,))]
     allowed = activity_projection.counted_plan_ids(candidate_plans, actor=actor, db=db)
     plans = {r["id"]: dict(r) for r in db.execute("SELECT * FROM plans WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(allowed)),))}
-    task_nodes = _due_person_tasks(db, plans)
+    task_nodes = _due_person_tasks(db, plans, later_asks)
     node_ids = [n["id"] for n in task_nodes]
     details = {r["id"]: dict(r) for r in db.execute("SELECT id,title,description,revision,created_at FROM plan_nodes WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(node_ids),))}
     links = person_comment_task.comment_tasks(db, node_ids)

@@ -60,6 +60,7 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
 ):
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime, codex_runtime_state
+    from subagents import codex_turn_spawn
     from tests.test_external_harness_plan_liveness import _bind_active_turn
 
     _reset_runtime()
@@ -80,7 +81,7 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
     monkeypatch.setattr(codex_runtime_state, "drive_turn_settlement", recorded_settlement)
 
     _run(_deliver_codex_terminal_and_drive(
-        codex_runtime._make_on_event(live, "worker", MagicMock()), event, live,
+        codex_turn_spawn._make_on_event(live, "worker", MagicMock()), event, live,
     ))
 
     assert len(wakes(lineage)) == 1
@@ -93,6 +94,7 @@ def test_a_codex_release_failure_still_drives_the_parent_it_woke(
     """The woken parent is durable work: a release that raises must not strand it."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime, codex_runtime_state
+    from subagents import codex_turn_spawn
     from tests.test_external_harness_plan_liveness import _bind_active_turn
 
     _reset_runtime()
@@ -111,7 +113,7 @@ def test_a_codex_release_failure_still_drives_the_parent_it_woke(
 
     caplog.set_level(logging.ERROR, logger="subagents.codex_runtime_state")
     _run(_deliver_codex_terminal_and_drive(
-        codex_runtime._make_on_event(live, "worker", MagicMock()),
+        codex_turn_spawn._make_on_event(live, "worker", MagicMock()),
         {"kind": "turn_failed", "cause": "process_exited"}, live,
     ))
 

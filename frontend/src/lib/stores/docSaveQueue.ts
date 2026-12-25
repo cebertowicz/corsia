@@ -101,6 +101,7 @@ async function runSave(key: string): Promise<boolean> {
 	// A live tab writes only its own transactions: once every one is acked and written there is nothing to
 	// save, and any remaining difference is remote edits the server already owns, so the draft rebaselines
 	// on them. An unacked transaction still flushes, so the resave loop below keeps going until clean.
+	// An untouched document has none, even while the sync that opened it waits for its ack.
 	if (live && live.durability.saved) {
 		if (draft.status === 'dirty') patchDraft(key, { savedText: draft.editText, status: 'idle' });
 		return true;

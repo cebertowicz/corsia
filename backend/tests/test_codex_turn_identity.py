@@ -18,6 +18,7 @@ from infra.turn_volume import CumulativeTurnVolume
 from codex_process_fixtures import bind_process_group
 
 from codex_runtime_fixtures import (
+    _active_live,
     _admit_active_turn,
     _codex_target,
     _make_mock_app_session,
@@ -67,12 +68,13 @@ class TestFinalizeIdentityGuard:
     def test_on_event_terminal_is_turn_scoped(self):
         """The result-terminal wrapper must finalize its OWN turn only."""
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         stale = _live_handle()
         current = _live_handle()
         with patch("subagents.codex_runtime_events.make_on_event",
                    return_value=AsyncMock()):
-            on_event = codex_runtime._make_on_event(
+            on_event = codex_turn_spawn._make_on_event(
                 stale, "s1", lambda sid, m: None)
         codex_runtime._LIVE.put("s1", current)
         _run(on_event({"kind": "result"}))
@@ -85,6 +87,7 @@ class TestFinalizeIdentityGuard:
 
         from core.turn_core import TurnIdentity
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
         from subagents.codex_app_server import CodexAppServerSession
 
         async def _scenario():
@@ -100,7 +103,7 @@ class TestFinalizeIdentityGuard:
             inner = AsyncMock()
             with patch("subagents.codex_runtime_events.make_on_event",
                        return_value=inner):
-                session._on_event = codex_runtime._make_on_event(
+                session._on_event = codex_turn_spawn._make_on_event(
                     live, "s1", lambda _sid, _msg: None,
                 )
             codex_runtime._LIVE.put("s1", live)
@@ -137,6 +140,7 @@ def test_uncorrelated_native_item_notification_cannot_terminate_successor(
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_app_server import CodexAppServerSession
 
     async def _scenario() -> None:
@@ -158,7 +162,7 @@ def test_uncorrelated_native_item_notification_cannot_terminate_successor(
         bcast = MagicMock()
         persist = AsyncMock(return_value="unexpected-marker")
         session.set_callbacks(
-            on_event=codex_runtime._make_on_event(live, "s1", bcast),
+            on_event=codex_turn_spawn._make_on_event(live, "s1", bcast),
         )
 
         params = {
@@ -199,6 +203,7 @@ def test_late_turn_started_cannot_rebind_native_action_to_successor(
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_app_server import CodexAppServerSession
 
     async def _scenario() -> None:
@@ -215,7 +220,7 @@ def test_late_turn_started_cannot_rebind_native_action_to_successor(
         bcast = MagicMock()
         persist = AsyncMock(return_value="unexpected-marker")
         session.set_callbacks(
-            on_event=codex_runtime._make_on_event(live, "s1", bcast),
+            on_event=codex_turn_spawn._make_on_event(live, "s1", bcast),
         )
 
         await session._handle_notification(
@@ -263,6 +268,7 @@ def test_uncorrelated_native_request_cannot_terminate_successor(
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_app_server import CodexAppServerSession
 
     async def _scenario() -> None:
@@ -281,7 +287,7 @@ def test_uncorrelated_native_request_cannot_terminate_successor(
         respond = AsyncMock()
         session._respond = respond
         session.set_callbacks(
-            on_event=codex_runtime._make_on_event(live, "s1", bcast),
+            on_event=codex_turn_spawn._make_on_event(live, "s1", bcast),
         )
 
         with patch(
@@ -331,6 +337,7 @@ def test_uncorrelated_dynamic_lifecycle_cannot_mutate_successor(
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_app_server import CodexAppServerSession
 
     async def _scenario() -> None:
@@ -349,7 +356,7 @@ def test_uncorrelated_dynamic_lifecycle_cannot_mutate_successor(
         codex_runtime._CODEX_THREADS["s1"] = "t1"
         bcast = MagicMock()
         persist = AsyncMock(return_value="unexpected")
-        on_event = codex_runtime._make_on_event(live, "s1", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "s1", bcast)
         event = {
             "kind": kind,
             **provider_identity,
@@ -488,6 +495,7 @@ class TestFeedLivePreemptConfirmation:
     def test_ambiguous_steer_keeps_input_on_existing_turn(self):
         from core.turn_core import TurnIdentity
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         calls: list[tuple] = []
 
@@ -509,7 +517,7 @@ class TestFeedLivePreemptConfirmation:
         start_live_turn = AsyncMock()
 
         with patch.object(
-            codex_runtime, "_start_live_turn", new=start_live_turn,
+            codex_turn_spawn, "_start_live_turn", new=start_live_turn,
         ), pytest.raises(ConnectionError, match="after write"):
             _run(codex_runtime._feed_live(
                 "s1", "ambiguous input",
@@ -668,6 +676,47 @@ class TestStopSerialization:
             ]
 
         _run(_scenario())
+
+    def test_runtime_stop_keeps_the_handle_when_the_kill_fails(self, main_db):
+        """When terminate() raises, codex_runtime.stop returns False and leaves the
+        turn's handle in place, so an input fed at that point starts no second turn.
+
+        This is the runtime's own step. What do_stop does after it fails (ending
+        the turn, then retiring or abandoning the handle) is not covered here."""
+        from subagents import codex_runtime
+
+        session = _make_mock_app_session()
+        session.wait_dynamic_tool_requests_idle = AsyncMock()
+        session.terminate = AsyncMock(side_effect=RuntimeError("kill failed"))
+        live = _active_live("s1", session, pending_tool=False)
+        identity = live.corsia_turn
+
+        async def _scenario():
+            stopped = await codex_runtime.stop("s1", expected_turn_id=identity.turn_id)
+            fed = await codex_runtime.ensure_live_then_feed(
+                "s1", "next", allow_fresh=True,
+                target=_codex_target(),
+                successor_turn_id="turn-successor",
+                bind_input_turn=AsyncMock(),
+            )
+            return stopped, fed
+
+        with patch.object(codex_runtime, "_restore_thread_id",
+                          new=AsyncMock(return_value=None)), \
+                patch.object(codex_runtime, "_working_dir_for_reconstruction",
+                             return_value="/tmp"), \
+                patch.object(codex_runtime, "_spawn_turn", new=AsyncMock()) as spawn:
+            assert _run(_scenario()) == (False, None)
+
+        session.terminate.assert_awaited_once_with()
+        spawn.assert_not_awaited()
+        session.start_turn.assert_not_awaited()
+        assert codex_runtime._LIVE.get("s1") is live
+        assert live.corsia_turn == identity
+        assert codex_runtime._APP_SESSIONS["s1"] is session
+        assert main_db.execute(
+            "SELECT status FROM active_turns WHERE id=?", (identity.turn_id,),
+        ).fetchone()[0] == "running"
 
     @pytest.mark.parametrize("stale_by", ["turn_id", "live"])
     def test_stale_stop_cannot_wait_for_locked_successor(self, stale_by):

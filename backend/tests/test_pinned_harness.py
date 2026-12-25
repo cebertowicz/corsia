@@ -182,6 +182,7 @@ def test_startup_schedules_the_install_off_its_path_and_tests_fetch_nothing(monk
     import app_startup_runtime
     import infra.app_loop as app_loop
     from connections import pinned_harness
+    from tools import gws_run
 
     submitted = []
 
@@ -197,11 +198,12 @@ def test_startup_schedules_the_install_off_its_path_and_tests_fetch_nothing(monk
     else:
         monkeypatch.setenv("CORSIA_TEST_MODE", test_mode)
     monkeypatch.setattr(pinned_harness, "install_used_harnesses", install)
+    monkeypatch.setattr(gws_run, "install_missing_gws", lambda: pytest.fail("startup must not wait for gws"))
     monkeypatch.setattr(app_loop, "submit", submit)
 
     app_startup_runtime._schedule_pinned_harness_install()
 
-    assert len(submitted) == (1 if scheduled else 0)
+    assert len(submitted) == (2 if scheduled else 0)
 
 
 @pytest.mark.parametrize(("in_use", "installs"), [(True, True), (False, False)])

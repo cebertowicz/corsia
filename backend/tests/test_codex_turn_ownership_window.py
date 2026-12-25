@@ -177,7 +177,7 @@ async def _drive(route: str, thread_id: str, live) -> None:
             else {"kind": "turn_failed", "cause": "process_exited"}
         )
     elif route == "transport_exit":
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, live.session, 1, "codex exited", _silent,
         )
     elif route == "interrupted_turn":

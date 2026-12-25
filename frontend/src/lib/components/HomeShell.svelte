@@ -20,6 +20,7 @@
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
+	import { shellCanvas } from '$lib/stores/artifactCanvas';
 	import { preserveNoticeScroll } from '$lib/actions/preserveNoticeScroll';
 	import { statusNoticeLayout } from '$lib/stores/statusNotices';
 
@@ -245,7 +246,7 @@
 		style:--artifact-header-inset={artifactHeaderInset === null ? undefined : `${artifactHeaderInset}px`}
 		style:--header-right-controls-inset={artifactHeaderInset === null ? undefined : `${headerRightControlsInset}px`}
 		bind:this={mainEl}
-		use:toastAnchorSurface
+		use:toastAnchorSurface={$shellCanvas}
 		ontransitionstart={mainDrawer.onTransitionStart}
 		ontransitionend={mainDrawer.onTransitionEnd}
 		ontouchstart={mainDrawer.onTouchStart}

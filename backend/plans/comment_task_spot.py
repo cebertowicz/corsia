@@ -7,49 +7,149 @@ ends. At that spot the person's own comment tasks come before ones opened by
 another agent's comments, each kind oldest first.
 
 The owning task is the owner registration's origin node (the task the document
-was registered for), else the newest task in the plan that took the document as
-a result, else the newest task that asked the person to review it. A task inside
-a workflow run lands after the run, so the run's steps keep their order. With no
-owning task in the plan, the task goes in as its own item right after the
-top-level item the recipient is working in now; with no current task either, it
-goes last. Nothing here writes.
+was registered for), else the task a send-back retired the document's
+registration from, else the newest task in the plan that took the document as
+a result, else the newest task that asked the person to review the document.
+The first three are the document's work: when that task was sent back, the
+document belongs to the newest task of its revision chain. A send-back carries
+work on in the same plan, as the judged task's revision, or, for the steps a
+delegated worker had settled under the hand-over that was judged, as the
+``Revise:`` step in the worker's own plan (``plans.revision_walk``). A chain
+whose newest task was closed or archived leaves the document to the task it
+started from, if that one is done and not closed, else to the next source. A
+retired registration owns through a revision only, so a task that was accepted
+with none gives nothing there. An ask to review the document is not the task's
+work, so a send-back never moves it on.
+A task inside a workflow run lands after the run, so the run's steps keep their
+order. With no owning task in the plan, the task goes in as its own item right
+after the top-level item the recipient is working in now; with no current task
+either, it goes last. Nothing here writes.
 """
 
 from __future__ import annotations
 
+import json
+
 import plans.aggregates as aggregates
 import plans.node_states as node_states
+import plans.revision_walk as revision_walk
 from plans.review_request_framing import REVIEW_PROVENANCE
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.node_retirement import NODE_RETIRED_EVENT
 
 #: Comment-task kinds at a spot, in the order they sit after the owning task.
 PERSON, AGENT, OTHER = 0, 1, 2
+
+#: How a source answers once its task is settled: the newest task of its revision
+#: chain and then the task itself, only that newest task, or only the task itself.
+FOLLOWS, REVISION_ONLY, STAYS = "follows", "revision only", "stays"
 
 
 def owning_node(db, plan_id: str, artifact_id: str):
     """Return the node in ``plan_id``'s work the document belongs to, or None.
 
+    The newest task of a source's revision chain owns the document while it is in
+    the plan's work. Otherwise the source's own task does, while that is: an open
+    task has no revision, and a done one keeps its document unless its work was
+    sent back. A task that is out of the work with no revision gives nothing.
     A task that asked the person to review the document (its ``attention`` link)
     owns it only when no task was registered for it or took it as a result.
+    The sources are resolved together, so the number of statements does not grow
+    with the number of links or of send-backs.
+    """
+    sources = _sources(db, plan_id, artifact_id)
+    if not sources:
+        return None
+    first, mode = sources[0]
+    if mode != REVISION_ONLY:
+        # The usual case: the first source is open, and no chain is walked.
+        row = _in_work(db, plan_id, [first]).get(first)
+        if row is not None and row["state"] not in node_states._TERMINAL_STATES:
+            return row
+    ends = revision_walk.chain_ends(db, [node_id for node_id, mode in sources if mode != STAYS])
+    working = _in_work(db, plan_id, [*(node_id for node_id, _mode in sources), *ends.values()])
+    for node_id, mode in sources:
+        end = ends.get(node_id, node_id)
+        if end != node_id and end in working:
+            return working[end]
+        if mode != REVISION_ONLY and node_id in working:
+            return working[node_id]
+    return None
+
+
+def _sources(db, plan_id: str, artifact_id: str) -> list[tuple[str, str]]:
+    """The tasks a document may belong to, in the order they own it.
+
+    Each comes with how it answers when its task is out of the plan's work. The
+    registration's origin node and the tasks that took the document as a
+    ``result`` are the document's work, so a send-back carries them on to their
+    newest revision. A registration a send-back retired still names the task it
+    retired it from, which is where the work went on from: only that task's
+    newest revision can own the document. An ask to review the document is not
+    the task's work, and never moves on.
     """
     marks = ",".join("?" for _ in OWNER_REGISTRATION_STATES)
-    in_work = f"{node_states.in_work_sql('n')} AND {node_states.outside_retired_branch_sql('n')}"
-    row = db.execute(
-        f"""SELECT n.* FROM artifact_registrations r JOIN plan_nodes n ON n.id=r.origin_plan_node_id
+    registered = db.execute(
+        f"""SELECT n.id AS node_id FROM artifact_registrations r JOIN plan_nodes n ON n.id=r.origin_plan_node_id
              WHERE r.artifact_id=? AND n.plan_id=? AND r.retired_at IS NULL
-               AND r.relationship_state IN ({marks}) AND {in_work}
-             ORDER BY CASE r.relationship_state WHEN 'owner-pinned' THEN 0 ELSE 1 END, r.updated_at DESC
-             LIMIT 1""",
+               AND r.relationship_state IN ({marks})
+             ORDER BY CASE r.relationship_state WHEN 'owner-pinned' THEN 0 ELSE 1 END, r.updated_at DESC""",
         (artifact_id, plan_id, *OWNER_REGISTRATION_STATES),
-    ).fetchone()
-    if row is not None:
-        return row
-    return db.execute(
-        f"""SELECT n.* FROM plan_node_artifact_links l JOIN plan_nodes n ON n.id=l.node_id
-            WHERE l.artifact_id=? AND l.role IN ('result','attention') AND n.plan_id=? AND {in_work}
-            ORDER BY CASE l.role WHEN 'result' THEN 0 ELSE 1 END, l.created_at DESC, n.id DESC LIMIT 1""",
+    ).fetchall()
+    sources = [(str(row["node_id"]), FOLLOWS) for row in registered]
+    if not sources:
+        # The row is retired, and a hand-off that shows it again rebinds it to no
+        # task, so the event that retired it is what still names the work.
+        retired = _retired_from(db, plan_id, artifact_id)
+        if retired is not None:
+            sources.append((retired, REVISION_ONLY))
+    linked = db.execute(
+        """SELECT n.id AS node_id, l.role AS role FROM plan_node_artifact_links l
+            JOIN plan_nodes n ON n.id=l.node_id
+            WHERE l.artifact_id=? AND l.role IN ('result','attention') AND n.plan_id=?
+            ORDER BY CASE l.role WHEN 'result' THEN 0 ELSE 1 END, l.created_at DESC, n.id DESC""",
         (artifact_id, plan_id),
+    ).fetchall()
+    sources.extend(
+        (str(row["node_id"]), FOLLOWS if row["role"] == "result" else STAYS) for row in linked
+    )
+    return sources
+
+
+def _retired_from(db, plan_id: str, artifact_id: str) -> str | None:
+    """The task the newest retirement of this document's registration names.
+
+    A task that settles stamps every registration it owned and records the
+    closing event that did it (``registry.node_retirement``), so the task stays
+    named here whatever the row went on to. Only a settlement of a task that
+    owned the document counts, and only its newest event: an older one names
+    work a later registration has taken over.
+    """
+    marks = ",".join("?" for _ in OWNER_REGISTRATION_STATES)
+    row = db.execute(
+        f"""SELECT task.id AS node_id FROM artifact_registration_events e
+              JOIN plan_node_events closing ON closing.id=e.causal_event_id
+              JOIN plan_nodes task ON task.id=closing.node_id
+             WHERE e.artifact_id=? AND e.event_type=? AND e.old_relationship_state IN ({marks})
+               AND task.plan_id=?
+             ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1""",
+        (artifact_id, NODE_RETIRED_EVENT, *OWNER_REGISTRATION_STATES, plan_id),
     ).fetchone()
+    return None if row is None else str(row["node_id"])
+
+
+def _in_work(db, plan_id: str, node_ids: list[str]) -> dict:
+    """The rows, by id, of the tasks that are in the plan's work.
+
+    A task is out of it when it, or a task above it, is closed or archived.
+    """
+    rows = db.execute(
+        f"""SELECT n.* FROM plan_nodes n
+             WHERE n.id IN (SELECT value FROM json_each(?)) AND +n.plan_id=?
+             AND {node_states.in_work_sql('n')} AND {node_states.outside_retired_branch_sql('n')}""",
+        (json.dumps(node_ids), plan_id),
+    ).fetchall()
+    return {str(row["id"]): row for row in rows}
 
 
 def owner_outside_runs(db, plan_id: str, artifact_id: str):

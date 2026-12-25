@@ -150,6 +150,8 @@ def test_a_worker_named_an_older_model_starts_unless_a_person_switched_it_off(ac
     update_model("codex/gpt-6.1-sol", {"enabled": 0})
     selected, refusal = eligible_delegation_model("codex/gpt-6.1-sol", **scope)
     assert selected is None and "hidden" in refusal
+    # A chat already set to it keeps running, so a worker on that chat's own model starts.
+    assert eligible_delegation_model("codex/gpt-6.1-sol", own=True, **scope) == ("codex/gpt-6.1-sol", None)
 
 
 def test_a_chosen_reviewer_still_reads_as_in_the_catalog_after_a_release(accounts):  # noqa: F811

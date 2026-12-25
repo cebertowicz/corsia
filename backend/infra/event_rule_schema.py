@@ -1,7 +1,6 @@
 """Agent-written event rules and the record of what each one did.
 
-Shared by fresh installs and migrations 136, 138, 141 and 152. ``event_rules`` holds
-agent-written rules and release-written shipped rows (scope ``global``), of two kinds: ``route`` rules
+``event_rules`` holds agent-written rules and release-written shipped rows (scope ``global``), of two kinds: ``route`` rules
 act on events (today's routing stays in code), and ``observe`` rules register the
 artifact named in a tool result to its caller. ``event_route_decisions`` is the one outcome
 record for those rules; the tool's list and explain read it, a ``run_script`` rule's
@@ -13,8 +12,9 @@ from __future__ import annotations
 
 # Fixed-size checks keep a malformed test out of storage: at most four AND-ed
 # tests, each naming a field and one of the five operators. These literals copy
-# events.rules on purpose: migration 136's DDL must not move when that code does,
-# and test_event_rule_schema_matches_rules fails when the two disagree.
+# events.rules on purpose: the schema is the shape installs already carry, so
+# it must not move when that code does, and
+# test_event_rule_schema_matches_rules fails when the two disagree.
 _MATCH_CHECKS = " AND ".join(
     f"(json_array_length(\"match\") <= {i} OR COALESCE(("
     f"json_type(\"match\", '$[{i}]') = 'object' AND "

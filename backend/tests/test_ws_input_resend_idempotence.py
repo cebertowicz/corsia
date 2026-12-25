@@ -164,7 +164,7 @@ async def test_a_resent_frame_is_one_input(isolated_db, monkeypatch, path):
     assert json.loads(stored["metadata"] or "{}") == {"reply_via_post_update": True}
     assert set(json.loads(stored["delivery_options"] or "{}")) == {
         "native_mode", "attachments", "reasoning_effort", "accepted_effects",
-        "broadcast_input", "touch_session_on_insert",
+        "broadcast_input", "touch_thread_on_insert",
     }
 
 

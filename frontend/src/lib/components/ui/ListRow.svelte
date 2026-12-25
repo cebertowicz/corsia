@@ -25,7 +25,7 @@
 {/snippet}
 
 {#if onclick}
-	<button type="button" class="row-main pick" class:centered class:truncate {onclick}>{@render content()}</button>
+	<button type="button" class="row-main pick press-tint" class:centered class:truncate {onclick}>{@render content()}</button>
 {:else}
 	<div class="row-main" class:centered class:truncate>{@render content()}</div>
 {/if}

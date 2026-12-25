@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { openDetails } from '../support/documentBar';
 import { open, seed } from '../support/reviewFixtures';
 
 test('@flow:shared-save-outside-write a restore refuses an outside edit made during publication', async ({ page, request }, info) => {
@@ -22,10 +23,12 @@ test('@flow:shared-save-outside-write a restore refuses an outside edit made dur
 	let released = false;
 	try {
 		await open(page, doc, 'closed', 'light');
-		await page.getByRole('button', { name: 'History', exact: true }).click();
+		await (await openDetails(page)).getByRole('button', { name: 'History', exact: true }).click();
 		const rows = page.locator('[data-doc-history-drawer] .vrow');
 		await expect.poll(() => rows.count()).toBeGreaterThan(1);
 		await rows.last().click();
+		// Restore does nothing until the version's text has loaded.
+		await expect(page.locator('.diff-line', { hasText: 'Step 12:' }).first()).toBeVisible();
 		const response = page.waitForResponse(r => r.url().includes('/api/files/history/restore') && r.request().method() === 'POST');
 		await page.getByRole('button', { name: 'Restore', exact: true }).click();
 		await expect.poll(async () => (await (await request.get(`${control}/status`, { params: { path: doc.docPath } })).json()).arrived,
