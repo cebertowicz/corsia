@@ -4,7 +4,8 @@ PRD-PLANS E3 requires a "hard max-length cap" so a decision is self-contained by
 construction, but neither the PRD, `RFC-STRUCTURED-PLANS`, nor `PLANS-ACCEPTANCE`
 names a number. The bounds below are therefore this module's declared contract:
 a worst-case decision is about 4.2 kB, enough for self-contained context without
-letting one decision dominate the operator payload.
+letting one decision dominate the operator payload. The person's own answer
+text has no limit.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ MAX_TRADEOFF = 800
 MAX_RATIONALE = 240
 MAX_OPTION_LABEL = 80
 MAX_OPTION_DETAIL = 240
-MAX_OTHER_TEXT = 2000
 
 MIN_OPTIONS = 2
 MAX_OPTIONS = 4
@@ -73,14 +73,14 @@ OPERATION_REQUIRED_FIELDS = {
 }
 
 
-def bounded_text(value, field: str, limit: int) -> str:
+def bounded_text(value, field: str, limit: int | None) -> str:
     """Normalize one required decision field or reject it before any write."""
     if not isinstance(value, str):
         raise DecisionInputError(f"decision {field} is required")
     normalized = value.strip()
     if not normalized:
         raise DecisionInputError(f"decision {field} is required")
-    if len(normalized) > limit:
+    if limit is not None and len(normalized) > limit:
         raise DecisionInputError(
             f"decision {field} is too long (limit {limit} characters)"
         )
@@ -198,7 +198,7 @@ def answer(option_id, other_text, available: list[dict]) -> dict:
     if option_id == OTHER_OPTION_ID:
         return {
             "option_id": OTHER_OPTION_ID,
-            "text": bounded_text(other_text, "answer text", MAX_OTHER_TEXT),
+            "text": bounded_text(other_text, "answer text", None),
         }
     if option_id not in {option["id"] for option in available}:
         raise DecisionInputError("That option is not one of the choices offered.")
@@ -228,7 +228,7 @@ def answer_any(option_ids, note, available: list[dict]) -> dict:
     picked = {item.strip() for item in option_ids}
     text = None
     if note is not None and str(note).strip():
-        text = bounded_text(note, "answer text", MAX_OTHER_TEXT)
+        text = bounded_text(note, "answer text", None)
     return {
         "option_ids": [option_id for option_id in offered if option_id in picked],
         "text": text,
