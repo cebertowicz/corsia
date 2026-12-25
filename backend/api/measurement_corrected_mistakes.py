@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Literal
 
 from fastapi import Depends, Query
 
 from api.measurement_scope import validate_scope
+from api.measurement_workflow_threads import plan_targets
 from core.correction_points import correction_counts, correction_list
+from core.measurement_scope import MeasurementScope
 from infra.auth import require_human_user
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -29,6 +32,31 @@ async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page
     return await run_bulk(query)
 
 
+def list_with_plan_targets(
+    db: sqlite3.Connection, user_id: str, scope: MeasurementScope, name: str, *, limit: int, offset: int,
+) -> dict[str, Any]:
+    """One page of one list, and where each task it names opens.
+
+    ``plan_target`` holds the chat whose plan shows the task, the row to go to (its step, when one is known) and,
+    for work in a subagent's plan, the step that plan hangs under. It is null when nothing can be opened: a
+    deleted task, a subagent's plan nothing holds any more, or a Local only task, whose chat stays unnamed.
+    """
+    page = correction_list(db, user_id, scope, name, limit=limit, offset=offset)
+    tasks = [task for item in page["items"] for task in item.get("about") or ()]
+    rows = [_plan_row(task) for task in tasks]
+    targets = plan_targets(db, {row for row in rows if row is not None})
+    for task, row in zip(tasks, rows, strict=True):
+        target = targets.get(row)
+        task["plan_target"] = {**target, "node_id": row} if target else None
+    return page
+
+
+def _plan_row(task: dict[str, Any]) -> str | None:
+    if task["title"] is None:
+        return None
+    return task["task_id"] if task["step_title"] is None else task["step_id"]
+
+
 def register_corrected_mistakes_routes(router, *, require_user) -> None:
     """Attach both reads to the shared Measurement router without growing its module."""
     @router.get("/corrected-mistakes")
@@ -47,4 +75,4 @@ def register_corrected_mistakes_routes(router, *, require_user) -> None:
         user: dict = Depends(require_human_user),
     ):
         """Return one page of one list, newest first; ``next_offset`` is null on the last page."""
-        return await _scoped(correction_list, project, agent, user, name, limit=limit, offset=offset)
+        return await _scoped(list_with_plan_targets, project, agent, user, name, limit=limit, offset=offset)
