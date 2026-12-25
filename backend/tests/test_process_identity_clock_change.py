@@ -27,6 +27,11 @@ from host_access import browser_identity as identity, browser_orphan, browser_ow
 MOVES = [(0, 2), (0, -2), (2, 0), (-2, 0)]
 SESSION = "sessionclock"
 
+# On macOS the wall-clock value an older build saved is the start time itself while the clock is steady.
+# Linux counts start times from boot, so there the saved value stops matching once the clock moves.
+macos_old_record = pytest.mark.skipif(
+    sys.platform != "darwin", reason="on Linux an older build's record can't outlive a clock change")
+
 
 def _start_time(pid: int) -> float:
     """The start time a clock change doesn't move, read the way psutil itself reads it, so the
@@ -197,6 +202,7 @@ def test_a_saved_chrome_record_is_still_recognized(monkeypatch, tmp_path, move_c
             os.killpg(proc.pid, signal.SIGKILL)
 
 
+@macos_old_record
 @pytest.mark.parametrize("seconds", [2, -2])
 def test_a_chrome_record_an_older_build_saved_survives_a_clock_change(monkeypatch, tmp_path, move_clock, seconds):
     """The record an older build wrote holds the wall-clock create time; it is still recognized."""
@@ -253,6 +259,7 @@ def _legacy_fingerprint(pid: int) -> str:
     return hashlib.sha256(f"{pid}\0{psutil.Process(pid).create_time():.6f}".encode()).hexdigest()
 
 
+@macos_old_record
 def test_a_record_an_older_build_saved_survives_a_clock_change(sleeper, move_clock):
     move_clock(0)
     legacy = _legacy_fingerprint(sleeper.pid)
@@ -349,18 +356,17 @@ def _profile_with_lock(profile: Path, pid: int, mtime: float) -> str:
 def test_the_lock_staleness_check_keeps_judging_by_wall_clock(monkeypatch, tmp_path, move_clock, lock_before_start):
     """The lock's mtime is a wall-clock time, so the comparison keeps the wall-clock read.
 
-    The clock is moved 5 seconds after psutil loaded, so the wall-clock create time and the start
-    time differ by more than the 2-second tolerance; only the wall-clock value makes the lock
-    written between them stale.
+    The clock is moved 5 seconds after psutil loaded, so the wall-clock create time moves by more
+    than the 2-second tolerance; only that value makes a lock written in between stale.
     """
     proc, profile = _spawn_chrome_orphan(monkeypatch, tmp_path)
     try:
+        before = psutil.Process(proc.pid).create_time()
         move_clock(5)
-        started = _start_time(proc.pid)
         created = psutil.Process(proc.pid).create_time()
-        assert created - started == pytest.approx(5.0, abs=0.01)
+        assert created - before == pytest.approx(5.0, abs=0.01)
         profile_path = _profile_with_lock(
-            profile, proc.pid, started + 1.0 if lock_before_start else created - 1.0)
+            profile, proc.pid, before + 1.0 if lock_before_start else created - 1.0)
 
         if lock_before_start:
             # The lock predates the process by more than the tolerance: stale, so the pid holding
