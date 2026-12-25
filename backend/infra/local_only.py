@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from infra.model_switch_inputs import next_input_model
 from llm.locality import locality_refusal
 from llm.locality import cloud_off_project_ids, locality_cause, project_cloud_models_off
 from prompts.cloud_off import thread_local_only_text
@@ -170,18 +171,6 @@ def write_family_local_only(thread_id: str, local_only: bool, now: str, *, db: s
 
 
 
-def _next_input_model(recipient: dict) -> str | None:
-    """The model a message accepted now runs on, as input admission routes it.
-
-    A switch under way takes new inputs to its destination. A failed one keeps ``pending_model``
-    for display only, and new inputs stay on the current model. A caller that passes
-    ``pending_model`` must pass ``switch_status`` too: without it the answer would be a guess.
-    """
-    if recipient.get("pending_model") and recipient["switch_status"] != "failed":
-        return recipient["pending_model"]
-    return recipient.get("model")
-
-
 def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | None = None,
                     emit_hold_event: bool = True) -> bool:
     """Whether a message from this sender to this recipient waits for the person to approve it.
@@ -189,7 +178,7 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
     True for a Local only sender (its own switch or its project's) and a recipient bound to a cloud
     model, or to none yet. Every recipient thread is read by its own bound model, so only its
     locality decides; a person's chat on a cloud model is still cloud-bound. The model that decides
-    is the one the message would run on (``_next_input_model``).
+    is the one the message would run on (``next_input_model``).
     """
     from infra.database import get_db
 
@@ -199,7 +188,7 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
     try:
         if not sender.get("local_only") and not project_cloud_models_off(sender.get("project_id"), db=conn):
             return False
-        recipient_model = _next_input_model(recipient)
+        recipient_model = next_input_model(recipient)
         if isinstance(recipient_model, str) and recipient_model.strip() and not _is_cloud(recipient_model.strip(), db=conn):
             return False
     finally:

@@ -2,8 +2,8 @@
 
 Input admission sends a new input to a switch's destination while the switch can still finish, and
 to the current model once it has failed. The hold check, comment delivery and review requests give
-the same answer. The send tool, admission and the switch run unstubbed; the recipient has a Turn
-open, so its input queues and no model is called.
+the same answer, and the approval names that model's provider. The send tool, admission and the
+switch run unstubbed; the recipient has a Turn open, so its input queues and no model is called.
 """
 
 from __future__ import annotations
@@ -89,6 +89,17 @@ async def _by_route() -> dict:
     )
 
 
+def _asked() -> list[tuple[str, str]]:
+    """What the person is asked: the approval's question and the provider it names."""
+    from plans.held_attention import queue_rows
+
+    db = get_db()
+    try:
+        return [(row["detail"]["title"], row["detail"]["provider"]) for row in queue_rows(db, "user-1")]
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("send", [_by_tool, _by_route])
 @CASES
 @pytest.mark.asyncio
@@ -107,6 +118,7 @@ async def test_a_send_is_held_exactly_when_it_would_run_on_a_cloud_model(
     stored = _rows("SELECT text,state FROM held_replies")
     if held:
         assert (result["status"], accepted, stored) == ("held", [], [(WORDS, "held")])
+        assert _asked() == [("Send T's reply to the T agent on Anthropic?", "Anthropic")]
     else:
         assert (result["status"], accepted, stored) == ("queued", [(LOCAL,)], [])
 
