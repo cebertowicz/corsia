@@ -16,6 +16,14 @@ import json
 
 import plans.service as service
 
+#: The author's sentence when the work changed after its review read it: no failure, one way on.
+MOVED_ON_LINE = (
+    "[CORSIA plan] The review of {title} was sent back, not failed: the work changed after the reviewer "
+    "read it, so its verdict does not count. When the current version is ready for review, restart the "
+    "review with delegate_send(thread_id={reviewer}, plan_node_id={revision_id}, "
+    "version=<commit or revision>, message=what changed since the version it read)."
+)
+
 
 def report_no_result(
     connection, *, node_id: str, name: str | None, attempt_id: str, cause: str | None,
@@ -64,7 +72,7 @@ def report_moved_on(
     only word the author gets that the review is theirs to restart. It stays worth a Turn
     while that revision is open, and carries the attempt in its identity like a no-result.
     """
-    from plans import plan_wake, review_settle_script as settle
+    from plans import plan_wake
 
     node = service._node_row(connection, node_id)
     plan = service._plan_row(connection, node["plan_id"])
@@ -80,7 +88,7 @@ def report_moved_on(
         plan_id=plan_id,
         content=plan_wake.with_next(
             connection, plan_id, author,
-            settle.MOVED_ON_LINE.format(
+            MOVED_ON_LINE.format(
                 title=str(node["title"]), reviewer=reviewer, revision_id=revision_id,
             ),
             review={"reviewer": reviewer, "revision_id": revision_id},

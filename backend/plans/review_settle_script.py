@@ -55,13 +55,6 @@ NO_RESULT_HELD_LINE = (
     "[CORSIA plan] {title} is held by its check script {script} ({cause}); that script is {owner}'s "
     "to fix. Hand the review over again once it is, or ask the person to settle the step themselves."
 )
-#: The author's sentence when the work changed after its review read it: no failure, one way on.
-MOVED_ON_LINE = (
-    "[CORSIA plan] The review of {title} was sent back, not failed: the work changed after the reviewer "
-    "read it, so its verdict does not count. When the current version is ready for review, restart the "
-    "review with delegate_send(thread_id={reviewer}, plan_node_id={revision_id}, "
-    "version=<commit or revision>, message=what changed since the version it read)."
-)
 #: Refusal when an agent tries to accept a step whose ``settle:`` script settles it.
 SCRIPT_SETTLES = (
     "This step is settled by its check script's report, not by accepting the reviewer's return: "
