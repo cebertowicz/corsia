@@ -71,7 +71,7 @@
 	{#if trailing}<span class="trailing">{trailing}</span>{/if}
 {/snippet}
 
-<div class="settings-row" class:stack={stackActions} class:with-chev={chevron} data-settings-row={rowName} {...menu.rowHandlers(rowName)}>
+<div class="settings-row pressable-row" class:stack={stackActions} class:with-chev={chevron} data-settings-row={rowName} {...menu.rowHandlers(rowName)}>
 	{#if onOpen}
 		<button type="button" class="face open press-tint" aria-label={ariaLabel} aria-expanded={expanded} onclick={onOpen}>{@render content()}</button>
 	{:else}
@@ -98,8 +98,6 @@
 	@media (hover: hover) {
 		.settings-row:hover { background: var(--bg-hover); }
 	}
-	/* The hover fill takes in the actions and the chevron, so the pressed one does too. */
-	.settings-row:has(> .face.open:active) { background: var(--press-bg); }
 	.face {
 		flex: 1; min-width: 0;
 		display: flex; align-items: center; gap: var(--space-3);
@@ -109,8 +107,9 @@
 		font: inherit; color: inherit; text-align: left;
 	}
 	.face.open { cursor: pointer; }
-	/* The press area is the whole hover fill, so a press on the chevron opens the row too. The row's own actions sit above it. */
-	.face.open::after { content: ''; position: absolute; inset: 0; }
+	/* The press area is the whole hover fill, so a press on the chevron opens the row too. The copy and the row's own actions
+	   sit above it, so a cut name still shows whole on hover and each action takes its own press. */
+	.face.open::before { content: ''; position: absolute; inset: 0; }
 	/* The actions drop below the copy only when the row is too narrow for both, so the second line is never cut to make room.
 	   Dropped or not, they end on the row's content edge, in the same column as every other row's controls. */
 	.settings-row.stack { flex-wrap: wrap; }
@@ -126,7 +125,7 @@
 		border-radius: var(--radius-circle);
 		box-shadow: var(--project-mark-ring);
 	}
-	.copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+	.copy { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 	.name, .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.name { font-size: var(--text-subhead); color: var(--text-primary); }
 	.name.wrap { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }

@@ -720,7 +720,9 @@ positioning transforms); row-shaped buttons opt out by carrying
 `class="press-tint"` in markup — ONE central rule whose `!important`
 background deterministically beats scoped `:hover`/state backgrounds.
 Never hand-roll a scoped `:active` tint; the class is the mechanism
-(scaling a full-width row reads as wobble). `app.html` registers an empty passive `touchstart`
+(scaling a full-width row reads as wobble). A row that holds its button beside
+other parts, such as a chevron, carries `class="pressable-row"` and takes the
+same tint while that button is pressed. `app.html` registers an empty passive `touchstart`
 listener (iOS only activates `:active` when a touch listener exists).
 The iOS gray tap flash is disabled app-wide; pressed states replace it.
 
