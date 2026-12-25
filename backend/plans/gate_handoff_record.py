@@ -12,10 +12,12 @@ every run of the gate at once (``json_each`` over the ids), never one statement 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Iterable
 
 OFFER_EVENT = "gate_handoff_offered"
 _ANSWERED_BY_PERSON = "user.ask_cleared"
+_CHANGES_REQUESTED = "changes_requested"
 #: An offer's decision states that end it: answered, or withdrawn (the person's Won't do, a closed run, an archive).
 _SETTLED = ("answered", "invalidated")
 
@@ -118,6 +120,60 @@ def _answers(db, node_ids: list[str], order: str):
         verdict = (json.loads(row["payload_json"] or "{}").get("detail") or {}).get("verdict")
         if isinstance(verdict, str):
             yield row["node_id"], verdict, row["created_at"]
+
+
+def person_sent_back_sql(rejection: str) -> str:
+    """Trusted alias of a ``review_rejected`` event: 1 when the send-back is the person's, else 0.
+
+    It is theirs when they recorded it, or when an agent recorded it on a step they had answered with Request
+    changes. A review the platform settled (no actor) is the reviewer's own verdict.
+    """
+    return f"""CASE WHEN {rejection}.actor_id IS NULL THEN 0 WHEN {rejection}.actor_id LIKE 'user:%' THEN 1
+      ELSE EXISTS (SELECT 1 FROM plan_node_events a
+        WHERE a.node_id={rejection}.node_id AND a.event='hold_cleared' AND a.provenance='{_ANSWERED_BY_PERSON}'
+          AND a.created_at<={rejection}.created_at AND json_valid(a.payload_json)
+          AND json_extract(a.payload_json,'$.detail.verdict')='{_CHANGES_REQUESTED}') END"""
+
+
+@dataclass(frozen=True)
+class ChangesRequested:
+    """One ask the person's Request changes cleared: its node, the comments left, the rejection event that followed."""
+
+    node_id: str
+    comments: frozenset[str]
+    rejection: str | None = None
+
+
+def changes_requested(db, node_ids: Iterable[str]) -> list[ChangesRequested]:
+    """Each ask on ``node_ids`` that a Request changes cleared, oldest first, in one statement over those nodes' events.
+
+    One per cleared hold, which is one per answer: ``plans.one_open_ask`` keeps a document to one open ask.
+    Asks left open together before that rule would each return one for a single answer.
+
+    A rejection of the same node is named on the latest one before it. Whether that rejection also stands as
+    a correction of the person's is the reader's to check: a worker's returned step is rejected with the step
+    it was delegated from and has no correction fact, and a review the platform settled is the reviewer's own.
+    """
+    asked: list[ChangesRequested] = []
+    latest: dict[str, int] = {}
+    for row in db.execute(
+        "SELECT id,node_id,event,CASE WHEN event='hold_cleared' THEN payload_json END AS answer FROM plan_node_events"
+        " WHERE node_id IN (SELECT value FROM json_each(?))"
+        " AND (event='hold_cleared' AND provenance=? OR event='review_rejected')"
+        " ORDER BY created_at,rowid",
+        (_ids(node_ids), _ANSWERED_BY_PERSON),
+    ):
+        node = row["node_id"]
+        if row["event"] == "review_rejected":
+            if (at := latest.pop(node, None)) is not None:
+                asked[at] = replace(asked[at], rejection=row["id"])
+            continue
+        detail = json.loads(row["answer"] or "{}").get("detail") or {}
+        if detail.get("verdict") == _CHANGES_REQUESTED:
+            left = detail.get("feedback_ids") or {}
+            latest[node] = len(asked)
+            asked.append(ChangesRequested(node, frozenset([*left.get("comments", ()), *left.get("suggestions", ())])))
+    return asked
 
 
 def _corrections(db, phases: list[tuple[str, str]]) -> list[tuple[str, str]]:

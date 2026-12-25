@@ -41,6 +41,13 @@ test('Activity shows the shared browser for a guard step even when its thread ha
 	else await expect(pane.getByText('Type an address above')).toBeVisible({ timeout: 30_000 });
 	await page.waitForTimeout(1500);
 	if (!process.env.ACTIVITY_BASELINE) await expect(pane.getByText('Type an address above')).toBeVisible();
+	if (!process.env.ACTIVITY_BASELINE) {
+		// The steps rest folded in the bar under the browser; its question line opens them.
+		const line = pane.locator('.rb-dock-ask');
+		await expect(line).toHaveAttribute('aria-expanded', 'false');
+		await line.click();
+		await expect(line).toHaveAttribute('aria-expanded', 'true');
+	}
 	await expect(pane.getByText('Finish the step in the shared browser.')).toBeVisible();
 	await expect(pane.getByRole('button', { name: 'Done' })).toBeVisible();
 	const suffix = process.env.ACTIVITY_BASELINE ? 'before' : 'after';

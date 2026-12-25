@@ -42,7 +42,7 @@ import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 import { activityOpenRequest, openActivity } from '$lib/stores/activityOpen';
 import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
-import { closeArtifactTab, consumeTabLanding, threadWorkspaces } from '$lib/stores/artifactWorkspace';
+import { closeArtifactTab, consumeTabLanding, openArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
 import { token, user } from '$lib/stores/auth';
 
@@ -425,6 +425,34 @@ describe('Activity browser steps', () => {
 		await settle();
 		expect(get(activityPhoneItem)!.tabsOpen).toBe(false);
 		expect(pane().textContent).toContain('Enter your password.');
+	});
+
+	it('brings a tab the phone’s sheet could not close to the front, so its reason is what the person sees', async () => {
+		mobile.store!.set(true);
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const key = activityWorkspaceKey('project-1');
+		const browser = get(threadWorkspaces)[key]!.activeTabId!;
+		openArtifactTab(key, { artifactId: 'art-held', path: '/held.md', title: 'held.md' });
+		const held = get(threadWorkspaces)[key]!.activeTabId!;
+		setActiveTab(key, browser);
+		await settle();
+		get(activityPhoneItem)!.artifact!.onTabs();
+		await settle();
+		closeTab.mockImplementationOnce(async (_key, _tab, bringIntoView) => { bringIntoView(); });
+		document.querySelector<HTMLButtonElement>('button[aria-label="Close held.md"]')!.click();
+		await settle();
+		expect(closeTab).toHaveBeenLastCalledWith(key, expect.objectContaining({ instanceId: held }), expect.any(Function), true);
+		expect(get(threadWorkspaces)[key]!.activeTabId).toBe(held);
+		expect(document.querySelector('button[aria-label="Close held.md"]')).toBeNull();
 	});
 });
 
@@ -977,6 +1005,41 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(requests).toEqual(['/api/plans/decisions/decision-other/answer']);
 		expect(selectThread).not.toHaveBeenCalled();
+	});
+
+	it('keeps the choice on the next decision when the answer before it lands late', async () => {
+		const first = served[1];
+		const second = { ...first, key: 'decision:second', external_id: 'decision-second', title: 'Second decision',
+			detail: { ...decisionOf(first)!, id: 'decision-second', title: 'Second decision' } };
+		served = [first, second, ...served.filter((item) => item !== first)];
+		let land: (value: Response) => void = () => {};
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => new Promise((resolve) => { land = resolve; }));
+		const rowOf = (title: string) => rows().find((row) => row.textContent?.includes(title))!;
+		const choice = () => pane().querySelector<HTMLInputElement>('input[value="ship"]')!;
+		render();
+		await settle();
+		rowOf(first.title).click();
+		await settle();
+		choice().click();
+		await settle();
+		buttonNamed('Answer')!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		choice().click();
+		await settle();
+		const reads = queueReads;
+		dropServed(first.key);
+		land(respond(200, { status: 'success', decision: {} }));
+		await vi.waitFor(() => expect(queueReads).toBeGreaterThan(reads));
+		await settle();
+		rows().at(-1)!.click();
+		await settle();
+		rowOf('Second decision').click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Second decision');
+		expect(choice().checked).toBe(true);
 	});
 
 	it('keeps the stale decision in place when the server refuses an answer after a failed re-read', async () => {

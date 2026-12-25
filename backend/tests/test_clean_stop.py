@@ -14,6 +14,26 @@ from external_harness_usage_helpers import persist_turn
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
+# A hang guard, not a latency budget: a stop makes several real database writes, which take
+# seconds on a busy host. Under the 30 s tasks two tests hold, so a stop that waits on one fails.
+_HANG_GUARD_SECONDS = 20
+
+
+async def _within_guard(awaitable):
+    """Return the awaitable's result, or fail if it outlives the hang guard.
+
+    A stop finishes its inner task even when its caller is cancelled, so
+    ``asyncio.wait_for`` never returns from a stuck one. Cancelling every other
+    task ends the inner one too and lets the test's own cleanup finish.
+    """
+    waited = asyncio.ensure_future(awaitable)
+    done, _pending = await asyncio.wait({waited}, timeout=_HANG_GUARD_SECONDS)
+    if not done:
+        for task in asyncio.all_tasks() - {asyncio.current_task()}:
+            task.cancel()
+        pytest.fail(f"still waiting after {_HANG_GUARD_SECONDS} s: {waited!r}")
+    return waited.result()
+
 
 class _Registry:
     def __init__(self, live) -> None:
@@ -382,8 +402,8 @@ async def test_cc_stale_stop_cannot_poison_successor_bound_under_transition_lock
     ))
     bind_task = asyncio.create_task(bind_successor())
     try:
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is False
-        await asyncio.wait_for(bind_task, timeout=0.5)
+        assert await _within_guard(stop_task) is False
+        await _within_guard(bind_task)
         assert halt_calls == []
         assert predecessor_scope.stop_requested is False
         assert live.corsia_turn == successor
@@ -400,16 +420,16 @@ async def test_cc_stale_stop_cannot_poison_successor_bound_under_transition_lock
 
 async def _wait_for_successor_drive(driven_settlements, successor_driven):
     """Wait for Stop's background drive; only one drive may carry a successor."""
-    await asyncio.wait_for(successor_driven.wait(), timeout=0.5)
-    for _ in range(20):
-        successors = [
-            settlement for _held, settlement in driven_settlements
-            if settlement.successor is not None
-        ]
-        if successors:
-            return successors
-        await asyncio.sleep(0.01)
-    return []
+    async with asyncio.timeout(_HANG_GUARD_SECONDS):
+        await successor_driven.wait()
+        while True:
+            successors = [
+                settlement for _held, settlement in driven_settlements
+                if settlement.successor is not None
+            ]
+            if successors:
+                return successors
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.parametrize(
@@ -635,7 +655,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
     ))
     stop_task = None
     try:
-        await asyncio.wait_for(checkpoint_waiting.wait(), timeout=0.5)
+        await _within_guard(checkpoint_waiting.wait())
         stop_task = asyncio.create_task(do_stop(
             {"id": "user-1"},
             thread_id,
@@ -644,8 +664,8 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
             turn_id,
             owns_thread_fn=owns_thread,
         ))
-        await asyncio.wait_for(halt_waiting.wait(), timeout=0.5)
-        await asyncio.wait_for(dispatch_finished.wait(), timeout=0.5)
+        await _within_guard(halt_waiting.wait())
+        await _within_guard(dispatch_finished.wait())
         expected_dispatch_error = (
             ("checkpoint cleanup failed after Stop" if boundary_error else None)
             if settlement_failure == "none"
@@ -657,10 +677,10 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
         )
         if expected_dispatch_error is None:
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=0.5)
+                await _within_guard(asyncio.shield(dispatch_task))
         else:
             with pytest.raises(RuntimeError, match=expected_dispatch_error):
-                await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=0.5)
+                await _within_guard(asyncio.shield(dispatch_task))
         assert outer_settlement_calls == []
         assert live.turn_active is True
         assert driven_settlements == []
@@ -687,7 +707,7 @@ async def test_cc_checkpoint_stop_uses_close_as_single_terminal_owner(
             ("ambiguous", "ambiguous") if settlement_failure == "persistence"
             else ("cancelled", "proved_no_write")
         )
-        receipt = await asyncio.wait_for(stop_task, timeout=0.5)
+        receipt = await _within_guard(stop_task)
         assert receipt.outcome == "stopped"
         successor_settlements = await _wait_for_successor_drive(
             driven_settlements, successor_driven,
@@ -1002,7 +1022,7 @@ async def test_cc_stop_fences_reconstructed_feed_queued_on_event_lock(
     ))
     stop_task = None
     try:
-        await asyncio.wait_for(lock_waiting.wait(), timeout=0.5)
+        await _within_guard(lock_waiting.wait())
         assert live.corsia_turn == identity
         assert live.turn_active is True
         assert live.checkpoint_wait_scope.stop_requested is False
@@ -1010,18 +1030,18 @@ async def test_cc_stop_fences_reconstructed_feed_queued_on_event_lock(
         stop_task = asyncio.create_task(cc_stop.stop(
             thread_id, expected_turn_id=identity.turn_id,
         ))
-        await asyncio.wait_for(halt_waiting.wait(), timeout=0.5)
+        await _within_guard(halt_waiting.wait())
         assert live.checkpoint_wait_scope.stop_requested is True
         assert session._closing is True
 
         event_lock.release()
         if delivery_case == "failed":
             with pytest.raises(RuntimeError) as raised:
-                await asyncio.wait_for(accept_task, timeout=0.5)
+                await _within_guard(accept_task)
             assert raised.value is settlement_error
         else:
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(accept_task, timeout=0.5)
+                await _within_guard(accept_task)
         assert feeds == []
         assert delivery_events == (
             [] if delivery_case == "mid_turn" else ["transferred", "cancelled"]
@@ -1032,7 +1052,7 @@ async def test_cc_stop_fences_reconstructed_feed_queued_on_event_lock(
         assert stop_terminals == []
 
         release_halt.set()
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is True
+        assert await _within_guard(stop_task) is True
         assert stop_terminals == [True]
     finally:
         release_halt.set()
@@ -1124,9 +1144,8 @@ async def test_cc_stop_waits_on_held_lock_but_never_halts_identityless_live(
     monkeypatch.setattr(cc_stop, "halt_exact_live_before_transition", reject_halt)
     monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", 0.05)
     try:
-        assert await asyncio.wait_for(
+        assert await _within_guard(
             cc_stop.stop(thread_id, expected_turn_id="missing-turn"),
-            timeout=0.5,
         ) is False
         assert cc_runtime._LIVE.get(thread_id) is live
     finally:
@@ -1272,14 +1291,14 @@ async def test_cc_stop_rehalts_same_turn_replacement_before_transition_lock(
         thread_id, expected_turn_id=identity.turn_id,
     ))
     try:
-        await asyncio.wait_for(lock_waiting.wait(), timeout=0.5)
+        await _within_guard(lock_waiting.wait())
         assert halt_targets == [old, replacement]
         assert old.checkpoint_wait_scope.stop_requested is True
         assert replacement.checkpoint_wait_scope.stop_requested is True
         assert stop_task.done() is False
 
         transition_lock.release()
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is True
+        assert await _within_guard(stop_task) is True
         assert closed == [replacement]
     finally:
         if transition_lock.locked():
@@ -1529,9 +1548,8 @@ async def test_cc_stop_drives_pending_switch_after_releasing_transition_lock(
     )
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
-        assert await asyncio.wait_for(
+        assert await _within_guard(
             cc_runtime.stop(thread_id, expected_turn_id=identity.turn_id),
-            timeout=0.5,
         ) is True
         assert events == [
             "runtime_halted",
@@ -1599,12 +1617,11 @@ async def test_cc_stop_drives_committed_switch_before_raising_publish_error(
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
         with pytest.raises(RuntimeError) as raised:
-            await asyncio.wait_for(
+            await _within_guard(
                 cc_runtime.stop(
                     thread_id, expected_turn_id=identity.turn_id,
                     broadcast=fail_terminal_publish,
                 ),
-                timeout=0.5,
             )
         assert raised.value is publication_error
         assert events == [
@@ -1665,11 +1682,11 @@ async def test_cc_stop_finishes_after_caller_cancelled_post_halt(
         cc_runtime.stop(thread_id, expected_turn_id=identity.turn_id)
     )
     try:
-        await asyncio.wait_for(halted.wait(), timeout=0.5)
+        await _within_guard(halted.wait())
         task.cancel()
         release_halt.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=0.5)
+            await _within_guard(task)
         assert events == [
             "runtime_halted", "runtime_retired", "settlement_driven",
         ]
@@ -1933,6 +1950,8 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_turn_spawn
+    from subagents import codex_runtime_retire
     from subagents import codex_live_fence
     from subagents import codex_runtime_broadcast
 
@@ -2051,7 +2070,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         codex_turn_transitions, "_require_provider_fit", lambda *_args: None,
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_spawn_payload",
         lambda **_kwargs: SimpleNamespace(
             provider_text="checkpoint continuation",
@@ -2065,25 +2084,25 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         ),
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure_replacement,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure_replacement,
     )
     monkeypatch.setattr(
-        codex_runtime, "_accept_spec_app_server_input", accept_replacement,
+        codex_turn_spawn, "_accept_spec_app_server_input", accept_replacement,
     )
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
         codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
     )
     monkeypatch.setattr(codex_runtime_broadcast, "_default_broadcast", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
+        codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(codex_turn_transitions, "drive_turn_settlement", drive)
 
@@ -2094,7 +2113,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         broadcast=lambda *_args: None,
     ))
     try:
-        await asyncio.wait_for(old_stop_requested.wait(), timeout=0.5)
+        await _within_guard(old_stop_requested.wait())
         assert old_scope.stop_requested is True
         assert stop_task.done() is False
 
@@ -2119,7 +2138,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
         assert delivery_events == ["cancelled"]
 
         transition_lock.release()
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is True
+        assert await _within_guard(stop_task) is True
         assert replacement.session.calls == [
             "request_terminate",
             "revoke_admission",
@@ -2151,6 +2170,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-before-replacement-configure"
@@ -2209,20 +2229,20 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
         return original_request_stop(*args, **kwargs)
 
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
-    monkeypatch.setattr(codex_runtime, "_accept_spec_app_server_input", accept)
+    monkeypatch.setattr(codex_turn_spawn, "_accept_spec_app_server_input", accept)
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(codex_runtime, "_request_exact_stop", request_stop)
     monkeypatch.setattr(
@@ -2237,7 +2257,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "checkpoint continuation",
         current_user_text="continue",
@@ -2256,7 +2276,7 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
     ))
     stop_task = None
     try:
-        await asyncio.wait_for(configure_entered.wait(), timeout=0.5)
+        await _within_guard(configure_entered.wait())
         replacement = codex_runtime._LIVE.get(thread_id)
         assert replacement is not None
         assert replacement.session is None
@@ -2265,18 +2285,18 @@ async def test_codex_stop_latches_replacement_before_session_configuration(
         stop_task = asyncio.create_task(codex_runtime.stop(
             thread_id, expected_turn_id=identity.turn_id,
         ))
-        await asyncio.wait_for(request_attempted.wait(), timeout=0.5)
+        await _within_guard(request_attempted.wait())
         assert wait_scope.stop_requested is True
         assert stop_task.done() is False
         assert provider_writes == []
 
         release_configure.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(spawn_task, timeout=0.5)
+            await _within_guard(spawn_task)
         assert provider_writes == []
 
         transition_lock.release()
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is True
+        assert await _within_guard(stop_task) is True
         assert codex_runtime._LIVE.get(thread_id) is None
     finally:
         release_configure.set()
@@ -2297,6 +2317,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     from core.checkpoint_wait import CheckpointWaitScope
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-during-replacement-start"
@@ -2367,19 +2388,19 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
         delivery_events.append("accepted")
 
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
     monkeypatch.setattr(
-        codex_runtime, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
+        codex_turn_spawn, "_finish_failed_app_server_spawn", reject_generic_failed_spawn,
     )
     monkeypatch.setattr(
         codex_live_fence, "_terminate_turn_foreground_process", terminate_foreground,
@@ -2391,7 +2412,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "checkpoint continuation",
         current_user_text="continue",
@@ -2413,7 +2434,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
     ))
     stop_task = None
     try:
-        await asyncio.wait_for(start_entered.wait(), timeout=0.5)
+        await _within_guard(start_entered.wait())
         replacement = codex_runtime._LIVE.get(thread_id)
         assert replacement is not None
         assert replacement.session is session
@@ -2422,7 +2443,7 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
         stop_task = asyncio.create_task(codex_runtime.stop(
             thread_id, expected_turn_id=identity.turn_id,
         ))
-        await asyncio.wait_for(stop_requested.wait(), timeout=0.5)
+        await _within_guard(stop_requested.wait())
         assert session._closing is True
         assert replacement.provider_context_untrusted is True
         assert wait_scope.stop_requested is True
@@ -2430,12 +2451,12 @@ async def test_codex_stop_owns_replacement_session_start_prewrite(
 
         release_start.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(spawn_task, timeout=0.5)
+            await _within_guard(spawn_task)
         assert provider_writes == []
         assert delivery_events == ["cancelled"]
 
         transition_lock.release()
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is True
+        assert await _within_guard(stop_task) is True
         assert codex_runtime._LIVE.get(thread_id) is None
     finally:
         release_start.set()
@@ -2453,6 +2474,7 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
     """A Stop latch cannot erase observed provider-write ambiguity."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     thread_id = "codex-stop-postwrite-start"
     session = SimpleNamespace(_closing=True)
@@ -2472,7 +2494,7 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
 
     try:
         with pytest.raises(RuntimeError, match="response lost after write"):
-            await codex_runtime._accept_app_server_input(
+            await codex_turn_spawn._accept_app_server_input(
                 thread_id,
                 live,
                 fail_after_write,
@@ -2575,6 +2597,8 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
     """A published successor is not Stop-addressable until its Turn binds."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
+    from subagents import codex_turn_spawn
 
     thread_id = "codex-stale-stop-unbound-successor"
     successor_identity = TurnIdentity("turn-successor", 2)
@@ -2590,7 +2614,7 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
         request_log = ()
 
     session = Session()
-    original_start_live_turn = codex_runtime._start_live_turn
+    original_start_live_turn = codex_turn_settlement._start_live_turn
 
     async def pause_before_bind(thread_id, live, text, **kwargs):
         assert live.corsia_turn is None
@@ -2609,24 +2633,24 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
 
         return session, start_input
 
-    monkeypatch.setattr(codex_runtime, "_start_live_turn", pause_before_bind)
+    monkeypatch.setattr(codex_turn_spawn, "_start_live_turn", pause_before_bind)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
         "_resolve_app_server_tools",
         lambda *_args, **_kwargs: (object(), ()),
     )
     monkeypatch.setattr(
-        codex_runtime, "_validate_codex_transport_model", lambda model: model,
+        codex_turn_spawn, "_validate_codex_transport_model", lambda model: model,
     )
-    monkeypatch.setattr(codex_runtime, "_make_on_event", lambda *_args: None)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_configure_spec_app_server_input", configure,
+        codex_turn_spawn, "_configure_spec_app_server_input", configure,
     )
 
     codex_runtime._LIVE.reset()
     transition_lock = codex_runtime._LIVE.lock(thread_id)
     await transition_lock.acquire()
-    spawn_task = asyncio.create_task(codex_runtime._spawn_app_server_turn(
+    spawn_task = asyncio.create_task(codex_turn_spawn._spawn_app_server_turn(
         thread_id,
         "successor input",
         current_user_text="successor input",
@@ -2643,7 +2667,7 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
         held_lock=transition_lock,
     ))
     try:
-        await asyncio.wait_for(successor_published.wait(), timeout=0.5)
+        await _within_guard(successor_published.wait())
         successor = successor_ref[0]
         assert codex_runtime._LIVE.get(thread_id) is successor
         assert successor.corsia_turn is None
@@ -2654,7 +2678,7 @@ async def test_codex_stale_stop_does_not_latch_unbound_successor(
         assert successor.checkpoint_wait_scope.stop_requested is False
 
         release_successor_bind.set()
-        assert await asyncio.wait_for(spawn_task, timeout=0.5) == successor_identity
+        assert await _within_guard(spawn_task) == successor_identity
         assert successor.corsia_turn == successor_identity
         assert provider_writes == [True]
     finally:
@@ -2714,11 +2738,11 @@ async def test_codex_stop_does_not_follow_different_turn_replacement(
         expected_live=captured,
     ))
     try:
-        await asyncio.wait_for(captured_halted.wait(), timeout=0.5)
+        await _within_guard(captured_halted.wait())
         codex_runtime._LIVE.put(thread_id, successor)
         transition_lock.release()
 
-        assert await asyncio.wait_for(stop_task, timeout=0.5) is False
+        assert await _within_guard(stop_task) is False
         assert requested == [captured]
         assert captured.checkpoint_wait_scope.stop_requested is True
         assert successor.checkpoint_wait_scope.stop_requested is False
@@ -2837,9 +2861,8 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
     )
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
-        assert await asyncio.wait_for(
+        assert await _within_guard(
             codex_runtime.stop(thread_id, expected_turn_id=identity.turn_id),
-            timeout=0.5,
         ) is True
         assert events == [
             "runtime_halted",
@@ -2917,9 +2940,8 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
         with pytest.raises(RuntimeError) as raised:
-            await asyncio.wait_for(
+            await _within_guard(
                 codex_runtime.stop(thread_id, expected_turn_id=identity.turn_id),
-                timeout=0.5,
             )
         assert raised.value is publication_error
         assert events == [
@@ -2991,11 +3013,11 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
         codex_runtime.stop(thread_id, expected_turn_id=identity.turn_id)
     )
     try:
-        await asyncio.wait_for(halted.wait(), timeout=0.5)
+        await _within_guard(halted.wait())
         task.cancel()
         release_halt.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=0.5)
+            await _within_guard(task)
         assert events == [
             "runtime_halted", "runtime_retired", "settlement_driven",
         ]
@@ -3095,8 +3117,8 @@ async def test_cc_stop_fails_loudly_when_transition_lock_stays_held(monkeypatch)
     monkeypatch.setattr(cc_stop, "halt_exact_live_before_transition", halt_exact)
     monkeypatch.setattr(cc_stop, "_close_live_for_stop", reject_close)
     try:
-        assert await asyncio.wait_for(
-            cc_stop.stop(thread_id, expected_turn_id=identity.turn_id), timeout=2.0,
+        assert await _within_guard(
+            cc_stop.stop(thread_id, expected_turn_id=identity.turn_id),
         ) is False
         assert halted == [live]
         assert cc_runtime._LIVE.get(thread_id) is live
@@ -3145,9 +3167,8 @@ async def test_codex_stop_fails_loudly_when_transition_lock_stays_held(monkeypat
     monkeypatch.setattr(codex_turn_transitions, "_request_stop_owner", request_owner)
     monkeypatch.setattr(codex_turn_transitions, "_settle_stop_owner", reject_settle)
     try:
-        assert await asyncio.wait_for(
+        assert await _within_guard(
             codex_turn_transitions.stop(thread_id, expected_turn_id=identity.turn_id),
-            timeout=2.0,
         ) is False
         assert codex_runtime._LIVE.get(thread_id) is live
         assert transition_lock.locked() is True
@@ -3236,7 +3257,7 @@ async def test_stop_task_cancellation_propagates_from_cc_owner(monkeypatch) -> N
     stop.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(stop, timeout=1.0)
+        await _within_guard(stop)
 
 
 @pytest.mark.asyncio
@@ -3273,7 +3294,7 @@ async def test_stop_task_cancellation_propagates_from_native_owner(monkeypatch) 
     stop.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(stop, timeout=1.0)
+        await _within_guard(stop)
     assert warm_cleanups == [warm_task]
     assert log.errors == []
 
@@ -3306,9 +3327,9 @@ async def test_already_cancelled_teardown_is_not_logged_as_a_stop_failure(
     monkeypatch.setattr(processes, "PROCESS_OWNER", _CleanedUpOwner())
     log = _StopLogLevels()
 
-    stopped = await asyncio.wait_for(stop_runtime.stop_runtimes(
+    stopped = await _within_guard(stop_runtime.stop_runtimes(
         sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
-    ), timeout=1.0)
+    ))
 
     assert stopped is True
     assert log.errors == []
@@ -3339,9 +3360,9 @@ async def test_stale_terminal_owner_is_not_logged_as_a_stop_failure(
     monkeypatch.setattr(processes, "PROCESS_OWNER", _QuietOwner())
     log = _StopLogLevels()
 
-    stopped = await asyncio.wait_for(stop_runtime.stop_runtimes(
+    stopped = await _within_guard(stop_runtime.stop_runtimes(
         sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
-    ), timeout=1.0)
+    ))
 
     assert stopped is True
     assert log.errors == []
@@ -3364,9 +3385,9 @@ async def test_unexpected_teardown_failure_is_still_logged_as_error(
     monkeypatch.setattr(native_turn_control, "cancel_and_join_native_turn", _explode)
     log = _StopLogLevels()
 
-    stopped = await asyncio.wait_for(stop_runtime.stop_runtimes(
+    stopped = await _within_guard(stop_runtime.stop_runtimes(
         sid, cancel_event, None, identity.turn_id, _noop_broadcast, log=log,
-    ), timeout=1.0)
+    ))
 
     assert stopped is True
     assert len(log.errors) == 1

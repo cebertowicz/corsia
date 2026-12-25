@@ -6,8 +6,8 @@ from contextlib import closing
 import sqlite3
 
 from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 _PRESENCE_COLUMNS = {
     "user_id", "thread_id", "present", "last_entered_at", "last_exited_at",
@@ -30,7 +30,7 @@ def _columns(db, table: str) -> set[str]:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 230
+    assert SCHEMA_VERSION == 234
 
 
 def test_fresh_schema_creates_the_presence_tables():
@@ -40,31 +40,19 @@ def test_fresh_schema_creates_the_presence_tables():
         assert _columns(db, "presence_visits") == _VISIT_COLUMNS | {"focus_spans"}
 
 
-def test_startup_migration_adds_the_tables_to_an_existing_database(tmp_path):
-    path = tmp_path / "legacy-presence.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        db.execute("DROP TABLE thread_presence")
-        db.execute("DROP TABLE presence_visits")
-        db.execute("PRAGMA user_version=29")
-        db.commit()
-
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, 30)
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 29, 30,
-        )
-        assert _columns(db, "thread_presence") == _PRESENCE_COLUMNS
-        assert _columns(db, "presence_visits") == _VISIT_COLUMNS
+def test_an_upgraded_database_has_the_presence_tables_and_indexes():
+    assert_upgrade_matches_fresh("thread_presence", "presence_visits")
+    with closing(upgraded_v041()) as db:
+        assert _PRESENCE_COLUMNS <= _columns(db, "thread_presence")
+        assert _VISIT_COLUMNS <= _columns(db, "presence_visits")
         indexes = {
             row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND name LIKE 'idx_%presence%' AND name NOT LIKE 'idx_presence_focus%'"  # the 125->126 rollup is not this step's
+                "AND tbl_name IN ('thread_presence','presence_visits')"
             )
         }
-        assert indexes == {
+        assert {
             "idx_thread_presence_thread",
             "idx_presence_visits_user_time",
             "idx_presence_visits_thread",
-        }
-        assert not migrate_to_current(db, 30).migrated
+        } <= indexes

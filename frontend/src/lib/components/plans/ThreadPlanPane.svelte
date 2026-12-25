@@ -281,7 +281,7 @@
 			{@const note = decisionNote.at(slot.id)}
 			{#if slot.item}
 				{@const item = slot.item}
-				<button class="decision-row" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item)}>
+				<button class="decision-row press-tint" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item)}>
 					<span class="decision-mark" aria-hidden="true">!</span>
 					{#if note}<span class="decision-title decision-note" role="status">{note}</span>{:else}<span class="decision-title">{item.detail.title}</span>{/if}
 					<span class="decision-open">{decisionBusy ? 'Loading…' : 'Open'}</span>
@@ -291,7 +291,7 @@
 			{/if}
 		{/each}
 		{#if countShown}
-			<button class="decision-indicator" data-decision-count={threadId} disabled={decisionBusy} onclick={openDecisions}>
+			<button class="decision-indicator press-tint" data-decision-count={threadId} disabled={decisionBusy} onclick={openDecisions}>
 				{#if decisionNote.at(COUNT_SLOT) !== null}
 					<span class="decision-note" role="status">{decisionNote.at(COUNT_SLOT)}</span>
 				{:else}
@@ -383,7 +383,7 @@
 		align-items: center; justify-content: center; gap: var(--space-2);
 		color: var(--text-tertiary); text-align: center;
 	}
-	.plan-state.error { color: var(--red); }
+	.plan-state.error { color: var(--red-text); }
 	.plan-state strong { color: var(--text-primary); font-size: var(--text-footnote); }
 	.plan-state p { margin: 0; font-size: var(--text-caption); }
 	.status-banner {

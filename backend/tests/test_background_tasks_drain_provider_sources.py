@@ -184,6 +184,7 @@ async def test_drain_cancel_after_the_recheck_notice_is_claimed_leaves_it_for_th
     which awaits the first-run notice; ``deliver_to_thread`` drives the claimed batch
     inline. So the drain's cancel lands inside the shared recheck task.
     """
+    import infra.app_loop as app_loop
     from api import provider_sources
     from infra.db_async import run_in_db
     from infra.thread_recovery import recover_threads
@@ -209,6 +210,7 @@ async def test_drain_cancel_after_the_recheck_notice_is_claimed_leaves_it_for_th
     assert records.read().result["ok"] is True and records.read().notified is False
     assert _claim_state() == (("queued", None, True), ["running"])
 
+    app_loop.capture(asyncio.get_running_loop())  # stands in for the new process
     recovered = await run_in_db(partial(
         recover_threads, boot_epoch="next-boot", recovered_at="t9", successor_id=lambda _thread: "next-turn",
     ))

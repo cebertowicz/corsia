@@ -102,7 +102,8 @@ def test_create_chat_names_the_calling_thread(captured):
     }
 
 
-def test_create_spawned_by_overrides_create_from_thread_id(captured):
+@pytest.mark.parametrize("named_caller, sent_caller", [("sender-explicit", "sender-explicit"), (None, "sender-self")])
+def test_create_subagent_names_its_caller_beside_spawned_by(captured, named_caller, sent_caller):
     delegate_cli.main([
         "create-thread",
         "--title",
@@ -113,12 +114,32 @@ def test_create_spawned_by_overrides_create_from_thread_id(captured):
         "subagent",
         "--spawned-by",
         "parent-explicit",
-        "--from-thread-id",
-        "sender-explicit",
+        *(["--from-thread-id", named_caller] if named_caller else []),
     ])
 
     assert captured[-1]["body"] == {
         "title": "Worker",
+        "model": "claude-code/sonnet",
+        "thread_kind": "subagent",
+        "spawned_by": "parent-explicit",
+        "from_thread_id": sent_caller,
+    }
+
+
+def test_create_subagent_with_no_calling_thread_sends_only_the_named_parent(captured, monkeypatch):
+    monkeypatch.delenv("CORSIA_THREAD_ID")
+
+    delegate_cli.main([
+        "create-thread",
+        "--model",
+        "claude-code/sonnet",
+        "--thread-kind",
+        "subagent",
+        "--spawned-by",
+        "parent-explicit",
+    ])
+
+    assert captured[-1]["body"] == {
         "model": "claude-code/sonnet",
         "thread_kind": "subagent",
         "spawned_by": "parent-explicit",

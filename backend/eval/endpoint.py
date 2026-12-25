@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.thread_input_types import FailedInputBatch
 from eval.otel import (
     setup_tracing, get_recorder, current_trace_id_hex,
@@ -165,14 +165,16 @@ async def run_eval_turn(
     from infra.thread_driver import admit_input
     from infra.thread_execution import execute_claimed_batch
     from infra.turn_admission_driver import drive_turn_admission
+    from infra.turn_claim import run_claiming
     from infra.time import utc_now_iso
     from llm.resolution import resolve_execution_target
 
     try:
         target = await run_in_db(resolve_execution_target, model)
-        admission = await run_in_db(
+        admission = await run_claiming(
             admit_input,
             thread_id,
+            claim_of=lambda committed: committed.batch,
             role="user",
             content=prompt,
             intent="apply_now",
@@ -247,7 +249,7 @@ async def eval_turn(
     response: Response,
     token: str = "",
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
@@ -274,7 +276,7 @@ async def eval_turn(
 
     try:
         with tracer.start_as_current_span("corsia.eval.request") as eval_span:
-            eval_span.set_attribute("eval.session_id", thread_id)
+            eval_span.set_attribute("eval.thread_id", thread_id)
             eval_span.set_attribute("eval.model", model)
             eval_span.set_attribute("eval.scenario", str(metadata.get("scenario") or ""))
             eval_span.set_attribute("eval.mode", str(metadata.get("mode") or ""))

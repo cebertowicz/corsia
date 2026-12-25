@@ -1,6 +1,7 @@
 import { slide } from 'svelte/transition';
 import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
+import { ms } from '$lib/popoverMotion';
 
 /**
  * Enters or leaves something inside a card the way inserted rows do: its size eases open or shut (`axis` y for a line,
@@ -9,7 +10,7 @@ import { prefersReducedMotion } from '$lib/stores/viewport';
  */
 export function clipFade(node: HTMLElement, { axis = 'y' }: { axis?: 'x' | 'y' } = {}) {
 	if (get(prefersReducedMotion)) {
-		const tight = Number.parseFloat(getComputedStyle(node).getPropertyValue('--dur-tight')) || 120;
+		const tight = ms('--dur-tight') || 120;
 		return { duration: tight, css: (t: number) => `opacity: ${t}` };
 	}
 	const base = slide(node, { axis, duration: 180 });

@@ -43,11 +43,11 @@
 			'ports-taken': () => json(server({ enabled: false, listening: { error: 'No approved Devices port is available', reason: 'ports_taken' } }, null)),
 			'load-failed': () => json({}, 500),
 			loading: () => new Promise<Response>(() => {}),
-			'read-only': () => json(server({ code: { state: 'active', expires_in_seconds: 300 } }, name)),
+			'read-only': () => json(server({ read_only: true, code: { state: 'active', expires_in_seconds: 300 } }, name)),
 			// A joiner is about to pair: a code shows until the page's own websocket handler receives devices_updated.
 			consumed: () => json(server({ code: paired ? { state: 'none' } : active(540) }, 'Alex’s Mac mini')),
 			'long-name': () => json(server({}, name)),
-			'long-name-read-only': () => json(server({}, name)),
+			'long-name-read-only': () => json(server({ read_only: true }, name)),
 		};
 		let paired = false;
 		(window as unknown as Record<string, unknown>).__remoteFrame = { pair: () => { paired = true; handleMessage({ type: 'devices_updated' }, () => {}); } };

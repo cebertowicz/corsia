@@ -24,8 +24,8 @@ from loguru import logger
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
 from infra.guidance_cache_lock import cache_lock
-from infra.guidance_history_paths import digest as digest, file_version as file_version, find_commit as find_commit, is_empty_git_dir, write_bytes as _write_bytes
-from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
+from infra.guidance_history_paths import digest as digest, file_version as file_version, is_empty_git_dir, write_bytes as _write_bytes
+from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records, still_behind
 from infra.guidance_messages import (
     SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_NOT_KEPT, SAVE_UNRECORDED, commit_message,
     is_person_author, recorded_reason, unforgeable,
@@ -244,6 +244,7 @@ def _commit(
     if unsynced:
         logger.warning("guidance commit {} landed; index sync failed for {}: {}", sha, unsynced, fault)
     repaired, notes = _repair(repo, set(files), git_dir)
+    unsynced = still_behind(_git, repo, sha, unsynced)  # the repair, or the lock's holder, may have caught them up
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
 
 
@@ -338,7 +339,7 @@ def _save(
         return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
-    with _locked(handle) as db:
+    with _locked(handle):
         if isinstance(prior := write_checked(writes, expected, write), SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
@@ -372,7 +373,7 @@ def startup_sweep(workspace: Path) -> None:
     if repo is None:
         return
     try:
-        with _locked(_acquire(repo)[0]) as db:
+        with _locked(_acquire(repo)[0]):
             try:
                 seed_legacy_records(_git, repo)
             except Exception:  # the recorded repairs and the sweep still run

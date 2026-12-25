@@ -81,5 +81,5 @@ export async function openSuggestionDocument(page: Page, request: APIRequestCont
 		expect(stored.ok(), await stored.text()).toBeTruthy();
 		return (await stored.json()).text as string;
 	};
-	return { artifactId, accept, docPath, drawer, editor, ids, ownerId, params, reject, reviewerId, reviewerTitle, row, storedText };
+	return { artifactId, accept, docPath, drawer, editor, ids, ownerId, ownerTitle, params, reject, reviewerId, reviewerTitle, row, storedText };
 }

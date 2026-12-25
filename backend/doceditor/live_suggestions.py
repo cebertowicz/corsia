@@ -52,17 +52,14 @@ async def accept_live(artifact, project_id, rows, actor_thread_id, *, user_id=No
     actor = WriteActor(actor_thread_id or UI_THREAD, project_id, direct_user=actor_thread_id is None, user_id=user_id,
                        suggestion_accept=suggestion_accept)
     from doceditor.document_save import DocumentSaveError
-    from doceditor.document_save_errors import MISSING_DOCUMENT_MESSAGE
+    from doceditor.document_save_errors import missing_document_refused
     from doceditor.live_store import StoreRefused
     from registry.shared_write_errors import DurableWritePolicyError
     try:
-        result = await entry.lane.submit(Operation("accept", actor=actor,
-            suggestions=tuple(json.dumps(row) for row in rows), single_suggestion=single))
-        result.require_landed()
-    except FileNotFoundError as exc:
-        if exc.filename != str(live.path):
-            raise
-        raise DocumentSaveError("no_such_file", MISSING_DOCUMENT_MESSAGE) from exc
+        with missing_document_refused(live.path):
+            result = await entry.lane.submit(Operation("accept", actor=actor,
+                suggestions=tuple(json.dumps(row) for row in rows), single_suggestion=single))
+            result.require_landed()
     except (LaneRefused, StoreRefused) as exc:
         raise CommentActionError("save_refused", str(exc)) from exc
     except DurableWritePolicyError as exc:

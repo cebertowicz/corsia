@@ -75,13 +75,15 @@ for (const [width, height, project] of layouts) {
 				lost.release();
 
 				if (loss === 'request') {
-					await expect(reader.getByText('Couldn’t post the comment. Your draft is kept. Try again.')).toBeVisible();
-					await expect(composer, 'a failed create keeps the draft').toHaveValue(draft);
+					// #3445: a connection loss is a transient failure, so nothing is said and the box reads "Sending…",
+					// going again under the same client id. The app returning to the foreground (the window taking
+					// focus) is one of the product's own retry triggers.
+					await expect(reader.getByRole('button', { name: 'Sending…', exact: true }).last(), 'the lost create reads Sending…').toBeVisible();
+					await expect(composer, 'the retrying create keeps the draft').toHaveValue(draft);
 					expect(await storedWithBody(request, document, draft)).toEqual([]);
-					// The composer is on screen as the create fails, so it says why there and no toast says it again (or covers Comment).
+					// No toast says anything about it while it retries, on screen or not.
 					await expect(reader.getByRole('status').filter({ hasText: /Couldn.t post the comment/ })).toHaveCount(0);
-					// The box that says why offers Retry in place of Comment.
-					await reader.getByRole('button', { name: 'Retry', exact: true }).last().click();
+					await reader.evaluate(() => window.dispatchEvent(new Event('focus')));
 				}
 				await expect.poll(() => storedWithBody(request, document, draft), { message: 'exactly one stored comment carries the draft' }).toHaveLength(1);
 				const [created] = await storedWithBody(request, document, draft);

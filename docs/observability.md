@@ -77,7 +77,7 @@ Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 | `model.load.failed` | Load attempt returned an error | backend |
 | `model.unloaded` | Model unloaded | backend |
 | `model.pin` / `model.unpin` | Per-model pin toggled on the daemon | backend |
-| `model.switched` | Active model for a session changed | backend + frontend |
+| `model.switched` | Active model for a thread changed | backend + frontend |
 
 ### Local model server restart
 
@@ -184,7 +184,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 
 | Event | When it fires | Surface |
 |---|---|---|
-| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, repository registration, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
+| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, a file an artifact or document tool names, repository registration, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
 | `project_fence.failed_closed` | A project, repository or caller row couldn't be read. `reason` is `local_only_folder_unresolved` or `caller_unknown`, which fence the agent from more, or `repo_path_unreadable`, which means a registered repository's path couldn't be fenced | backend |
 
 ### UI
@@ -534,7 +534,7 @@ transactional, exact, and survives an analytics store that was never enabled.
 | wake admission (attempts) | `continuation_triggers.attempt` |
 | delivery outcome | `continuation_triggers.state` / `.reason` |
 | wake deferral and failure | `continuation_triggers.state` / `.deferrals` / `.reason` |
-| wake cost | `llm_usage.cost_usd`, joined through `sessions` |
+| wake cost | `llm_usage.cost_usd`, joined through `threads` |
 | dedupe | **not observable** — see below |
 | rollup freshness | `plans.revision`, `plan_nodes.updated_at` |
 

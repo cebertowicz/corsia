@@ -72,7 +72,7 @@ def test_conductor_edit_is_refused_before_later(db):
     """conductor_add.py:47-69 disallows foreign edits, including Later edits."""
     plan, node = delegated(db)
     db.execute("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)", (
-        "corsia_agent_thread_id", json.dumps({"session_id": "sibling"}), "t"))
+        "corsia_agent_thread_id", json.dumps({"thread_id": "sibling"}), "t"))
     db.commit()
     actor = PlanActor("sibling", "user", None)
     assert conductor_add.coordinator_may_steer(db, service._plan_row(db, plan.id), actor)

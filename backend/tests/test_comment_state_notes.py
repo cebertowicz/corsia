@@ -9,8 +9,6 @@ import pytest
 from delegation_docs_fixtures import _OWNER, _patch, _registrable_roots, doc  # noqa: F401
 from test_doc_comment_resolve_rights import _setup, _tool_update
 
-pytestmark = pytest.mark.integration
-
 
 def _notes(thread_id):
     from infra.database import get_db

@@ -35,7 +35,7 @@
 			{@const title = emailTabTitle(t.artifactId ? $emailDraftHeaders[t.artifactId] : undefined, t.title)}
 			<li class="sheet-row" class:active={t.instanceId === activeKey}>
 				<button
-					class="sheet-pick"
+					class="sheet-pick press-tint"
 					type="button"
 					aria-current={t.instanceId === activeKey}
 					data-drawer-autofocus={t.instanceId === activeKey ? '' : undefined}
@@ -87,7 +87,7 @@
 		background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 		border-radius: var(--radius-pill); padding: 2px 8px;
 	}
-	.sheet-tag.err { color: var(--red); background: var(--red-bg); }
+	.sheet-tag.err { color: var(--red-text); background: var(--red-bg); }
 	.sheet-close {
 		flex-shrink: 0; display: flex; align-items: center; justify-content: center;
 		width: 36px; height: 36px; margin-right: 4px; border-radius: var(--radius-xs);

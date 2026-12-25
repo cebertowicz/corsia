@@ -283,6 +283,45 @@ def test_person_can_create_an_all_projects_app_with_the_frontend_body(connected_
     assert created.json()["reach"] == body["reach"]
 
 
+@pytest.mark.parametrize("config", [{"url": "https://mcp.example/mcp"}, {"command": "npx -y @example/app"}])
+def test_connecting_an_app_answers_with_the_row_the_list_shows(connected_apps_client, config) -> None:
+    """Settings draws the new row from this answer, so its name and sign-in facts can't wait for a reload."""
+    client, _db, actor = connected_apps_client
+    actor.clear()
+    actor.update({"id": "user", "token_kind": "session"})
+
+    created = client.post("/api/mcp/servers", json={
+        "name": "Linear", "config": config, "key_refs": [],
+        "reach": {"mode": "all", "project_ids": [], "outside_projects": False},
+    })
+
+    assert created.status_code == 201
+    answer = created.json()
+    assert answer["name"] == "Linear"
+    assert ("sign_in" in answer) == ("url" in config)
+    [listed] = client.get("/api/mcp/servers").json()["servers"]
+    # Only this answer carries the notice for a local app, and the runtime stamps its own time on the state it reached.
+    assert ("notice" in answer) == ("command" in config)
+    answer.pop("notice", None)
+    assert {**answer, "state_since": None} == {**listed, "state_since": None}
+
+
+def test_a_name_another_app_has_is_refused_as_a_class_the_dialog_can_explain(connected_apps_client) -> None:
+    client, _db, actor = connected_apps_client
+    actor.clear()
+    actor.update({"id": "user", "token_kind": "session"})
+    body = {
+        "name": "Files", "config": {"command": "npx -y @example/app"}, "key_refs": [],
+        "reach": {"mode": "all", "project_ids": [], "outside_projects": False},
+    }
+    assert client.post("/api/mcp/servers", json=body).status_code == 201
+
+    refused = client.post("/api/mcp/servers", json=body)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == {"failure_class": "name_collision"}
+
+
 @pytest.mark.parametrize("body,remedy", [
     ({"name": "GitHub", "config": {}}, "needs the command"),
     ({"name": "GitHub", "config": {"name": "GitHub"}}, "needs the command"),
@@ -334,7 +373,7 @@ def test_workspace_corsia_proposes_an_app_for_all_projects(connected_apps_client
     actor["thread_id"] = "workspace"
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 
@@ -358,7 +397,7 @@ def test_agent_added_apps_and_accounts_have_the_same_reach(connected_apps_client
     client, db, actor = connected_apps_client
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
     actor["thread_id"] = thread_id
@@ -378,7 +417,7 @@ def test_workspace_agent_asked_by_provenance_is_server_resolved(connected_apps_c
     db.execute("UPDATE threads SET title='Asked agent' WHERE id='thread-a'")
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 

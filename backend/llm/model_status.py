@@ -3,7 +3,7 @@
 The status computation (ready / available / unavailable across native oMLX,
 external, cloud-API, and CC/Codex harness backends) lives here so there is ONE
 place that decides it (IP36). ``api/models.py::list_models`` returns
-:func:`get_model_status_rows` verbatim (plus the active-session count) — the
+:func:`get_model_status_rows` verbatim (plus the active-thread count) — the
 switcher/catalog surface.
 """
 
@@ -293,23 +293,25 @@ def _public_status_entry(
     return entry
 
 
-def get_model_status_rows(*, named: str | None = None) -> list[dict]:
+def get_model_status_rows(*, named: str | None = None, own: str | None = None) -> list[dict]:
     """Every selectable model with its live status — the switcher/catalog rows.
 
     Unscoped is the workspace scope. A harness row's ``status`` is the model's
     own; its ``runs_on`` says what each permitted account can do, and
     ``llm.account_catalog.effective_status`` reads the one the next turn uses.
-    ``named`` keeps a model something already names, as ``harness_catalog.catalog_rows`` does.
+    ``named`` keeps a model something already names and ``own`` the model a chat is set to, as
+    ``harness_catalog.catalog_rows`` does.
     """
-    return scoped_status_rows(named=named)
+    return scoped_status_rows(named=named, own=own)
 
 
 def scoped_status_rows(*, thread_id: str | None = None, project_id: str | None = None,
-                       account_id: str | None = None, named: str | None = None) -> list[dict]:
+                       account_id: str | None = None, named: str | None = None,
+                       own: str | None = None) -> list[dict]:
     """The catalog rows, each harness row carrying ``runs_on`` for the accounts this scope permits."""
     from llm.account_catalog import project_accounts
 
-    return project_accounts(catalog_base_rows(named=named), thread_id=thread_id, project_id=project_id,
+    return project_accounts(catalog_base_rows(named=named, own=own), thread_id=thread_id, project_id=project_id,
                             account_id=account_id)
 
 
@@ -322,7 +324,7 @@ def harness_base_row(model: str, *, db) -> dict | None:
     return harness_base_from_row(row, db=db) if row is not None else None
 
 
-def catalog_base_rows(*, named: str | None = None) -> list[dict]:
+def catalog_base_rows(*, named: str | None = None, own: str | None = None) -> list[dict]:
     """Every selectable model, harness rows not yet read on any account."""
     from llm import catalog as model_catalog
 
@@ -336,7 +338,7 @@ def catalog_base_rows(*, named: str | None = None) -> list[dict]:
     connections: dict[str, bool] = {}
     # The build reads one envelope per harness, however many models it lists.
     with fact_memo.fact_reads():
-        for row in catalog_rows(model_catalog.get_model_status_catalog_rows(), named=named):
+        for row in catalog_rows(model_catalog.get_model_status_catalog_rows(), named=named, own=own):
             entry = _status_entry(row, cloud_active, server_status, loaded_ids_fn, private_servers, local_servers,
                                   harness_connections=connections)
             if entry is not None:

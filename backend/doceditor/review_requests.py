@@ -201,7 +201,7 @@ def _locality_refusal(db, requester: ReviewActor, reviewer_thread_id: str) -> st
     from infra.local_only import send_held_text, send_needs_hold
 
     sender = db.execute("SELECT id,local_only,project_id FROM threads WHERE id=?", (requester.id,)).fetchone()
-    recipient = db.execute("SELECT id,model,pending_model,title FROM threads WHERE id=?",
+    recipient = db.execute("SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?",
                            (reviewer_thread_id,)).fetchone()
     if (recipient is not None and sender is not None
             and not send_needs_hold(dict(sender), dict(recipient), db=db, emit_hold_event=False)):

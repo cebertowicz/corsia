@@ -31,7 +31,7 @@ async def test_daily_job_returns_while_the_reaper_pass_is_still_running(monkeypa
     monkeypatch.setattr(nightly, "_run_workflow_verdicts_safely", AsyncMock())
     monkeypatch.setattr(nightly, "_run_machinery_cost_safely", AsyncMock())
     monkeypatch.setattr(nightly, "_run_kpi_thresholds_safely", AsyncMock())
-    monkeypatch.setattr(nightly, "_update_history_graph_safely", history_graph)
+    monkeypatch.setattr(nightly, "update_history_graph", history_graph)
     monkeypatch.setattr(nightly, "_reap_worktrees_safely", slow_pass)
     monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 

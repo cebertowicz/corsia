@@ -297,7 +297,7 @@
 {#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
-		<div class="list-scroll" bind:this={listScroll}>
+		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
 			<ActivityList
 				bind:this={list}
 				{tab}
@@ -326,12 +326,11 @@
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" data-notice-clear={$isMobile ? undefined : ''} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
@@ -342,7 +341,7 @@
 {#if $isMobile && phoneOpen && phoneTabsOpen}
 	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
 		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { setActiveTab(workspaceKey, id); phoneTabsOpen = false; }, true); }}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 
@@ -352,7 +351,7 @@
 		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
 		border-right: 1px solid var(--border-subtle);
 		/* The app's header names Activity in the band above the list. */
-		padding-top: var(--header-bottom); box-sizing: border-box;
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); box-sizing: border-box;
 	}
 	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 	/* One footer position on every tab: under the list, outside its scroll. */
@@ -368,6 +367,6 @@
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
 	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
-	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item .pane-col { display: flex; margin-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); }
 	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>

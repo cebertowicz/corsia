@@ -6,6 +6,7 @@ stands in for a sign-in: the site saves it, and each of its documents copies it 
 import asyncio
 import contextlib
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from uuid import uuid4
@@ -22,13 +23,50 @@ SITE_FRAMES = {
     "/to-blob": "location = URL.createObjectURL(new Blob(['<script>mark = localStorage.getItem(\"mark\")</' + 'script>'], {type: 'text/html'}))",
     "/to-blank": "setTimeout(() => { location = 'about:blank' }, 100)",
 }
+# Pages that are busy for a while, then save and ask for "/cookie". The ones with a worker do so in it, over and over.
+for name, busy_ms in (("busy-leaving", 2000), ("quick-leaving", 50), ("slower-leaving", 200)):
+    SITE_FRAMES[f"/{name}"] = (
+        f"addEventListener('pagehide', () => {{ const start = Date.now(); while (Date.now() - start < {busy_ms}) {{}} "
+        "localStorage.setItem('leaving', 'yes'); fetch('/cookie?' + Date.now(), {keepalive: true}) })")
+SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
+SITE_FRAMES["/busy-service-worker"] = (
+    "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
+    ".then(found => found.active.postMessage('start'))")
+SITE_FRAMES["/own-close-worker"] = "new Worker('/own-close.js')"
+SITE_FRAMES["/own-close-shared-worker"] = "new SharedWorker('/own-close.js')"
+SITE_FRAMES["/stream-close-worker"] = "new Worker('/stream-close.js')"
+SITE_FRAMES["/stream-close-shared-worker"] = "new SharedWorker('/stream-close.js')"
+SCRIPTS = {
+    "/own-close.js": "function close() {} setInterval(() => {}, 50)",  # its close() takes the place of Chrome's
+    # Another of Chrome's own functions named close, which Chrome describes in the same words.
+    "/stream-close.js": "self.close = WritableStream.prototype.close; setInterval(() => {}, 50)",
+    "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
+                  "fetch('/cookie?' + Date.now()) }, 5)",
+    "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
+                   "onmessage = event => { setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
+                   "fetch('/cookie?' + Date.now()) }, 5); event.waitUntil(new Promise(done => setTimeout(done, 20000))) }",
+    "/ticks.js": "let ticks = 0; setInterval(() => postMessage(++ticks), 20)",
+    "/shared-ticks.js": "let ticks = 0; onconnect = event => setInterval(() => event.ports[0].postMessage(++ticks), 20)",
+}
 READ_MARK = "(() => { let saved = null; try { saved = localStorage.getItem('mark') } catch {} return String(window.mark || saved) })()"
+
+
+COOKIES_ASKED: list[int] = []  # when a script of the site asked for "/cookie", by its own clock, in ms
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         port = self.server.server_port
         path, _, query = self.path.partition("?")
+        if path in SCRIPTS or path == "/cookie":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            if path == "/cookie":
+                COOKIES_ASKED.append(int(query))
+                self.send_header("Set-Cookie", "asked=yes; Path=/; SameSite=None; Secure")
+            self.end_headers()
+            self.wfile.write(SCRIPTS.get(path, "").encode())
+            return
         site = f"http://127.0.0.1:{port}"
         if path in SITE_FRAMES:
             save = "localStorage.setItem('mark', 'yes');" if query.startswith("in") else ""
@@ -43,7 +81,12 @@ class Handler(BaseHTTPRequestHandler):
                 "nested": f"<iframe src='http://other.localhost:{port}/middle'></iframe>",
             }.get(name, f"<iframe style='border:0' src='{site}/{name}?in'></iframe>") for name in query.split("&"))
         elif path == "/second":
-            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account'></iframe>"
+            save = "?in" if query == "in" else ""
+            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account{save}'></iframe>"
+        elif path == "/ticking":  # a page of another site whose script and workers keep running
+            body = ("<script>ticks = worked = shared = 0; setInterval(() => ticks++, 20); "
+                    "new Worker('/ticks.js').onmessage = event => { worked = event.data }; "
+                    "new SharedWorker('/shared-ticks.js').port.onmessage = event => { shared = event.data }</script>")
         elif path == "/later":
             body = f"<input id=typed><iframe src='{site}/account'></iframe>"  # does not sign itself in
         else:
@@ -122,6 +165,13 @@ async def frames_in(browser, page):
     return [row["targetId"] for row in rows if row["targetId"] in inside]
 
 
+async def open_alone(browser, url):
+    """Open a page and wait for it to load. The blank page that Chrome shows first says "complete" too."""
+    page = (await browser.call("Target.createTarget", url=url))["targetId"]
+    await until(lambda: evaluate(browser, page, "document.readyState + ' ' + location.href"), f"complete {url}")
+    return page
+
+
 async def open_page(browser, url, frames):
     """Open the page, wait for its frames, and type into it."""
     page = (await browser.call("Target.createTarget", url=url))["targetId"]
@@ -162,23 +212,125 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
         for kind in ("account", "to-blob", "to-blank", "nested"):
             assert "yes" in [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, closing[kind])], kind
         unrelated = await open_page(browser, f"{around}?elsewhere", 1)
-        # Last: Chrome runs all of a site's frames in one process, so this one hangs those above with it.
-        closing["hangs"] = await open_page(browser, f"{around}?account", 1)
-        [hangs] = await frames_in(browser, closing["hangs"])
         await attached()
-        with pytest.raises(asyncio.TimeoutError):
-            await evaluate(browser, hangs, "for (;;) {}")
-        with pytest.raises(asyncio.TimeoutError):  # and it stays hung: no answer in the time every live frame here gets
-            await evaluate(browser, hangs, "1")
 
         await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
         still_open = await open_pages(browser)
         assert [kind for kind, page in closing.items() if page in still_open] == []
         assert await typed(browser, unrelated) == "half typed"
-        await asyncio.sleep(2)  # Chrome ends the hung process just after; a frame of the site opened before then hangs in it
         later = await open_page(browser, f"http://localhost:{port}/later", 1)
         assert [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, later)] == ["null"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_frame_of_the_site_that_never_answers_fails_the_clear():
+    async with site_and_browser() as (port, endpoint, browser, attached):
+        [hangs] = await frames_in(browser, await open_page(browser, f"http://localhost:{port}/around?account", 1))
+        await attached()
+        with pytest.raises(asyncio.TimeoutError):
+            await evaluate(browser, hangs, "for (;;) {}")
+        with pytest.raises(asyncio.TimeoutError):  # and it stays hung: no answer in the time every live frame here gets
+            await evaluate(browser, hangs, "1")
+        with pytest.raises(TimeoutError):
+            await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
+
+
+def note_deletes(monkeypatch):
+    """When each of the clear's deletes started, in ms."""
+    deletes, call_in = [], browser_cdp.CdpClient.call_in
+
+    async def noting(self, session, method, **params):
+        if method == "Network.enable":  # The scripts have ended. How fast Chrome deletes is not what this tests.
+            monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 30)
+        if method in ("Network.deleteCookies", "Storage.clearDataForOrigin"):
+            deletes.append(time.time() * 1000)
+        return await call_in(self, session, method, **params)
+    monkeypatch.setattr(browser_cdp.CdpClient, "call_in", noting)
+    return deletes
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["page", "frame"])
+@pytest.mark.parametrize("busy", ["busy-leaving", "busy-worker", "busy-service-worker"])
+async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeypatch):
+    async with site_and_browser() as (port, endpoint, browser, attached):
+        site = f"http://127.0.0.1:{port}"
+        # Chrome keeps the site's process ready after this page, as it does for a person who used the site just before.
+        before = await open_alone(browser, f"{site}/account")
+        ticking = (await browser.call("Target.createTarget", url=f"http://localhost:{port}/ticking"))["targetId"]
+        if where == "page":
+            page = await open_alone(browser, f"{site}/{busy}?in")
+        else:
+            page = await open_page(browser, f"http://localhost:{port}/around?{busy}", 1)
+        await attached()
+        await browser.call("Target.closeTarget", targetId=before)
+        await asyncio.sleep(1)  # the worker is inside one of its busy spells
+        deletes = note_deletes(monkeypatch)
+
+        await browser_site_clear.clear(endpoint, site)
+
+        assert page not in await open_pages(browser)
+        seen = await evaluate(browser, ticking, "[ticks, worked, shared]")
+        await asyncio.sleep(2.5)  # longer than the page or the worker is busy
+        # The site's scripts have ended before the first delete, however long Chrome's deletes take. A request sent
+        # just before can still arrive after it, so what counts is when the script ran.
+        assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
+        now = await evaluate(browser, ticking, "[ticks, worked, shared]")
+        assert all(later > earlier > 0 for later, earlier in zip(now, seen, strict=True)), (seen, now)
+        cookies = (await browser.call("Storage.getCookies"))["cookies"]
+        assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []
+        if where == "page":
+            later = await open_alone(browser, f"{site}/account")
+        else:
+            [later] = await frames_in(browser, await open_page(browser, f"http://localhost:{port}/later", 1))
+        assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["quick-leaving", "slower-leaving"])
+async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, monkeypatch):
+    async with site_and_browser() as (port, endpoint, browser, attached):
+        site = f"http://127.0.0.1:{port}"
+        before = await open_alone(browser, f"{site}/account")  # keeps the site's process ready, as above
+        await open_page(browser, f"http://localhost:{port}/around?elsewhere", 1)
+        page = await open_alone(browser, f"{site}/{kind}?in")
+        await attached()
+        await browser.call("Target.closeTarget", targetId=before)
+        await asyncio.sleep(1)
+        deletes = note_deletes(monkeypatch)
+        await browser.call("Target.closeTarget", targetId=page)
+
+        await browser_site_clear.clear(endpoint, site)
+
+        assert page not in await open_pages(browser)
+        await asyncio.sleep(1.5)  # longer than the page is busy
+        assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
+        cookies = (await browser.call("Storage.getCookies"))["cookies"]
+        assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []
+        later = await open_alone(browser, f"{site}/account")
+        assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["page", "frame"])
+@pytest.mark.parametrize("kind", ["own-close-worker", "own-close-shared-worker",
+                                  "stream-close-worker", "stream-close-shared-worker"])
+async def test_a_worker_the_clear_cannot_end_fails_it(where, kind):
+    async with site_and_browser() as (port, endpoint, browser, attached):
+        site = f"http://127.0.0.1:{port}"
+        if where == "page":
+            await open_alone(browser, f"{site}/{kind}?in")
+        else:
+            await open_page(browser, f"http://localhost:{port}/around?{kind}", 1)
+        await attached()
+        await asyncio.sleep(0.5)  # the worker's script has run
+        with pytest.raises(RuntimeError, match="a worker of the site could not be ended"):
+            await browser_site_clear.clear(endpoint, site)
 
 
 @pytest.mark.integration

@@ -16,10 +16,9 @@ from tools.filesystem_binary import open_bound_binary
 from tools.file_write_receipt import write_success_result
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
-    announce_published_write,
     managed_write,
     note_dropped_banner,
-    save_guided_write_and_announce,
+    save_guided_write,
 )
 from tools.filesystem_gate import _resolve_path_for_action
 import tools.pdf_read as pdf_read
@@ -262,7 +261,7 @@ class ReadFileTool(Tool):
 
         if outcome.data is None or not is_skill_file(resolved):
             return
-        from core.guidance_manifest import record_guidance_load
+        from core.guidance_loads import record_guidance_load
         from infra import state as runtime_state
 
         identity = runtime_state._current_turn_identity.get(None)
@@ -387,10 +386,8 @@ class WriteFileTool(Tool):
                 if result is not None:
                     return result
             if target is not None:
-                return await save_guided_write_and_announce(file_path, content, target, kwargs, **write_args)
-            return announce_published_write(
-                await run_off_db(managed_write, file_path, content, kwargs, notify=False, **write_args)
-            )
+                return await run_off_db(save_guided_write, file_path, content, target, kwargs, **write_args)
+            return await run_off_db(managed_write, file_path, content, kwargs, **write_args)
         except PermissionError as e:
             return f"Error: {e}"
         except Exception as e:

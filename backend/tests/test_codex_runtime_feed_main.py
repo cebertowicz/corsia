@@ -873,6 +873,7 @@ async def test_declined_steer_never_hard_preempts_the_live_turn() -> None:
     live_session.steer = AsyncMock(return_value=False)
     live_session.interrupt = AsyncMock(return_value=False)
     live_session.start_turn = AsyncMock(return_value=False)
+    live_session.terminate = AsyncMock()
     codex_runtime._LIVE.put(
         "hard-preempt-prepared",
         codex_runtime._LiveCodex(
@@ -926,6 +927,7 @@ async def test_declined_steer_never_hard_preempts_the_live_turn() -> None:
     live_session.steer.assert_awaited_once()
     live_session.interrupt.assert_not_awaited()
     live_session.start_turn.assert_not_awaited()
+    live_session.terminate.assert_not_awaited()
     # The declined turn keeps its live handle and its original CORSIA Turn.
     live = codex_runtime._LIVE.get("hard-preempt-prepared")
     assert live is not None
@@ -980,165 +982,6 @@ async def test_live_session_without_steer_support_declines_input(
 
     assert result is None
     assert codex_runtime._LIVE.get(thread_id) is live
-
-
-@pytest.mark.asyncio
-async def test_hard_preempt_refreshes_after_old_handle_is_proven_dead() -> None:
-    from core.turn_core import TurnIdentity
-    from subagents import codex_runtime
-
-    _reset_runtime()
-    thread_id = "hard-preempt-refresh"
-    live = codex_runtime._LiveCodex(
-        codex_thread_id="old-provider-thread",
-        session=MagicMock(),
-        parent_thread_id=None,
-        name="old",
-        model="gpt-5-codex",
-        catalog_model_id="codex/gpt-5-codex",
-        corsia_turn=TurnIdentity("old-turn", 1),
-    )
-    codex_runtime._LIVE.put(thread_id, live)
-    prepared = _prepared_codex_context(
-        _fake_codex_reconstruction("old", turn_text="old frame"),
-        mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint(thread_id),
-        thread_id=thread_id,
-    )
-    refreshed = _prepared_codex_context(
-        _fake_codex_reconstruction("fresh cold task"),
-        mode="exact",
-        thread_id=thread_id,
-    )
-    refresh = AsyncMock(return_value=refreshed)
-    replacement = TurnIdentity("replacement-turn", 2)
-    spawn = AsyncMock(return_value=replacement)
-
-    async def finish_and_remove(*_args, **_kwargs):
-        codex_runtime._LIVE.pop(thread_id, None)
-        codex_runtime._APP_SESSIONS.pop(thread_id, None)
-        return True
-
-    with (
-        patch.object(
-            codex_runtime,
-            "_quiesce_tool_turn",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            codex_runtime,
-            "_finish_fenced_live",
-            new=AsyncMock(side_effect=finish_and_remove),
-        ),
-        patch.object(
-            codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
-        ),
-        patch.object(
-            codex_runtime,
-            "_working_dir_for_reconstruction",
-            return_value="/workspace",
-        ),
-        patch.object(
-            codex_runtime,
-            "_spawn_turn",
-            new=spawn,
-        ),
-    ):
-        result = await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=replacement.turn_id,
-            text="mutable caller text",
-            project_id=None,
-            model="gpt-5-codex",
-            catalog_model_id="codex/gpt-5-codex",
-            prepared_context=prepared,
-            refresh_prepared_context=refresh,
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
-
-    assert result == replacement
-    refresh.assert_awaited_once()
-    assert spawn.await_args.kwargs["prepared_context"] is refreshed
-    assert spawn.await_args.kwargs["codex_thread_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_hard_preempt_without_refresh_fails_before_replacement_write() -> None:
-    from core.turn_core import TurnIdentity
-    from subagents import codex_runtime
-
-    _reset_runtime()
-    thread_id = "hard-preempt-no-refresh"
-    live = codex_runtime._LiveCodex(
-        codex_thread_id="old-provider-thread",
-        session=MagicMock(),
-        parent_thread_id=None,
-        name="old",
-        model="gpt-5-codex",
-        catalog_model_id="codex/gpt-5-codex",
-        corsia_turn=TurnIdentity("old-turn", 1),
-    )
-    codex_runtime._LIVE.put(thread_id, live)
-    prepared = _prepared_codex_context(
-        _fake_codex_reconstruction("old", turn_text="old frame"),
-        mode="provider_resume",
-        handle_fingerprint=codex_runtime.current_handle_fingerprint(thread_id),
-        thread_id=thread_id,
-    )
-    spawn = AsyncMock()
-
-    async def finish_and_remove(*_args, **_kwargs):
-        codex_runtime._LIVE.pop(thread_id, None)
-        codex_runtime._APP_SESSIONS.pop(thread_id, None)
-        return True
-
-    with (
-        patch.object(
-            codex_runtime,
-            "_quiesce_tool_turn",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            codex_runtime,
-            "_finish_fenced_live",
-            new=AsyncMock(side_effect=finish_and_remove),
-        ),
-        patch.object(
-            codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
-        ),
-        patch.object(
-            codex_runtime,
-            "_working_dir_for_reconstruction",
-            return_value="/workspace",
-        ),
-        patch.object(
-            codex_runtime,
-            "_spawn_turn",
-            new=spawn,
-        ),
-    ):
-        with pytest.raises(
-            codex_runtime.CodexPreparedContextStale,
-            match="re-preflight",
-        ):
-            await codex_runtime._hard_preempt_live_turn(
-                thread_id,
-                live,
-                successor_turn_id="replacement-turn",
-                text="mutable caller text",
-                project_id=None,
-                model="gpt-5-codex",
-                catalog_model_id="codex/gpt-5-codex",
-                prepared_context=prepared,
-                held_lock=codex_runtime._LIVE.lock(thread_id),
-            )
-
-    spawn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1296,11 +1139,6 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
         ),
         patch.object(
             codex_runtime,
-            "get_thread_project_id",
-            return_value=None,
-        ),
-        patch.object(
-            codex_runtime,
             "_working_dir_for_reconstruction",
             return_value="/workspace",
         ),
@@ -1332,6 +1170,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
 def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     reconstruction = _fake_codex_reconstruction(
         "frozen cold task",
@@ -1370,7 +1209,7 @@ def test_spawn_turn_consumes_the_frozen_cold_destination_without_rebuilding() ->
             side_effect=AssertionError("runtime must consume the frozen destination"),
         ),
             patch.object(
-                codex_runtime,
+                codex_turn_spawn,
                 "_spawn_app_server_turn",
                 new=spawn,
             ),
@@ -1413,6 +1252,7 @@ def test_explicit_spawn_binary_still_validates_codex_connection() -> None:
 
 def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     prepared = _prepared_codex_context(
         _fake_codex_reconstruction("frozen task"),
@@ -1428,7 +1268,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
             return_value={"status": "available"},
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_spawn_app_server_turn",
             new=spawn,
         ),
@@ -1456,6 +1296,7 @@ def test_spawn_turn_rejects_prepared_payload_for_different_input() -> None:
 def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     frozen_registry = object()
@@ -1486,7 +1327,7 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
             side_effect=app_ctor,
         ),
         patch.object(
-            codex_runtime,
+            codex_turn_spawn,
             "_start_live_turn",
             new=AsyncMock(return_value=TurnIdentity("frozen-turn", 1)),
         ),
@@ -1501,7 +1342,7 @@ def test_app_server_consumes_frozen_tool_surface_without_runtime_rebuild() -> No
     ):
         result = _run(
             locked_spawn(
-                codex_runtime._spawn_app_server_turn,
+                codex_turn_spawn._spawn_app_server_turn,
                 "prepared-thread",
                 "frozen task",
                 current_user_text="frozen task",
@@ -1820,6 +1661,7 @@ class TestFeedMain:
         from core.turn_core import TurnIdentity
         from infra.database import get_db
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         def persisted_identity(thread_id: str) -> TurnIdentity:
             db = get_db()
@@ -1843,7 +1685,7 @@ class TestFeedMain:
         ):
             app_identity = _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "s-app",
                     "hi",
                     current_user_text="hi",
@@ -1864,6 +1706,7 @@ class TestFeedMain:
 
     def test_transport_receives_exact_unprefixed_codex_model(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         _seed_runtime_threads("app-sol")
         successor_turn_id = _successor_turn_id()
@@ -1881,7 +1724,7 @@ class TestFeedMain:
         ):
             assert _run(
                 locked_spawn(
-                    codex_runtime._spawn_app_server_turn,
+                    codex_turn_spawn._spawn_app_server_turn,
                     "app-sol",
                     "hi",
                     current_user_text="hi",
@@ -1921,7 +1764,7 @@ class TestFeedMain:
                 return_value=recon,
             ),
             patch(
-                "subagents.codex_runtime._spawn_app_server_turn",
+                "subagents.codex_turn_spawn._spawn_app_server_turn",
                 new=AsyncMock(return_value=True),
             ),
         ):
@@ -1971,7 +1814,7 @@ class TestFeedMain:
                 "subagents.codex_spawn_preflight.build_codex_reconstruction",
                 return_value=recon,
             ),
-            patch("subagents.codex_runtime._spawn_app_server_turn", new=_capture),
+            patch("subagents.codex_turn_spawn._spawn_app_server_turn", new=_capture),
         ):
             _run(
                 locked_spawn(
@@ -2088,7 +1931,7 @@ class TestFeedMain:
                     return_value=_fake_codex_reconstruction("task"),
                 ),
                 patch(
-                    "subagents.codex_runtime._spawn_app_server_turn",
+                    "subagents.codex_turn_spawn._spawn_app_server_turn",
                     new=spawn,
                 ),
             ):
@@ -2198,7 +2041,7 @@ class TestFeedMain:
         app_ctor.assert_not_called()
 
     def test_thread_project_id_db_errors_fail_loud(self):
-        from subagents import codex_runtime
+        from infra.queries import get_thread_project_id
 
         broken_db = MagicMock()
         broken_db.execute.side_effect = sqlite3.OperationalError(
@@ -2206,7 +2049,7 @@ class TestFeedMain:
         )
 
         with pytest.raises(sqlite3.OperationalError, match="project_id"):
-            codex_runtime.get_thread_project_id("main-1", db=broken_db)
+            get_thread_project_id("main-1", db=broken_db)
 
     def test_has_thread_id_restores_persisted_provider_handle(self):
         from subagents import codex_runtime

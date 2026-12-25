@@ -14,7 +14,8 @@ from typing import Any
 from connections import harness_usage
 from connections.account_receipts import ReceiptFence
 from connections.usage_store import claude_tier
-from connections.usage_verdicts import ACCOUNT_WINDOWS, window_scope
+from connections.usage_verdicts import ACCOUNT_SCOPE, ACCOUNT_WINDOWS, scope_key, verdicts, window_scope
+from infra.database import write_transaction
 
 PROVIDER = "claude-code"
 _ALLOWED = ("allowed", "allowed_warning")
@@ -134,8 +135,73 @@ def usage_verdict(response: object) -> dict[str, Any]:
     }
 
 
+def _tier_readings(limits: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each model tier's own weekly reading: a ``seven_day_<tier>`` window or a ``model_scoped`` row.
+
+    A row carries the vendor's label ("Fable"), the word its refusal names the tier by. A missing
+    list means the vendor said nothing about those tiers. The fullest of several readings speaks
+    for the tier; one refused or unreadable reading leaves the tier out.
+    """
+    readings = [(claude_tier(kind), raw) for kind, raw in limits.items() if isinstance(raw, dict)]
+    rows = limits.get("model_scoped")
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict):
+            readings.append((scope_key(row.get("display_name")), row))
+    fullest: dict[str, dict[str, Any]] = {}
+    unknown = set()
+    for tier, raw in readings:
+        if tier is None or tier == ACCOUNT_SCOPE:
+            continue
+        percent = raw.get("utilization")
+        if not isinstance(percent, (int, float)) or isinstance(percent, bool) or raw.get("status") == "rejected":
+            unknown.add(tier)
+        elif tier not in fullest or percent > fullest[tier]["utilization"]:
+            fullest[tier] = raw
+    return {tier: raw for tier, raw in fullest.items() if tier not in unknown}
+
+
+def _refreshed_windows(
+    stored: dict[str, Any], windows: list[dict[str, Any]], tiers: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """New readings, spent or not, for the stored windows of tiers named only in ``model_scoped``.
+
+    An event stores a tier's window under its kind; without this its old percentage would outlive
+    the reset, and later miss that the tier is spent. A tier with no stored window gets none.
+    """
+    reported = {window["kind"] for window in windows}
+    return [
+        {"vendor": PROVIDER, "kind": window["kind"], "scope_model": tier, "used_percent": tiers[tier]["utilization"],
+         "resets_at": _iso(tiers[tier].get("resets_at")), "vendor_status": tiers[tier].get("status"), "source": "discovery"}
+        for window in (stored.get("windows") or {}).values()
+        if (tier := claude_tier(window.get("kind"))) in tiers and window["kind"] not in reported
+    ]
+
+
+def _reopen_tiers(
+    limits: dict[str, Any], windows: list[dict[str, Any]], *, receipt: ReceiptFence | None, db,
+) -> list[dict[str, Any]]:
+    """Allow each limited tier the vendor now shows below 100%; return every window to store.
+
+    The account's verdict never speaks for a tier, so without this a tier stays limited
+    until the reset time its refusal named. A tier's new reading is stored with its verdict:
+    the spent window it replaces would limit the tier again.
+    """
+    tiers = _tier_readings(limits)
+    if receipt is None or not tiers:
+        return windows
+    stored = harness_usage.stored_usage(provider=PROVIDER, account_id=receipt.account_id, db=db) or {}
+    windows = windows + _refreshed_windows(stored, windows, tiers)
+    for tier, verdict in verdicts(stored).items():
+        if tier in tiers and tiers[tier]["utilization"] < 100 and verdict.get("state") == "limited":
+            own = [window for window in windows if claude_tier(window["kind"]) == tier]
+            harness_usage.record_usage(provider=PROVIDER, windows=own, verdict={
+                "state": "allowed", "source": "discovery", "scope_model": tier,
+            }, receipt=receipt, db=db)
+    return windows
+
+
 def apply_usage_response(response: object, *, receipt: ReceiptFence | None, db=None) -> dict[str, Any]:
-    """Persist every readable ``get_usage`` meter and its one verdict on ``receipt``'s login."""
+    """Persist every readable ``get_usage`` meter, the account's verdict and each reopened tier."""
     verdict = usage_verdict(response)
     windows, facts = _usage_windows(response) if isinstance(response, dict) else ([], {})
     if verdict["verdict"] == "unknown":
@@ -145,11 +211,14 @@ def apply_usage_response(response: object, *, receipt: ReceiptFence | None, db=N
         )
         harness_usage.record_usage(provider=PROVIDER, windows=windows, facts=facts,
                                    check_error=verdict["error"], receipt=receipt, db=db)
-    else:
+        return verdict
+    with write_transaction(db, scope="claude_usage_reply") as connection:
+        # Tiers first: the last write names the account's outcome as the check's result.
+        windows = _reopen_tiers(response["rate_limits"], windows, receipt=receipt, db=connection)
         harness_usage.record_usage(provider=PROVIDER, windows=windows, facts=facts, verdict={
             "state": verdict["verdict"], "reason": verdict.get("reason"),
             "resets_at": verdict.get("resets_at"), "source": "discovery",
-        }, receipt=receipt, db=db)
+        }, receipt=receipt, db=connection)
     return verdict
 
 

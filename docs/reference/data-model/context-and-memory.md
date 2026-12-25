@@ -123,7 +123,7 @@ Source: `backend/infra/context_change_schema.py`.
 | `actor_thread_id` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_context_changes_object` (object_kind, object_id, seq).
+Indexes: `idx_context_changes_correction_note` (expression, created_at), `idx_context_changes_object` (object_kind, object_id, seq).
 
 ### `continuity_entries`
 

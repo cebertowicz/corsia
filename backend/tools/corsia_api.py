@@ -12,6 +12,7 @@ from starlette.routing import Match
 
 from infra.db_async import run_in_db
 from infra.internal_principal import internal_request
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.conductor_api_policy import (
     contains_forbidden_fields,
@@ -163,7 +164,17 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
         data = json.loads(response)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ApiCallError("Route did not return JSON; use its native file or download tool") from exc
+    from tools.conductor_api_words import withhold_words
+
+    data = await run_in_db(withhold_words, actor, route, scope, data)
     return {"status": status, "data": safe_response(data)}
+
+
+def call_failed(result: dict) -> bool:
+    """An error status, or a read refused by the confinement guard or by the route itself."""
+    data = result.get("data")
+    refused = isinstance(data, dict) and data.get("restricted") is True and "restriction_reason" in data
+    return result["status"] >= 400 or refused
 
 
 class CorsiaApiTool(Tool):
@@ -216,7 +227,7 @@ class CorsiaApiTool(Tool):
             from main import app
 
             result = await call_application(app, scope, payload, user_id, actor)
-            return json.dumps(result, ensure_ascii=False)
+            return ToolResultText(json.dumps(result, ensure_ascii=False), failed=call_failed(result))
         except ApiCallError as exc:
             return f"Error: {exc}."
         except TimeoutError:

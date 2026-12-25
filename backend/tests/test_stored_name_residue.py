@@ -1,7 +1,7 @@
-"""After schema v79 the source keeps the former product name only where it converts it.
+"""The source keeps the former product name nowhere.
 
-A reader or seed that still spells the former name finds none of the converted
-rows, so this scans the source for it rather than trusting a review to.
+Stored rows carry today's name, so a reader or seed that still spells the former
+one finds none of them. This scans the source rather than trusting a review to.
 """
 
 from __future__ import annotations
@@ -15,11 +15,6 @@ SOURCE_ROOTS = ("backend", "frontend/src", "scripts")
 SUFFIXES = {".py", ".ts", ".tsx", ".js", ".svelte", ".sh", ".json", ".sql", ".md", ".toml", ".yml"}
 SKIP_PARTS = {"node_modules", "__pycache__", ".venv", "venv311"}
 TESTS = "backend/tests/"
-# The code that converts the former name away is the only code that may spell it.
-CONVERTERS = {
-    "backend/core/skill_key_conversion.py",
-    "backend/infra/migration_78_to_79_section_key.py",
-}
 
 
 def _sources() -> dict[str, str]:
@@ -34,10 +29,10 @@ def _sources() -> dict[str, str]:
     return found
 
 
-def test_only_the_converters_spell_the_former_name() -> None:
+def test_no_source_spells_the_former_name() -> None:
     spelled = {
         name for name, text in _sources().items()
         if OLD in text.lower() and not name.startswith(TESTS)
     }
 
-    assert spelled == CONVERTERS
+    assert spelled == set()

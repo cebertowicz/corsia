@@ -95,7 +95,8 @@ async def _add_omlx_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    track_background_task(asyncio.create_task(nd.discover_and_notify(sid)))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(sid), name=f"network_servers:discover_and_notify:{sid}"))
     return {"ok": True, "server_id": sid, "status": "online"}
 
 
@@ -308,7 +309,8 @@ async def update_external_server(server_id: str, body) -> dict:
             nd.set_server_metadata(server_id, db=db, clear=cleared, **fields)
 
     await run_in_db(_persist_update)
-    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(server_id), name=f"network_servers:discover_and_notify:{server_id}"))
     emit_product_event(
         "external_endpoint", "edited",
         properties={"dialect": dialect, "models": len(observed), "moved": moved,
@@ -369,7 +371,8 @@ async def add_external_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    track_background_task(asyncio.create_task(nd.discover_and_notify(sid)))
+    track_background_task(asyncio.create_task(
+        nd.discover_and_notify(sid), name=f"network_servers:discover_and_notify:{sid}"))
     from infra.product_events import emit_product_event
 
     emit_product_event(

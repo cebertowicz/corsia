@@ -24,6 +24,7 @@ from infra.platform_paths import (
     default_state_root,
     load_bootstrap,
     runtime_db_paths,
+    stat_bootstrap,
     validate_workspace_state_separation,
 )
 
@@ -31,13 +32,8 @@ BOOTSTRAP_CONFIG_PATH = Path.home() / ".corsia" / "config.json"
 
 
 def _bootstrap_config_status() -> bool | None:
-    """Whether the bootstrap config exists: True/False, or None if a sandbox
-    denies even a stat of it (pathlib's ``exists()`` only swallows
-    ENOENT-class errnos, not EPERM)."""
-    try:
-        return BOOTSTRAP_CONFIG_PATH.exists()
-    except PermissionError:
-        return None
+    """Whether the bootstrap config exists, or None if it may not be looked at."""
+    return stat_bootstrap(BOOTSTRAP_CONFIG_PATH)
 
 
 def _sandboxed_bootstrap_denial_error() -> RuntimeError:

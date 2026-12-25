@@ -7,7 +7,7 @@ Declarations are transcribed from package metadata where available; unspecified 
 
 ## Package counts
 
-- Python: 258
+- Python: 257
 - Rust: 547
 - bundled tool: 4
 - npm: 228
@@ -21,7 +21,7 @@ Each identifier in a compound expression is counted; totals can exceed package c
 - Apache-2.0 WITH LLVM-exception: 6
 - BSD-1-Clause: 1
 - BSD-2-Clause: 15
-- BSD-3-Clause: 80
+- BSD-3-Clause: 79
 - CC0-1.0: 2
 - CDLA-Permissive-2.0: 1
 - CNRI-Python: 2
@@ -10218,7 +10218,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### es-toolkit 1.48.1 (npm)
+### es-toolkit 1.54.0 (npm)
 
 - Declared licence: MIT
 - Declaration source: frontend/package-lock.json: node_modules/es-toolkit
@@ -10247,6 +10247,50 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+#### frontend/node_modules/es-toolkit/NOTICE
+
+```
+es-toolkit
+
+Parts of the test suite and compatibility layer in es-toolkit/compat are
+derived from Lodash (https://github.com/lodash/lodash).
+
+Lodash copyright notice and MIT permission notice:
+
+Copyright OpenJS Foundation and other contributors <https://openjsf.org/>
+
+Based on Underscore.js, copyright Jeremy Ashkenas,
+DocumentCloud and Investigative Reporters & Editors <http://underscorejs.org/>
+
+This software consists of voluntary contributions made by many
+individuals. For exact contribution history, see the revision history
+available at https://github.com/lodash/lodash
+
+The following license applies to all parts of this software except as
+documented below:
+
+====
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### esbuild 0.27.3 (npm)
@@ -21243,12 +21287,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpcore2 2.18.1 (Python)
+### httpcore2 2.18.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpcore2-2.18.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpcore2-2.18.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpcore2-2.18.1.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpcore2-2.18.2.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -21438,12 +21482,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### httpx2 2.18.1 (Python)
+### httpx2 2.18.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpx2-2.18.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpx2-2.18.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpx2-2.18.1.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpx2-2.18.2.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -27378,12 +27422,12 @@ Ryan Juckett's original code was under the Zlib license; he gave numpy
 permission to include it under the MIT license instead.
 ```
 
-### omlx 0.8.8 (Python)
+### omlx 0.8.9 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/omlx-packages/omlx-0.8.8.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/omlx-0.8.9.dist-info/METADATA
 
-#### Resources/python/omlx-packages/omlx-0.8.8.dist-info/LICENSE
+#### Resources/python/omlx-packages/omlx-0.8.9.dist-info/LICENSE
 
 ```
                                  Apache License
@@ -43461,45 +43505,6 @@ Originally written and maintained by `Jeff Lindsay <https://github.com/progrium>
 A full list of contributors can be found on GitHub’s `overview <https://github.com/jpadilla/pyjwt/graphs/contributors>`_.
 ```
 
-### pypdf 6.21.4 (Python)
-
-- Declared licence: BSD-3-Clause
-- Declaration source: Resources/python314t/backend-packages/pypdf-6.21.4.dist-info/METADATA
-
-#### Resources/python314t/backend-packages/pypdf-6.21.4.dist-info/licenses/LICENSE
-
-```
-Copyright (c) 2006-2008, Mathieu Fenniak
-Some contributions copyright (c) 2007, Ashish Kulkarni <kulkarni.ashish@gmail.com>
-Some contributions copyright (c) 2014, Steve Witham <switham_github@mac-guyver.com>
-
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-* Redistributions of source code must retain the above copyright notice,
-this list of conditions and the following disclaimer.
-* Redistributions in binary form must reproduce the above copyright notice,
-this list of conditions and the following disclaimer in the documentation
-and/or other materials provided with the distribution.
-* The name of the author may not be used to endorse or promote products
-derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-```
-
 ### pypdfium2 5.14.0 (Python)
 
 - Declared licence: unspecified (see metadata)
@@ -51397,12 +51402,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### regex 2026.12.19 (Python)
+### regex 2026.12.23 (Python)
 
 - Declared licence: Apache-2.0 AND CNRI-Python
-- Declaration source: Resources/python/omlx-packages/regex-2026.12.19.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/regex-2026.12.23.dist-info/METADATA
 
-#### Resources/python/omlx-packages/regex-2026.12.19.dist-info/licenses/LICENSE.txt
+#### Resources/python/omlx-packages/regex-2026.12.23.dist-info/licenses/LICENSE.txt
 
 ```
 This work was derived from the 're' module of CPython 2.6 and CPython 3.1,

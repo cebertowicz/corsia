@@ -14,6 +14,12 @@ field sits outside the hashed snapshot inventory, and installed rows retain it
 through a checkpoint that drops their bytes, so a Turn after an edit still
 reports the version it was actually installed with.
 
+A ``provider_resume`` send dispatch records the versions the live session
+still holds (the retained install), not what disk now says. A launch that
+delivers the files instead rebinds its Turn to the list it delivers: every
+Claude Code process launch (``subagents.cc_startup_context``) and every Codex
+cold start (``subagents.codex_spawn_preflight``).
+
 Recording never blocks a Turn: every failure lands as a status on the Turn
 row (``active_turns.context_manifest_status``, or ``guidance_load_status`` for
 a mid-Turn skill read) and the Turn goes on. A Turn is created ``unbound``,
@@ -23,7 +29,7 @@ the manifest columns (NULL).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
@@ -39,6 +45,7 @@ GUIDANCE_ORIGINS = frozenset(
 )
 CHECKPOINT_SOURCE_ID = "history:portable-checkpoint"
 SKILLS_INDEX_SOURCE_ID = "dynamic:skills-index"
+RESPONSIBILITY_MAP_SOURCE_ID = "role:agent-owner-map"
 # ``proof`` rows are Native components whose bytes an exact aggregate owns;
 # they still carry the per-file version the aggregate was built from.
 _DELIVERED = frozenset({"included", "summarized", "proof"})
@@ -287,11 +294,43 @@ def _mark_turn(thread_id: str, turn_id: str, status: str) -> None:
         )
 
 
+def _retained_resume_snapshot(snapshot: Any, prepared: Any) -> Any:
+    """The manifest's snapshot when a ``provider_resume`` dispatch keeps the live session.
+
+    The session still holds the install it was sent, so every row the
+    boundary retains stands in for the rows this collection read, with the
+    retained map content on the map row; rows the collection did not read
+    are what this send adds. Returns the snapshot unchanged when there is
+    no retained install.
+    """
+    from core.installed_context import _prepared_delivery, restore_sources
+
+    if getattr(prepared, "mode", None) != "provider_resume":
+        return snapshot
+    delivery = _prepared_delivery(prepared)
+    stored: dict[str, Any] = delivery.stored if delivery is not None else {}
+    if not isinstance(stored.get("sources"), list):
+        return snapshot
+    content = stored.get("content")
+    collected = {row.get("source_id") for row in delivery.snapshot["sources"]}
+    inventory = restore_sources(stored["sources"])
+    for source in snapshot.source_inventory:
+        if source.source_id in collected:
+            continue
+        if source.source_id == RESPONSIBILITY_MAP_SOURCE_ID and isinstance(content, str):
+            source = replace(source, prompt_content=content)
+        inventory.append(source)
+    return replace(snapshot, source_inventory=tuple(inventory))
+
+
 def record_turn_manifest(
     thread_id: str, turn_id: str | None, prepared: Any, header: ManifestHeader,
+    *, retained_resume: bool = False,
 ) -> str | None:
     """Record and bind the guidance list one Turn dispatch delivers.
 
+    ``retained_resume`` marks a send dispatch that keeps the live session;
+    its list then names the retained install rather than what disk now says.
     Returns the list id, or None when it could not be recorded; never raises.
     """
     from infra.database import write_transaction
@@ -309,6 +348,8 @@ def record_turn_manifest(
         _mark_turn(thread_id, turn_id, STATUS_NO_SNAPSHOT)
         return None
     try:
+        if retained_resume:
+            snapshot = _retained_resume_snapshot(snapshot, prepared)
         manifest = build_guidance_manifest(snapshot, header)
     except Exception:
         log.exception("guidance_manifest: build failed for turn %s", turn_id)
@@ -330,6 +371,7 @@ def record_dispatch_manifest(thread_id: str, turn_id: str | None, prepared: Any)
     return record_turn_manifest(
         thread_id, turn_id, prepared.prepared_context,
         ManifestHeader.from_target(prepared.target),
+        retained_resume=True,
     )
 
 
@@ -344,42 +386,3 @@ def record_continuation_manifest(
             expected_reported_model=None, transport_model=transport_model,
         ),
     )
-
-
-# Receipt writes are shared with task-start trial delivery in guidance_loads.
-def record_guidance_load(
-    *, thread_id: str | None, turn_id: str | None, path: Path, data: bytes,
-    returned_text: str, partial: bool,
-) -> None:
-    """Record one mid-Turn read of a ``SKILL.md``; never raises.
-
-    ``data`` is the bytes the read returned text from, never a second read.
-    """
-    from infra.database import write_transaction
-    from core.guidance_loads import insert_guidance_load
-
-    try:
-        with write_transaction(None, scope="record_guidance_load") as tx:
-            insert_guidance_load(
-                tx, thread_id=thread_id, turn_id=turn_id, path=path, data=data,
-                returned_text=returned_text, partial=partial,
-            )
-    except Exception:
-        log.exception("guidance_manifest: skill read of %s unrecorded", path)
-        if thread_id and turn_id:
-            _mark_guidance_load_failed(thread_id, turn_id)
-
-
-def _mark_guidance_load_failed(thread_id: str, turn_id: str) -> None:
-    from infra.database import write_transaction
-    from infra.turn_manifest_binding import mark_guidance_load_status
-
-    try:
-        with write_transaction(None, scope="guidance_load_status") as tx:
-            mark_guidance_load_status(
-                tx, thread_id=thread_id, turn_id=turn_id, status=STATUS_WRITE_FAILED,
-            )
-    except Exception:
-        log.exception(
-            "guidance_manifest: skill read failure unrecorded for turn %s", turn_id,
-        )

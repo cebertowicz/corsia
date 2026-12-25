@@ -362,7 +362,7 @@ def test_an_unreaped_chrome_is_not_recorded(tmp_path):
 def test_dead_chrome_is_not_recorded(tmp_path, monkeypatch, status):
     process = SimpleNamespace(status=lambda: status)
     monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
-    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_start_time', lambda _process: 1.0)
     chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
     with pytest.raises(BrowserPidAbsent):
         browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
@@ -375,7 +375,7 @@ def test_inaccessible_chrome_is_not_recorded(tmp_path, monkeypatch):
 
     process = SimpleNamespace(status=denied)
     monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
-    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_start_time', lambda _process: 1.0)
     chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
     with pytest.raises(browser_owner_lock.identity.BrowserIdentityError):
         browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
