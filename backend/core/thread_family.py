@@ -58,9 +58,8 @@ def _delete_one_thread_rows(
 ) -> None:
     """Delete one already-quiesced thread and its thread-scoped state.
 
-    Delete removes at least what purge removes: the checkpoint narrative, the
-    entry index derived from it, the continuity store, and the chat-comment
-    answer index and read stamps, through the same helpers retention uses (#2291).
+    That includes the checkpoint narrative, the entry index derived from it, the
+    continuity store, and the chat-comment answer index and read stamps (#2291).
     """
     from core.native_last_send import forget_last_send
     from infra import saved_login_scope
