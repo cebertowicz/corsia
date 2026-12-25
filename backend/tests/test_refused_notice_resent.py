@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from fastapi import HTTPException
 
 import infra.send_service as send_service
 from core.turn_core import settle_turn_terminal
@@ -146,6 +147,90 @@ async def test_a_notice_someone_cancelled_stays_cancelled(model) -> None:
     await _another_turn_completes(model)
     assert await _send() is False
     assert _states() == ["cancelled"]
+
+
+async def _press_retry(message_id: str) -> str:
+    """What the chat's Retry on this failed input does; returns the copy it sent."""
+    from api.thread_inbox_actions import retry_thread_delivery_now
+    from infra.delivery_retry import retry_id
+
+    db = get_db()
+    try:
+        owner = db.execute("SELECT user_id FROM threads WHERE id=?", (AGENT,)).fetchone()["user_id"]
+    finally:
+        db.close()
+    try:
+        await retry_thread_delivery_now(AGENT, message_id, owner)
+    except HTTPException:
+        pass  # The copy failed too; the caller reads its state.
+    return retry_id(message_id)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_already_retried_from_the_chat_is_not_sent_again(model) -> None:
+    assert await _send() is False
+    model["ready"] = True
+    await _press_retry(_rows("test.notice")[0][0])
+    assert _states() == ["failed", "delivered"]
+
+    assert await delivery.deliver_to_thread(AGENT, "test.other", "Something else.", delivery_id="other")
+    assert await _send() is True
+    assert _states() == ["failed", "delivered"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_failed_too_leaves_the_notice_to_the_next_automatic_try(model) -> None:
+    assert await _send() is False
+    await _another_turn_completes(model)
+    model["ready"] = False
+    await _press_retry(_rows("test.notice")[0][0])
+    assert _states() == ["failed", "failed"]
+
+    # The agent last ran before the Retry failed, so nothing shows it can run now.
+    assert await _send() is False
+    assert _states() == ["failed", "failed"]
+
+    model["ready"] = True
+    assert await delivery.deliver_to_thread(AGENT, "test.other", "One more.", delivery_id="other-2")
+    assert await _send() is True
+    assert _states() == ["failed", "failed", "delivered"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_someone_cancelled_stays_cancelled(model) -> None:
+    assert await _send() is False
+    copy = await _press_retry(_rows("test.notice")[0][0])
+    db = get_db()
+    try:
+        db.execute("UPDATE messages SET delivery_state='cancelled' WHERE id=?", (copy,))
+        db.commit()
+    finally:
+        db.close()
+    await _another_turn_completes(model)
+    assert await _send() is False
+    assert _states() == ["failed", "cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["failure", "load_crash"])
+async def test_a_classifier_fault_reported_again_after_a_restart_arrives_once(monkeypatch, model, fault) -> None:
+    from automation import update_failure_notice as notices
+
+    monkeypatch.setattr("core.agent_roster_queries.corsia_agent_contact", lambda _owner, _db: ({"id": AGENT}, None))
+    monkeypatch.setattr("jobs.corrections_recording.owner_user_ids", lambda: ["owner"])
+
+    async def report() -> None:
+        if fault == "failure":
+            await notices.tell_conductor_about_corrections_classifier_failure("v1", "bad asset", "its file is damaged")
+        else:
+            await notices.tell_conductor_about_corrections_classifier_load_crash("v1")
+
+    await report()
+    await _another_turn_completes(model)
+    for _restart in range(2):
+        await report()
+    event = {"failure": "failed", "load_crash": "load_crash"}[fault]
+    assert [state for _id, state in _rows(f"system.corrections_classifier_{event}")] == ["failed", "delivered"]
 
 
 @pytest.mark.asyncio

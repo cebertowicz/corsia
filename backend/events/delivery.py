@@ -159,8 +159,9 @@ async def deliver_to_thread(
     """Accept, visibly project, and drive one routed event exactly once.
 
     A repeated event whose first input failed is refused with that failure.
-    ``resend_failed`` is for a caller that retries until this returns True: it
-    sends the event again as a new input once the agent has run (``_id_to_send``).
+    ``resend_failed`` is for a caller that may send the same event again later:
+    it goes out as a new input once the agent has run, unless a Retry in the
+    chat already sent it (``_id_to_send``).
     """
     thread_row = get_thread(thread_id)
     if not thread_is_available(thread_row):
@@ -173,7 +174,10 @@ async def deliver_to_thread(
         if resend_failed:
             from infra.db_async import run_in_db
 
-            message_id = await run_in_db(_id_to_send, thread_id, message_id)
+            next_id = await run_in_db(_id_to_send, thread_id, message_id)
+            if next_id is None:
+                return True
+            message_id = next_id
         await send_thread_input(
             thread_id,
             thread_row,
@@ -250,24 +254,40 @@ def _event_idempotency_key(
     return "event:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _id_to_send(thread_id: str, message_id: str) -> str:
+def _id_to_send(thread_id: str, message_id: str) -> str | None:
     """The id to send an event under: its own, or the next one while that input is ``failed``.
 
     ``failed`` means proved not written, so the agent never read it. The next id is named by
     the failed one, so asking again returns the same id and never sends twice. A failed input
     is replaced only after a Turn that started later completed: without that, an agent that
     cannot run would gain a failed input at every retry. A cancelled one was stopped on purpose.
+
+    A Retry in the chat sends a copy and leaves the input ``failed``, so the newest copy speaks
+    for it: None when that copy was accepted, and nothing is left to send.
     """
+    from infra.delivery_retry import retry_id
+
+    def read(input_id: str) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT created_at,delivery_state FROM messages WHERE id=? AND thread_id=?", (input_id, thread_id),
+        ).fetchone()
+
     db = get_db()
     try:
         ran = db.execute(
             "SELECT started_at FROM active_turns WHERE thread_id=? AND status='completed' "
             "ORDER BY turn_order DESC LIMIT 1", (thread_id,),
         ).fetchone()
-        while (failed := db.execute(
-            "SELECT created_at FROM messages WHERE id=? AND delivery_state='failed'", (message_id,),
-        ).fetchone()) is not None:
-            if ran is None or ran["started_at"] <= failed["created_at"]:
+        while (attempt := read(message_id)) is not None and attempt["delivery_state"] == "failed":
+            copy_id = retry_id(message_id)
+            while (copy := read(copy_id)) is not None:
+                attempt, copy_id = copy, retry_id(copy_id)
+            if attempt["delivery_state"] not in {"failed", "cancelled"}:
+                return None
+            if (
+                attempt["delivery_state"] == "cancelled"
+                or ran is None or ran["started_at"] <= attempt["created_at"]
+            ):
                 break
             message_id = "event:" + hashlib.sha256(message_id.encode()).hexdigest()
         return message_id
