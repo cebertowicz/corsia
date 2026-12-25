@@ -376,6 +376,7 @@ def test_shared_documents_instructions_and_skills_are_all_read(
 def test_only_documents_and_whole_skills_are_read(fresh, workspace, garden):  # noqa: F811
     scratch = garden / ".threads" / ID / "scratch"
     pages = {"shared/a/page.md": True, "shared/notes.TXT": True, "context/PROJECT.md": True,
+             "shared/site/index.html": True, "context/OLD.HTM": True,
              "skills/tidy/scripts/run.py": True, "skills/tidy/table.json": True,
              "shared/a/run.log": False, "shared/a/trace.json": False, "shared/a/tool.py": False,
              "shared/a/.assets/README.md": False, "shared/node_modules/x/README.md": False,
@@ -391,6 +392,16 @@ def test_only_documents_and_whole_skills_are_read(fresh, workspace, garden):  # 
     (garden / "shared" / "chart.png").symlink_to(linked)  # A link says where it leads, whatever its type.
 
     assert starter.start(fresh, NOW) and marked(fresh) == {*read, str(linked)}
+
+
+def test_a_web_page_keeps_what_it_links_to(fresh, garden):
+    scratch = garden / ".threads" / ID / "scratch"
+    linked, spaced = make_file(scratch / "chart.png"), make_file(scratch / "two words.csv")
+    make_file(garden / "shared" / "report.html",
+              f'<p><img src="../.threads/{ID}/scratch/chart.png">'
+              f"<a href='/files{garden}/.threads/{ID}/scratch/two%20words.csv'>data</a></p>")
+    make_file(scratch / "unnamed.md")
+    assert starter.start(fresh, NOW) and marked(fresh) == {str(linked), str(spaced)}
 
 
 def test_an_agents_own_instructions_and_skills_are_read_and_its_captures_are_not(fresh, garden):

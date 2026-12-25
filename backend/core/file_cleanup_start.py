@@ -49,6 +49,8 @@ _STARTED = "document.file_cleanup.started"
 _STOPPED = "document.file_cleanup.start_stopped"
 #: Where a workspace's or a project's documents and instructions are.
 _SCOPE_DOCUMENTS = ("shared", "context")
+#: A web page is a document someone made to share, whatever type the Files list gives it.
+_WEB_PAGES = (".html", ".htm")
 _CHUNK = 1 << 20
 
 
@@ -189,8 +191,11 @@ def _read_documents(areas: WorkAreas, folders: list[WorkFolder], pointers: Point
 
 
 def _is_document(path: Path) -> bool:
-    """A document by the type the Files list gives it, not the data, logs and code beside one. A link always counts."""
-    return extension_type(path) == "document" or path.is_symlink()
+    """A web page, or a document by the type the Files list gives it; not the data, logs and code beside one.
+
+    A link always counts.
+    """
+    return extension_type(path) == "document" or path.suffix.lower() in _WEB_PAGES or path.is_symlink()
 
 
 def _is_skipped(name: str) -> bool:
