@@ -24,13 +24,7 @@ class EntryFacts(NamedTuple):
 
     newest: float  # the newest addition or change anywhere in it
     marker: float | None  # its newest keep marker's time
-    folder_created: float | None  # a real folder's own creation time; None for a file, a link or an unknown time
     repository: bool | None = None  # whether it holds a Git repository outside any package cache; None when not walked
-
-
-def folder_created(info: os.stat_result) -> float | None:
-    """``EntryFacts.folder_created`` for the entry's own item."""
-    return getattr(info, "st_birthtime", None) if stat.S_ISDIR(info.st_mode) else None
 
 
 def _entry_time(entry: os.stat_result) -> float:
@@ -118,13 +112,12 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> Ent
     repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY]
     caches = {parts[:-1] for parts, info in found.items()
               if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)}
-    return EntryFacts(max(times.values()), max(markers, default=None), folder_created(found[()]),
+    return EntryFacts(max(times.values()), max(markers, default=None),
                       _repository_outside_caches(repositories, caches))
 
 
 def entry_facts(entry: Path) -> EntryFacts:
-    """Return newest addition/change, the newest keep marker's time, a folder's creation time and
-    whether it holds a Git repository.
+    """Return newest addition/change, the newest keep marker's time and whether it holds a Git repository.
 
     An I/O error propagates; a failed walk cannot establish that an entry is safe
     to remove. Directory symlinks are measured as links and never traversed.
@@ -146,7 +139,7 @@ def entry_facts(entry: Path) -> EntryFacts:
                     repositories.append(Path(root).relative_to(entry).parts)
                 elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode):
                     caches.add(Path(root).relative_to(entry).parts)
-    return EntryFacts(newest, marker, folder_created(info), _repository_outside_caches(repositories, caches))
+    return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches))
 
 
 def entry_estimate(entry: Path) -> EntryFacts:
@@ -163,11 +156,11 @@ def entry_estimate(entry: Path) -> EntryFacts:
         try:
             found = (entry / _MARKER).lstat()
         except FileNotFoundError:
-            return EntryFacts(newest, marker, folder_created(info))
+            return EntryFacts(newest, marker)
         if not stat.S_ISDIR(found.st_mode):
             marker = _entry_time(found)
             newest = max(newest, marker)
-    return EntryFacts(newest, marker, folder_created(info))
+    return EntryFacts(newest, marker)
 
 
 def folder_may_hide_marker(entry: Path) -> bool:

@@ -125,7 +125,7 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     if cache is not None and entry in cache:
         return cache[entry]
     walked = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
-    newest, marker, folder_created = walked[:3]
+    newest, marker = walked[:2]
     ancestors = entry_ancestors(root, entry) - {str(entry)}
     for parent_path in ancestors:
         parent = Path(parent_path)
@@ -146,7 +146,7 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     latest = max(candidates, default=None, key=lambda item: item[0])
     result = {"kept": latest is not None, "kept_at": latest[0] if latest else None,
               "source": latest[1] if latest else None, "last_change": datetime.fromtimestamp(newest, timezone.utc),
-              "folder_created": folder_created, "entry": entry}
+              "entry": entry}
     if cache is not None:
         cache[entry] = result
     return result
@@ -170,13 +170,9 @@ def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) ->
         leave = state["last_change"] + timedelta(days=7)
     if rollout is None:
         rollout = rollout_date(db)
-    # FK9 sets the 14-day rollout floor for what existed at the rollout; FK5 sets the
-    # 14-day display window, under the same approved design and project owner's decision
-    # above. Only a folder's creation time shows it was made after the rollout: many
-    # programs save a file by renaming a new one over it, so an old file can look new.
-    # An entry whose time is unknown counts as existing.
-    started = _date(rollout)
-    created = state["folder_created"]
-    if state["kept"] or created is None or created <= started.timestamp():
-        leave = max(leave, started + timedelta(days=14))
+    # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
+    # under the same approved design and project owner's decision above.
+    # The floor holds for every entry: a creation time can't show that one is new,
+    # because a save can replace a file and an old file can be moved into a new folder.
+    leave = max(leave, _date(rollout) + timedelta(days=14))
     return leave, not state["kept"] or leave <= now + timedelta(days=14)
