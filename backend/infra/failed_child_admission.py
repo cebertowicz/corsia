@@ -7,15 +7,16 @@ from loguru import logger
 
 
 def _runs_later(db, thread_id, turn_id, error) -> bool:
-    """Whether a refusal put the Turn's input back in the queue, where it runs again by itself.
+    """Whether a checkpoint refusal kept the Turn's input queued, where it runs again by itself.
 
-    A head held for its account, model or locality is not this: ``notify_turn_error`` words those.
+    ``settle_checkpoint_refusal`` keeps an input only where something will run it. An account refusal
+    also keeps it queued, but held: nothing runs it until the account changes, so its owner is told.
+    Nor is this a head held for its account, model or locality: ``notify_turn_error`` words those.
     """
-    from connections.account_policy import AccountAdmissionError
     from core.checkpoint_types import CheckpointUnavailable
     from plans import public
 
-    if turn_id is None or not isinstance(error, (AccountAdmissionError, CheckpointUnavailable)):
+    if turn_id is None or not isinstance(error, CheckpointUnavailable):
         return False
     lost = db.execute(
         "SELECT 1 FROM messages WHERE active_turn_id=? AND delivery_state='failed' LIMIT 1", (turn_id,),
@@ -28,7 +29,7 @@ def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
 
     A child whose next Turn is already claimed has not stopped, so its owner hears only of its own
     message the failed Turn lost; that next Turn's end is told on its own. Nor has a child whose
-    refused input is queued to run later. An account refusal is told by its bare reason, the one
+    input a checkpoint refusal kept to run later. An account refusal is told by its bare reason, the one
     ``offer_account_head_notice`` uses, so the two are one episode and one notice.
     """
     from automation.plan_liveness_terminal import successor_claimed

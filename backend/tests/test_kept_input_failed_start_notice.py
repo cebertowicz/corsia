@@ -100,6 +100,28 @@ async def test_start_refused_by_a_signed_out_account_tells_the_parent_once(worke
     assert len(told) == 1 and "it is signed out" in told[0]["content"]
 
 
+async def _shared_settlement(worker, error):
+    from infra.failed_child_admission import settle_failed_batch
+
+    await settle_failed_batch(worker.batch, error)
+
+
+@pytest.mark.parametrize("settle", [_refuse_start, _shared_settlement])
+async def test_message_held_for_a_reason_nothing_lifts_is_told(worker, settle):
+    """The message stays queued, but no account change releases this reason: the worker has stopped."""
+    from connections.account_holds import ACCOUNT_HOLD_REASONS
+    from connections.account_policy import AccountAdmissionError
+
+    reason = "account_session_home_mismatch"
+    assert reason not in ACCOUNT_HOLD_REASONS
+
+    await settle(worker, AccountAdmissionError(reason))
+
+    assert _input_state(worker.db) == "queued"
+    told = wakes(worker.db)
+    assert len(told) == 1 and "has stopped" in told[0]["content"] and reason in told[0]["content"]
+
+
 async def test_start_waiting_for_a_limited_checkpoint_is_not_told_as_stopped(worker):
     await _refuse_start(worker, _limited_checkpoint(worker, limited_target=MODEL))
 
@@ -108,9 +130,7 @@ async def test_start_waiting_for_a_limited_checkpoint_is_not_told_as_stopped(wor
 
 
 async def test_the_settlement_every_harness_shares_is_not_told_as_stopped_either(worker):
-    from infra.failed_child_admission import settle_failed_batch
-
-    await settle_failed_batch(worker.batch, _limited_checkpoint(worker, limited_target=MODEL))
+    await _shared_settlement(worker, _limited_checkpoint(worker, limited_target=MODEL))
 
     assert _input_state(worker.db) == "queued"
     assert wakes(worker.db) == []
