@@ -262,7 +262,7 @@ def _names_a_file(field: str) -> bool:
 
 def _undeclared_body(route) -> bool:
     """Whether the route reads a body whose fields its signature doesn't name."""
-    if (route.methods or set()) <= {"GET", "HEAD"}:
+    if (getattr(route, "methods", None) or set()) <= {"GET", "HEAD"}:  # a websocket has none, and no body
         return False
     declared = route.dependant.body_params
     return any(not hasattr(field.field_info.annotation, "model_fields") for field in declared) or (
