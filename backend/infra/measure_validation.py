@@ -135,7 +135,7 @@ def _check_event(name: str, spec: dict[str, Any], lines: Lines) -> None:
         raise fail(lines, path, f"event {name} needs attributes and dedupe.")
     for key, kind in attrs.items():
         valid = isinstance(kind, str) and kind in _KINDS
-        valid = valid or (isinstance(kind, dict) and set(kind) == {"enum"} and isinstance(kind["enum"], list) and kind["enum"] and all(isinstance(x, str) for x in kind["enum"]))
+        valid = valid or (isinstance(kind, dict) and set(kind) == {"enum"} and isinstance(kind["enum"], list) and bool(kind["enum"]) and all(isinstance(x, str) for x in kind["enum"]))
         if key in STAMPED_ATTRIBUTES:
             raise fail(lines, path + ("attributes", key), f"attribute {key} is reserved; the server stamps it. Remove it from attributes.")
         if not valid:
