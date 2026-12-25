@@ -635,6 +635,20 @@ async def test_a_key_answer_that_never_comes_holds_up_no_other_frame(keep):
     assert not await watch.written("example.com")
 
 
+async def test_a_worker_that_comes_and_goes_changes_nothing_recorded(keep):
+    socket = _Socket()
+    profile, keeper, watch = await keep(socket)
+    await _until(lambda: records.frames(profile, "example.com") == ((KEY,), True))
+    socket.push({"method": "Target.attachedToTarget", "sessionId": "tab",
+                 "params": {"sessionId": "worker", "waitingForDebugger": True,
+                            "targetInfo": {"type": "worker", "url": f"{SITE}/w.js", "targetId": "W"}}})
+    await _until(lambda: socket.to("worker") == ["Runtime.runIfWaitingForDebugger"])
+    assert not watch.attached_to("worker")
+    socket.push({"method": "Target.detachedFromTarget", "sessionId": "tab", "params": {"sessionId": "worker"}})
+    await _until(lambda: keeper._caught_up and socket.inbox.empty())
+    assert await watch.written("example.com") and records.frames(profile, "example.com") == ((KEY,), True)
+
+
 async def test_each_dropped_connection_is_made_again_and_the_open_frames_are_read(keep):
     sockets = [_Socket(around=f"https://outer{number}.org") for number in range(4)]
     profile, keeper, watch = await keep(*sockets)

@@ -49,12 +49,15 @@ def test_human_add_requires_intent(db):
     assert result["node"]["intent"] == "The authenticated person created this task"
 
 
-def test_intent_byte_limit(db):
+def test_intent_limit_counts_characters_in_any_script(db):
     plan = service.ensure_plan("thread", "root", db=db)
+    kept = mutate(plan.id, "add", {"title": "Bounded", "acceptance_criteria": "The bounds are clear", "size": "S",
+                                   "intent": "約" * 600}, actor=ACTOR, provenance="test", mutation_id="full-intent", db=db)
+    assert kept.result["node"]["intent"] == "約" * 600
     with pytest.raises(service.PlanInputError) as refusal:
         mutate(plan.id, "add", {"title": "Bounded", "acceptance_criteria": "The bounds are clear", "size": "S",
-                                "intent": "i" * 601}, actor=ACTOR, provenance="test", mutation_id="overlong-intent", db=db)
-    assert str(refusal.value) == "intent exceeds the 600-byte limit"
+                                "intent": "約" * 601}, actor=ACTOR, provenance="test", mutation_id="overlong-intent", db=db)
+    assert str(refusal.value) == "intent exceeds the 600-character limit"
 
 
 def test_editing_intent_bumps_revision_but_description_does_not(db):
