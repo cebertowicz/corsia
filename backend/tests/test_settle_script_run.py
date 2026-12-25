@@ -252,11 +252,19 @@ async def test_the_scripts_fail_sends_the_step_back_with_its_findings(queued, mo
 
 
 async def test_work_that_moved_since_the_review_settles_stale(queued, monkeypatch):
+    """The step goes back not started, and its author is told once how to restart the review (#4917)."""
+    before = len(author_notes(queued["db"], queued["step"]))
     await drive(queued, monkeypatch, stdout=line(version="v2"))
 
     assert service._node_row(queued["db"], queued["step"])["state"] == "closed"
-    assert len(revision_of(queued["db"], queued["step"])) == 1
+    (revision,) = revision_of(queued["db"], queued["step"])
     assert run_ended(queued)
+    (note,) = author_notes(queued["db"], queued["step"])[before:]
+    assert "sent back, not failed" in note, note
+    assert (
+        f"delegate_send(thread_id=reviewer, plan_node_id={revision['id']}, version=<commit or revision>"
+    ) in note, note
+    assert not wakes(queued["db"], "review_failed")
     (settled,) = queued["db"].execute(
         "SELECT payload_json FROM plan_node_events WHERE event=?", (script.SETTLED,),
     ).fetchall()

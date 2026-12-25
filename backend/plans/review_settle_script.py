@@ -55,6 +55,13 @@ NO_RESULT_HELD_LINE = (
     "[CORSIA plan] {title} is held by its check script {script} ({cause}); that script is {owner}'s "
     "to fix. Hand the review over again once it is, or ask the person to settle the step themselves."
 )
+#: The author's sentence when the work changed after its review read it: no failure, one way on.
+MOVED_ON_LINE = (
+    "[CORSIA plan] The review of {title} was sent back, not failed: the work changed after the reviewer "
+    "read it, so its verdict does not count. When the current version is ready for review, restart the "
+    "review with delegate_send(thread_id={reviewer}, plan_node_id={revision_id}, "
+    "version=<commit or revision>, message=what changed since the version it read)."
+)
 #: Refusal when an agent tries to accept a step whose ``settle:`` script settles it.
 SCRIPT_SETTLES = (
     "This step is settled by its check script's report, not by accepting the reviewer's return: "
@@ -323,7 +330,7 @@ def settle_step_from_script(
     newer attempt. Work whose version moved since the pending settle was recorded goes
     back to its author not started (``stale``), the attempt superseded. No verdict is
     ``no_result``: its cause is recorded, the pending settle cleared, the step stays in
-    review, and ``plans.settle_notices`` tells whoever can act on it.
+    review. ``plans.settle_notices`` tells whoever can act on either.
     """
     if verdict is not None and verdict not in review_settle.VERDICTS:
         raise service.PlanInputError("verdict must be 'pass', 'fail' or None")
@@ -358,9 +365,13 @@ def settle_step_from_script(
             return "no_result"
         verified_by = f"settle-script:{run_id}"
         if version != pending.get("version"):
-            review_settle.send_back(
+            revision = review_settle.send_back(
                 connection, node_id, findings=STALE, reason=STALE, verified_by=verified_by,
-                correction=False, tell_author=True,
+                correction=False,
+            )
+            settle_notices.report_moved_on(
+                connection, node_id=node_id, revision_id=revision.id, attempt_id=attempt_id,
+                reviewer=pending.get("reviewer_thread_id"),
             )
             outcome = "stale"
             event["superseded"] = True

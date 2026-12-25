@@ -1,4 +1,4 @@
-"""Who hears about a settle run that brought no verdict.
+"""Who hears about a settle run that settled nothing: no verdict, or one on work that has moved on.
 
 ``plans.review_settle_script`` records the outcome; this decides who can act on it and how
 often they hear it. A step's own cause stays its author's, with the two ways on and no
@@ -52,6 +52,41 @@ def report_no_result(
         about=attempt_id,
         delegated_step_id=node_id,
         delegated_worker=_attempt_reviewer(connection, node_id=node_id, attempt_id=attempt_id),
+    )
+
+
+def report_moved_on(
+    connection, *, node_id: str, revision_id: str, attempt_id: str, reviewer: str | None,
+) -> None:
+    """Tell the author their review was sent back because the work changed after it was read.
+
+    The wake names the revision, which waits not started: nothing selects it, so this is the
+    only word the author gets that the review is theirs to restart. It stays worth a Turn
+    while that revision is open, and carries the attempt in its identity like a no-result.
+    """
+    from plans import plan_wake, review_settle_script as settle
+
+    node = service._node_row(connection, node_id)
+    plan = service._plan_row(connection, node["plan_id"])
+    if plan["owner_kind"] != "thread":
+        return
+    plan_id, author = str(plan["id"]), str(plan["owner_id"])
+    plan_wake.append(
+        connection,
+        recipient=author,
+        kind=plan_wake.CHILD_RETURNED,
+        subject_id=node_id,
+        revision=int(node["revision"]),
+        plan_id=plan_id,
+        content=plan_wake.with_next(
+            connection, plan_id, author,
+            settle.MOVED_ON_LINE.format(
+                title=str(node["title"]), reviewer=reviewer, revision_id=revision_id,
+            ),
+            review={"reviewer": reviewer, "revision_id": revision_id},
+        ),
+        about=attempt_id,
+        open_node_id=revision_id,
     )
 
 

@@ -103,12 +103,19 @@ def test_a_sent_back_steps_revision_still_settles_from_its_script(db):
 def test_work_that_moved_since_the_review_read_it_goes_back_stale(db):
     _phase, review = scripted(db)
     pending(db, review, version="v1")
+    before = len(wakes(db, "child_returned"))
 
     assert report(db, review, version="v2") == "stale"
 
     assert service._node_row(db, review)["state"] == "closed"
     assert len(revision_of(db, review)) == 1
+    told = wakes(db, "child_returned")
+    (note,) = told[before:]
+    assert "sent back, not failed" in note, note
+    # Neither a repeat of that run nor another run for the same attempt tells the author again.
+    assert report(db, review, version="v2") == "stale"
     assert report(db, review, run_id="run-2") == "already"
+    assert wakes(db, "child_returned") == told
 
 
 @pytest.mark.parametrize("package_wide", [False, True])
