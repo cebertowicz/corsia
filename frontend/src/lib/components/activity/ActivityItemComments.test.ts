@@ -209,6 +209,35 @@ describe('hearing about an answer', () => {
 		expect(queueReads).toBeGreaterThan(before);
 		expect(document.querySelector('[role="dialog"]')?.textContent).toContain('The second one.');
 	});
+
+	it('a thread closing on the item gives focus back to its words, a caret left in the chat or not', async () => {
+		await openWithComment();
+		const chat = document.createElement('div');
+		chat.innerHTML = '<div class="messages"><div class="message assistant" data-message-id="m1">The bank answers today.</div></div>';
+		document.body.append(chat);
+		highlight()!.click(); await settle();
+		document.getSelection()!.collapse(chat.querySelector('.message')!.firstChild, 3);
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await vi.waitFor(() => expect(document.activeElement).toBe(highlight()));
+		chat.remove();
+	});
+
+	it('a thread closing on the item leaves words selected in the chat beside it alone', async () => {
+		await openWithComment();
+		const chat = document.createElement('div');
+		chat.innerHTML = '<div class="messages"><div class="message assistant" data-message-id="m1">The bank answers today.</div></div>';
+		document.body.append(chat);
+		highlight()!.click(); await settle();
+		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		// The popover has begun to close and is still leaving.
+		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+		document.getSelection()!.selectAllChildren(chat.querySelector('.message')!);
+		await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+		await settle();
+		expect(document.getSelection()!.toString()).toBe('The bank answers today.');
+		chat.remove();
+	});
 });
 
 describe('an item that is reworded', () => {

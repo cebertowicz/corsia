@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
-	import { commentsHere, targetOf } from '$lib/commentSource';
+	import { commentsHere, selectingOutside, targetOf } from '$lib/commentSource';
 	import { chatPickKey, pickedComments } from '$lib/stores/docComments';
 	import { needsAttention, replySending } from '$lib/chatCommentDelivery';
 	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
@@ -88,8 +88,9 @@
 	}
 	function close() {
 		pick = null; draft = null; viewing = null; typed = null;
-		window.getSelection()?.removeAllRanges();
 		const focus = returnFocus; returnFocus = null;
+		if (selectingOutside(messageRoot())) return;
+		window.getSelection()?.removeAllRanges();
 		if (focus) void tick().then(() => focus.focus());
 	}
 	function requestClose() { if (!closing) { afterClose = close; closing = true; } }

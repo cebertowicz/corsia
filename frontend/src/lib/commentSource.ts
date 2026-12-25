@@ -92,3 +92,10 @@ const SOURCE = Symbol('comment source');
 /** The comment parts inside this component read and write `source` instead of the chat. */
 export const provideComments = (source: CommentSource): CommentSource => setContext(SOURCE, source);
 export const commentsHere = (): CommentSource => getContext<CommentSource | undefined>(SOURCE) ?? chatComments;
+
+/** Two layers can be on the page: whether words are selected in a commentable text that is not `root`'s, so a layer closing takes neither them nor the focus. */
+export function selectingOutside(root: HTMLElement | null): boolean {
+	const selection = document.getSelection(), at = selection?.isCollapsed ? null : selection?.anchorNode;
+	const text = (at instanceof Element ? at : at?.parentElement)?.closest('[data-message-id]');
+	return !!text && !root?.contains(text);
+}
