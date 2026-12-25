@@ -10,7 +10,7 @@ import sqlite3
 import uuid
 from typing import Any
 
-from infra.database import write_transaction
+from infra.database import get_db, write_transaction
 from infra.time import utc_now_iso
 
 HELD = "held"
@@ -19,10 +19,14 @@ SENT = "sent"
 DECLINED = "declined"
 NOT_SENT = "not_sent"
 DELIVERY_KEY_PREFIX = "held-reply:"
+# Before the id of a queued message that was taken back: a retry of that send finds its hold by it.
+TAKEN_BACK_PREFIX = "taken-back:"
 # True for a message ``m`` from thread ``s`` that the person approved: ``delivery_key``, read from the
-# message's side. Each half finds its one row by an index, however many replies were ever held.
+# message's side. Each half finds its one row by an index, however many replies were ever held. An
+# approval whose delivery couldn't be confirmed is back in ``held`` with its error, and still counts.
 APPROVED_MESSAGE_SQL = (
-    f"EXISTS (SELECT 1 FROM held_replies h WHERE h.state IN ('{APPROVED}','{SENT}') AND ("
+    f"EXISTS (SELECT 1 FROM held_replies h WHERE (h.state IN ('{APPROVED}','{SENT}') "
+    f"OR (h.state='{HELD}' AND h.error IS NOT NULL)) AND ("
     "(h.sender_thread_id=s.id AND h.recipient_thread_id=m.thread_id AND h.idempotency_key=m.id) OR "
     f"(h.id=substr(m.id,{len(DELIVERY_KEY_PREFIX) + 1}) AND m.id='{DELIVERY_KEY_PREFIX}'||h.id)))"
 )
@@ -44,14 +48,17 @@ def hold(
     plan_node_id: str | None = None, idempotency_key: str | None = None, version: str | None = None,
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
-    """Store one message for the person's decision; a retry with the same key returns the first row."""
+    """Store one message for the person's decision; a retry with the same key returns the first row.
+
+    That includes a send that was first queued under the key and then taken back.
+    """
     key = (idempotency_key or "").strip() or None
     with write_transaction(db, scope="hold_reply") as connection:
         if key is not None:
             existing = connection.execute(
                 "SELECT * FROM held_replies WHERE sender_thread_id=? AND recipient_thread_id=? "
-                "AND idempotency_key=?",
-                (sender_thread_id, recipient_thread_id, key),
+                "AND idempotency_key IN (?,?)",
+                (sender_thread_id, recipient_thread_id, key, f"{TAKEN_BACK_PREFIX}{key}"),
             ).fetchone()
             if existing is not None:
                 return {**dict(existing), "duplicate": True}
@@ -82,9 +89,35 @@ def get(held_id: str, user_id: str, *, db: sqlite3.Connection) -> dict[str, Any]
     return None if row is None else dict(row)
 
 
+def was_taken_back(sender_thread_id: str, recipient_thread_id: str, key: str | None) -> bool:
+    """Whether the send with this key was queued, then taken back to wait for the person.
+
+    Its retry gets that hold's answer even if the recipient now runs on a local model; sending it
+    again would deliver the message twice once the person approves.
+    """
+    key = (key or "").strip()
+    if not key:
+        return False
+    db = get_db()
+    try:
+        return db.execute(
+            "SELECT 1 FROM held_replies WHERE sender_thread_id=? AND recipient_thread_id=? "
+            "AND idempotency_key=?",
+            (sender_thread_id, recipient_thread_id, f"{TAKEN_BACK_PREFIX}{key}"),
+        ).fetchone() is not None
+    finally:
+        db.close()
+
+
 def delivery_key(held: dict[str, Any]) -> str:
-    """The message id an approval delivers under: the sender's own key, or the hold's."""
-    return held["idempotency_key"] or f"{DELIVERY_KEY_PREFIX}{held['id']}"
+    """The message id an approval delivers under: the sender's own key, or the hold's.
+
+    A message that was taken back needs the hold's: an open page never draws a removed id again.
+    """
+    key = held["idempotency_key"]
+    if key and not key.startswith(TAKEN_BACK_PREFIX):
+        return key
+    return f"{DELIVERY_KEY_PREFIX}{held['id']}"
 
 
 def recover_interrupted() -> None:

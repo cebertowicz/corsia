@@ -171,14 +171,15 @@ def _replace_pending_switch(
         "AND active_turn_id IS NULL RETURNING id",
         (destination, thread_id, destination_epoch),
     ).fetchall()
-    redirected = tuple(str(item[0]) for item in changed_destination)
-    held = hold_redirected_sends(db, thread_id, redirected)
     current = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
     current, changed = _retarget_unwritten_suffix(db, current)
+    # Both the inputs already bound for the old destination and those just moved off the source.
+    moved = tuple(str(item[0]) for item in changed_destination) + changed
+    held = hold_redirected_sends(db, thread_id, moved)
     _log_requested_choice(thread_id, current, checkpoint_choice)
     return _request_value(
         db, thread_id, current, str(row["model"]), destination, duplicate=False,
-        updated_input_ids=redirected + changed, held_sends=held,
+        updated_input_ids=moved, held_sends=held,
     )
 
 

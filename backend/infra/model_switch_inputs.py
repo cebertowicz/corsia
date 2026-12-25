@@ -188,7 +188,7 @@ def hold_redirected_sends(
 ) -> tuple[dict[str, Any], ...]:
     """Take back each unstarted agent send its new model means the person must approve.
 
-    The rows were accepted for a switch's destination and now run on another model. One the hold
+    The rows were accepted for one model and a switch just moved them to another. One the hold
     rule covers leaves the queue for ``held_replies``, unless the person already approved it; the
     rest keep their positions. Only a send carries ``send_ref``: a worker's result never waits.
     """
@@ -211,10 +211,9 @@ def hold_redirected_sends(
         sender = {"id": item["sender_id"], "local_only": item["local_only"], "project_id": item["project_id"]}
         if not _wholly_unstarted(item) or not send_needs_hold(sender, recipient, db=db):
             continue
-        # No key: an open page never draws a removed id again, so approval delivers under a new one.
         row = held_replies.hold(
             user_id=recipient["user_id"], sender_thread_id=sender["id"], recipient_thread_id=thread_id,
-            text=item["content"], via="tool", db=db,
+            text=item["content"], via="tool", idempotency_key=f"{held_replies.TAKEN_BACK_PREFIX}{item['id']}", db=db,
         )
         db.execute("DELETE FROM messages WHERE id=?", (item["id"],))
         held.append({**row, "removed_message_id": item["id"]})

@@ -16,12 +16,13 @@ from infra.database import get_db
 from infra.input_admission import accept_thread_input
 from infra.model_switch_inputs import next_input_model
 from infra.model_switches import read_switch, request_switch
-from tests.plan_execution_helpers import open_turn
+from tests.plan_execution_helpers import finish_turn, open_turn
 from tests.test_local_only_send_after_switch import (  # noqa: F401
-    CASES, CLOUD, LOCAL, WORDS, _asked, _by_tool, _rows, switched,
+    CASES, CLOUD, LOCAL, WORDS, _asked, _by_route, _by_tool, _rows, switched,
 )
 
 OTHER_LOCAL = "omlx@srv/test-other"
+OTHER_CLOUD = "anthropic/test-cloud-2"
 QUEUE = (
     "SELECT content,target_model FROM messages WHERE thread_id='recipient' AND input_order IS NOT NULL "
     "AND content NOT LIKE '[PASSIVE CONTEXT DIGEST]%' ORDER BY input_order"
@@ -151,6 +152,101 @@ async def test_a_message_the_person_approved_is_never_held_again(switched, chang
 
     assert _rows(QUEUE) == [(WORDS, CLOUD)]
     assert _rows(HELD) == [("", "sent")]
+
+
+@pytest.mark.parametrize("key", ["send-1", None])
+@TURNS_TO_CLOUD
+@pytest.mark.asyncio
+async def test_an_approval_a_restart_interrupted_still_counts(switched, change, key):  # noqa: F811
+    """Its message was already queued, so the person approves once more and it still arrives once."""
+    from api.held_replies import _deliver, _load
+    from infra.held_replies import recover_interrupted, settle
+    from tools.delegate_send import DelegateSendTool
+
+    switched(CLOUD, None, None)
+    held = json.loads(await DelegateSendTool().execute("recipient", WORDS, _thread_id="sender", idempotency_key=key))
+    db = get_db()
+    try:
+        open_turn(db, "sender", "busy-sender")
+        request_switch("recipient", LOCAL, operation_id="op", requested_at="t1", db=db)
+        db.commit()
+    finally:
+        db.close()
+    row, sender, recipient, _name = _load(held["held_reply_id"], "user-1")
+    assert settle(row["id"], expect="held", state="approved")
+    assert (await _deliver(row, sender, recipient))["status"] == "queued"
+    recover_interrupted()
+
+    await change()
+
+    assert _rows(HELD) == [(WORDS, "held")]
+    assert (await _approve())["state"] == "sent"
+    assert _rows(QUEUE) == [(WORDS, CLOUD)]
+
+
+@pytest.mark.parametrize("answer", ["held", "declined", "sent"])
+@pytest.mark.parametrize("now_on", [CLOUD, LOCAL])
+@pytest.mark.parametrize("send", [_by_tool, _by_route])
+@TURNS_TO_CLOUD
+@pytest.mark.asyncio
+async def test_a_retry_gets_the_answer_of_the_message_taken_back(switching, monkeypatch, change, send, now_on, answer):
+    async def signed_in(_credential):
+        return {"id": "user-1"}
+
+    monkeypatch.setattr("api.delegation.authenticate_async", signed_in)
+    assert (await send())["status"] == "queued"
+    await change()
+    if answer == "sent":
+        await _approve()
+    elif answer == "declined":
+        from api.held_replies import _claim_and_decline
+
+        [(held_id,)] = _rows("SELECT id FROM held_replies")
+        await _claim_and_decline(held_id, {"id": "user-1"})
+    db = get_db()
+    try:
+        db.execute("UPDATE threads SET model=?,pending_model=NULL,switch_status=NULL WHERE id='recipient'", (now_on,))
+        db.commit()
+    finally:
+        db.close()
+    before = _rows(QUEUE)
+
+    assert (await send())["status"] == answer
+
+    assert _rows(QUEUE) == before
+    assert [state for _text, state in _rows(HELD)] == [answer]
+
+
+@pytest.mark.parametrize("destination", [CLOUD, OTHER_CLOUD])
+@pytest.mark.asyncio
+async def test_a_message_still_on_the_source_is_checked_when_the_switch_is_replaced(switched, destination):  # noqa: F811
+    """It was accepted for the local source; the new switch takes it along because the source can't run."""
+    switched(LOCAL, CLOUD, "failed")
+    db = get_db()
+    try:
+        open_turn(db, "sender", "busy-sender")
+        db.execute(
+            "INSERT INTO models (id,provider,provider_model_id,litellm_model,display_name,backend,"
+            "context_window,created_at,updated_at) "
+            "VALUES (?,'anthropic','test-cloud-2',?,'Cloud 2','api',200000,'t','t')", (OTHER_CLOUD, OTHER_CLOUD),
+        )
+        db.commit()
+        _person_says("first")
+        assert (await _by_tool())["status"] == "queued"
+        _person_says("last")
+        assert _rows(QUEUE) == [("first", LOCAL), (WORDS, LOCAL), ("last", LOCAL)]
+        finish_turn(db, "busy")
+        db.execute("UPDATE messages SET write_outcome='proved_no_write' WHERE id='first'")
+        db.commit()
+
+        request = request_switch("recipient", destination, operation_id="again", requested_at="t2", db=db)
+        db.commit()
+    finally:
+        db.close()
+
+    assert _rows(QUEUE) == [("first", destination), ("last", destination)]
+    assert _rows(HELD) == [(WORDS, "held")]
+    assert [held["removed_message_id"] for held in request.held_sends] == ["send-1"]
 
 
 @pytest.mark.parametrize("column,value", [
