@@ -802,7 +802,7 @@ impl Service for AppService {
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, crate::service_management::service_label());
+        let target = crate::service_management::job_target(crate::service_management::service_label());
         self.pid = release_proof::launchd_pid(&target);
         // Stopping managed processes ends an agent's running job; the progress copy says so.
         let output = Command::new(self.resources.join("scripts/corsia"))

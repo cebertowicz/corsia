@@ -21,7 +21,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
-use service_management::service_label;
+use service_management::{job_target, service_label};
 use source_lifecycle::{Bundled, SourceLifecycle};
 use tauri::{ipc::CapabilityBuilder, Manager};
 
@@ -639,7 +639,7 @@ fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
     let state = app_paths::state_dir_for(app_dir)?;
     let progress = state.join("runtime").join("startup-progress.json");
     let database_bytes = std::fs::metadata(state.join("corsia.db")).map_or(0, |metadata| metadata.len());
-    let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
+    let target = job_target(service_label());
     wait_for_startup(
         port,
         Some(&log),
@@ -2220,7 +2220,7 @@ async fn read_startup_progress(
         let local_session = session_dir.is_some();
         let app_dir = session_dir.unwrap_or(default_app_dir(&reading).map_err(|_| "could not read startup progress")?);
         let state = app_paths::state_dir_for(&app_dir).map_err(|_| "could not read startup progress")?;
-        let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
+        let target = job_target(service_label());
         let pid = release_proof::launchd_pid(&target);
         let progress = current_startup_progress(&state.join("runtime").join("startup-progress.json"), pid);
         let ready_url = if on_update_page && local_session {
