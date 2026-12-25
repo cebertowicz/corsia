@@ -1,4 +1,5 @@
 /** What "Mistakes you corrected" does outside its own markup: its reads, the scroll it waits for, and its place when the person comes back. */
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { RequestRefused } from '$lib/api/docs';
 import { referenceFrom } from '$lib/api/errorReference';
@@ -7,7 +8,8 @@ import { connectionState } from '$lib/stores/connection';
 import { RETRY_DELAYS } from '$lib/reviewBarRetry';
 import type { MeasurementScope } from '$lib/stores/measurement';
 import { prefersReducedMotion } from '$lib/stores/viewport';
-import { keyOf, type ListId, type Page, type Point } from './correctedPoints';
+import type { Failed } from './MeasurementReadFailed.svelte';
+import { keyOf, type Counts, type ListId, type Page, type Point } from './correctedPoints';
 
 class ReadFailed extends Error {
 	reference: string | undefined;
@@ -17,11 +19,17 @@ export const referenceOf = (problem: unknown) => problem instanceof ReadFailed |
 export const superseded = (problem: unknown) => problem instanceof Object && 'name' in problem && problem.name === 'AbortError';
 
 /** `path`: empty for the counts, `/list` for one list. */
-export async function read<T>(path: '' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
+async function read<T>(path: '' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
 	const params = new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more });
 	const result = await apiFetch(`/api/measurement/corrected-mistakes${path}?${params}`, { signal });
 	if (!result.ok) throw new ReadFailed(`corrected mistakes request failed: ${result.status}`, await referenceFrom(result));
 	return await result.json() as T;
+}
+
+export async function readCounts(scope: MeasurementScope, signal: AbortSignal): Promise<Counts> {
+	const counts = await read<Counts>('', scope, signal);
+	if (typeof counts?.waiting !== 'number' || typeof counts.sorted_points !== 'number') throw new Error('corrected mistakes response shape');
+	return counts;
 }
 
 /** The most rows the server gives in one read (`PAGE_MAX` in its route). */
@@ -70,7 +78,7 @@ export function untilRead(again: () => Promise<void>) {
 }
 
 /** Scrolls, then resolves once there, or where the person's own scroll left it. */
-export async function glide(box: HTMLElement, top: number) {
+async function glide(box: HTMLElement, top: number) {
 	box.scrollTo({ top, behavior: get(prefersReducedMotion) ? 'auto' : 'smooth' });
 	let last = Number.NaN;
 	for (let still = 0; Math.abs(box.scrollTop - top) > 1 && still < 10;) {
@@ -80,21 +88,23 @@ export async function glide(box: HTMLElement, top: number) {
 	}
 }
 
+/**
+ * Before a list goes back to its first rows: scrolls to its own line while the rows are still there, so the page does not
+ * jump when they go. Returns how many of its rows are then not below the window.
+ */
+export async function backToLine(box: HTMLElement | null, list: HTMLElement | undefined) {
+	const line = list?.querySelector('.line');
+	if (box && line) {
+		const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
+		if (over < 0) await glide(box, box.scrollTop + over);
+	}
+	return [...(list?.querySelectorAll('li.point') ?? [])].filter((row) => row.getBoundingClientRect().top < window.innerHeight).length;
+}
+
 const inView = (box: HTMLElement) => {
 	const view = box.getBoundingClientRect();
 	return (node: Element) => { const at = node.getBoundingClientRect(); return at.bottom > view.top && at.top < view.bottom; };
 };
-
-/**
- * The line saying `list` failed has rows in the window both above and below it, so putting anything in its place would
- * move some of what is being read. The line and its Retry stay, and a later try finds it anywhere else.
- */
-export function hemmed(list: HTMLElement | undefined) {
-	const line = list?.querySelector('.problem'), box = list?.closest<HTMLElement>('.measurement-scroller');
-	if (!line || !box) return false;
-	const sides = [...list!.closest('section')!.querySelectorAll('li.point')].filter(inView(box)).map((row) => line.compareDocumentPosition(row));
-	return [Node.DOCUMENT_POSITION_PRECEDING, Node.DOCUMENT_POSITION_FOLLOWING].every((side) => sides.some((at) => at & side));
-}
 
 /**
  * What the person is looking at, which a change to the section must not move: the first row in the window, else the
@@ -122,6 +132,16 @@ export function holdPlace(page: HTMLElement, apply: () => void, done: () => void
 	const stop = () => { drawn.disconnect(); sized.disconnect(); for (const input of inputs) window.removeEventListener(input, stop); done(); };
 	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
 	return stop;
+}
+
+/** Puts a button where `problem` is said, in `place`. Not under a press that has not ended yet: that press is Retry's. */
+export async function offer(problem: Failed, place: Element | null | undefined) {
+	const retry = place?.querySelector('.read-failed button');
+	if (retry?.matches(':active')) return;
+	const focused = !!retry && retry === document.activeElement;
+	problem.ready = true;
+	await tick();
+	if (focused) place!.querySelector<HTMLElement>('.read-failed > button')?.focus({ preventScroll: true });
 }
 
 export type Flags = Record<ListId, boolean>;

@@ -47,6 +47,21 @@ async function toSection(page: Page) {
 		last = next;
 	}
 }
+/** Where everything the section holds, and what is under it, is in the window; and what the person has selected. */
+const drawn = (page: Page) => section(page).evaluate((el) => ({
+	tops: [...el.querySelectorAll('h3, .note, .line, .problem, .none, li.point'), el.nextElementSibling!].map((node) => node.getBoundingClientRect().top),
+	selected: String(getSelection()),
+}));
+/** Selects text under the section, as someone reading there does, with the bottom of `last` near the window's top edge if it is given. */
+async function readBelow(page: Page, last?: Locator) {
+	await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+	await last?.evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().bottom - box.getBoundingClientRect().top - 40; });
+	await section(page).evaluate((el) => getSelection()!.selectAllChildren(el.nextElementSibling!.querySelector('h2, h3, p')!));
+	await settle(page);
+	const before = await drawn(page);
+	expect(before.selected, 'nothing was selected under the section').not.toBe('');
+	return before;
+}
 /** Every run of text drawn past the section's edges, which would be cut or would scroll sideways, and every label that wraps. Text is
  * measured, not boxes: a short link's tap area is wider than its words on purpose. */
 const tooWide = (page: Page) => section(page).evaluate((el) => {
@@ -97,7 +112,7 @@ if (PARTS.includes('frames')) for (const size of SIZES) for (const scheme of ['l
 
 if (PARTS.includes('walk')) for (const size of SIZES) {
 	test(`walk ${size.width}`, async ({ browser, request }) => {
-		test.setTimeout(900_000);
+		test.setTimeout(1_200_000);
 		const seeded = await seedScope(request);
 		fs.mkdirSync(OUT, { recursive: true });
 		const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `walk-${name}-${size.width}.png`) });
@@ -192,11 +207,18 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(listItems(page, 'sorted')).toHaveCount(5);
 			await settle(page);
 			await shot(page, 'rest-not-loaded');
+			const before = await readBelow(page, listItems(page, 'sorted').last());
 			await page.unroute('**/corrected-mistakes/list**');
-			// With no press: it reads the rest by itself.
-			await expect(listItems(page, 'sorted')).toHaveCount(1000, { timeout: 60_000 });
+			const again = section(page).getByRole('button', { name: 'Show all 1,000' });
+			await expect(again).toBeVisible({ timeout: 60_000 });
+			await settle(page);
+			expect(await drawn(page), 'its coming back moved something').toEqual(before);
+			await shot(page, 'rest-ready');
+			await again.click();
+			await expect(listItems(page, 'sorted')).toHaveCount(1000);
 			await expect(says).toHaveCount(0);
-			seen.push('the line came under the five rows, in view; all 1,000 then showed with no press');
+			await holdsFocus(page, link(page, 5), 'after the button');
+			seen.push('the line came under the five rows, in view; with text selected under the section it became "Show all 1,000" with no press and nothing moved; pressed, all 1,000 showed');
 		});
 		await step('4. A list that fails: Retry fails, then works', 'ideal', async (page, seen) => {
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: { reference: 'K7M4QX' } }));
@@ -233,7 +255,6 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		});
 		await step('4c. When the connection comes back, what failed is read again and the row being read does not move', 'stale', async (page, seen, drop) => {
 			const counts = section(page).getByText('Couldn’t refresh.', { exact: true });
-			const list = section(page).getByText('Couldn’t refresh this list.');
 			// Chromium keeps the reading place by itself; the desktop app's engine does not.
 			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
 			const row = listItems(page, 'sorted').nth(2);
@@ -261,34 +282,38 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: FAILURE }));
 			await page.unroute(/\/corrected-mistakes\?/);
 			await reconnect();
-			await expect(counts).toHaveCount(0, { timeout: 60_000 });
-			await expect(list).toHaveCount(1);
-			await stays('the counts line left and the list line came', 2);
+			await section(page).evaluate((el) => {
+				const said = el.querySelector('.old [role="alert"]');
+				(window as unknown as { gone: number }).gone = 0;
+				new MutationObserver(() => { if (el.querySelector('.old [role="alert"]') !== said) (window as unknown as { gone: number }).gone += 1; }).observe(el.querySelector('.old')!, { childList: true, subtree: true });
+			});
+			await page.waitForTimeout(66_000);
+			expect(await page.evaluate(() => (window as unknown as { gone: number }).gone), 'the line left or was said again while the list still failed').toBe(0);
+			await stays('the counts work and the open list still fails, over several tries', 0);
 			await page.unroute('**/corrected-mistakes/list**');
 			await reconnect();
-			await expect(list).toHaveCount(0, { timeout: 60_000 });
-			await stays('the list line left', 1);
-			seen.push(`no press was needed; the row stayed within half a pixel per change while the lines above it left and came`);
+			await expect(counts).toHaveCount(0, { timeout: 60_000 });
+			await stays('the line left', 0);
+			seen.push('no press was needed; the line stayed steady until everything could be read, and the row did not move');
 		});
-		await step('4d. A list that failed loads without a press, and the row being read below it does not move', 'ideal', async (page, seen) => {
-			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
-			await page.route('**/corrected-mistakes/list?*list=waiting*', (route) => route.fulfill({ status: 500, json: FAILURE }));
-			await countButton(page, 'waiting').click();
-			const says = section(page).getByText('Couldn’t load this list.');
-			await expect(says).toBeVisible();
-			await openList(page, 'sorted');
-			const row = listItems(page, 'sorted').nth(1);
-			await row.evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 200; });
+		for (const by of ['button', 'count'] as const) await step(`4${by === 'button' ? 'd' : 'f'}. A failed list between two open ones offers itself with no press, nothing moves, and its ${by} opens it`, 'ideal', async (page, seen) => {
+			await openList(page, 'waiting');
+			await page.route('**/corrected-mistakes/list?*list=sorted*', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await countButton(page, 'sorted').click();
+			await expect(section(page).getByText('Couldn’t load this list.')).toBeVisible();
+			await openList(page, 'set_aside');
+			const before = await readBelow(page, listItems(page, 'waiting').last());
+			await page.unroute('**/corrected-mistakes/list?*list=sorted*');
+			const show = section(page).getByRole('button', { name: /^Show this list: / });
+			await expect(show).toBeVisible({ timeout: 60_000 });
 			await settle(page);
-			const at = () => row.evaluate((el) => el.getBoundingClientRect().top);
-			const before = await at();
-			await page.unroute('**/corrected-mistakes/list?*list=waiting*');
-			await expect(listItems(page, 'waiting').first()).toBeAttached({ timeout: 60_000 });
-			await expect(says).toHaveCount(0);
-			await settle(page);
-			const moved = Math.abs(await at() - before);
-			seen.push(`the list loaded by itself; the row being read moved ${moved} px`);
-			expect(moved, 'the row moved').toBeLessThanOrEqual(0.51);
+			expect(await drawn(page), 'the button moved something').toEqual(before);
+			await shot(page, 'list-ready');
+			await (by === 'button' ? show : countButton(page, 'sorted')).click();
+			await expect(listItems(page, 'sorted').first()).toBeVisible();
+			await expect(show).toHaveCount(0);
+			await holdsFocus(page, countButton(page, 'sorted'), `after its ${by}`);
+			seen.push(`"Show this list" took the line's place and nothing moved; its ${by} opened the list, and the count has the focus`);
 		});
 		await step('4e. Counts that could not be read again: nothing moves when that is said, nor when it is over, with no press', 'ideal', async (page, seen) => {
 			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
@@ -313,58 +338,40 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await places(), 'its leaving moved something').toEqual(before);
 			seen.push(`the heading, the notes, the counts and the section below kept their places both times; the line left with no press`);
 		});
-		await step('4f. A failed list between two rows in view keeps its line, and loads with no press once they are not both in view', 'ideal', async (page, seen) => {
-			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
-			await openList(page, 'waiting');
-			await page.route('**/corrected-mistakes/list?*list=sorted*', (route) => route.fulfill({ status: 500, json: FAILURE }));
-			await countButton(page, 'sorted').click();
-			const says = section(page).getByText('Couldn’t load this list.');
-			await expect(says).toBeVisible();
-			await openList(page, 'set_aside');
-			const above = listItems(page, 'waiting').last();
-			const row = listItems(page, 'set_aside').first();
-			const put = async (target: Locator, from: number) => {
-				await target.evaluate((el, y) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().bottom - box.getBoundingClientRect().top - y; }, from);
-				await settle(page);
-			};
-			const at = () => row.evaluate((el) => el.getBoundingClientRect().top);
-			await put(above, 40);
-			await expect(above).toBeInViewport();
-			await expect(row).toBeInViewport();
-			const before = await at();
-			await page.unroute('**/corrected-mistakes/list?*list=sorted*');
-			await page.waitForTimeout(21_000);
-			await expect(says).toBeVisible();
-			expect(await at(), 'the row moved while the line stayed').toBe(before);
-			await shot(page, 'line-between-rows');
-			await put(above, -20);
-			const read = await at();
-			await expect(listItems(page, 'sorted').first()).toBeAttached({ timeout: 60_000 });
-			await expect(says).toHaveCount(0);
+		await step('4g. Counts and rows that changed wait for a press, and a failed list is not opened by it', 'stale', async (page, seen) => {
+			await page.route('**/corrected-mistakes/list?*list=waiting*', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await countButton(page, 'waiting').click();
+			await expect(section(page).getByText('Couldn’t load this list.')).toBeVisible();
+			const before = await readBelow(page);
+			await page.unroute(/\/corrected-mistakes\?/);
+			const body = countsBody('ideal');
+			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: { ...body, set_aside: body.set_aside + 1 } }));
+			const latest = section(page).getByRole('button', { name: 'Show latest' });
+			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await settle(page);
-			const moved = Math.abs(await at() - read);
-			seen.push(`the line stayed through two tries with a row above and a row below in view, and nothing moved; scrolled past the row above, the list loaded with no press and the row being read moved ${moved} px`);
-			expect(moved, 'the row moved').toBeLessThanOrEqual(0.51);
+			expect(await drawn(page), 'the button moved something').toEqual(before);
+			await toSection(page);
+			await shot(page, 'latest-ready');
+			await latest.click();
+			await expect(countButton(page, 'set_aside')).toContainText(String(body.set_aside + 1));
+			await expect(latest).toHaveCount(0);
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show latest');
+			await expect(section(page).locator('[data-list="waiting"] .problem')).toHaveCount(1);
+			await expect(listItems(page, 'waiting')).toHaveCount(0);
+			seen.push('"Show latest" took the line\'s place and nothing moved; pressed, the new count showed, and the failed list kept its own line');
 		});
-		await step('4g. "Show fewer" pressed while the list is read again stays closed', 'many', async (page, seen) => {
-			await showAll(page, 'sorted');
-			await expect(listItems(page, 'sorted')).toHaveCount(1000);
-			await page.route(/\/corrected-mistakes\/list\?.*list=(waiting|set_aside)/, (route) => route.fulfill({ status: 500, json: FAILURE }));
-			const other = section(page).locator('button.count:not([data-opener="sorted"])').first();
-			await other.scrollIntoViewIfNeeded();
-			await other.click();
-			await expect(section(page).getByText('Couldn’t load this list.')).toHaveCount(1);
-			let reads = 0;
-			await page.route(/\/corrected-mistakes\/list\?.*list=sorted/, async (route) => { reads += 1; await new Promise((done) => setTimeout(done, 900)); await route.fallback(); });
-			await expect.poll(() => reads, { timeout: 60_000 }).toBeGreaterThan(0);
-			const fewer = section(page).locator('[data-list="sorted"] button.all');
-			await fewer.focus();
-			await page.keyboard.press('Enter');
-			await expect(listItems(page, 'sorted')).toHaveCount(5, { timeout: 20_000 });
-			await page.waitForTimeout(8_000);
-			await expect(listItems(page, 'sorted')).toHaveCount(5);
-			await expect(fewer).toHaveText('Show all 1,000');
-			seen.push(`Show fewer was pressed during a read of all 1,000; ${reads} pages were asked for, and the list still had 5 rows 8 s later`);
+		await step('4i. A first load that failed offers the corrections with no press, and nothing moves', 'error', async (page, seen) => {
+			const before = await readBelow(page);
+			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: countsBody('ideal') }));
+			const show = section(page).getByRole('button', { name: 'Show your corrections' });
+			await expect(show).toBeVisible({ timeout: 60_000 });
+			await settle(page);
+			expect(await drawn(page), 'the button moved something').toEqual(before);
+			await shot(page, 'first-ready');
+			await show.click();
+			await expect(countButton(page, 'sorted')).toBeVisible();
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show your corrections');
+			seen.push('"Show your corrections" took the line\'s place and nothing moved; pressed, the counts showed');
 		});
 		for (const state of ['stale', 'empty']) await step(`4h. All of the counts' Retry takes a tap: ${state}`, state, async (page, seen) => {
 			let reads = 0;

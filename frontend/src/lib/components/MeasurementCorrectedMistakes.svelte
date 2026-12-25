@@ -12,13 +12,12 @@
  import { toasts } from '$lib/stores/toast';
  import { dayLabel } from '$lib/time';
  import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
- import Button from './ui/Button.svelte';
- import ErrorReference from './ui/ErrorReference.svelte';
+ import MeasurementReadFailed, { type Failed } from './MeasurementReadFailed.svelte';
  import Spinner from './ui/Spinner.svelte';
  import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num, type Counts, type ListId, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
- import { dropReturn, glide, hemmed, holdPlace, keepReturn, lookedAt, read, readRows, referenceOf, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { dropReturn, backToLine, holdPlace, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -31,8 +30,8 @@
  const firstKey = keyFor(saved?.scope ?? get(measurementScope));
 
  let shown = $state.raw<Shown | null>(countsKept(firstKey));
- /** The last read of the counts failed. Any still shown are from an earlier read. */
- let failed = $state<{ reference?: string } | null>(null);
+ /** The last read of the counts, or of a list that is open, failed. What is still shown is from an earlier read. */
+ let failed = $state<Failed | null>(null);
  /** What the person pressed for is being read, so nothing else starts a read over it. */
  let retrying = $state(false);
  let refreshing = $state(false);
@@ -42,11 +41,14 @@
  /** The rows showing all their names, kept here so a return draws them as they were left. */
  let names = $state<Record<string, boolean>>(saved?.names ?? {});
  let busy = $state<Partial<Record<ListId, 'opening' | 'all'>>>({});
- let listFailed = $state<Partial<Record<ListId, { reference?: string; all: boolean }>>>({});
+ /** Lists a press could not load. `all`: it was "Show all". */
+ let listFailed = $state<Partial<Record<ListId, Failed & { all: boolean }>>>({});
  let opening = $state<string | null>(null);
  let failure = $state<{ row: string; why: Failure; reference?: string } | null>(null);
  let root = $state<HTMLElement>();
  let controller: AbortController | null = null;
+ /** The try nobody pressed for that is running. */
+ let trying: AbortController | null = null;
  const listReads = new Map<ListId, AbortController>();
  let returning = saved;
  /** The row a return went to, until the lists have been read again: that can take the row, and the focus with it. */
@@ -61,8 +63,6 @@
   return shown.scope.project === 'all' ? null : $projects.find((item) => item.id === shown!.scope.project)?.name ?? null;
  });
  const lines = $derived(shown ? countLines(shown.counts) : []);
- /** The counts on screen are from an earlier read, because the last one failed. */
- const old = $derived(!!shown && !!failed);
 
  const scroller = () => root?.closest<HTMLElement>('.measurement-scroller') ?? null;
  const heading = () => root?.querySelector<HTMLElement>('#corrected-title') ?? null;
@@ -106,9 +106,9 @@
   open = none(); full = none(); names = {}; rows = {}; busy = {}; listFailed = {}; failure = null;
  }
 
- /** `scope`: the page opened or its project or agent changed. `press`: Retry. `again`: a failure is tried again with no press. */
- async function load(by: 'scope' | 'press' | 'again' = 'scope') {
-  controller?.abort();
+ /** `scope`: the page opened or its project or agent changed. `press`: Retry, or what takes its place. */
+ async function load(by: 'scope' | 'press' = 'scope') {
+  controller?.abort(); trying?.abort();
   const next = new AbortController(); controller = next; retrying = by === 'press';
   const scope = get(measurementScope);
   const key = keyFor(scope);
@@ -118,18 +118,20 @@
   // A line that says a read failed stays while it is read again, and Retry with it.
   if (by === 'scope') failed = null;
   try {
-   const counts = await read<Counts>('', scope, next.signal);
-   if (typeof counts?.waiting !== 'number' || typeof counts.sorted_points !== 'number') throw new Error('corrected mistakes response shape');
+   const counts = await readCounts(scope, next.signal);
    if (controller !== next) return;
    await change(() => {
     if (shown && shown.key !== key) closeLists();
     shown = { counts, scope, key };
     keepCounts(shown);
-    failed = null;
+    for (const id of Object.keys(listFailed) as ListId[]) if (!lines.some((line) => line.id === id)) delete listFailed[id];
+    // With a list open, it is not known yet whether everything could be read.
+    if (!Object.values(open).some(Boolean)) failed = null;
    }, by === 'press');
    restore();
-   await Promise.all(countLines(counts).filter((line) => (open[line.id] || listFailed[line.id]) && !busy[line.id]).map((line) => renew(line.id)));
-   await tick();
+   const problems = await Promise.all(lines.filter((line) => open[line.id] && !busy[line.id]).map((line) => renew(line.id)));
+   if (controller !== next) return;
+   await change(() => { failed = problems.find(Boolean) ?? null; }, by === 'press');
    if (controller !== next || !returnedTo) return;
    const row = returnedTo; returnedTo = undefined;
    if (document.activeElement === document.body) (rowOf(row) ?? standIn(row.split(':')[0] as ListId))?.focus({ preventScroll: true });
@@ -139,8 +141,7 @@
    // Counts read for another selection would sit under this one's name, so they go. The same selection's stay.
    await change(() => {
     if (shown?.key !== key) { shown = null; closeLists(); }
-    // Said once for a press, and not again for each try nobody pressed for.
-    if (by !== 'again' || !failed) failed = { reference: referenceOf(problem) };
+    failed = { reference: referenceOf(problem) };
    }, by === 'press');
   } finally {
    if (controller === next) {
@@ -163,28 +164,45 @@
   return page;
  }
 
- /**
-  * Reads a list nobody has just pressed for: one that is open, or one whose press failed, which then gets all it asked
-  * for. What is being read does not move, so a hemmed list waits. If this fails, what is there stays and it says so, once.
-  */
- async function renew(id: ListId) {
-  const all = full[id] || !!listFailed[id]?.all;
-  const grows = all && !full[id];
-  if (!rows[id] && !listFailed[id]) busy[id] = 'opening';
+ /** Reads an open list again. If that fails, the rows it has stay, and what went wrong is returned. */
+ async function renew(id: ListId): Promise<Failed | undefined> {
+  if (!rows[id]) busy[id] = 'opening';
   try {
-   if (hemmed(listOf(id))) return;
-   const page = await readList(id, all ? Infinity : OPENING);
-   if (!page || hemmed(listOf(id))) return;
-   await change(() => {
-    rows = { ...rows, [id]: page }; open[id] = true;
-    if (grows) full[id] = true; // Not otherwise: "Show fewer" can have been pressed while this was reading.
-    delete busy[id]; delete listFailed[id];
-   }, false, () => (grows && firstNew(id)) || standIn(id));
+   const page = await readList(id, full[id] ? Infinity : OPENING);
+   if (page) await change(() => { rows = { ...rows, [id]: page }; delete busy[id]; }, false, () => standIn(id));
   } catch (problem) {
    if (superseded(problem)) return;
    console.warn('[corrected-mistakes] list refresh failed', problem);
-   await change(() => { delete busy[id]; listFailed[id] ??= { reference: referenceOf(problem), all }; });
+   if (rows[id]) return { reference: referenceOf(problem) };
+   await change(() => { delete busy[id]; open[id] = full[id] = false; listFailed[id] = { reference: referenceOf(problem), all: false }; });
   }
+ }
+ /**
+  * What nobody pressed for never adds, takes away or resizes anything: the person may be reading right under it. So a try
+  * reads what failed only to learn whether it works again. If it does, the failure becomes a button, in its place.
+  */
+ async function tryAgain() {
+  if (retrying) return;
+  trying?.abort();
+  const { signal } = trying = new AbortController();
+  const lists = (Object.keys(listFailed) as ListId[]).filter((id) => !listFailed[id]!.ready && !busy[id]);
+  // One that fails again leaves what is there, and its Retry.
+  await Promise.allSettled([failed && !failed.ready && tryCounts(failed, signal), ...lists.map((id) => tryList(id, listFailed[id]!, signal))]);
+ }
+ async function tryList(id: ListId, problem: Failed, signal: AbortSignal) {
+  if (!shown) return;
+  await readRows(id, shown.scope, 1, signal);
+  if (!signal.aborted && listFailed[id] === problem && !busy[id]) await offer(problem, listOf(id)?.querySelector('.problem'));
+ }
+ async function tryCounts(problem: Failed, signal: AbortSignal) {
+  const had = shown, drawn = rows, scope = get(measurementScope);
+  const lists = (Object.keys(drawn) as ListId[]).filter((id) => had && open[id]);
+  const counts = await readCounts(scope, signal);
+  const pages = await Promise.all(lists.map((id) => readRows(id, scope, drawn[id]!.next_offset === null ? Infinity : drawn[id]!.items.length, signal)));
+  // Something was pressed meanwhile, so this compared what is no longer there. The next try sees it.
+  if (signal.aborted || failed !== problem || rows !== drawn) return;
+  if (had && JSON.stringify([had.counts, lists.map((id) => drawn[id])]) === JSON.stringify([counts, pages])) await change(() => { failed = null; });
+  else await offer(problem, root);
  }
  async function reveal(id: ListId, all: boolean) {
   const grows = all && !full[id];
@@ -198,9 +216,10 @@
    if (all) full[id] = true;
    open[id] = true;
    delete busy[id]; delete listFailed[id];
+   if (!page.items.length) await load('press'); // It emptied, so its count is old too.
    await tick();
    if (grows) firstNew(id)?.focus({ preventScroll: true });
-   else if (pressedRetry) countOf(id)?.focus({ preventScroll: true });
+   else if (pressedRetry) standIn(id)?.focus({ preventScroll: true });
   } catch (problem) {
    if (superseded(problem)) return;
    console.warn('[corrected-mistakes] list failed', problem);
@@ -210,7 +229,7 @@
  }
  function toggle(id: ListId) {
   failure = null;
-  if (open[id] || busy[id] || listFailed[id]) {
+  if (open[id] || busy[id] || (listFailed[id] && !listFailed[id].ready)) {
    listReads.get(id)?.abort(); listReads.delete(id);
    open[id] = false; full[id] = false; delete busy[id]; delete listFailed[id];
    return;
@@ -234,10 +253,10 @@
  }
  // Drawn from the last read, a return takes its place before the first paint.
  onMount(() => { if (shown) restore(); });
- const unread = $derived(!!failed || Object.keys(listFailed).length > 0);
- $effect(() => unread ? untilRead(async () => { if (!retrying) await load('again'); }) : undefined);
+ const unread = $derived(!!failed || Object.values(listFailed).some((problem) => !problem.ready));
+ $effect(() => unread ? untilRead(tryAgain) : undefined);
  $effect(() => { scopeKey; untrack(() => void load()); });
- onDestroy(() => { controller?.abort(); controller = null; stopLists(); stopHolding?.(); });
+ onDestroy(() => { controller?.abort(); controller = null; trying?.abort(); stopLists(); stopHolding?.(); });
 
  async function retry() {
   await load('press');
@@ -253,16 +272,8 @@
  /** What takes the focus of a row that left. A list that emptied can still be on the page, closing up, and can't take it. */
  const standIn = (id: ListId) => lines.some((line) => line.id === id) ? countOf(id) : heading();
  async function showFewer(id: ListId) {
-  const box = scroller();
-  const line = listOf(id)?.querySelector<HTMLElement>('.line');
-  // Scroll to the list's own line while the rows are still there, so the page does not jump when they go.
-  if (box && line) {
-   const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
-   if (over < 0) await glide(box, box.scrollTop + over);
-  }
   // A list can lose a thousand rows here. Those below the window go first, unseen; then those in view close up.
-  const above = [...(listOf(id)?.querySelectorAll('li.point') ?? [])].filter((row) => row.getBoundingClientRect().top < window.innerHeight);
-  cut = { id, rows: Math.max(FIRST, above.length) };
+  cut = { id, rows: Math.max(FIRST, await backToLine(scroller(), listOf(id))) };
   await tick();
   leaving = true;
   full[id] = false; cut = null;
@@ -314,25 +325,17 @@
  }
 </script>
 
-{#snippet readFailed(what: string, problem: { reference?: string }, again: boolean, retry: () => void)}
- <p>{#key problem}<span role="alert">{what}</span>{/key} <Button variant="ghost" size="sm" ariaDisabled={again} onclick={() => { if (!again) retry(); }}>{#if again}<Spinner />{/if}Retry</Button></p>
- {#if problem.reference}<ErrorReference reference={problem.reference} />{/if}
-{/snippet}
-{#snippet listProblem(id: ListId, problem: { reference?: string; all: boolean }, what: string)}
- <div class="problem" transition:unfold>{@render readFailed(what, problem, !!busy[id], () => void reveal(id, problem.all))}</div>
-{/snippet}
-
 <section class="mistakes" aria-labelledby="corrected-title" data-testid="measurement-corrected-mistakes" bind:this={root}>
  <div class="sh">
   <h3 id="corrected-title" tabindex="-1">Mistakes you corrected</h3>
   <p class="refreshing" class:on={refreshing} aria-hidden="true">Refreshing…</p>
   <p class="sr-only" role="status">{refreshing ? 'Refreshing…' : ''}</p>
-  <div class="old" class:on={old}>{#if old && failed}{@render readFailed('Couldn’t refresh.', failed, retrying, () => void retry())}{/if}</div>
+  <div class="old" class:on={shown && failed}>{#if shown && failed}<MeasurementReadFailed problem={failed} what="Couldn’t refresh." show="Show latest" brief again={retrying} onpress={() => void retry()} />{/if}</div>
  </div>
  <div class="swap">
   {#if !shown && !failed}<div class="skeleton" role="status" aria-label="Loading mistakes you corrected" out:peerFade></div>
   {:else if !shown}
-   <div class="none" in:peerFade>{#if failed}{@render readFailed('Couldn’t load your corrections.', failed, retrying, () => void retry())}{/if}</div>
+   <div class="none" in:peerFade>{#if failed}<MeasurementReadFailed problem={failed} what="Couldn’t load your corrections." show="Show your corrections" again={retrying} onpress={() => void retry()} />{/if}</div>
   {:else}
    <div class="loaded" in:peerFade>
     {#if !lines.length}
@@ -348,14 +351,14 @@
       <div class="group" data-list={line.id} out:goes>
        <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">
-        {#if problem && !rest}{@render listProblem(line.id, problem, page ? 'Couldn’t refresh this list.' : 'Couldn’t load this list.')}{/if}
+        {#if problem && !rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load this list." show="Show this list" of={line.count} again={!!busy[line.id]} onpress={() => void reveal(line.id, false)} /></div>{/if}
         {#if open[line.id] && page}
          <div transition:unfold>
          <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? { why: FAILED[failure.why], reference: failure.reference } : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
          {#if folds && !rest}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all' && !problem}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}
-        {#if problem && rest}{@render listProblem(line.id, problem, 'Couldn’t load the rest of this list.')}{/if}
+        {#if problem && rest}<div class="problem" transition:unfold><MeasurementReadFailed {problem} what="Couldn’t load the rest of this list." show={`Show all ${num(line.total)}`} again={!!busy[line.id]} onpress={() => void reveal(line.id, true)} /></div>{/if}
        </div>
       </div>
      {/each}
@@ -376,9 +379,6 @@
  .refreshing{color:var(--text-secondary);width:0;display:flex;justify-content:flex-end;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity calc(var(--dur-tight) * 0.7) var(--ease-snap),visibility 0s calc(var(--dur-tight) * 0.7)} .refreshing.on{opacity:1;visibility:visible;transition:opacity var(--dur-tight) var(--ease-snap)}
  /* Over the heading's row and the gap under it, so it moves nothing when it comes or goes, and over what follows, so all of Retry takes a press. */
  .old{position:absolute;z-index:1;inset-block:0;inset-inline-end:0;text-align:end;white-space:nowrap;opacity:0} .old.on{opacity:1;transition:opacity var(--dur-tight) var(--ease-snap)}
- .old p{display:flex;align-items:center;height:100%;gap:var(--space-1);font-size:var(--text-footnote)} .old :global(.reference){margin:0;font-size:var(--text-footnote)}
- /* The ring takes the word's place: a wider button would push the line, which ends at the section's edge, over the heading. */
- .old :global(.btn:has(.spinner)){-webkit-text-fill-color:transparent} .old :global(.spinner){position:absolute;inset:0;margin:auto}
  /* No room beside the heading: it goes in the gap below, beside "Since", which is short. An empty section's line is not, so it always sits lower. */
  @container corrected (max-width:22.5rem){ .old{inset-block:100% -100%} .nothing{margin-top:var(--space-7)} }
  /* As tall as one count with its notes: none is shorter, three are taller, so what is below moves least whichever comes. */

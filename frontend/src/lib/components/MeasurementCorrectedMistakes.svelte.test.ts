@@ -45,7 +45,7 @@ afterEach(() => {
 	measurementScope.set({ project: 'all', agent: null });
 });
 
-async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false) {
+async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false, settled = '.loaded') {
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
@@ -65,7 +65,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 	host = document.body.appendChild(document.createElement('div'));
 	if (scroller) host.className = 'measurement-scroller';
 	component = mount(MeasurementCorrectedMistakes, { target: host });
-	await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
+	await vi.waitFor(() => { flushSync(); expect(host.querySelector(settled)).not.toBeNull(); });
 }
 const count = (id: ListId) => host.querySelector<HTMLButtonElement>(`button.count[data-opener="${id}"]`)!;
 const rows = () => [...host.querySelectorAll<HTMLElement>('li.point')];
@@ -81,6 +81,8 @@ const layOut = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockIm
 	const top = above * 100 - host.scrollTop;
 	return { top, bottom: top + (this.matches('li.point') ? 100 : 0) } as DOMRect;
 });
+/** Puts the rows 100 px apart. jsdom lays nothing out, so every one of them would count as in view, and close up in motion. */
+const spread = () => rows().forEach((row, index) => { row.getBoundingClientRect = () => ({ top: index * 100 }) as DOMRect; });
 const names = () => [...host.querySelectorAll('.name')].map(words);
 const button = (name: string) => [...host.querySelectorAll('button')].find((item) => words(item)?.startsWith(name));
 
@@ -111,6 +113,7 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(450); });
 		expect(asked.slice(2).map((url) => [url.searchParams.get('offset'), url.searchParams.get('limit')])).toEqual([['0', '200'], ['200', '200'], ['400', '200']]);
 		await vi.waitFor(() => expect(document.activeElement).toBe(rows()[5]));
+		spread();
 		button('Show fewer')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
 		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
@@ -131,8 +134,7 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		await opened('sorted');
 		button('Show all 60')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(60); });
-		// jsdom lays nothing out, so every row would count as in view.
-		rows().forEach((row, index) => { row.getBoundingClientRect = () => ({ top: index * 100 }) as DOMRect; });
+		spread();
 		button('Show fewer')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
 	});
@@ -166,10 +168,11 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 
 describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 	const leave = async () => { await unmount(component!); component = null; host.remove(); };
-	const visitAgain = async (open: Partial<Record<ListId, boolean>> = {}) => {
+	const visitAgain = (open: Partial<Record<ListId, boolean>> = {}) => shownAgain({}, { sorted: many(3) }, open);
+	const shownAgain = async (counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>>, open: Partial<Record<ListId, boolean>>) => {
 		const none = { waiting: false, sorted: false, set_aside: false };
 		keepReturn({ scope: get(measurementScope), opener: 'sorted:c0#1', top: 0, sectionTop: 0, open: { ...none, ...open }, full: none, names: {} });
-		await shown({}, { sorted: many(3) });
+		await shown(counts, lists);
 	};
 
 	it('keeps the counts and says they are old, until Retry works', async () => {
@@ -192,8 +195,9 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		await leave();
 		failList = true;
 		await visitAgain({ sorted: true });
-		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('Couldn’t refresh this list.'); });
-		expect(rows()[0].compareDocumentPosition(host.querySelector('[role="alert"]')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('Couldn’t refresh.'); });
+		// Beside the heading, so the rows under it do not move.
+		expect(host.querySelector('.loaded [role="alert"]')).toBeNull();
 		expect(rows()).toHaveLength(3);
 		failList = false;
 		button('Retry')!.click();
@@ -243,7 +247,7 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
 	});
-	it('loads the rest without a press after a "Show all" that failed, and takes the focus to the first new row', async () => {
+	it('offers "Show all" again once a "Show all" that failed can be read, and adds no row until it is pressed', async () => {
 		await shown({ sorted_points: 9 }, { sorted: many(9) });
 		await opened('sorted');
 		failList = true;
@@ -252,47 +256,105 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		button('Retry')!.focus();
 		failList = false;
 		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(button('Show all 9')).toBeDefined(); });
+		expect(rows()).toHaveLength(5);
+		// The failure keeps its height, unseen, under the button.
+		expect(host.querySelector('.problem .gone [role="alert"]')).not.toBeNull();
+		expect(document.activeElement).toBe(button('Show all 9'));
+		button('Show all 9')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
-		expect(host.textContent).not.toContain('Couldn’t load the rest');
+		expect(host.querySelector('.problem')).toBeNull();
 		await vi.waitFor(() => expect(document.activeElement).toBe(rows()[5]));
 	});
-	it('keeps the row being read in place when a list above it loads without a press', async () => {
-		await shown({ waiting: 3 }, { waiting: many(3), sorted: [point({ subject_key: 'read' })] }, true);
-		failList = true;
-		count('waiting').click();
-		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
-		failList = false;
-		await opened('sorted');
-		expect(rows()).toHaveLength(1);
-		// Its own read must not be what holds the place.
-		silent = 'sorted';
-		layOut();
-		connectionState.set('connected');
-		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
-		await vi.waitFor(() => expect(host.scrollTop).toBe(300));
-	});
-	it('leaves a failed list’s line between two rows in the window, and loads it once they are not both there', async () => {
-		await shown({ waiting: 3, set_aside: 1 }, { waiting: many(3), sorted: many(2), set_aside: [point({ subject_key: 'read' })] }, true);
-		await opened('waiting');
+	it.each(['its button', 'its count'])('offers a list that never opened once it can be read, and %s opens it', async (by) => {
+		await shown({}, { sorted: many(3) });
 		failList = true;
 		count('sorted').click();
 		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
 		failList = false;
-		count('set_aside').click();
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(button('Show this list')).toBeDefined(); });
+		expect(button('Show this list')!.getAttribute('aria-label')).toBe(`Show this list: ${words(count('sorted'))}`);
+		expect(rows()).toHaveLength(0);
+		const pressed = by === 'its count' ? count('sorted') : button('Show this list')!;
+		pressed.focus(); pressed.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(3); });
+		expect(button('Show this list')).toBeUndefined();
+		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
+	});
+	it('puts no failed list on the page when the heading’s Retry is pressed', async () => {
+		await shown({ waiting: 3 }, { waiting: many(3), sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		failList = true;
+		await shownAgain({ waiting: 3 }, { waiting: many(3), sorted: many(3) }, { sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
+		count('waiting').click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+		failList = false;
+		host.querySelector<HTMLButtonElement>('.old button')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old button')).toBeNull(); });
+		expect(rows()).toHaveLength(3);
+		expect(host.querySelector('[data-list="waiting"] .problem')).not.toBeNull();
+	});
+	it('says "Couldn’t refresh." steadily while the counts can be read and an open list cannot', async () => {
+		await shown({}, { sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		failList = true;
+		await visitAgain({ sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
+		const said = host.querySelector('.old [role="alert"]');
+		let left = false;
+		const watch = new MutationObserver(() => { left ||= host.querySelector('.old [role="alert"]') !== said; });
+		watch.observe(host, { childList: true, subtree: true });
+		for (let turn = 0; turn < 3; turn++) {
+			const before = asked.length;
+			connectionState.set('disconnected');
+			connectionState.set('connected');
+			await vi.waitFor(() => expect(asked.slice(before).filter((url) => url.pathname.endsWith('/list'))).toHaveLength(1));
+			await new Promise((done) => setTimeout(done, 20));
+			flushSync();
+		}
+		watch.disconnect();
+		expect(left).toBe(false);
+	});
+	it('changes nothing by itself when what it reads again has changed, and shows it on a press', async () => {
+		await shown({ waiting: 1 }, { sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		failCounts = true;
+		await shownAgain({ waiting: 2 }, { sorted: many(4) }, { sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
+		button('Retry')!.focus();
+		const before = words(host.querySelector('.loaded'));
+		failCounts = false;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(button('Show latest')).toBeDefined(); });
+		expect(words(host.querySelector('.loaded'))).toBe(before);
+		expect(document.activeElement).toBe(button('Show latest'));
+		button('Show latest')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
-		layOut();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.read-failed')).toBeNull(); });
+		expect(document.activeElement?.id).toBe('corrected-title');
+	});
+	it('offers the counts once a first load that failed can be read, and shows them on a press', async () => {
+		failCounts = true;
+		await shown({}, {}, false, '.none .btn');
+		failCounts = false;
 		connectionState.set('connected');
-		await new Promise((done) => setTimeout(done, 50));
-		flushSync();
-		expect(rows()).toHaveLength(4);
-		expect(words(host.querySelector('[data-list="sorted"] .problem'))).toBe('Couldn’t load this list. Retry Reference: ref-1');
-		// The three rows above it are scrolled past, so the row below it can be held.
-		host.scrollTop = 300;
-		connectionState.set('disconnected');
-		connectionState.set('connected');
-		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(6); });
-		await vi.waitFor(() => expect(host.scrollTop).toBe(500));
-		expect(host.querySelector('.problem')).toBeNull();
+		await vi.waitFor(() => { flushSync(); expect(button('Show your corrections')).toBeDefined(); });
+		expect(host.querySelector('.loaded')).toBeNull();
+		button('Show your corrections')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
+	});
+	it('reads the counts again when a list it opens has emptied', async () => {
+		const lists = { sorted: many(3) };
+		const counts: Partial<Counts> = {};
+		await shown(counts, lists);
+		lists.sorted = []; counts.sorted_points = counts.sorted_corrections = 0;
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(count('sorted')).toBeNull(); });
 	});
 	it('loads a failed list between two rows at once when Retry is pressed', async () => {
 		await shown({ waiting: 3, set_aside: 1 }, { waiting: many(3), sorted: many(2), set_aside: [point({ subject_key: 'read' })] }, true);
@@ -306,29 +368,6 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		layOut();
 		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(6); });
-	});
-	it('stays at its first rows when "Show fewer" is pressed while the list is read again', async () => {
-		await shown({ waiting: 1, sorted_points: 9 }, { waiting: many(1), sorted: many(9) });
-		await opened('sorted');
-		button('Show all')!.click();
-		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
-		failList = true;
-		count('waiting').click();
-		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
-		failList = false;
-		let answer = () => {};
-		slow = new Promise((done) => { answer = done; });
-		const before = asked.length;
-		connectionState.set('connected');
-		await vi.waitFor(() => expect(asked.slice(before).some((url) => url.searchParams.get('list') === 'sorted')).toBe(true));
-		button('Show fewer')!.click();
-		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
-		answer();
-		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t load this list.'); });
-		await new Promise((done) => setTimeout(done, 50));
-		flushSync();
-		expect(host.querySelectorAll('[data-list="sorted"] li.point')).toHaveLength(5);
-		expect(button('Show all 9')).toBeDefined();
 	});
 	it('tries again by itself, for as long as it fails, without saying so again or taking Retry away', async () => {
 		await shown({});
@@ -363,12 +402,12 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		failList = false;
 		await vi.advanceTimersByTimeAsync(5_000);
 		flushSync();
-		expect(rows()).toHaveLength(3);
-		failList = true;
+		expect(button('Show this list')).toBeDefined();
+		const recovered = asked.length;
 		await vi.advanceTimersByTimeAsync(200_000);
-		expect(rows()).toHaveLength(3);
-		count('sorted').click();
-		count('sorted').click();
+		expect(asked.length).toBe(recovered);
+		failList = true;
+		button('Show this list')!.click();
 		await vi.waitFor(() => { flushSync(); expect(host.querySelector('[role="alert"]')).not.toBeNull(); });
 		await leave();
 		const after = asked.length;
