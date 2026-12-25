@@ -65,12 +65,15 @@ def node_paused(execution: dict) -> bool:
     return pause is not None and user_steering.is_user_pause(pause)
 
 
-def ask_deferred(*, plan_paused: bool = False, node_paused: bool = False, later: bool = False) -> bool:
+def ask_deferred(
+    *, plan_paused: bool = False, node_paused: bool = False, later: bool = False, later_asks: bool = False,
+) -> bool:
     """The one rule for suppressing a plan-owned ask's attention until resume.
 
-    A task in Later asks no one (Later design PS1): look and attention.
+    A task in Later asks no one (Later design PS1): look and attention. ``later_asks`` leaves
+    only the pauses, as in ``ask_deferred_sql``: the ask stays open while its task is in Later.
     """
-    return plan_paused or node_paused or later
+    return plan_paused or node_paused or (later and not later_asks)
 
 
 def review_deferred(

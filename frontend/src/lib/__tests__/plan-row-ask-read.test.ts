@@ -140,7 +140,7 @@ describe('the plan’s menu on a slow read', () => {
 		component = mount(PlanTree, {
 			target: host,
 			props: withFolds({
-				nodes: [node({ id: 'task', title: 'Write the report', assignee: 'user', requires_user_action: true, user_actions: ['mark_done', 'close_node'] })],
+				nodes: [node({ id: 'task', title: 'Write the report', assignee: 'user', requires_user_action: true, ask_open: true, user_actions: ['mark_done', 'close_node'] })],
 				onUserAction: vi.fn(),
 			}),
 		});

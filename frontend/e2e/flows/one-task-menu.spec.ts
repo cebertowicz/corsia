@@ -22,7 +22,7 @@ const env = () => ({
 	CORSIA_WORKSPACE: process.env.CORSIA_E2E_WORKSPACE!, CORSIA_STATE_DIR: process.env.CORSIA_E2E_STATE_DIR!,
 });
 
-async function seed(request: APIRequestContext): Promise<void> {
+async function seed(request: APIRequestContext): Promise<string> {
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON!;
 	const thread = await createThread(request, CHAT);
 	execFileSync(python, ['-c', [
@@ -39,6 +39,24 @@ async function seed(request: APIRequestContext): Promise<void> {
 		'            actor=actor, provenance="test.one_task_menu", mutation_id=uuid.uuid4().hex, db=db)',
 	].join('\n'), thread, MINE, AGENTS], { cwd: root, env: env(), timeout: 20_000 });
 	execFileSync(python, [path.join(root, 'frontend/e2e/support/reply-decision.py'), thread], { cwd: root, env: env(), timeout: 20_000 });
+	return thread;
+}
+
+/** The agent moves the task it gave the person to its plan's Later, as its own plan call does. */
+function agentSetsAside(thread: string, title: string): void {
+	execFileSync(process.env.CORSIA_E2E_BACKEND_PYTHON!, ['-c', [
+		'import sys, uuid',
+		'from infra.database import write_transaction',
+		'from plans import public',
+		'thread, title = sys.argv[1:]',
+		'with write_transaction(None, scope="e2e_one_task_menu") as db:',
+		'    owner = db.execute("SELECT user_id, project_id FROM threads WHERE id=?", (thread,)).fetchone()',
+		'    actor = public.PlanActor(thread, owner["user_id"], owner["project_id"])',
+		'    plan = public.ensure_current_plan(actor=actor, db=db)["plan"]["id"]',
+		'    node = db.execute("SELECT id, revision FROM plan_nodes WHERE plan_id=? AND title=?", (plan, title)).fetchone()',
+		'    public.mutate(plan, "edit", {"node_id": node["id"], "expected_revision": node["revision"], "later": True, "reason": "Waits for the tiles"},',
+		'        actor=actor, provenance="test.one_task_menu", mutation_id=uuid.uuid4().hex, db=db)',
+	].join('\n'), thread, title], { cwd: root, env: env(), timeout: 20_000 });
 }
 
 /** The open menu's item ids, one list per group. */
@@ -160,5 +178,45 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		await expect(inActivity(page, QUESTION)).toHaveCount(0);
 		await shot('activity-finished');
 		expect(errors).toEqual([]);
+	});
+
+	test('a task its agent set aside offers Back to Today in both menus, and coming back shows in both', async ({ page, request }, info) => {
+		test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
+		test.setTimeout(240_000);
+		agentSetsAside(await seed(request), MINE);
+		const shot = (name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), animations: 'disabled' });
+		/** The plan keeps the task in its own Later, wherever the person puts the ask. */
+		const openOnPlan = async () => {
+			await toPlan(page);
+			await press(page.getByRole('button', { name: 'Show 1 later tasks' }));
+			await openMenu(page, onPlan(page, MINE));
+			return groups(page);
+		};
+
+		await toActivity(page);
+		await expect(inActivity(page, MINE)).toHaveCount(0);
+		await press(page.getByRole('button', { name: 'Show 1 later items' }));
+		await openMenu(page, inActivity(page, MINE));
+		expect(await groups(page)).toEqual([['today', ...ASIDE], ['mark_done', 'close_node']]);
+		await shot('agent-later-activity');
+		await closeMenu(page);
+
+		const parked = await openOnPlan();
+		expect([parked[0], parked.at(-1)]).toEqual([['today', ...ASIDE], ['mark_done', 'close_node']]);
+		expect(parked.flat()).not.toContain('pause_node');
+		await shot('agent-later-plan');
+		await choose(page, 'Back to Today');
+		await expect(page.getByRole('menu')).toHaveCount(0);
+		await expect(page.getByText('Back to Today', { exact: true }).last()).toBeVisible();
+
+		await toActivity(page);
+		await openMenu(page, inActivity(page, MINE));
+		expect(await groups(page)).toEqual([ASIDE, ['mark_done', 'close_node']]);
+		await closeMenu(page);
+
+		const back = await openOnPlan();
+		expect(back[0]).toEqual(ASIDE);
+		expect(back.flat()).not.toContain('pause_node');
+		await shot('agent-later-back-plan');
 	});
 });

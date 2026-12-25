@@ -49,7 +49,7 @@ def _due_person_tasks(db, plans, later_asks):
             )
             if task_due and not operator_display_state.ask_deferred(
                 plan_paused=operator_display_state.plan_defers_asks(plans[plan_id]["state"]),
-                node_paused=bool(node["has_user_pause"]), later=bool(node["later"]) and not later_asks,
+                node_paused=bool(node["has_user_pause"]), later=bool(node["later"]), later_asks=later_asks,
             ):
                 task_nodes.append(node)
     return task_nodes

@@ -104,6 +104,25 @@ def test_ask_deferred_sql_matches_projected_pause_facts(db):
     assert operator_display_state.ask_deferred(plan_paused=True) == sql("paused") == True
 
 
+@pytest.mark.parametrize("later_asks", [False, True])
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("plan_state", ["active", "paused"])
+def test_ask_deferred_and_its_sql_twin_agree_on_a_later_task(db, plan_state, later, later_asks):
+    from tests.test_plan_decisions import _task
+
+    plan = service.ensure_plan("thread", "owner", db=db)
+    node = _task(plan.id, "Check parity", db=db)
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET later=? WHERE id=?", (int(later), node.id))
+    deferred = db.execute(
+        f"SELECT {operator_display_state.ask_deferred_sql('?2', plan_state_sql='?1', later_asks=later_asks)}",
+        (plan_state, node.id),
+    ).fetchone()[0]
+    assert operator_display_state.ask_deferred(
+        plan_paused=operator_display_state.plan_defers_asks(plan_state), later=later, later_asks=later_asks,
+    ) is bool(deferred)
+
+
 def test_pause_defers_the_decision_count_and_resume_restores_it(db):
     plan, _source, decision = _raised_decision(db)
     assert decision_projection.awaiting_count([plan.id], db=db) == 1

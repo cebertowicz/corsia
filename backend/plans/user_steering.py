@@ -84,10 +84,10 @@ def offered(
     whatever holds it (``plans.user_settle``). A task adds Pause, or Resume
     when a pause holds it; a task handed to a live worker offers Pause while the
     worker's plan is active and Resume while it is paused and this plan is not.
-    The user's own task, or a question put to them, offers no Pause while it waits on
-    them: the same menu sets it aside, which keeps it in Activity and places no hold on
-    the plan. One that isn't waiting on them yet has nothing to set aside, so it keeps
-    Pause; a paused one offers Resume.
+    The user's own task, or a question put to them, offers no Pause while its ask is open
+    (``ask_open``: it asks them and isn't paused, whether or not it is in Later): the same
+    menu sets it aside, which keeps the ask and places no hold on the plan. One that isn't
+    waiting on them yet has nothing to set aside, so it keeps Pause; a paused one offers Resume.
     A question never offers Done: answering it, in the attention queue, is what finishes it.
     """
     if node["state"] not in _OPEN_STATES:

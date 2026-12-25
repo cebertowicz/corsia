@@ -281,6 +281,8 @@ def project(
                 "initiative": initiatives.get(node["id"]),
                 "last_transition_at": None if lean else changed[node["id"]],
                 "requires_user_action": asks_user and not (paused_ask or ask_deferred(later=bool(node.get("later")))),
+                "ask_open": asks_user and not ask_deferred(
+                    plan_paused=plan_paused(execution), node_paused=node_paused(execution), later=bool(node.get("later")), later_asks=True),
                 "executor_stopped": stopped is not None,
             }
     return states

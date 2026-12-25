@@ -18,11 +18,11 @@ const NOTHING: NodeAsk = { ask: null, nodeRevision: null, serverNow: null, timeZ
 /**
  * The set-aside part of a plan row's menu: the choices its ask's row in Activity offers. The ask is read as the menu
  * opens. A slow or failed read never adds an item under the pointer: the menu opens without Back to Today, and a
- * choice waits for the read, or reads again after a failure. A row that asks the person nothing reads nothing, nor does a
+ * choice waits for the read, or reads again after a failure. A row with no open ask reads nothing, nor does a
  * document's comment task: while its replies show in Notifications, Your tasks doesn't list it.
  */
 export function createPlanRowAsk(node: OperatorNode) {
-	const asks = node.requires_user_action && !isCommentTask(node);
+	const asks = node.ask_open && !isCommentTask(node);
 	let ready = $state(!asks);
 	let items = $state<MenuItem[]>([]);
 	let day = todayIn({ zone: null, skewMs: 0 });

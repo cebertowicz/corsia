@@ -78,7 +78,7 @@ def _step(db, operation: str, decision: dict, actor: str, mutation: str) -> dict
     ).result["decision"]
 
 
-def test_a_draft_decision_is_not_a_task_in_activity_until_it_is_raised(isolated_db):
+def test_a_draft_decision_is_not_a_task_open_until_it_is_raised(isolated_db):
     db = get_db()
     try:
         seed_thread(db, "owner")
