@@ -10,6 +10,7 @@ import traceback
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import ValidationError
 
 
 class MCPConfigError(ValueError):
@@ -150,15 +151,21 @@ def http_options(config: dict) -> tuple[dict, BearerFileAuth | None]:
             "timeout": httpx.Timeout(10, read=timeout_seconds(config, "tool_timeout", 30))}, auth
 
 
-def _failed_result_check(error: BaseException) -> bool:
-    """Whether the MCP client refused a tool's answer because it failed the tool's declared format.
+RESULT_REFUSED = ("the server answered, but its result was not in the expected format; "
+                  "the call may already have taken effect, so check before calling it again")
 
-    The client raises a plain ``RuntimeError`` for this, so only its wording tells it apart.
+
+def result_refused(error: BaseException) -> bool:
+    """Whether a tool call failed because the MCP client could not accept the server's answer.
+
+    Ask it only about a tool call: connecting raises the same ``ValidationError``.
+    An answer that breaks the tool's declared format is a plain ``RuntimeError``,
+    so only the client's wording tells it apart.
     """
     text = str(error)
-    return isinstance(error, RuntimeError) and (
+    return isinstance(error, ValidationError) or (isinstance(error, RuntimeError) and (
         text.startswith(("Invalid structured content returned by tool ", "Invalid schema for tool "))
-        or text.endswith(" has an output schema but did not return structured content"))
+        or text.endswith(" has an output schema but did not return structured content")))
 
 
 def safe_error(error: BaseException) -> str:
@@ -173,7 +180,4 @@ def safe_error(error: BaseException) -> str:
         return f"HTTP {error.response.status_code}: server rejected the request"
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return "request timed out; check server availability"
-    if _failed_result_check(error):
-        return ("the server answered, but its result failed the check against the tool's declared format; "
-                "the call may already have taken effect, so check before calling it again")
     return "server unavailable or protocol failed; check the MCP service and configuration"
