@@ -44,6 +44,12 @@ describe('requestArtifactTabClose', () => {
 		expect(mocks.sendDocFeedback).toHaveBeenCalledWith('art-1');
 	});
 
+	it('tells the save gate where the person pressed close, and nothing for a close they did not press', async () => {
+		await requestArtifactTabClose('t1', doc, vi.fn(), 'list');
+		await requestArtifactTabClose('t1', doc, vi.fn());
+		expect(mocks.closeTabWithSaveGate.mock.calls.map(([, callbacks]) => callbacks.from)).toEqual(['list', undefined]);
+	});
+
 	it('neither sends nor closes when the pending save fails', async () => {
 		mocks.closeTabWithSaveGate.mockResolvedValue({ closed: false });
 		await requestArtifactTabClose('t1', doc, vi.fn());

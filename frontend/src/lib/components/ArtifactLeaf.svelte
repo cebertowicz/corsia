@@ -210,7 +210,7 @@
 			setActiveTab(tid, instanceId);
 			setLeafVisible(tid, true);
 			setActiveSurface(tid, 'artifact');
-		});
+		}, 'tab');
 	}
 	function selectTab(instanceId: string) {
 		if (threadId) setActiveTab(threadId, instanceId);

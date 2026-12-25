@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GENERIC_SAVE_FAILURE, saveErrorIsGeneric, saveErrorMessage } from './docSaveError';
+import { GENERIC_SAVE_FAILURE, saveErrorCode, saveErrorIsGeneric, saveErrorMessage } from './docSaveError';
 import { LiveOperationError } from './documentFailures';
 
 const body = (detail: unknown, status = 409) => new Error(`${status} ${JSON.stringify({ detail })}`);
@@ -29,5 +29,17 @@ describe('whether a save failure has anything specific to say', () => {
 	it('agrees with what saveErrorMessage falls back to, for every case above', () => {
 		for (const [, error] of generic) expect(saveErrorMessage(error)).toBe(GENERIC_SAVE_FAILURE);
 		for (const [, error] of specific) expect(saveErrorMessage(error)).not.toBe(GENERIC_SAVE_FAILURE);
+	});
+});
+
+describe('the reason a save was refused', () => {
+	it('reads the same for an ordinary save and a live one', () => {
+		expect(saveErrorCode(body({ code: 'no_such_file', message: 'Deleted.' }, 404))).toBe('no_such_file');
+		expect(saveErrorCode(new LiveOperationError('no_such_file', 'Deleted.'))).toBe('no_such_file');
+	});
+
+	it('is null when the failure names none', () => {
+		expect(saveErrorCode(body('Deleted.', 404))).toBeNull();
+		expect(saveErrorCode(new LiveOperationError(undefined))).toBeNull();
 	});
 });
