@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import re
 
@@ -96,6 +97,7 @@ def _creation_owner(
     project_id: str | None,
     direct_user: bool,
     requested_owner: str | None,
+    workflows: Callable | None = None,
     db,
 ) -> str:
     persistent = acting_owner(thread_id, False, db=db)
@@ -127,7 +129,7 @@ def _creation_owner(
             )
         except ValueError as exc:
             raise DurableWritePolicyError(str(exc)) from exc
-    check = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db)
+    check = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db, workflows=workflows)
     # With no persistent caller, nobody who may own a shared instruction file chose this owner.
     if not persistent or check.refusal:
         what = "Creating it with an owner it may not have" if persistent else "Creating it with an owner you named"
@@ -238,6 +240,7 @@ def _creation_details(
     direct_user: bool,
     requested_owner: str | None,
     update_trigger: str | None,
+    workflows: Callable | None = None,
     db,
 ) -> tuple[str | None, str | None]:
     if existed:
@@ -254,6 +257,7 @@ def _creation_details(
         project_id=project_id,
         direct_user=direct_user,
         requested_owner=requested_owner,
+        workflows=workflows,
         db=db,
     )
     return owner, trigger
@@ -273,11 +277,14 @@ def resolve_shared_target(
     update_trigger: str | None = None,
     setup: bool = True,
     promoted_hash: str | None = None,
+    workflows: Callable | None = None,
 ) -> SharedTarget | None:
     """Validate one path and apply the shared-document owner gate.
 
     Returns None for a path outside ``shared/``; a writer that lands one asks
-    ``document_write_authority`` for its ownership decision.
+    ``document_write_authority`` for its ownership decision. A caller that holds a lock passes
+    ``workflows`` (as ``registry.instruction_owners.workflow_owner`` takes it), so creating a
+    standards file resolves no skills from disk here.
     """
     resolved = _shared_candidate(
         target, workspace=workspace, thread_id=thread_id,
@@ -301,7 +308,7 @@ def resolve_shared_target(
     creation_owner, trigger = _creation_details(
         path=candidate, existed=existed, parts=parts, thread_id=thread_id,
         project_id=authoritative_project, direct_user=direct_user,
-        requested_owner=owner, update_trigger=update_trigger, db=db,
+        requested_owner=owner, update_trigger=update_trigger, workflows=workflows, db=db,
     )
     artifact = recover_moved_identity(
         candidate, thread_id=thread_id, db=db, setup=setup,

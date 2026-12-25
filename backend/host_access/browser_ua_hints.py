@@ -4,7 +4,7 @@ Headless Chrome is launched with a ``--user-agent`` switch so it doesn't announc
 empties the version details a site can ask for (platform version, full version list, architecture), so the browser
 claims desktop Chrome while leaving them blank. A headed Chrome fills them itself.
 
-``HintKeeper`` holds one browser-level CDP connection for the life of a headless Chrome CORSIA launched. It
+``PageKeeper`` holds one browser-level CDP connection for the life of a headless Chrome CORSIA launched. It
 auto-attaches to every page (popups included) and, through each page, its cross-site frames, with
 ``waitForDebuggerOnStart``, and ``Emulation.setUserAgentOverride`` sets the user agent with its metadata on each. This
 connection holds a cross-site frame until it has sent those details, and always releases it, even if setting them fails;
@@ -14,7 +14,18 @@ lets it go. So with another connection attached, a frame's first script can run 
 
 A tab opened straight to an address is not held by Chrome (measured on 152 and 159): its first page is filled because
 the override goes out on attach, before the page's response arrives. The override lasts only while this connection stays
-attached, so the keeper stays open until the browser closes. Workers aren't covered.
+attached, so the keeper stays open until the browser closes.
+
+Under a page or frame the hold isn't limited to what the filter takes: Chrome also stops each dedicated worker and
+worklet the page starts, and one the filter leaves out never runs (measured on 152, 158 and 159). So the filter takes
+those too and the keeper lets them go at once, with no details set: workers aren't covered. Shared and service workers
+run without being attached.
+
+A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
+everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
+keeper connects again and attaches to every open page anew. It stops when it can't connect, as when the browser has
+gone, or when a connection drops before Chrome has answered all it was asked about what is still open: what ended that
+one could end each one after it too.
 """
 from __future__ import annotations
 
@@ -23,14 +34,21 @@ import contextlib
 import json
 import logging
 import platform
+from typing import TYPE_CHECKING
 
 import websockets
 
-from host_access.browser_cdp import BROWSER_CALL_TIMEOUT, CdpClient
+from host_access.browser_cdp import BROWSER_CALL_TIMEOUT, PAGE_PROBE_MAX_MESSAGE, CdpClient
+
+if TYPE_CHECKING:
+    from host_access.browser_frame_watch import FrameWatch
 
 log = logging.getLogger(__name__)
 _PAGES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "page"}]}
-_FRAMES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "iframe"}]}
+# All that Chrome holds under a page or frame, so that each can be released: a kind left out here is held for good. The
+# kinds excluded run when left out, so there is no need to attach to them.
+_INSIDE = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [
+    *({"type": kind, "exclude": True} for kind in ("browser", "tab", "page", "shared_worker", "service_worker")), {}]}
 _SESSION_GONE = -32001  # Chrome's code for a request to a session it has ended
 _BRANDS = "JSON.stringify(navigator.userAgentData ? navigator.userAgentData.brands : null)"
 _PLATFORMS = {"Darwin": "macOS", "Linux": "Linux"}
@@ -61,34 +79,90 @@ def metadata(brands: list[dict], full_version: str) -> dict:
             "wow64": False, "formFactors": ["Desktop"]}
 
 
-class HintKeeper:
-    """One browser-level connection that sets the version details on every page and frame of one Chrome."""
+class _Connection(CdpClient):
+    """Keeps each request Chrome has not answered yet, with the session it was sent to."""
 
-    def __init__(self, cdp: CdpClient, user_agent: str, details: dict) -> None:
-        self._cdp, self._user_agent, self._details = cdp, user_agent, details
+    def __init__(self, endpoint: str) -> None:
+        # A message can carry a whole data: address, far past the default cap, and one past the cap ends the connection.
+        super().__init__(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE)
+        self.unanswered: dict[int, str | None] = {}
+
+    async def send(self, method: str, *, session_id: str | None = None, **params: object) -> int:
+        self.unanswered[self.next_request()] = session_id
+        return await super().send(method, session_id=session_id, **params)
+
+
+class PageKeeper:
+    """One browser-level connection, attached to every page and frame of one Chrome.
+
+    Given a user agent, it sets the version details on each. Given a FrameWatch, it hands over all it reads.
+    """
+
+    def __init__(self, cdp: _Connection, user_agent: str | None, details: dict, frames: FrameWatch | None = None) -> None:
+        self._cdp, self._user_agent, self._details, self._frames = cdp, user_agent, details, frames
         self._reader: asyncio.Task[None] | None = None
         self._releases: dict[int, str] = {}  # each unanswered frame release: the session that frame attached under
+        self._caught_up = False  # Chrome has answered all this connection had asked of what is open, at least once
 
     @classmethod
-    async def start(cls, endpoint: str, user_agent: str) -> HintKeeper | None:
+    async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None) -> PageKeeper | None:
         """Connect and attach before any agent opens a page; None (and no change) if the browser can't be read."""
-        cdp = CdpClient(endpoint)
+        cdp = _Connection(endpoint)
         try:
             await cdp.__aenter__()
-            keeper = cls(cdp, user_agent, await asyncio.wait_for(_read_details(cdp), BROWSER_CALL_TIMEOUT))
-            seen = len(cdp.attached)  # the throwaway page's attach is not one to fill
-            await asyncio.wait_for(cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
-            for target in cdp.attached[seen:]:  # pages already open: attached, not held
-                await keeper._fill(target)
+            details = await asyncio.wait_for(_read_details(cdp), BROWSER_CALL_TIMEOUT) if user_agent else {}
+            keeper = cls(cdp, user_agent, details, frames)
+            await keeper._attach()
         except BaseException as exc:
             with contextlib.suppress(Exception):
                 await asyncio.shield(cdp.__aexit__())
+            if frames is not None:
+                frames.lost()
             if not isinstance(exc, Exception):
                 raise  # A cancelled launch: the socket is closed, the launch's own cleanup runs.
-            log.warning("browser version details not filled (%s)", type(exc).__name__)
+            log.warning("browser page connection not made, so no %s (%s)", _uses(user_agent, frames), type(exc).__name__)
             return None
-        keeper._reader = asyncio.create_task(keeper._read())
+        keeper._reader = asyncio.create_task(keeper._run())
         return keeper
+
+    async def _attach(self) -> None:
+        """Attach to every page, now and later; those already open are attached, not held."""
+        if self._frames is not None:
+            self._frames.connected(self._cdp)
+        seen = len(self._cdp.attached)  # the throwaway page's attach is not one to fill
+        await asyncio.wait_for(self._cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
+        self._cdp.unanswered.clear()  # each one so far was waited for
+        self._caught_up = False
+        for target in self._cdp.attached[seen:]:
+            await self._fill(target)
+
+    async def _run(self) -> None:
+        await self._read()
+        while self._frames is not None:
+            self._frames.lost()
+            if not self._caught_up:
+                log.warning("browser page connection not made again, so no %s: it dropped before Chrome had answered all it asked",
+                            _uses(self._user_agent, self._frames))
+                return
+            if not await self._reconnect():
+                return
+            await self._read()
+
+    async def _reconnect(self) -> bool:
+        """After the connection dropped. It fails at once when the browser itself has gone."""
+        self._cdp, self._releases = _Connection(self._cdp.endpoint), {}
+        try:
+            await self._cdp.__aenter__()
+            await self._attach()
+        except Exception as exc:  # noqa: BLE001 - logged by type; the browser runs on without this connection
+            log.info("browser page connection not made again (%s)", type(exc).__name__)
+            if self._frames is not None:
+                self._frames.lost()
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._cdp.__aexit__())
+            return False
+        log.info("browser page connection made again")
+        return True
 
     async def stop(self) -> None:
         if self._reader is not None:
@@ -100,14 +174,22 @@ class HintKeeper:
     async def _fill(self, target: object, parent: str | None = None) -> None:
         """Set the details on an attached page or frame and watch its frames; always resume it if it was held.
 
-        ``parent`` is the session a frame attached under; a page has none.
+        ``parent`` is the session a frame, worker or worklet attached under; a page has none. A worker or worklet is
+        only resumed.
         """
         if not isinstance(target, dict) or not isinstance(session := target.get("sessionId"), str):
             return
+        if parent is not None and (target.get("targetInfo") or {}).get("type") != "iframe":
+            if target.get("waitingForDebugger"):  # refused only when it has ended, so there is nothing to follow up
+                await self._cdp.send("Runtime.runIfWaitingForDebugger", session_id=session)
+            return
         try:
-            await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
-                                 userAgent=self._user_agent, userAgentMetadata=self._details)
-            await self._cdp.send("Target.setAutoAttach", session_id=session, **_FRAMES)
+            if self._user_agent:
+                await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
+                                     userAgent=self._user_agent, userAgentMetadata=self._details)
+            await self._cdp.send("Target.setAutoAttach", session_id=session, **_INSIDE)
+            if self._frames is not None:
+                await self._frames.attached(target, parent)
         finally:
             if target.get("waitingForDebugger"):
                 release = await self._cdp.send("Runtime.runIfWaitingForDebugger", session_id=session)
@@ -120,12 +202,12 @@ class HintKeeper:
         if not isinstance(error, dict):
             return
         # Id and numeric code only: an error's message can quote the request's params.
-        log.debug("browser version details: CDP request %s failed (%s)", request, error.get("code"))
+        log.debug("browser page connection: CDP request %s failed (%s)", request, error.get("code"))
         if parent is not None and error.get("code") == _SESSION_GONE:
             # Off lets go of every frame held under the parent; on attaches them again, not held, to be filled again.
             await self._cdp.send("Target.setAutoAttach", session_id=parent, autoAttach=False,
                                  waitForDebuggerOnStart=False, flatten=True)
-            await self._cdp.send("Target.setAutoAttach", session_id=parent, **_FRAMES)
+            await self._cdp.send("Target.setAutoAttach", session_id=parent, **_INSIDE)
 
     async def _read(self) -> None:
         try:
@@ -134,17 +216,30 @@ class HintKeeper:
                 if message.get("method") == "Target.attachedToTarget":
                     await self._fill(message.get("params"), message.get("sessionId"))
                 elif (request := message.get("id")) is not None:
+                    self._cdp.unanswered.pop(request, None)
                     await self._answered(request, message.get("error"))
+                if self._frames is not None:
+                    await self._frames.message(message)
+                    if message.get("method") == "Target.detachedFromTarget":
+                        # What the page or frame, and each frame in it, was still asked won't be answered any more.
+                        self._cdp.unanswered = {ident: session for ident, session in self._cdp.unanswered.items()
+                                                if session is None or self._frames.attached_to(session)}
+                self._caught_up |= not self._cdp.unanswered
                 del message, frame
         except (websockets.WebSocketException, OSError):
-            log.info("browser version details: connection closed")  # The browser closed, or the socket dropped.
+            log.info("browser page connection closed")  # The browser closed, or the socket dropped.
         except Exception as exc:  # noqa: BLE001 - logged by type; the finally below releases what was held
-            log.warning("browser version details stopped (%s)", type(exc).__name__)
+            log.warning("browser page connection stopped, so no %s (%s)", _uses(self._user_agent, self._frames), type(exc).__name__)
         finally:
             # Pages opened from now on aren't filled. Closing the connection releases any frame still held for it,
             # so a keeper that stopped reading never leaves a frame waiting.
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._cdp.__aexit__())
+
+
+def _uses(user_agent: str | None, frames: FrameWatch | None) -> str:
+    """What a browser goes without when it has no connection, for the log."""
+    return " or ".join([*(["version details"] if user_agent else []), *(["watch on recorded sites' frames"] if frames else [])])
 
 
 async def _read_details(cdp: CdpClient) -> dict:

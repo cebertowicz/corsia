@@ -22,6 +22,15 @@ def retired_cause(artifact_id: str, *, db) -> str | None:
     return row["cause"] if row else None
 
 
+def file_gone_sql(alias: str) -> str:
+    """SQL for whether an ``artifact_identities`` alias is retired because its file left the disk.
+
+    A revived identity keeps the cause in its metadata, so the state decides first. Never NULL.
+    """
+    return (f"(COALESCE(CASE WHEN {alias}.state!='active' AND json_valid({alias}.metadata)"
+            f" THEN json_extract({alias}.metadata,'$.retired_cause') END,'')='file_gone')")
+
+
 def successor_id(artifact_id: str, *, db) -> str | None:
     """The identity ``retire()`` handed this document to, or None while the identity is active."""
     row = db.execute(

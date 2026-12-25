@@ -1,4 +1,4 @@
-"""Withhold Local only words from what ``corsia_api``'s attention and plan reads return.
+"""Withhold Local only words from what ``corsia_api``'s attention, plan and Measurement reads return.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This runs on
 the agent's copy after the route answered: the rows, ids, states, counts and order stay, and each
@@ -16,6 +16,7 @@ from plans.public import (
     withheld_thread_states,
 )
 from registry import artifact_record
+import tools.conductor_api_measurement_words as measurement
 from tools.withheld_documents import document_words
 
 #: The fields of a raised row that name no one and quote nothing. The rest come from metadata an agent
@@ -124,8 +125,26 @@ class _Reader:
     def thread_states(self, answer: dict) -> dict:
         return withheld_thread_states(answer, recipient=self.actor, documents=self.documents, db=self.db)
 
+    def agents(self, answer: dict) -> dict:
+        return measurement.agents(Withheld(self.actor, db=self.db), answer)
 
-#: Every open read that returns attention or plan words, by path template
+    def no_task_calls(self, answer: dict) -> dict:
+        return measurement.no_task_calls(Withheld(self.actor, db=self.db), answer)
+
+    def where_to_look(self, answer: dict) -> dict:
+        return measurement.where_to_look(Withheld(self.actor, db=self.db), answer)
+
+    def agent_kpis(self, answer: dict) -> dict:
+        return measurement.agent_kpis(Withheld(self.actor, db=self.db), answer)
+
+    def workflows(self, answer: dict) -> dict:
+        return measurement.workflows(Withheld(self.actor, db=self.db), answer, db=self.db)
+
+    def lessons(self, answer: dict) -> dict:
+        return measurement.lessons(Withheld(self.actor, db=self.db), answer, documents=self.documents)
+
+
+#: Every open read that returns attention, plan or Measurement words, by path template
 #: (``test_conductor_api_words.py`` fails when a new one is missing here).
 READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/attention/queue": _Reader.queue,
@@ -142,6 +161,12 @@ READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/plans/{plan_id}/folded": _Reader.plan_part,
     "/api/plans/{plan_id}/nodes/{node_id}": _Reader.plan_part,
     "/api/plans/{plan_id}/nodes/{node_id}/path": _Reader.plan_part,
+    "/api/measurement/agents": _Reader.agents,
+    "/api/measurement/no-task-calls": _Reader.no_task_calls,
+    "/api/measurement/where-to-look": _Reader.where_to_look,
+    "/api/measurement/agent-kpis": _Reader.agent_kpis,
+    "/api/measurement/workflows": _Reader.workflows,
+    "/api/measurement/lessons": _Reader.lessons,
 }
 
 

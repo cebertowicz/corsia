@@ -193,6 +193,12 @@ class Withheld:
             return WITHHELD_LOCAL_ONLY if owner_id in self.projects else None
         return self.chats([owner_id]).get(str(owner_id)) if kind == "thread" else None
 
+    def unknown_chat(self) -> str | None:
+        """The words standing in for a text whose chat can't be found, or None when no Local only rule holds this reader."""
+        if self.projects:
+            return WITHHELD_LOCAL_ONLY
+        return WITHHELD_LOCAL_ONLY_CHAT if self._reads_on_cloud() else None
+
 
 #: The words standing in for documents (by artifact id or file path) in a project the reader is outside of.
 DocumentWords = Callable[[set[str]], dict[str, str]]

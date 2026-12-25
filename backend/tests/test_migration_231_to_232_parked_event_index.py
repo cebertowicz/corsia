@@ -55,7 +55,7 @@ def test_the_upgrade_keeps_set_aside_events_and_stops_the_whole_table_read():
 
         assert MIGRATIONS[231] is migrate_231_to_232
         result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.from_version, result.to_version) == (231, 233)
+        assert (result.from_version, result.to_version) == (231, 234)
         migrate_231_to_232(db)
 
         assert [tuple(row) for row in db.execute("SELECT * FROM dead_letter_events")] == before

@@ -245,9 +245,9 @@ async def test_no_route_reads_the_workflows_owner_inside_its_write_transaction(w
     path, artifact = _file(workspace, "shared/standards/ship.md", "ship-owner")
     real, in_transaction = instruction_owners.workflow_owner, []
 
-    def recorded(file, *, db):
+    def recorded(file, *, db, workflows=None):
         in_transaction.append(db.in_transaction)
-        return real(file, db=db)
+        return real(file, db=db, workflows=workflows)
     monkeypatch.setattr(instruction_owners, "workflow_owner", recorded)
     named = {"integration": artifact["integration"], "type": artifact["type"], "external_id": artifact["external_id"]}
 
