@@ -19,8 +19,8 @@ attached, so the keeper stays open until the browser closes. Workers aren't cove
 A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
 everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
 keeper connects again and attaches to every open page anew. It stops when it can't connect, as when the browser has
-gone, or when a connection drops before Chrome has answered all it was asked: what ended that one could end each one
-after it too.
+gone, or when a connection drops before Chrome has answered all it was asked about what is still open: what ended that
+one could end each one after it too.
 """
 from __future__ import annotations
 
@@ -71,24 +71,35 @@ def metadata(brands: list[dict], full_version: str) -> dict:
             "wow64": False, "formFactors": ["Desktop"]}
 
 
+class _Connection(CdpClient):
+    """Keeps each request Chrome has not answered yet, with the session it was sent to."""
+
+    def __init__(self, endpoint: str) -> None:
+        # A message can carry a whole data: address, far past the default cap, and one past the cap ends the connection.
+        super().__init__(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE)
+        self.unanswered: dict[int, str | None] = {}
+
+    async def send(self, method: str, *, session_id: str | None = None, **params: object) -> int:
+        self.unanswered[self.next_request()] = session_id
+        return await super().send(method, session_id=session_id, **params)
+
+
 class PageKeeper:
     """One browser-level connection, attached to every page and frame of one Chrome.
 
     Given a user agent, it sets the version details on each. Given a FrameWatch, it hands over all it reads.
     """
 
-    def __init__(self, cdp: CdpClient, user_agent: str | None, details: dict, frames: FrameWatch | None = None) -> None:
+    def __init__(self, cdp: _Connection, user_agent: str | None, details: dict, frames: FrameWatch | None = None) -> None:
         self._cdp, self._user_agent, self._details, self._frames = cdp, user_agent, details, frames
         self._reader: asyncio.Task[None] | None = None
         self._releases: dict[int, str] = {}  # each unanswered frame release: the session that frame attached under
-        self._first = self._answers = 0  # the first request sent after attaching, and the answers read since
-        self._caught_up = False  # Chrome has answered all this connection had asked, at least once
+        self._caught_up = False  # Chrome has answered all this connection had asked of what is open, at least once
 
     @classmethod
     async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None) -> PageKeeper | None:
         """Connect and attach before any agent opens a page; None (and no change) if the browser can't be read."""
-        # A message can carry a whole data: address, far past the default cap, and one past the cap ends the connection.
-        cdp = CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE)
+        cdp = _Connection(endpoint)
         try:
             await cdp.__aenter__()
             details = await asyncio.wait_for(_read_details(cdp), BROWSER_CALL_TIMEOUT) if user_agent else {}
@@ -112,7 +123,8 @@ class PageKeeper:
             self._frames.connected(self._cdp)
         seen = len(self._cdp.attached)  # the throwaway page's attach is not one to fill
         await asyncio.wait_for(self._cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
-        self._first, self._answers, self._caught_up = self._cdp.next_request(), 0, False
+        self._cdp.unanswered.clear()  # each one so far was waited for
+        self._caught_up = False
         for target in self._cdp.attached[seen:]:
             await self._fill(target)
 
@@ -120,13 +132,17 @@ class PageKeeper:
         await self._read()
         while self._frames is not None:
             self._frames.lost()
-            if not self._caught_up or not await self._reconnect():
+            if not self._caught_up:
+                log.warning("browser page connection not made again, so no %s: it dropped before Chrome had answered all it asked",
+                            _uses(self._user_agent, self._frames))
+                return
+            if not await self._reconnect():
                 return
             await self._read()
 
     async def _reconnect(self) -> bool:
         """After the connection dropped. It fails at once when the browser itself has gone."""
-        self._cdp, self._releases = CdpClient(self._cdp.endpoint, max_size=PAGE_PROBE_MAX_MESSAGE), {}
+        self._cdp, self._releases = _Connection(self._cdp.endpoint), {}
         try:
             await self._cdp.__aenter__()
             await self._attach()
@@ -187,11 +203,15 @@ class PageKeeper:
                 if message.get("method") == "Target.attachedToTarget":
                     await self._fill(message.get("params"), message.get("sessionId"))
                 elif (request := message.get("id")) is not None:
-                    self._answers += 1
+                    self._cdp.unanswered.pop(request, None)
                     await self._answered(request, message.get("error"))
                 if self._frames is not None:
                     await self._frames.message(message)
-                self._caught_up |= self._first + self._answers == self._cdp.next_request()
+                    if message.get("method") == "Target.detachedFromTarget":
+                        # What the page or frame, and each frame in it, was still asked won't be answered any more.
+                        self._cdp.unanswered = {ident: session for ident, session in self._cdp.unanswered.items()
+                                                if session is None or self._frames.attached_to(session)}
+                self._caught_up |= not self._cdp.unanswered
                 del message, frame
         except (websockets.WebSocketException, OSError):
             log.info("browser page connection closed")  # The browser closed, or the socket dropped.

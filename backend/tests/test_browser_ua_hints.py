@@ -177,7 +177,7 @@ async def _drained(socket: _Chrome, done=lambda: True) -> None:
 
 async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
     socket = chrome["socket"] = _Chrome(fail_on="Emulation.setUserAgentOverride")
-    keeper = PageKeeper(browser_ua_hints.CdpClient("ws://browser"), "UA", {})
+    keeper = PageKeeper(browser_ua_hints._Connection("ws://browser"), "UA", {})
     keeper._cdp.socket = socket  # type: ignore[assignment]
     with pytest.raises(RuntimeError):
         await keeper._fill({"sessionId": "held", "waitingForDebugger": True})

@@ -35,8 +35,12 @@ _CHANGED = {"Target.targetInfoChanged", "Page.frameStoppedLoading"}  # sent once
 class _Frame(NamedTuple):
     session: str
     parent: str | None  # None for a page's own frame; "" when the frame around it isn't known
-    site: tuple[str, str | None]
+    origin: str  # "" for an address without one
     changed: bool  # Chrome has changed it over to this address, so what it answers from now on is about this one
+
+    @property
+    def site(self) -> tuple[str, str | None]:
+        return _site(self.origin)
 
 
 class _Asked(NamedTuple):
@@ -48,6 +52,7 @@ class _Asked(NamedTuple):
     origin: str
     by_address: bool  # every page and frame around it is on its site, so its address finds its data
     changed: bool  # asked once Chrome had changed the frame over to the address
+    twice: bool = False  # asked again after Chrome said the frame has no storage key
 
 
 class _Step(NamedTuple):
@@ -144,6 +149,9 @@ class FrameWatch:
         self._notes.put_nowait(reached)
         await asyncio.wait({reached, self._writer}, return_when=asyncio.FIRST_COMPLETED)
 
+    def attached_to(self, session: str) -> bool:
+        return session in self._sessions
+
     def connected(self, cdp: CdpClient) -> None:
         self._cdp, self._lost = cdp, False
 
@@ -184,8 +192,12 @@ class FrameWatch:
             elif method == "Page.frameDetached" and params.get("reason") != "swap":  # swap: it goes on in a new session
                 self._removed(params["frameId"])
             elif asked := self._asked.pop(message.get("id", 0), None):
-                self._answered(asked, (message.get("result") or {}).get("storageKey"),
-                               none=(message.get("error") or {}).get("message") == NO_STORAGE)
+                none = (message.get("error") or {}).get("message") == NO_STORAGE
+                if none and asked.changed and not asked.twice:
+                    # The answer can overtake the report that the frame has moved on, so it counts when it comes twice.
+                    await self._ask(asked._replace(twice=True))
+                    return
+                self._answered(asked, (message.get("result") or {}).get("storageKey"), none=none)
                 if not asked.changed and (shown := self._frames.get(asked.frame)) and shown.changed:
                     await self._again(asked.frame)  # it changed over while this answer was on its way
             elif step := self._steps.pop(message.get("id", 0), None):
@@ -237,7 +249,7 @@ class FrameWatch:
         domain = site[1]
         parent = frame.get("parentId") or ("" if self._sessions.get(session, _Attached()).frame else None)
         self._left(frame["id"])  # one that was away is now shown by the page around it
-        self._frames[frame["id"]] = _Frame(session, parent, site, changed)
+        self._frames[frame["id"]] = _Frame(session, parent, origin, changed)
         self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
         if domain is not None and domain in self._domains:
             await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site), changed))
@@ -253,7 +265,7 @@ class FrameWatch:
             self._frames[frame] = shown._replace(changed=True)
         for asked in [asked for asked in self._early if asked.frame == frame]:
             self._early.discard(asked)
-            await self._ask(asked._replace(changed=True))
+            await self._ask(asked._replace(changed=True, twice=False))
 
     def _give_up(self, gone: Callable[[_Asked], bool]) -> None:
         """The frame left an address whose key was never read."""
@@ -270,14 +282,18 @@ class FrameWatch:
         return True
 
     def _answered(self, asked: _Asked, key: object, *, none: bool = False) -> None:
-        """``none``: Chrome says the frame has no storage key, so no saved data either."""
+        """``none``: Chrome says the frame has no storage key, so no saved data either.
+
+        That, or another address's key, tells nothing of this address once the frame shows another one.
+        """
+        here = (shown := self._frames.get(asked.frame)) is not None and shown.origin == asked.origin
         if isinstance(key, str) and key.split("^")[0].rstrip("/") == asked.origin:
             self._notes.put_nowait((None, key))
         elif asked.by_address:
             self._notes.put_nowait((records.observe, asked.origin))
-        elif none and asked.changed:
+        elif here and none and asked.changed:
             return
-        elif (none or isinstance(key, str)) and asked.session in self._sessions:
+        elif here and (none or isinstance(key, str)) and asked.session in self._sessions:
             self._early.add(asked)
         else:
             self._missed((asked.domain,))

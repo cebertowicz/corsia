@@ -231,9 +231,10 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
 
 
 async def _record_frame(profile: str | None, domain: str, form: page.SignInForm) -> None:
-    """Before a frame is signed in, record whose saved data it uses, so the site's clear finds it once it has closed.
+    """Before a frame of a recorded site is signed in, record its storage key, so the site's clear finds its data.
 
-    The top page needs none: its saved data is found by the site's own address. A failure here never stops the fill.
+    Of a site not recorded yet, as under an approval that lasts until revoked, nothing is written. The top page needs
+    none: its saved data is found by the site's own address. A failure here never stops the fill.
     """
     if profile is None or form.top or form.session is None or form.frame_id is None:
         return

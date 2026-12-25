@@ -220,6 +220,28 @@ async def test_a_frame_that_has_no_saved_data_is_not_missed(world, when):
     assert await world.recorded() == ((), True)
 
 
+@pytest.mark.parametrize("moves_on", ["before the answer", "after the answer", "before Chrome changed it over"])
+async def test_no_saved_data_at_the_next_address_does_not_hide_a_key_that_was_never_read(world, moves_on):
+    await world.page()
+    await world.frame()
+    await world.answer()
+    await world.shows("frame", "F", f"{SITE}/sign-in", parent="P")
+    if moves_on != "before Chrome changed it over":
+        await world.answer(key=LAST)
+        await world.tells("Page.frameStoppedLoading", "frame", frameId="F")  # asked again, now about this address
+    if moves_on != "after the answer":
+        await world.shows("frame", "F", "data:text/html,next", parent="P")
+    world.answered += 1
+    assert world.answered == len(world.cdp.sent)
+    await world.watch.message({"id": world.answered, "error": {"code": -32000, "message": NO_STORAGE}})
+    if moves_on == "after the answer":
+        await world.shows("frame", "F", "data:text/html,next", parent="P")
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer(refused=NO_STORAGE)
+    assert await world.watch.written("example.com")  # settled: nothing is left to ask
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
 async def test_no_saved_data_at_the_last_address_does_not_hide_the_key_of_this_one(world):
     await world.page()
     await world.frame()
@@ -624,7 +646,23 @@ async def test_each_dropped_connection_is_made_again_and_the_open_frames_are_rea
     assert not await watch.written("example.com")
 
 
-async def test_a_connection_that_drops_before_everything_open_is_read_is_not_made_again(keep):
+async def test_a_page_that_closes_before_it_answered_does_not_keep_the_connection_from_being_made_again(keep):
+    first, second = _Socket(keys=False), _Socket()
+    profile, keeper, _ = await keep(first, second)
+    first.push({"method": "Target.attachedToTarget", "sessionId": "tab",
+                "params": {"sessionId": "next", "waitingForDebugger": True,
+                           "targetInfo": {"type": "iframe", "url": SITE, "targetId": "N"}}})
+    first.push({"method": "Page.frameNavigated", "sessionId": "next", "params": {"frame": {"id": "N", "parentId": "P", "url": SITE}}})
+    await _until(lambda: all("Storage.getStorageKeyForFrame" in first.to(session) for session in ("tab", "next")))
+    assert not keeper._caught_up
+    first.push({"method": "Target.detachedFromTarget", "params": {"sessionId": "tab"}})  # its frame's session ends unsaid
+    await _until(lambda: keeper._caught_up)
+    first.push(None)
+    await _until(lambda: records.frames(profile, "example.com")[0] == (KEY,))
+    assert second.to("tab")
+
+
+async def test_a_connection_that_drops_before_everything_open_is_read_is_not_made_again(keep, caplog):
     """What ended it could end each one after it too."""
     first, second, third = _Socket(), _Socket(keys=False), _Socket()
     profile, keeper, watch = await keep(first, second, third)
@@ -634,6 +672,7 @@ async def test_a_connection_that_drops_before_everything_open_is_read_is_not_mad
     second.push(None)
     await asyncio.wait_for(asyncio.shield(keeper._reader), 2)
     assert third.sent == []
+    assert "browser page connection not made again, so no watch on recorded sites' frames" in caplog.text
     assert not await watch.written("example.com") and records.frames(profile, "example.com") == ((KEY,), False)
 
 
