@@ -21,7 +21,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_control, browser_login_page as page
-from host_access import browser_grant_records, browser_saved_fills, browser_session_commands, browser_step_lifecycle
+from host_access import browser_grant_frames, browser_grant_records, browser_saved_fills, browser_session_commands
+from host_access import browser_step_lifecycle
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_ready import _usable, clean_page
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
@@ -185,20 +186,24 @@ async def _fill(thread_id: str, login: saved_logins.SavedLogin, runtime: Any, co
             return "not_clean"
         # A sign-in in a frame can land the tab on the page that embedded it: its site is a sign-in's own too.
         page_site = registrable_domain(browser_cdp.main_host(tree))
-        return await _fill_on(cdp, thread_id, login, session, endpoint, loader, domain, deadline, page_site)
+        return await _fill_on(cdp, thread_id, login, session, endpoint, loader, domain, deadline, page_site,
+                              runtime.record.site_profile)
 
 
 async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logins.SavedLogin, session: str | None,
-                   endpoint: str, loader: str, domain: str, deadline: float, page_site: str = "") -> str:
+                   endpoint: str, loader: str, domain: str, deadline: float, page_site: str = "",
+                   profile: str | None = None) -> str:
     """Each step up to the submit ends by `deadline`; a timeout counts as the failure of the step it stopped.
 
-    `page_site` is the page's registrable domain at the fill: a sign-in may land there as well as on `domain`."""
+    `page_site` is the page's registrable domain at the fill: a sign-in may land there as well as on `domain`.
+    `profile` is where the site is recorded for its clear."""
     async with asyncio.timeout_at(deadline):
         form = await page.find_form(cdp, saved_logins.normalized_site(login.site), saved_logins.normalized_site)
         if isinstance(form, str):
             return form
         if browser_cdp.loader_id(await cdp.call("Page.getFrameTree")) != loader:
             return "changed"
+        await _record_frame(profile, domain, form)
     requests = page.Requests(domain, loader)
     try:
         async with asyncio.timeout_at(deadline):
@@ -232,6 +237,24 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
                 await _record_unknown(thread_id, login)
     finally:
         await requests.stop()
+
+
+async def _record_frame(profile: str | None, domain: str, form: page.SignInForm) -> None:
+    """Before a frame of a recorded site is signed in, record its storage key, so the site's clear finds its data.
+
+    Of a site not recorded yet, as under an approval that lasts until revoked, nothing is written. The top page needs
+    none: its saved data is found by the site's own address. A failure here never stops the fill.
+    """
+    if profile is None or form.top or form.session is None or form.frame_id is None:
+        return
+    try:
+        key = (await form.session.call("Storage.getStorageKeyForFrame", frameId=form.frame_id)).get("storageKey")
+        if browser_grant_frames.key_domain(key) != domain:
+            raise ValueError("storage key of another site")
+        await asyncio.to_thread(browser_grant_records.observe_frames, profile, [key])
+    except Exception as exc:  # noqa: BLE001 - reduced to its type; the clear then says its record is partial
+        log.warning("could not record the sign-in frame for %s (%s)", domain, type(exc).__name__)
+        await asyncio.to_thread(browser_grant_records.frame_missed, profile, domain)
 
 
 async def _record_unknown(thread_id: str, login: saved_logins.SavedLogin) -> None:

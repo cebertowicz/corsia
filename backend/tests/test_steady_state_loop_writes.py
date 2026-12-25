@@ -101,6 +101,7 @@ async def test_codex_cold_spawn_persists_its_install_off_the_event_loop(
     from core.turn_core import TurnIdentity
     from llm.context_window import WindowFacts
     from subagents import codex_runtime, codex_spawn_preflight
+    from subagents import codex_turn_spawn
 
     thread_id = "main-1"
     turn_id = "cold-turn"
@@ -139,8 +140,8 @@ async def test_codex_cold_spawn_persists_its_install_off_the_event_loop(
         "build_codex_reconstruction",
         lambda **_kwargs: reconstruction,
     )
-    monkeypatch.setattr(codex_runtime, "_spawn_app_server_turn", launched)
-    monkeypatch.setattr(codex_runtime, "_spawn_binary", lambda binary, _db: binary)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", launched)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_binary", lambda binary, _db: binary)
     monkeypatch.setenv(LOOP_WRITE_STRICT_ENV, "1")
 
     try:

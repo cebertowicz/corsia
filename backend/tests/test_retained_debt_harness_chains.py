@@ -136,6 +136,7 @@ async def test_codex_terminal_ends_the_turn_when_its_retained_result_is_refused(
 ):
     from infra.database import get_db
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-retained-debt"
@@ -149,7 +150,7 @@ async def test_codex_terminal_ends_the_turn_when_its_retained_result_is_refused(
     ),))
     frames: list[dict] = []
     try:
-        await codex_runtime._end_owned_turn(
+        await codex_turn_settlement._end_owned_turn(
             thread_id, live, identity, "error",
             bcast=lambda _thread, frame: frames.append(frame), error=failure,
         )

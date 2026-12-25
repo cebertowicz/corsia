@@ -215,6 +215,7 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
 async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
@@ -228,7 +229,7 @@ async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> No
         event["usage"] = {"input_tokens": 1, "cached_input_tokens": 1}
         event["token_volume"] = from_codex({"inputTokens": 1, "cachedInputTokens": 1})
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-thread", MagicMock())
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", MagicMock())
         await on_event(event)
         await live.delivery_event_tail
 
@@ -1198,6 +1199,7 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread",
@@ -1216,7 +1218,7 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     with patch(
         "subagents.codex_runtime_events.insert_message", return_value="marker",
     ):
-        on_event = codex_runtime._make_on_event(
+        on_event = codex_turn_spawn._make_on_event(
             live, "codex-thread", MagicMock(),
         )
         await on_event({
@@ -1321,6 +1323,7 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     """A usage-write failure cannot wedge an otherwise completed Codex turn."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread",
@@ -1340,7 +1343,7 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1362,6 +1365,7 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
@@ -1377,7 +1381,7 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker") as insert:
-        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1397,6 +1401,7 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     """Malformed Codex usage remains visible and records unknown cost."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread",
@@ -1413,7 +1418,7 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     stub_codex_terminal(monkeypatch)
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1482,6 +1487,7 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="provider-thread",
@@ -1501,7 +1507,7 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},

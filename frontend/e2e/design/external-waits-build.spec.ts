@@ -514,6 +514,11 @@ test('plan copy: task details, read-only discussion, task menu, empty pane', asy
 				} else if (selected === 15) {
 					const { default: Component } = await load('/src/lib/components/Pane.svelte');
 					const { activeThreadId } = await load('/src/lib/stores/threads.ts');
+					// The /_design page selects its own demo chat as it starts; clear it only after that, or the page puts it back.
+					let current: string | null = null;
+					const stop = activeThreadId.subscribe((id: string | null) => { current = id; });
+					while (current !== 'design-thread-context') await new Promise(requestAnimationFrame);
+					stop();
 					activeThreadId.set(null);
 					mount(Component, { target: host, props: { sections: [{ title: 'Plan', kind: 'plan' }] } });
 				} else {

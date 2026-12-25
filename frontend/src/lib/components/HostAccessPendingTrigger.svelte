@@ -28,7 +28,7 @@
 
 <button
 	type="button"
-	class="pending-request-trigger"
+	class="pending-request-trigger press-tint"
 	aria-label={pendingLabel(request)}
 	aria-haspopup="dialog"
 	aria-expanded={open}
