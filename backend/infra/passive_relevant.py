@@ -97,20 +97,22 @@ _STRETCH_GROWTH = 10
 def _owed_rows(db: sqlite3.Connection, values: dict, *, after: int, through: int, limit: int) -> list[sqlite3.Row]:
     """The newest ``limit`` rows the thread is owed. Runs under the write lock each input is admitted in.
 
-    Walking every missed row costs millions of rows for a thread that was quiet for weeks. Looking
-    up its own objects costs a seek for every document it has, and every change to them. So it goes
-    back in longer and longer stretches, takes the shorter way through each, and stops once it has enough.
+    Walking stops at the row that fills the digest, but for a thread that was quiet for weeks and is
+    owed little it goes through millions of rows. Looking up the thread's own objects skips everyone
+    else's rows, but pays a seek for every document it has before it returns one row. So it goes back
+    in longer and longer stretches, walking until it has walked as many rows as the thread has
+    documents and looking up from then on, and stops once it has enough.
     """
     found: list[sqlite3.Row] = []
-    stretch, source = _ROWS_WALKED, _MISSED_ROWS
+    head, stretch, source = through, _ROWS_WALKED, _MISSED_ROWS
     while through > after and len(found) < limit:
         start = max(after, through - stretch)
-        if stretch > _ROWS_WALKED:
-            more_documents_than_rows = db.execute(
+        if source is _MISSED_ROWS and through < head:
+            more_documents_than_rows_walked = db.execute(
                 "SELECT 1 FROM artifact_registrations WHERE parent_thread_id=? LIMIT 1 OFFSET ?",
-                (values["thread"], through - start),
+                (values["thread"], head - through),
             ).fetchone()
-            source = _MISSED_ROWS if more_documents_than_rows else _OWN_OBJECT_ROWS
+            source = _MISSED_ROWS if more_documents_than_rows_walked else _OWN_OBJECT_ROWS
         found += db.execute(
             _OWED_READ_SQL.format(source=source),
             {**values, "after": start, "through": through, "rows": limit - len(found)},

@@ -141,7 +141,8 @@ def test_a_thread_owed_many_of_the_newest_rows_does_not_look_up_its_documents(db
 def test_the_newest_owed_rows_are_the_same_however_far_the_walk_goes(db, monkeypatch, walked):
     """More owed rows than a digest holds, spread over stretches that are walked and looked up.
 
-    With 50 documents a stretch of 10 rows is walked and one of 100 is looked up.
+    With 50 documents and one row walked first, the next two stretches (10 and 100 rows) are
+    walked too, and the rest is looked up.
     """
     from infra.passive_relevant import relevant_changes
 
