@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -23,6 +24,12 @@ if TYPE_CHECKING:
     from tools.project_fence import FencedRoot
 
 
+class _Rules(NamedTuple):
+    local_only: set[str]
+    corsia_agent: str | None
+    readers: dict[str, str | None]  # each agent told, with its project
+
+
 @dataclass(frozen=True)
 class CountedOnly:
     """The paths the notes only count, each with its project's name; None when nobody could tell."""
@@ -30,12 +37,14 @@ class CountedOnly:
     stuck: dict[str, str | None] = field(default_factory=dict)
     undeclared: dict[str, str | None] = field(default_factory=dict)
     leaving: dict[str, dict[str, str | None]] = field(default_factory=dict)  # by the agent told
+    rules: _Rules | None = None  # what this was sorted by; None when every path is counted
 
 
 def counted_only(db, result: dict, warned: Mapping[str, Sequence[Leaving]] | None = None) -> CountedOnly:
     """Sort out one night's paths; ``warned`` is what each agent is told is leaving, whoever's it is.
 
-    This reads folders, so the night calls it outside any write transaction.
+    This reads folders, so call it outside any write transaction, and in the one that
+    writes the notes ask ``still_sorted``.
     """
     stuck, undeclared = result.get("stuck", ()), result.get("undeclared") or ()
     leaving = {reader: [item.path for item in items] for reader, items in (warned or {}).items()}
@@ -43,17 +52,33 @@ def counted_only(db, result: dict, warned: Mapping[str, Sequence[Leaving]] | Non
     try:
         from tools.project_fence import fence_for_project
 
+        rules = _rules(db, leaving)  # Read first, so a change while this sorts shows.
         inside = fence_for_project(workspace, db, None)
         return CountedOnly(
             _projects(inside, stuck, Path),
             _projects(inside, undeclared, workspace.joinpath),
             {reader: _outside_reader(db, workspace, reader, found) for reader, paths in leaving.items()
              if (found := _projects(inside, paths, Path))},
+            rules,
         )
     except Exception as error:
         logger.warning("file cleanup note names: {}", failure_category(error))
         return CountedOnly(dict.fromkeys(stuck), dict.fromkeys(undeclared),
                            {reader: dict.fromkeys(paths) for reader, paths in leaving.items()})
+
+
+def still_sorted(db, unnamed: CountedOnly) -> bool:
+    """Whether the settings and projects these paths were sorted by are still the same."""
+    return unnamed.rules is None or unnamed.rules == _rules(db, unnamed.rules.readers)
+
+
+def _rules(db, readers: Iterable[str]) -> _Rules:
+    from infra.corsia_agent import get_corsia_agent
+    from llm.locality import cloud_off_project_ids
+
+    told = dict(db.execute("SELECT id,project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+                           (json.dumps(list(readers)),)).fetchall())
+    return _Rules(cloud_off_project_ids(db=db), get_corsia_agent(db=db), {reader: told.get(reader) for reader in readers})
 
 
 def _outside_reader(db, workspace: Path, reader: str, paths: Iterable[str]) -> dict[str, str | None]:

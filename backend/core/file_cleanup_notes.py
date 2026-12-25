@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from datetime import date
+from collections.abc import Mapping
 import json
 from pathlib import Path
 
 from loguru import logger
 
 from core.file_cleanup_listed import withdraw_listings
-from core.file_cleanup_names import CountedOnly, counted_only
-from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, night_key, save_state
-from core.file_cleanup_warned import Warnings, find_warnings
+from core.file_cleanup_names import CountedOnly
+from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, save_state
+from core.file_cleanup_warned import Warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
 
@@ -28,62 +27,11 @@ _KINDS = ("failures", "wanted", "stuck", "undeclared")
 
 def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
     """Write every note inside the caller's transaction that marks this night noted."""
-    from infra.corsia_agent import get_corsia_agent
-
-    state = load_state(db)
-    _offer_warnings(db, warned.by_reader, night, zone, unnamed, warned)
-    problems = _problems(state)
-    _observe(problems, night, result)
-    if agent := get_corsia_agent(db=db):
-        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
-    save_state(db, state)
-
-
-def rewrite_unread_notes(db, reader: str | None = None) -> None:
-    """Write again, by the rules as they are now, the cleanup notes not delivered yet: one agent's, or everyone's.
-
-    Called inside the transaction that changes what an agent may be told. Each note keeps its reader
-    and covers the same entries. Already materialized input is left alone.
-    """
-    from infra.corsia_agent import get_corsia_agent
-
-    unread: dict[str, dict[str, set[str]]] = {}
-    for told, kind, night in db.execute(
-            """DELETE FROM context_change_journal WHERE seq IN (
-                   SELECT j.seq FROM threads t JOIN context_change_journal j
-                       ON j.object_kind='thread_context' AND j.object_id=t.id AND j.seq>t.last_context_change_seq
-                   WHERE (?1 IS NULL OR t.id=?1)
-                     AND CASE WHEN json_valid(j.details_json) THEN json_extract(j.details_json,'$.kind') END IN (?2,?3))
-               RETURNING object_id,json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')""",
-            (reader, LEAVING_KIND, REPORT_KIND)).fetchall():
-        unread.setdefault(night, {}).setdefault(kind, set()).add(told)
-    if not unread:
-        return
-    state, agent = load_state(db), get_corsia_agent(db=db)
-    problems = _problems(state)
-    reports = {night for night, kinds in unread.items() if agent in kinds.get(REPORT_KIND, ())}
-    for records in problems.values():
-        for record in records.values():
-            if record.get("note_night") in reports:
-                _forget_note(record)
-    for night, kinds in sorted(unread.items()):
-        stored = db.execute("SELECT result_json FROM fact_extraction_runs WHERE run_date=?",
-                            (night_key(date.fromisoformat(night)),)).fetchone()
-        result = json.loads(stored[0])
-        warned = find_warnings(db, result.get("leaving", {}), result.get("readers", {}))
-        unnamed = counted_only(db, result, warned.by_reader)
-        _offer_warnings(db, kinds.get(LEAVING_KIND, ()), night, None, unnamed, warned)
-        if agent and night in reports:
-            _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
-    save_state(db, state)
-
-
-def _offer_warnings(db, readers: Iterable[str], night: str, zone, unnamed: CountedOnly, warned: Warnings) -> None:
     from infra.corsia_agent import corsia_agent_name, get_corsia_agent
 
+    state = load_state(db)
     agent, name = get_corsia_agent(db=db), corsia_agent_name(db=db)
-    for reader in sorted(readers):
-        items = warned.by_reader[reader]
+    for reader, items in sorted(warned.by_reader.items()):
         hidden = unnamed.leaving.get(reader, {})
         unopened = text.ask_about_unopened(reader, _within_reach(db, reader, agent, hidden), name)
         append_thread_context_note(
@@ -92,6 +40,11 @@ def _offer_warnings(db, readers: Iterable[str], night: str, zone, unnamed: Count
             details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
                      _COVERS_OTHERS: any(item.agent is not None for item in items)},
         )
+    problems = _problems(state)
+    _observe(problems, night, result)
+    if agent:
+        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
+    save_state(db, state)
 
 
 def remember_failure(db, night: str, reason: str) -> None:
@@ -163,8 +116,7 @@ def _record_seen(records: dict, names, night: str) -> None:
 def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly,
                   unwarned: int) -> None:
     _reconcile_delivery(db, agent, problems, night)
-    stuck, wanted = set(result.get("stuck", [])), set(result.get("still_wanted", []))
-    seen = {"wanted": wanted, "stuck": stuck - wanted, "undeclared": set(result.get("undeclared") or ())}
+    wanted = set(result.get("still_wanted", []))
     hidden = {
         "wanted": {name: project for name, project in unnamed.stuck.items() if name in wanted},
         "stuck": {name: project for name, project in unnamed.stuck.items() if name not in wanted},
@@ -174,8 +126,7 @@ def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unna
     untold: dict[str, dict[str, str | None]] = {kind: {} for kind in _KINDS}
     for kind, records in problems.items():
         for name, record in records.items():
-            # A note written again must not tell of what only a later night found.
-            if name > night if kind == "failures" else name not in seen[kind] or name in hidden[kind]:
+            if kind != "failures" and (record["last_verified"] != night or name in hidden[kind]):
                 continue
             if record.get("told_to") == agent:
                 counted[kind] += 1
@@ -259,29 +210,71 @@ def withdraw_corsia_notes(db, previous: str | None) -> None:
     """Called in the role change transaction. Already materialized input is left alone.
 
     A leaving note about the previous holder's own files alone stays: they are still its own.
-    What a withdrawn leaving note listed was not warned of, so a later night lists it again.
     """
     if previous:
-        withdrawn = db.execute(
-            "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
-            "AND (json_extract(details_json,'$.kind')=? "
-            f"OR (json_extract(details_json,'$.kind')=? AND json_extract(details_json,'$.{_COVERS_OTHERS}'))) "
-            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?) "
-            "RETURNING json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')",
-            (previous, REPORT_KIND, LEAVING_KIND, previous),
-        ).fetchall()
-        withdraw_listings(db, {night for kind, night in withdrawn if kind == LEAVING_KIND})
+        _withdraw(db, previous, others_only=True)
+    _forget_notes(db)
+
+
+def withdraw_unread_notes(db, reader: str | None = None) -> None:
+    """Withdraw the cleanup notes not delivered yet, one agent's or everyone's. The next night writes its own.
+
+    Called in the transaction that changes what an agent may be told.
+    """
+    if reports := _withdraw(db, reader):
+        _forget_notes(db, reports)
+    _stop_reoffers(db, reader)
+
+
+def _withdraw(db, reader: str | None, *, others_only: bool = False) -> set[str]:
+    """Delete the notes still in the journal and return the nights whose report was among them.
+
+    What a withdrawn leaving note listed was not warned of, so a later night lists it again.
+    """
+    withdrawn = [(row[0], row[1]) for row in db.execute(
+        f"""DELETE FROM context_change_journal WHERE seq IN (
+                SELECT j.seq FROM threads t JOIN context_change_journal j
+                    ON j.object_kind='thread_context' AND j.object_id=t.id AND j.seq>t.last_context_change_seq
+                WHERE (?1 IS NULL OR t.id=?1) AND CASE WHEN json_valid(j.details_json) THEN
+                    json_extract(j.details_json,'$.kind')=?2 OR (json_extract(j.details_json,'$.kind')=?3
+                        AND (NOT ?4 OR json_extract(j.details_json,'$.{_COVERS_OTHERS}'))) END)
+            RETURNING json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')""",
+        (reader, REPORT_KIND, LEAVING_KIND, others_only))]
+    withdraw_listings(db, {night for kind, night in withdrawn if kind == LEAVING_KIND})
+    return {night for kind, night in withdrawn if kind == REPORT_KIND}
+
+
+def _stop_reoffers(db, reader: str | None) -> None:
+    """Have no note in a queued message offered again if that message ends unwritten; the message stays as it is.
+
+    Its warnings may then reach nobody, so a later night lists those entries again.
+    """
+    nights = set()
+    for message, stored in db.execute(
+            """SELECT m.id,m.metadata FROM threads t JOIN messages m
+                   ON m.thread_id=t.id AND m.input_order IS NOT NULL AND m.delivery_state='queued'
+               WHERE (?1 IS NULL OR t.id=?1) AND json_valid(m.metadata)
+                   AND json_extract(m.metadata,'$.event_type')='context.digest'""", (reader,)).fetchall():
+        metadata = json.loads(stored)
+        held = [details for event in metadata.get("context_events") or ()
+                if (details := event.get("details") or {}).get("kind") in (REPORT_KIND, LEAVING_KIND)]
+        for details in held:
+            details.pop(REOFFER_UNWRITTEN, None)
+        if held:
+            nights.update(details["night"] for details in held if details["kind"] == LEAVING_KIND)
+            db.execute("UPDATE messages SET metadata=? WHERE id=?", (json.dumps(metadata, sort_keys=True), message))
+    withdraw_listings(db, nights)
+
+
+def _forget_notes(db, nights: set[str] | None = None) -> None:
+    """Have the next report name again what these nights' reports named, or what any report did."""
     state = load_state(db)
     problems = state.get(_PROBLEMS)
     if not problems:
         return
     for records in problems.values():
         for record in records.values():
-            _forget_note(record)
+            if nights is None or record.get("note_night") in nights:
+                for field in ("told_to", "note_seq", "note_night"):
+                    record.pop(field, None)
     save_state(db, state)
-
-
-def _forget_note(record: dict) -> None:
-    """Have the next report name this again."""
-    for field in ("told_to", "note_seq", "note_night"):
-        record.pop(field, None)

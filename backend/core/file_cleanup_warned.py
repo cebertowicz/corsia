@@ -118,12 +118,10 @@ class Warnings:
     readers: dict[str, str] = field(default_factory=dict)  # by the folder of the agent whose entries they are
 
 
-def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]],
-                  readers: Mapping[str, str] | None = None) -> Warnings:
+def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]) -> Warnings:
     """Sort one night's leaving entries, given by folder owner, by the agent warned.
 
-    This reads folders and settings, so the night calls it outside any write transaction. To write
-    that night's notes again, ``readers`` gives the agents it warned, whoever would be warned now.
+    This reads folders and settings, so call it outside any write transaction.
     """
     folders: dict[Path, list[tuple[str, datetime, bool]]] = {}
     for owner, items in leaving.items():
@@ -136,13 +134,11 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
     unwarned: Counter[str] = Counter()
     for folder, found in folders.items():
         try:
-            reader = agents.agent_for(folder) if readers is None else readers.get(str(folder))
+            reader = agents.agent_for(folder)
             name = None if reader == folder.name else agents.name_of(folder)
         except Exception as error:  # Whatever could not be read, its entries are still counted.
-            if readers is None or str(folder) not in readers:
-                unwarned[failure_category(error)] += len(found)
-                continue
-            reader, name = readers[str(folder)], folder.name
+            unwarned[failure_category(error)] += len(found)
+            continue
         if reader is None:
             unwarned["there is no agent to warn"] += len(found)
             continue
