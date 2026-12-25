@@ -22,7 +22,7 @@ _HOW = {"failed": "failed"}
 _NOT_DONE = "was not done"
 #: Why the reply to a failed required step says the run is still open.
 RUN_LEFT_OPEN = "The run stays open until these settle, since their workers still have open work: {titles}."
-_PROVENANCE = "plans.workflow_run"
+PROVENANCE = "plans.workflow_run"
 _DONE = "done"
 #: A step the run's failure closed before anyone started it.
 _NOT_RUN = "not_run"
@@ -177,7 +177,7 @@ def fail_run(
             try:
                 closure.close_node(
                     open_id, reason=reason, actor_id=common["actor_id"],
-                    provenance=_PROVENANCE, db=db,
+                    provenance=PROVENANCE, db=db,
                 )
             except service.PlanError:
                 refused.add(open_id)
@@ -253,7 +253,7 @@ def _record(db, phase) -> None:
     # a run completes only when every required step was done.
     failed = any(step["required"] and step["state"] != _DONE for step in steps)
     service._event(
-        db, phase["id"], EVENT, actor_id=None, provenance=_PROVENANCE,
+        db, phase["id"], EVENT, actor_id=None, provenance=PROVENANCE,
         payload={
             "workflow_ref": phase["workflow_ref"], "workflow_version": phase["workflow_version"],
             "size": phase["size"], "outcome": "failed" if failed else "completed", "steps": steps, **totals,
@@ -338,7 +338,7 @@ def _closed_by_failure(db, node_ids: list[str]) -> dict[str, str]:
     return {str(row["node_id"]): _NOT_RUN if row["prior_state"] == "pending" else _STOPPED for row in db.execute(
         "SELECT node_id,prior_state FROM plan_node_events WHERE event='state_transition' AND new_state=?"
         f" AND provenance=? AND node_id IN ({marks})",
-        (service.CLOSED, _PROVENANCE, *node_ids),
+        (service.CLOSED, PROVENANCE, *node_ids),
     )}
 
 
