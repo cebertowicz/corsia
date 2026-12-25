@@ -52,23 +52,21 @@ class WarnedAgents:
         """The agent warned about the files in ``folder``, an agent's own ``.threads/<id>``.
 
         The first of these that is active and may open the folder: the agent itself, the nearest agent
-        above it, and the conductor of the project that holds the folder. Otherwise the CORSIA agent, if
-        it may open the folder. A folder that is not where its agent's files are kept now, or whose agent
-        has no row, has nobody above it. None when there is no such agent: what is in the folder can
-        then be kept by none of them.
+        above it, the conductor of the project that holds the folder, and the CORSIA agent. A folder that
+        is not where its agent's files are kept now, or whose agent has no row, has nobody above it. None
+        when there is no such agent: what is in the folder can then be kept by none of them.
         """
-        from infra.corsia_agent import get_corsia_agent
-
         agent = self._agent(folder.name)
         if agent is None and self._spelled_otherwise(folder.name):
             return None
         for reader in self._in_turn(agent, folder):
             if reader.active and not self.fenced(reader.id, folder):
                 return reader.id
-        last = get_corsia_agent(db=self._db)
-        return last if last is not None and not self.fenced(last, folder) else None
+        return None
 
     def _in_turn(self, agent: _Agent | None, folder: Path) -> Iterator[_Agent]:
+        from infra.corsia_agent import get_corsia_agent
+
         if agent is not None:
             yield agent
             above = self._agent(agent.above) if self._is_home(agent, folder) else None
@@ -79,6 +77,9 @@ class WarnedAgents:
                 above = self._agent(above.above)
         if (conductor := self._conductor(folder)) is not None:
             yield conductor
+        # The designation can name a thread that was archived or deleted since.
+        if (last := self._agent(get_corsia_agent(db=self._db))) is not None:
+            yield last
 
     def name_of(self, folder: Path) -> str:
         """What to call the agent whose folder this is: its title, or only its id when it has none

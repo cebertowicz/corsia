@@ -279,6 +279,28 @@ async def test_nobody_new_may_keep_when_who_is_warned_cannot_be_read(
     assert await _keep(path, grand, workspace) != NOT_YOURS.format(path=str(path))  # It can be read again.
 
 
+@pytest.mark.parametrize("gone", ["archived", "paused", "deleted"])
+def test_a_corsia_agent_that_is_gone_is_not_the_one_warned(db, workspace, corsia, gone):
+    """Its designation outlives it, and a note to it would count as a warning nobody can read."""
+    from core.file_cleanup_warned import WarnedAgents, find_warnings
+
+    owner = _thread(db, "owner")
+    finish(db, owner)
+    folder = folder_of(workspace, owner)
+    assert WarnedAgents(db).agent_for(folder) == corsia
+    if gone == "archived":
+        db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (corsia,))
+    elif gone == "paused":
+        finish(db, corsia, status="inactive")
+    else:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("DELETE FROM threads WHERE id=?", (corsia,))
+    db.commit()
+    assert WarnedAgents(db).agent_for(folder) is None
+    warned = find_warnings(db, {owner: {str(folder / "notes.md"): ("2027-01-04T12:00:00+00:00", False)}})
+    assert (warned.by_reader, warned.unwarned) == ({}, 1)
+
+
 def test_there_may_be_nobody_to_warn(db, workspace):
     from core.file_cleanup_warned import WarnedAgents
 
