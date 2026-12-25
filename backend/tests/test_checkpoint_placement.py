@@ -803,6 +803,53 @@ def test_a_skill_filed_under_a_null_placeholder_is_not_offered_as_a_destination(
     assert [skill["name"] for skill in destination_texts(place)["skills"]] == ["pr-checks"]
 
 
+def _fill_destinations(place, *, characters: int, skills: int, references: int):
+    from core.placement_decide import context_file
+
+    context = context_file(place)
+    context.parent.mkdir(parents=True, exist_ok=True)
+    context.write_text("x" * characters)
+    for index in range(skills):
+        folder = place.tray / "skills" / f"skill-{index:02}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {folder.name}\ndescription: Use it.\n---\n")
+    place.reference_dir.mkdir(parents=True, exist_ok=True)
+    for old in place.reference_dir.glob("*.md"):
+        old.unlink()
+    for index in range(references):
+        (place.reference_dir / f"note-{index:02}.md").write_text("# Note\n")
+
+
+def test_a_review_says_when_a_destination_is_cut(tmp_path) -> None:
+    """A lesson the preview left out must not be written again as new."""
+    from dataclasses import replace
+
+    from core.placement_decide import destination_texts
+
+    place = replace(_place_for(tmp_path), reference_dir=tmp_path / "reference")
+    _fill_destinations(place, characters=12_001, skills=21, references=41)
+    texts = destination_texts(place)
+    assert (len(texts["bootloader"]), len(texts["skills"]), len(texts["reference_files"])) == (12_000, 20, 40)
+    assert "first 12000 of 12001 characters" in texts["bootloader_cut"]
+    assert "first 20 of 21 skills" in texts["skills_cut"]
+    assert "first 40 of 41 reference files" in texts["reference_files_cut"]
+
+
+def test_a_review_that_shows_everything_marks_no_cut(tmp_path) -> None:
+    from dataclasses import replace
+
+    from core.placement_decide import destination_texts
+
+    place = replace(_place_for(tmp_path), reference_dir=tmp_path / "reference")
+    _fill_destinations(place, characters=12_000, skills=20, references=40)
+    assert not [key for key in destination_texts(place) if key.endswith("_cut")]
+
+
+def test_a_placement_reason_is_kept_whole() -> None:
+    reason = "because " * 60 + "the last words matter"
+    assert _decision(rationale=reason).rationale == reason
+
+
 def test_append_lesson_counts_lessons_in_its_own_section() -> None:
     from core.placement_decide import append_lesson
 

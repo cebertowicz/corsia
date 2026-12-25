@@ -153,7 +153,7 @@ def validate_decision(raw: object) -> Decision:
         skill_name=_optional(raw, "skill_name"),
         skill_description=_optional(raw, "skill_description"),
         reference_file=_optional(raw, "reference_file"),
-        rationale=" ".join(rationale.split())[:200],
+        rationale=" ".join(rationale.split()),
         trial=trial,
         case_metadata=case_metadata,
     )
@@ -239,6 +239,18 @@ def _trial_destination(place: ThreadPlace, decision: Decision) -> Destination:
     return Destination("trial", place.tray / "skills" / name / "SKILL.md")
 
 
+def _show(texts: dict[str, Any], part: str, whole: str | list, limit: int, unit: str, advice: str) -> None:
+    """Put the first ``limit`` of one part in the block, with a line that says what was cut.
+
+    The review is skipped whole when it leaves the checkpoint no room, so each part is
+    bounded. Its reader is a checkpoint, which cannot open files: ``advice`` names only
+    what it may already hold.
+    """
+    texts[part] = whole[:limit]
+    if len(whole) > limit:
+        texts[f"{part}_cut"] = f"Only the first {limit} of {len(whole)} {unit} are shown. {advice}"
+
+
 def destination_texts(
     place: ThreadPlace, *, include_bootloader: bool = True,
 ) -> dict[str, Any]:
@@ -248,13 +260,17 @@ def destination_texts(
     whose copy already holds it as delivered (``core.placement_review``).
     """
     texts: dict[str, Any] = {}
+    by_name = "You can name one of the others if you know it."
     if include_bootloader:
         context = context_file(place)
         if context is not None and context.exists():
-            texts["bootloader"] = context.read_text()[:12_000]
+            _show(
+                texts, "bootloader", context.read_text(), 12_000, "characters",
+                "Before you add a lesson, look for it in your delivered bootloader too, if you have it.",
+            )
     skills = []
     if place.tray is not None and (place.tray / "skills").is_dir():
-        for skill in sorted((place.tray / "skills").glob("*/SKILL.md"))[:20]:
+        for skill in sorted((place.tray / "skills").glob("*/SKILL.md")):
             # A folder filed under a null placeholder is no skill name the
             # model can answer with: _optional reads that name as no value.
             if skill.parent.name.lower() in _NULL_PLACEHOLDERS:
@@ -263,11 +279,10 @@ def destination_texts(
                 "name": skill.parent.name,
                 "description": skill_description(skill.read_text()) or "",
             })
-    texts["skills"] = skills
+    _show(texts, "skills", skills, 20, "skills", by_name)
     if place.reference_dir is not None and place.reference_dir.is_dir():
-        texts["reference_files"] = sorted(
-            path.name for path in place.reference_dir.glob("*.md")
-        )[:40]
+        names = sorted(path.name for path in place.reference_dir.glob("*.md"))
+        _show(texts, "reference_files", names, 40, "reference files", by_name)
     return texts
 
 
