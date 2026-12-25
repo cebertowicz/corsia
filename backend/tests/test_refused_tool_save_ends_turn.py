@@ -168,6 +168,7 @@ async def test_claude_code_turn_ends_when_its_missing_result_is_refused(isolated
 async def _codex(db, identity, registry=None):
     """A live Codex session with one open ``edit`` call, ended through the real exit path."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.child_thread import persist_assistant_step
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_state import _LIVE, _LiveCodex
@@ -190,7 +191,7 @@ async def _codex(db, identity, registry=None):
     _LIVE.put("thread-1", live)
 
     async def exited(code, stderr):
-        await codex_runtime._finish_transport_exit("thread-1", live, session, code, stderr, lambda *_: None)
+        await codex_turn_settlement._finish_transport_exit("thread-1", live, session, code, stderr, lambda *_: None)
 
     session._on_exit = exited
     try:

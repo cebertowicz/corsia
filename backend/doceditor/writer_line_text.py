@@ -62,7 +62,8 @@ def wake_text(db, row) -> str:
         lines.append("Posted on the thread since you saved your write:")
         lines += [f'- {item["author"]}: "{item["body"]}"' for item in since[:SINCE_LIMIT]]
         if len(since) > SINCE_LIMIT:
-            lines.append(f'- and {len(since) - SINCE_LIMIT} more; read them with doc_comments_list(comment_id="{root_id}").')
+            lines.append(f'- and {len(since) - SINCE_LIMIT} more; read them with '
+                         f'doc_comments_list(artifact_id="{row["artifact_id"]}", comment_id="{root_id}").')
     else:
         lines.append("Nothing was posted on the thread since you saved your write.")
     if root.get("decision"):

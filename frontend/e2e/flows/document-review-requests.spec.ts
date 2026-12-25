@@ -212,6 +212,10 @@ test('review surface switches at the document width boundary', async ({ page, re
 	const doc = await seedDocument(request, `review-boundary-${Date.now()}`);
 	await openDocument(page, doc, 820);
 	await settled(page);
+	// Chromium on Linux keeps 6 px of the page free for a scrollbar, a Mac none, so widen the window by what the document is short of 600.
+	const strip = 600 - await page.locator('.doc').evaluate(element => element.getBoundingClientRect().width);
+	await page.setViewportSize({ width: 1232 + strip, height: 900 });
+	await settled(page);
 	await expect.poll(() => page.locator('.doc').evaluate(element => element.getBoundingClientRect().width)).toBe(600);
 	await saveEvidenceScreenshot(page, info, 'review-boundary-600-trigger', { fullPage: false });
 	await reviewTrigger(page).click();
@@ -223,7 +227,7 @@ test('review surface switches at the document width boundary', async ({ page, re
 	await saveEvidenceScreenshot(page, info, 'review-boundary-600', { fullPage: false });
 	expect(narrowBounds.panel.right).toBeLessThanOrEqual(narrowBounds.leaf.right);
 	await page.getByRole('button', { name: 'Close', exact: true }).click();
-	await page.setViewportSize({ width: 1233, height: 900 });
+	await page.setViewportSize({ width: 1233 + strip, height: 900 });
 	await settled(page);
 	await expect.poll(() => page.locator('.doc').evaluate(element => element.getBoundingClientRect().width)).toBe(601);
 	await reviewTrigger(page).click();
