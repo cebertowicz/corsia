@@ -183,7 +183,7 @@ def _finish_notes(db, now: datetime, zone) -> None:
     key, status, result = latest
     try:
         warned = find_warnings(db, result.get("leaving", {}))
-        unnamed = counted_only(db, result, warned.by_reader)
+        unnamed = counted_only(db, result)
         with write_transaction(db, scope="file_cleanup_night_notes") as connection:
             write_night_notes(connection, day.night_label(key), result, zone, unnamed, warned)
             day.save(connection, key, status, {**result, "notes_written": True}, now)

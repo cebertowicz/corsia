@@ -1,7 +1,7 @@
 """What cleanup's notes name, what they only count, and a night whose notes cannot be written."""
 
 from collections import Counter
-from datetime import datetime, time, timezone
+from datetime import time
 import json
 import sqlite3
 
@@ -9,7 +9,7 @@ import pytest
 
 from core.file_cleanup_names import counted_only
 from jobs import file_cleanup_day as day, file_cleanup_run as run
-from prompts.file_cleanup_text import Leaving, corsia_note, leaving_note, quoted
+from prompts.file_cleanup_text import corsia_note, quoted
 from tests.file_cleanup_helpers import AGENT, DAY, WHEN, agent, db, make_file, newest, workspace  # noqa: F401
 from tests.test_file_cleanup_night import local, state, thread
 from tests.test_file_cleanup_notes import OWNER, consume, notes, owner, refuse, settle_night  # noqa: F401
@@ -58,25 +58,12 @@ def test_the_projects_setting_alone_decides_what_the_corsia_agent_is_told(
     assert all(quoted(str(path)) in notes(db)[-1] for path in hidden)
 
 
-@pytest.mark.parametrize(("reader_project", "named"), [("id-secret", True), ("id-plain", False), (None, False)])
-def test_an_agent_is_told_paths_only_in_its_own_local_only_project(db, projects, owner, reader_project, named):
-    thread(db)
-    db.execute("UPDATE threads SET project_id=? WHERE id=?", (reader_project, AGENT))
-    db.commit()
-    path = make_file(projects / "secret" / ".threads" / AGENT / "working" / "payroll.txt")
-    settle_night(db, local(newest(path) + 6 * DAY, time(18)))
-    [note] = notes(db, AGENT, LEAVING)
-    assert (quoted(str(path)) in note) is ("keep_file" in note) is named
-    assert (f"1 of your files or folders was due to leave within 2 days, {HELD.format(1)}." in note) is not named
-
-
 def test_the_corsia_agent_is_never_told_paths_in_a_local_only_project_as_their_maker(db, projects, owner):
     db.execute("UPDATE threads SET project_id='id-secret',local_only=1 WHERE id=?", (OWNER,))
     db.commit()
     path = make_file(projects / "secret" / ".threads" / OWNER / "working" / "payroll.txt")
     settle_night(db, local(newest(path) + 6 * DAY, time(18)))
-    [note] = notes(db, OWNER, LEAVING)
-    assert HELD.format(1) in note and path.name not in note
+    assert not notes(db, OWNER, LEAVING) and path.name not in " ".join(notes(db))
 
 
 def test_a_setting_nobody_can_read_counts_everything_and_the_night_still_ends(db, workspace, agent, owner, monkeypatch):
@@ -95,13 +82,12 @@ def test_a_setting_nobody_can_read_counts_everything_and_the_night_still_ends(db
     monkeypatch.setattr(locality, "cloud_off_project_ids", unreadable)
     now = local(newest(stuck) + 6 * DAY, time(18))
     settle_night(db, now)
-    [leaving] = notes(db, AGENT, LEAVING)
-    assert f"1 of your files or folders was due to leave within 2 days, {UNKNOWN}." in leaving
+    assert not notes(db, AGENT, LEAVING)  # The project fence reads the same setting, so nobody can be warned.
     settle_night(db, local(WHEN))
     report = notes(db)[-1]
     assert f"It could not remove 1 entry, {UNKNOWN}." in report
     assert f"had 1 entry CORSIA doesn't declare, {UNKNOWN}." in report
-    assert not any(name in note for name in (stuck.name, stray.name, "private") for note in (leaving, report))
+    assert not any(name in report for name in (stuck.name, stray.name, "private"))
     assert state(db, WHEN)[0] == "ok" and in_transaction and not any(in_transaction)
 
 
@@ -132,7 +118,7 @@ def test_a_local_only_project_whose_folder_is_lost_closes_every_folder_no_projec
     assert set(counted_only(db, {"stuck": [lost, claimed]}).stuck) == {lost}
 
 
-def test_counts_name_five_projects_and_both_notes_can_mix_names_and_counts():
+def test_counts_name_five_projects():
     held = Counter({"a": 1, 'b"': 4, "c": 2, "d": 3, "e": 1, "f": 1, "g": 1})
     night = "2026-12-25"
     note, named = corsia_note(night, {"failures": {}, "stuck": {"/x": None}, "undeclared": {}}, Counter(), {},
@@ -140,9 +126,6 @@ def test_counts_name_five_projects_and_both_notes_can_mix_names_and_counts():
     assert named == [("stuck", "/x")]
     assert 'It could not remove 13 entries, not named here: held in projects set to Local models only ' \
            '("b\\"": 4, "d": 3, "c": 2, "a": 1, "e": 1, and 2 more).' in note
-    items = [Leaving(path, datetime(2026, 12, 26, tzinfo=timezone.utc), False, "/own", None) for path in ("/x", "/y", "/z")]
-    mixed = leaving_note(night, items, None, {"/x": "a", "/z": "a"}, 2, "tell the person")
-    assert '"/y" on or after' in mixed and "2 of your files or folders were due to leave within 2 days, not named" in mixed
 
 
 def break_notes(monkeypatch, times):

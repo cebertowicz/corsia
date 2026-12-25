@@ -121,7 +121,7 @@ def _is_direct_worker(db, target: Path, owner: str, caller: str | None) -> bool:
 
 
 def _is_warned(db, folder: Path, caller: str | None) -> bool:
-    """Whether cleanup warns ``caller`` about the files in this agent's folder now, and it may name them.
+    """Whether cleanup warns ``caller`` about the files in this agent's folder now.
 
     Asked again at each call: having been sent a note is no permission. What cannot be read is a no.
     """
@@ -132,7 +132,7 @@ def _is_warned(db, folder: Path, caller: str | None) -> bool:
         return False
     agents = WarnedAgents(db)
     try:
-        return agents.agent_for(folder) == caller and not agents.fenced(caller, folder)
+        return agents.agent_for(folder) == caller
     except Exception as error:
         logger.warning("keep_file could not check which agent is warned: {}", failure_category(error))
         return False
