@@ -205,9 +205,9 @@ async def _subprocess_exec(
         await waiter
     except BaseException:
         # A cancel here lands while the pipes are connected; transport.close() would kill only the
-        # leader, so stop the program the same way wait_launched does, while it has not exited (#4909).
-        if not child.exited.done():
-            child._stop_started(popen)
+        # leader, so stop the program the same way wait_launched does. Also when the leader has already
+        # exited: what it started can still be running in its group (#4909).
+        child._stop_started(popen)
         transport.close()
         await transport._wait()
         raise

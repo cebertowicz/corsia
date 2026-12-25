@@ -170,20 +170,28 @@ def test_a_cancelled_launch_that_led_its_own_group_kills_the_whole_program(tmp_p
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
-def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tmp_path):
-    """A cancel one stage later, while the pipes are still being connected, kills the group too."""
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tmp_path, leader_exits):
+    """A cancel one stage later, while the pipes are still being connected, kills the group too.
+
+    That holds when the program itself has already exited and only what it started is left.
+    """
     lock, born = str(tmp_path / "lock"), str(tmp_path / "grandchild")
     holder = (
         f"import fcntl, os, sys, time; f = open({lock!r}, 'a');"
         f" fcntl.flock(f, fcntl.LOCK_EX); open({born!r}, 'w').write(str(os.getpid())); time.sleep(600)"
     )
-    program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}]); time.sleep(600)"
+    program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}])"
+    if not leader_exits:
+        program += "; time.sleep(600)"
 
     async def main() -> None:
-        gate, connected = threading.Event(), threading.Event()
+        gate, connected, children, pipes = threading.Event(), threading.Event(), [], []
         real_connect = child_launch._LaunchedTransport._connect_pipes
 
         async def connect_then_hold(self, waiter):
+            children.append(self._child)
+            pipes.extend((self._proc.stdin, self._proc.stdout, self._proc.stderr))
             connected.set()  # the transport exists and the task now waits on the pipe connection
             await asyncio.to_thread(gate.wait, GIVE_UP)
             await real_connect(self, waiter)
@@ -198,14 +206,19 @@ def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tm
                 assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
                     "the program never started its lock holder"
                 )
+                if leader_exits:
+                    assert await asyncio.wait_for(asyncio.shield(children[0].exited), GIVE_UP) == 0
                 await asyncio.sleep(0)  # one turn: the task now suspends on the held connection
                 assert not launch.done()
                 launch.cancel()
                 gate.set()
                 with pytest.raises(asyncio.CancelledError):
                     await launch
-                # The holder died with the killed group, so the lock is free again.
+                # The holder died with the killed group, so the lock is free again and the pipes can close.
                 assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
+                async with asyncio.timeout(GIVE_UP):
+                    while any(pipe.fileno() != -1 for pipe in pipes):
+                        await asyncio.sleep(0.05)
             finally:
                 gate.set()
                 # Leave nothing behind, whether this run proved the fix or not.
