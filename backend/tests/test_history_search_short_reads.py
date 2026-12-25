@@ -14,6 +14,7 @@ import sqlite3
 import pytest
 
 from infra.thread_confinement import Reader
+from tools import query_helpers
 from tools.query_helpers import _MATCHES_PER_READ, search_messages_fts
 
 MATCHES = 4 * _MATCHES_PER_READ
@@ -81,7 +82,10 @@ def test_a_search_stops_reading_messages_once_it_has_enough(search_db):
     assert len([sql for sql in statements if "json_each" in sql and "m.content" in sql]) == 1
 
 
-def test_a_search_that_passes_nothing_nears_one_pass_in_stored_order(search_db):
+@pytest.mark.parametrize("per_sort", (query_helpers._MATCHES_PER_SORT, 70))
+def test_a_search_that_passes_nothing_nears_one_pass_in_stored_order(search_db, monkeypatch, per_sort):
+    # At 70 every stretch is sorted in several runs, whose merge has to give the same order.
+    monkeypatch.setattr(query_helpers, "_MATCHES_PER_SORT", per_sort)
     reads: list[list[int]] = []
 
     def note(sql: str) -> None:

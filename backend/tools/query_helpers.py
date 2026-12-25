@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from array import array
+from collections.abc import Iterator
+from heapq import merge
+from itertools import islice
 
 # Re-exported for the query tools that already import it from here. The
 # definition lives with the index definitions in infra so that memory/ can
@@ -75,6 +78,12 @@ def _history_filters(db, reader, fence, thread_id, sender):
 # stored average of 4 KB a message this is under 1 MB each. It bounds a read, never the search.
 _MATCHES_PER_READ = 200
 
+# Matches one sort call puts in stored order. Every other thread can have to wait for a sort to
+# end: for the interpreter lock where Python has one, and for a garbage collection where it has
+# none. So a long stretch is sorted in runs of this many, a few milliseconds each, and the runs are
+# merged as they are read. It bounds a pause, never the search.
+_MATCHES_PER_SORT = 10_000
+
 
 def _ranked_matches(db, fts_query: str, thread_id: str | None) -> tuple[array, array]:
     """Every match's message rowid and score, best first, from the indexes alone.
@@ -101,6 +110,18 @@ def _ranked_matches(db, fts_query: str, thread_id: str | None) -> tuple[array, a
         rowids.append(rowid)
         scores.append(score)
     return rowids, scores
+
+
+def _in_stored_order(rowids: array, start: int, end: int) -> Iterator[list[int]]:
+    """The ranks from start to end in the order their rows are stored, one read's worth at a time."""
+    stored = rowids.__getitem__
+    runs = [
+        array("q", sorted(range(at, min(at + _MATCHES_PER_SORT, end)), key=stored))
+        for at in range(start, end, _MATCHES_PER_SORT)
+    ]
+    ordered = merge(*runs, key=stored)
+    while ranks := list(islice(ordered, _MATCHES_PER_READ)):
+        yield ranks
 
 
 def search_messages_fts(
@@ -154,10 +175,8 @@ def search_messages_fts(
     start = 0
     while start < len(rowids) and len(found) < limit:
         end = min(max(2 * start, _MATCHES_PER_READ), len(rowids))
-        stretch = sorted(range(start, end), key=rowids.__getitem__)
         best: list = []
-        for at in range(0, len(stretch), _MATCHES_PER_READ):
-            ranks = stretch[at:at + _MATCHES_PER_READ]
+        for ranks in _in_stored_order(rowids, start, end):
             rows = db.execute(
                 f"SELECT {fields}, json_extract(hit.value, '$[1]') AS bm25_score, "
                 "json_extract(hit.value, '$[2]') AS match_rank FROM json_each(?) AS hit "
