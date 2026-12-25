@@ -1716,7 +1716,6 @@ fn show_disconnected_startup<R: tauri::Runtime>(
 #[tauri::command]
 async fn disconnect_remote(
     app: tauri::AppHandle,
-    _service: tauri::State<'_, AppServiceState>,
     remote: tauri::State<'_, RemoteRuntime>,
     webview: tauri::Webview,
 ) -> Result<ServiceStartup, String> {
@@ -2209,7 +2208,6 @@ fn update_lock_is_free(state_dir: &Path) -> bool {
 #[tauri::command]
 async fn read_startup_progress(
     app: tauri::AppHandle,
-    _service: tauri::State<'_, AppServiceState>,
     webview: tauri::Webview,
 ) -> Result<Option<ProgressReading>, String> {
     let on_update_page = webview.url().is_ok_and(|url| is_shell_update_page(url.as_str()));
@@ -2501,8 +2499,6 @@ pub fn run() {
             finish_setup_window,
         ])
         .on_page_load(|webview, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) && is_shell_origin(payload.url().as_str()) {
-            }
             // Inject the drag handler on every page load. Idempotent —
             // the script self-guards via __corsia_drag_handler_installed
             // so multiple injections don't double-bind.

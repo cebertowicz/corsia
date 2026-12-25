@@ -2,8 +2,9 @@
 //!
 //! A bootout that returns is not release: the process can linger, the port can
 //! stay bound and the database can stay locked. Adoption backs up and swaps
-//! state only after all four proofs hold, for the source service and, on
-//! rollback, for the app's own service.
+//! state only after the proofs hold — the process is gone (only when its
+//! number is known), the port refuses and the database is released — for the
+//! source service and, on rollback, for the app's own service.
 
 use std::{
     io::ErrorKind,
@@ -109,7 +110,9 @@ fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Run the four proofs in order; the first one that does not hold names itself.
+/// Run the proofs in order — the process is gone (only when its number is
+/// known), the port refuses and the database is released; the first one that
+/// does not hold names itself.
 pub fn prove_released(
     pid: Option<u32>,
     port: u16,
