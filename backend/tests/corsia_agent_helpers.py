@@ -20,7 +20,7 @@ def seed_corsia_agent() -> dict[str, str]:
         )
         db.execute(
             "INSERT INTO settings (key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-            (json.dumps({"session_id": CORSIA_AGENT_ID}),),
+            (json.dumps({"thread_id": CORSIA_AGENT_ID}),),
         )
         db.commit()
     finally:
