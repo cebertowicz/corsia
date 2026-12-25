@@ -711,34 +711,37 @@ def test_with_a_copy_the_fork_launches_it_and_never_its_cold_request(monkeypatch
     assert replace(request, warm_source=None) == cold
 
 
-def test_the_warm_launch_awaits_the_started_callback_before_the_fork_runs(monkeypatch):
-    """A 'warm' started callback that returns an awaitable is awaited before the fork launches, so its
-    write is committed before the launch; the cold sites stay sync (their callback returns None)."""
+@pytest.mark.parametrize("launch", ["warm", "cold", "cold_after_warm"])
+def test_every_launch_awaits_the_started_callback_before_the_fork_runs(monkeypatch, launch):
+    """A started callback that returns an awaitable is awaited before the fork launches, however it launches,
+    so its write is committed before the launch."""
     from core import fork_last_send, fork_runtime
+    from core.fork_types import WarmForkUnusable
 
     cold = _Request("fork-1", THREAD, _target("claude-code"), "Answer the comments on Design.")
     order = []
 
     async def last_send(thread_id, *, target, binary):
-        return SimpleNamespace(name="copy")
+        return "nothing_sent" if launch == "cold" else SimpleNamespace(name="copy")
 
     async def invoke(request, _cancel, *, kind):
         order.append("fork")
+        if launch == "cold_after_warm" and request is not cold:
+            raise WarmForkUnusable(fork_last_send.ANOTHER_ACCOUNT, reason=fork_last_send.ANOTHER_ACCOUNT)
         return "done"
 
     def started(mode, case=""):
-        if mode == "warm":
-            async def note():
-                order.append("note")
-            return note()
-        return None
+        async def note():
+            order.append(mode)
+        return note()
 
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     result = asyncio.run(fork_last_send.invoke(cold, asyncio.Event(), _kind("side_run"), started=started))
 
     assert result == "done"
-    assert order == ["note", "fork"]  # the awaited note completed before the fork launched
+    # each awaited note completed before its fork launched
+    assert order == (["warm", "fork"] if launch == "cold_after_warm" else []) + [launch, "fork"]
 
 
 @pytest.mark.parametrize("kind_name", FORK_KINDS)
