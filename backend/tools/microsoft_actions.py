@@ -231,7 +231,7 @@ class MicrosoftMailSendTool(Tool):
             if parsed["from"] is not None and parsed["from"].lower() != str(row["address"]).lower():
                 return "Error: Not sent: the From line does not match the Microsoft account this draft was written from."
             return await deliver_claimed(
-                draft_id,
+                verdict,
                 acquire=lambda: client.access_token(account),
                 provider_errors=(MicrosoftError,),
                 send=lambda token: mail.send(account, parsed["to"], parsed["subject"], parsed["body"], cc=parsed["cc"], token=token),

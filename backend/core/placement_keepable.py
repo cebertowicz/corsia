@@ -15,13 +15,12 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_answer import thread_place
+from core.placement_answer import open_destination, thread_place
 from core.placement_decide import (
     Decision,
     Destination,
     InvalidDecision,
     ThreadPlace,
-    map_destination,
     validate_decision,
 )
 
@@ -46,7 +45,7 @@ def check_keepable(
     try:
         decision = validate_decision(params.get("placement"))
         place = thread_place(db, thread_id)
-        destination = map_destination(place, decision)
+        destination = open_destination(db, place, decision)
     except InvalidDecision:
         return  # a malformed answer goes back through ``stage``'s own report
     entry_id = int(params["entry_id"])
