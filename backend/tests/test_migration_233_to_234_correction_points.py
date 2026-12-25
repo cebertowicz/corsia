@@ -118,7 +118,7 @@ def test_upgrade_undo_and_upgrade_again_on_a_file_database(tmp_path: Path) -> No
         point_one = [row for row in _facts(db) if ":point:" not in row[1]]
 
         _undo(db)
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 234
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 233
         assert _facts(db) == point_one and len(point_one) == 4
         assert sum(row[-1] is not None for row in point_one) == 2  # both withdrawn point 1 facts stay
         assert OLD_INDEXES <= _indexes(db) and NOTE_INDEX not in _indexes(db)
