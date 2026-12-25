@@ -156,10 +156,10 @@ from plans.status_drain import drain_for_digest as drain_status_for_digest, swee
 # Once, on the first start of a build with the cap: spill each plan past it to Later (app_startup_workspace).
 from plans.plan_cap import run_startup_spill as run_plan_cap_startup_spill
 # The byte limit used for delivered document reply context.
-from plans.person_input import WORDS_MAX_BYTES
+from plans.person_input import THREAD_CONTEXT_MAX_BYTES
 # The node holding a task's intent, itself unless inherited.
 from plans.intent_creation import canonical as canonical_intent_node
-from plans.intent_creation import MAX_INTENT_BYTES
+from plans.intent_creation import MAX_INTENT_CHARS
 
 
 def intent_of(node_id: str, *, db) -> dict:
@@ -237,7 +237,8 @@ from plans.notifications import (
     drive_after_response, drive_deferred, drive_threads, notify_after_commit, prepare_after_commit,
 )
 from plans.nudge_scheduling import (
-    schedule_after_commit, schedule_thread_after_commit, schedule_for_accepted_input, thread_plan_ids,
+    drive_after_commit, schedule_after_commit, schedule_thread_after_commit, schedule_for_accepted_input,
+    thread_plan_ids,
 )
 
 # Admission, selection, liveness and wakes (automation/, infra/).

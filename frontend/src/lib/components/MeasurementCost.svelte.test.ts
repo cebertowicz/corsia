@@ -397,4 +397,47 @@ describe('MeasurementCost', () => {
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('160 of 200 usage records in Sep 28 to Oct 4 are priced; the rest are local, unlisted or unproven prices and are not in any dollar figure.');
 		expect(markup.querySelector('.missing')).toBeNull();
 	});
+	/** A minimal served payload with no usage in it: marks are decoded on their own, whatever the series holds. */
+	const bare = { definition_version: 1, series: [], latest: null, previous: null, coverage: { priced_records: 0, usage_records: 0 }, not_api_priced_records: 0, excluded: [], actual: { subscription_records: 0, unknown_charge_records: 0, external_unset_records: 0, direct_api_dollars: 0, complete: false, workspace_subscription: null } };
+	it('decodes counted-differently marks, reading a payload without them as none and null', () => {
+		expect(decodeMeasurementCost(bare).marks).toEqual([]);
+		expect(decodeMeasurementCost(bare).notCompared).toBeNull();
+		const mark = { period: '2026-12-21', date: '2026-12-23', reason: 'calculation changed' };
+		expect(decodeMeasurementCost({ ...bare, marks: [mark], not_compared: mark })).toMatchObject({ marks: [mark], notCompared: mark });
+		expect(decodeMeasurementCost({ ...bare, not_compared: null }).notCompared).toBeNull();
+	});
+	it('rejects a malformed mark or not_compared before the chart can claim a wrong reason', () => {
+		const mark = { period: '2026-12-21', date: '2026-12-23', reason: 'calculation changed' };
+		for (const bad of [
+			{ marks: 'none' },
+			{ marks: [{ period: '2026-12-21', date: '2026-12-23' }] },
+			{ marks: [{ period: '2026-02-30', date: '2026-12-23', reason: 'calculation changed' }] },
+			{ marks: [{ period: '2026-12-21', date: '2026-12-23', reason: 5 }] },
+			{ not_compared: 'none' },
+			{ not_compared: { period: '2026-12-21', date: 'nope', reason: 'calculation changed' } },
+		]) expect(() => decodeMeasurementCost({ ...bare, ...bad })).toThrow('cost mark shape');
+		expect(decodeMeasurementCost({ ...bare, marks: [mark] }).notCompared).toBeNull();
+	});
+	it('replaces the change with the served reason when the windows do not compare, naming the period on weeks', () => {
+		const stat = text(render({ data: data({ notCompared: { period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' } }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('$5.00 per person-hour of work delivered, Sep 28 to Oct 4, n 25, not compared: calculation changed, week of Sep 28');
+		expect(stat).not.toContain('+100%');
+	});
+	it('names the day the change happened on Days when the windows do not compare', () => {
+		const days = { grain: 'days' as const, timezone: 'America/Los_Angeles', current: '2026-10-05', range: { from: '2026-09-21', to: '2026-10-04' }, latest: { from: '2026-09-28', to: '2026-10-04' }, previous: { from: '2026-09-21', to: '2026-09-27' } };
+		const stat = text(render({ grain: 'days', data: data({ period: days, notCompared: { period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' } }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('not compared: calculation changed, Dec 23');
+		expect(stat).not.toContain('+100%');
+	});
+	it('keeps the served change text when the server reports the windows as comparable', () => {
+		const stat = text(render({ data: data({ notCompared: null }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('+100% vs Sep 21 to Sep 27 (n 25)');
+	});
+	it('draws a served mark on the Cost chart with its reason in the legend key, dated as the headline dates it, and in the screen-reader row', () => {
+		const markup = render({ data: data({ marks: [{ period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' }] }) });
+		expect(markup.querySelectorAll('line.cmp-break')).toHaveLength(2);
+		expect(text(markup)).toContain('Dotted line: calculation changed, week of Sep 28; weeks on each side don’t compare');
+		expect(text(markup)).not.toContain('Dec 23');
+		expect([...markup.querySelectorAll('.sr-only table tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed, week of Sep 28']);
+	});
 });

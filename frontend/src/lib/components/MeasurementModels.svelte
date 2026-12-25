@@ -2,6 +2,7 @@
 	import {
 		loadMeasurementModels, MODEL_SIZE_CLASSES, type ModelRateReason, type ModelSizeCell, type ModelsState,
 	} from '$lib/stores/measurementModels';
+	import type { CostMark } from '$lib/stores/measurementCost';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { humanTokens } from '$lib/format';
 	import { stackWhenTooWide } from '$lib/actions/stackWhenTooWide';
@@ -17,7 +18,11 @@
 	/** Show the blended $ per accepted task beside the size columns; off, it shows only for a row with no size cell. */
 	const BLENDED_COLUMN = false;
 
-	let { state }: { state: ModelsState } = $props();
+	/**
+	 * `notCompared` is Cost's own decision for the same scope and windows: the mark its headline names while the windows
+	 * don't compare, null when they do, undefined until Cost has answered. A size class prints its percentage only on null.
+	 */
+	let { state, notCompared }: { state: ModelsState; notCompared: CostMark | null | undefined } = $props();
 	/** The Other row is dropped when no model fell under the floor. */
 	const rows = $derived(state.rows.filter((row) => !(row.other && row.tasks === 0)));
 	const sizeColumns = $derived(MODEL_SIZE_CLASSES.filter((size) => rows.some((row) => row.sizes.some((cell) => cell.size === size))));
@@ -58,11 +63,12 @@
 	function cell(row: Row, size: string): ModelSizeCell | undefined {
 		return row.sizes.find((entry) => entry.size === size);
 	}
-	/** One class's figure and its change: "$1.07 -7%", or "new" when the previous week had too few of the class. */
+	/** One class's figure and its change: "$1.07 -7%", "new" when the previous week had too few of the class, or the reason Cost gives for not comparing. */
 	function sizeRate(entry: ModelSizeCell): string {
 		const amount = `${entry.recording_gap ? 'at least ' : ''}${usd.format(entry.cost_per_task)}${entry.partial ? '*' : ''}`;
 		if (entry.change_reason === 'new') return `${amount} new`;
-		if (entry.cost_change === null) return amount;
+		if (entry.cost_change === null || notCompared === undefined) return amount;
+		if (notCompared) return `${amount} ${notCompared.reason}`;
 		return `${amount} ${entry.cost_change >= 0 ? '+' : ''}${Math.round(entry.cost_change * 100)}%`;
 	}
 	function firstTry(entry: ModelSizeCell): string {
@@ -135,7 +141,7 @@
 										{#each sizeColumns as size (size)}
 											{@const entry = cell(row, size)}
 											{#if entry}
-												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
+												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span class:reason={notCompared}>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
 											{:else}
 												<td class="size none">—</td>
 											{/if}
@@ -227,6 +233,8 @@
 	td.tasks { width: 8%; }
 	tbody th { font-weight: 700; }
 	.size span { white-space: nowrap; }
+	/* A reason is words, not a figure: it wraps, so it makes a size column no wider than its longest word. */
+	.size .reason { white-space: normal; }
 	/* Wide: the rate, then its first-try share on its own line, so the table fits beside the pie. */
 	.first-try { display: block; color: var(--text-secondary); }
 	.first-try .sep { display: none; }

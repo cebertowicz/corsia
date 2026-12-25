@@ -17,6 +17,7 @@ _KINDS = (
     ("artifact", "unrelated", "content_edited"),
     ("plan", "someone-elses-plan", "updated"),
     ("agent_roster", "user:other:workspace", "updated"),
+    ("connected_app", "someone-elses-app", "updated"),
 )
 
 
@@ -27,13 +28,13 @@ def db():
     connection.close()
 
 
-def _journal(db: sqlite3.Connection, count: int) -> None:
+def _journal(db: sqlite3.Connection, count: int, kinds=_KINDS) -> None:
     """Append ``count`` rows the thread is never owed, across the kinds a digest reads."""
     db.executemany(
         "INSERT INTO context_change_journal"
         "(object_kind,object_id,change_kind,summary,actor_thread_id,created_at) "
         "VALUES (?,?,?,'old','other','2026-12-24T00:00:00+00:00')",
-        [_KINDS[index % len(_KINDS)] for index in range(count)],
+        [kinds[index % len(kinds)] for index in range(count)],
     )
 
 
@@ -72,6 +73,45 @@ def test_a_digest_costs_the_same_however_long_the_journal_is(db, monkeypatch):
     short = _digest_steps(db)
     _journal(db, 4000)
     assert _digest_steps(db) < short + 500
+
+
+def test_the_app_note_read_visits_only_the_app_rows_a_thread_missed(db):
+    from infra.passive_relevant import APP_NOTE_READ_SQL
+
+    def read(after: int) -> tuple[int, int]:
+        steps = 0
+
+        def count() -> int:
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(count, 1)
+        try:
+            rows = db.execute(APP_NOTE_READ_SQL, (after, 1_000_000, "thread")).fetchall()
+        finally:
+            db.set_progress_handler(None, 0)
+        return steps, len(rows)
+
+    def app_rows(count: int) -> int:
+        """Append ``count`` rows for each of three apps and return the journal's head."""
+        db.executemany(
+            "INSERT INTO context_change_journal(object_kind,object_id,change_kind,summary,created_at) "
+            "VALUES ('connected_app',?,'updated','app','2026-12-24T00:00:00+00:00')",
+            [(f"app-{index % 3}",) for index in range(3 * count)],
+        )
+        return db.execute("SELECT MAX(seq) FROM context_change_journal").fetchone()[0]
+
+    head = app_rows(1)
+    app_rows(1)
+    few, found = read(head)
+    assert found == 3
+    head = app_rows(1000)  # read already
+    _journal(db, 4000, _KINDS[:4])  # missed, of other kinds
+    app_rows(1)
+    many, found = read(head)
+    assert found == 3
+    assert many < few + 500
 
 
 def test_each_kind_a_thread_is_owed_still_reaches_it(db, monkeypatch):

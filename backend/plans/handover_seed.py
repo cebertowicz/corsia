@@ -81,6 +81,25 @@ def seed_worker_hand_over(
     )
 
 
+#: The close reason of a reviewer's returned step when its review is handed over again.
+HANDED_OVER_AGAIN = "Handed over again: the check script did not settle this return"
+
+
+def close_unsettled_return(connection, node, *, actor_id: str | None, provenance: str) -> None:
+    """Close the reviewer's steps behind a return its check script left unsettled.
+
+    Handing the review over again seeds the reviewer a new step, and that step's verdict
+    alone is the new return: left in review, the old one would hold back the seed and
+    its verdict would be read together with the new one.
+    """
+    from plans import closure, delegation_harvest
+
+    for leaf in delegation_harvest.returned_steps(connection, node):
+        closure.close_node(
+            str(leaf["id"]), reason=HANDED_OVER_AGAIN, actor_id=actor_id, provenance=provenance, db=connection,
+        )
+
+
 def seed_review_hand_over(connection, node, worker: str, *, actor_id: str | None, provenance: str) -> None:
     """Seed the reviewer's own step when ``node`` is a review step; nothing else.
 

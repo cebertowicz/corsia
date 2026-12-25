@@ -460,20 +460,13 @@ def test_restart_keeps_warm_markers_and_clears_expired_ones_unfolded() -> None:
         db.close()
 
 
-def test_recovery_reads_at_most_one_bounded_page_oldest_first(monkeypatch) -> None:
-    """Boot work stays bounded no matter how many markers are pending.
-
-    The marker backlog on the first boot after this change is unbounded --
-    every marker written under the old rules is still pending -- and each
-    candidate costs a threads lookup plus a full model resolution, so the
-    page size is what keeps boot from scaling with the backlog.
-    """
-    from infra.idle_checkpoints import IDLE_RECOVER_LIMIT, recover_idle_markers
+def test_recovery_keeps_every_warm_marker_oldest_first() -> None:
+    """By a later boot, a warm marker left behind has usually expired."""
+    from infra.idle_checkpoints import recover_idle_markers
 
     now = datetime(2026, 1, 1, 12, 0, 0)
-    total = IDLE_RECOVER_LIMIT + 5
+    total = 60
     db = _db()
-    resolved: list[str] = []
     try:
         for index in range(total):
             thread_id = f"thread-{index:03d}"
@@ -483,45 +476,35 @@ def test_recovery_reads_at_most_one_bounded_page_oldest_first(monkeypatch) -> No
             _turn(db, thread_id, f"{thread_id}-turn", status="completed", pending=1,
                   ended_at=(now - timedelta(seconds=120 - index)).isoformat())
 
-        import infra.idle_checkpoints as idle_checkpoints
-
-        original = idle_checkpoints.idle_checkpoint_eligible
-
-        def counting(connection, thread_id, model):
-            resolved.append(thread_id)
-            return original(connection, thread_id, model)
-
-        monkeypatch.setattr(idle_checkpoints, "idle_checkpoint_eligible", counting)
-
         live = recover_idle_markers(now=now, db=db)
 
-        assert len(live) == IDLE_RECOVER_LIMIT
-        assert [due.turn_id for due in live] == [
-            f"thread-{index:03d}-turn" for index in range(IDLE_RECOVER_LIMIT)
-        ]
-        # Per-row model resolution is paid only for the bounded page.
-        assert len(resolved) == IDLE_RECOVER_LIMIT
-        # Everything past the bound is left pending for a later boot, not lost.
-        for index in range(IDLE_RECOVER_LIMIT, total):
-            assert _pending(db, f"thread-{index:03d}-turn") == 1
+        turn_ids = [f"thread-{index:03d}-turn" for index in range(total)]
+        assert [due.turn_id for due in live] == turn_ids
+        assert all(_pending(db, turn_id) == 1 for turn_id in turn_ids)
     finally:
         db.close()
 
 
-def test_recovery_finds_a_fresh_marker_behind_a_large_expired_backlog() -> None:
-    """A pile of ancient markers must not starve a still-warm one out.
+def test_recovery_resolves_no_model_for_an_expired_backlog(monkeypatch) -> None:
+    """Boot cost follows the last few minutes' Turns, not an old backlog.
 
-    Expiring an ancient marker needs no model resolution, so that clearing
-    is unbounded and happens in one pass regardless of backlog size; only
-    the bounded page of still-possibly-warm candidates pays resolution
-    cost. A naive oldest-first LIMIT page would fill up entirely with
-    ancient junk and never even look at a marker that ended moments ago.
+    Expiring an ancient marker needs no model resolution, so all of them are
+    cleared in one pass, and only a marker that could still be warm pays it.
     """
-    from infra.idle_checkpoints import IDLE_RECOVER_LIMIT, recover_idle_markers
+    import infra.idle_checkpoints as idle_checkpoints
+    from infra.idle_checkpoints import recover_idle_markers
 
     now = datetime(2026, 1, 1, 12, 0, 0)
-    ancient_count = IDLE_RECOVER_LIMIT + 5
+    ancient_count = 60
     db = _db()
+    resolved: list[str] = []
+    original = idle_checkpoints.idle_checkpoint_eligible
+
+    def counting(connection, thread_id, model):
+        resolved.append(thread_id)
+        return original(connection, thread_id, model)
+
+    monkeypatch.setattr(idle_checkpoints, "idle_checkpoint_eligible", counting)
     try:
         for index in range(ancient_count):
             thread_id = f"ancient-{index:03d}"
@@ -535,6 +518,7 @@ def test_recovery_finds_a_fresh_marker_behind_a_large_expired_backlog() -> None:
         live = recover_idle_markers(now=now, db=db)
 
         assert [due.turn_id for due in live] == ["fresh-turn"]
+        assert resolved == ["fresh"]
         for index in range(ancient_count):
             assert _pending(db, f"ancient-{index:03d}-turn") == 0
     finally:

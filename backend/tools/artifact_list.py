@@ -24,6 +24,8 @@ from tools.artifact_tool_helpers import to_json
 
 _PAGE_SIZE = 50
 _STATES = {"overdue", "never_verified"}
+#: One fixed line on a listing the wall narrowed, with no count to leak.
+LEFT_OUT_NOTICE = "Shared documents in projects this agent can't read were left out."
 
 
 def _shared_document_rows(
@@ -33,8 +35,11 @@ def _shared_document_rows(
     user_id: str,
     owned: bool,
     state: str | None,
-) -> list[dict[str, Any]]:
-    """Return every accessible shared document row matching the filters."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Every accessible shared document row matching the filters, and whether this agent is walled from any project.
+
+    Another project's documents are left out, except the agent's own (``owned``): it can still hand those over.
+    """
     owner_states = ",".join("?" for _ in OWNER_REGISTRATION_STATES)
     rows = db.execute(
         f"""SELECT i.id, i.title, i.path, i.external_id, i.metadata,
@@ -50,12 +55,16 @@ def _shared_document_rows(
     owner_principal = acting_owner(actor_thread_id, False, db=db)
     now = datetime.now(timezone.utc)
     from infra import config
+    from tools.project_fence import fence_for_thread
 
+    # An owned listing holds only this agent's own documents, so nothing is left out of it.
+    fence = None if owned else fence_for_thread(actor_thread_id, db=db)
     # Resolve roots once, from the selected workspace root like every other
     # shared-root caller, and each owner's access and label once.
     roots = shared_roots(workspace=config.WORKSPACE, db=db)
     access: dict[str, bool] = {}
     labels: dict[str, str] = {}
+    resolved: dict[Path, Path] = {}
     results = []
     for raw in rows:
         row = dict(raw)
@@ -67,7 +76,10 @@ def _shared_document_rows(
         if not access[owner]:
             continue
         path = row["path"] or row["external_id"]
-        if not path or not is_under_shared_roots(path, roots):
+        if not path or not is_under_shared_roots(path, roots, memo=resolved):
+            continue
+        # Before the file's freshness is read, and before anything counts toward the page or the total.
+        if fence is not None and fence.matching_root(Path(path)) is not None:
             continue
         metadata = parse_metadata(row["metadata"])
         projection = freshness(path, metadata, now)
@@ -83,7 +95,7 @@ def _shared_document_rows(
             "update_trigger": metadata.get("update_trigger"),
             "freshness": projection,
         })
-    return results
+    return results, fence is not None and bool(fence.roots)
 
 
 class ArtifactListTool(Tool):
@@ -103,7 +115,8 @@ class ArtifactListTool(Tool):
         return (
             "List registered shared documents with owner, full update trigger, and "
             "freshness. Set owned=true for documents owned by the current agent or "
-            "its persistent parent. Returns 50 rows per page. An owner clears a "
+            "its persistent parent. Other projects' documents are left out. "
+            "Returns 50 rows per page. An owner clears a "
             "never_verified or overdue row with artifact_update mark_verified=true."
         )
 
@@ -141,7 +154,7 @@ class ArtifactListTool(Tool):
         def _list() -> dict[str, Any]:
             db = get_db()
             try:
-                results = _shared_document_rows(
+                results, walled = _shared_document_rows(
                     db,
                     actor_thread_id=actor_thread_id,
                     user_id=actor["user_id"],
@@ -154,6 +167,7 @@ class ArtifactListTool(Tool):
                     "rows": page,
                     "next_cursor": str(next_offset) if next_offset < len(results) else None,
                     "total": len(results),
+                    **({"notice": LEFT_OUT_NOTICE} if walled else {}),
                 }
             finally:
                 db.close()

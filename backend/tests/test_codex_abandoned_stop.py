@@ -110,7 +110,7 @@ async def test_app_server_abandoned_while_starting_is_stopped_at_the_latest_at_s
     monkeypatch, owned, kill_refused,
 ):
     from subagents import codex_runtime, codex_runtime_support
-    from subagents.codex_process import CodexProcessGroup
+    from infra.process_group import OwnedProcessGroup
 
     before_spawn, spawn = threading.Event(), threading.Event()
     session = CodexAppServerSession(binary=sys.executable, task=None, control_only=True)
@@ -133,7 +133,7 @@ async def test_app_server_abandoned_while_starting_is_stopped_at_the_latest_at_s
         assert list(codex_runtime_support._SET_ASIDE_SESSIONS.values()) == [(THREAD, session)]
         with monkeypatch.context() as patched:
             if kill_refused:
-                patched.setattr(CodexProcessGroup, "send", refuse)
+                patched.setattr(OwnedProcessGroup, "send", refuse)
             spawn.set()
             with pytest.raises(PermissionError if kill_refused else RuntimeError):
                 await starting

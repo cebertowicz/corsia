@@ -47,6 +47,23 @@ def add_raw(db, id, thread, source, model=PRICED_MODEL, created="2026-09-20T01:0
          prompt + completion + cache_creation + cache_read, created, manifest))
 
 
+def test_usage_by_kind_prices_one_hour_writes_without_exposing_the_count(usage_audit):
+    path, read = usage_audit
+    with sqlite3.connect(path) as db:
+        add_raw(db, "split", "caller", "external_harness:claude-code",
+                prompt=0, completion=0, cache_creation=1000)
+        db.execute("UPDATE llm_usage SET cache_creation_1h_tokens=600 WHERE id='split'")
+        add_raw(db, "refused", "caller", "external_harness:claude-code",
+                prompt=0, completion=0, cache_creation=1000)
+        db.execute("UPDATE llm_usage SET cache_creation_1h_tokens=900, total_tokens=7 WHERE id='refused'")
+    rows = read()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["dollars"] == pytest.approx((400 * 2.5 + 600 * 4) / 1_000_000)
+    assert rows[0]["cache_write"] == 2000
+    assert rows[0]["unpriced_calls"] == 1
+    assert "cache_creation_1h_tokens" not in rows[0]
+
+
 def test_each_kind_gets_its_rows(usage_audit):
     path, read = usage_audit
     rows = [
