@@ -115,7 +115,8 @@ def test_each_pipe_is_a_socket_on_both_ends():
     async def main() -> None:
         kinds = "import os, stat; print([stat.S_ISSOCK(os.fstat(fd).st_mode) for fd in (0, 1, 2)])"
         child = await asyncio.create_subprocess_exec(sys.executable, "-c", kinds, stdin=PIPE, stdout=PIPE, stderr=PIPE)
-        ours = [child._transport.get_pipe_transport(fd).get_extra_info("pipe") for fd in (0, 1, 2)]
+        transport = child._transport  # type: ignore[attr-defined]
+        ours = [transport.get_pipe_transport(fd).get_extra_info("pipe") for fd in (0, 1, 2)]
         assert all(isinstance(end, socket.socket) for end in ours)
         assert await child.communicate() == (b"[True, True, True]\n", b"")
 
