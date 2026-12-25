@@ -74,17 +74,17 @@ async def test_a_finished_commands_log_is_deleted_off_the_loop(tmp_path, deletes
 
 
 async def test_a_cancelled_command_still_gets_its_log_and_its_finished_record(tmp_path, monkeypatch):
-    from host_access import processes
+    from host_access import foreground_log
 
     writing, release = threading.Event(), threading.Event()
-    original = processes.write_foreground_log
+    original = foreground_log.write_foreground_log
 
     def slow_write(*args, **kwargs):
         writing.set()
         assert release.wait(20)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(processes, "write_foreground_log", slow_write)
+    monkeypatch.setattr(foreground_log, "write_foreground_log", slow_write)
     owner = _owner(tmp_path)
     try:
         command = asyncio.ensure_future(_run(owner))
@@ -100,6 +100,75 @@ async def test_a_cancelled_command_still_gets_its_log_and_its_finished_record(tm
     finally:
         release.set()
         await owner.shutdown()
+
+
+async def test_a_timed_out_commands_log_is_written_before_its_record_can_go(tmp_path, monkeypatch):
+    from host_access import foreground_log
+
+    writing, release = threading.Event(), threading.Event()
+    original = foreground_log.write_foreground_log
+
+    def slow_write(*args, **kwargs):
+        writing.set()
+        assert release.wait(20)
+        return original(*args, **kwargs)
+
+    owner = _owner(tmp_path)
+    monkeypatch.setattr(foreground_log, "write_foreground_log", slow_write)
+    try:
+        command = asyncio.ensure_future(owner.spawn(
+            [sys.executable, "-c", "import time; time.sleep(60)"], thread_id="thread-a", turn_id="turn-a",
+            cwd=Path.cwd(), env=os.environ, timeout_seconds=0.2, background=False,
+        ))
+        assert await asyncio.to_thread(writing.wait, 20)
+        (runtime,) = owner._runtimes.values()
+        assert runtime.record.terminal_state != "running"
+        assert owner._prune_terminal_records() == []
+        release.set()
+        result = await command
+        assert result.timed_out and result.record.log_path.exists()
+        assert owner._prune_terminal_records() == [result.record.log_path]
+    finally:
+        release.set()
+        await owner.shutdown()
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+async def test_a_failed_log_write_never_hides_a_cancel(tmp_path, monkeypatch, cancelled):
+    from host_access import foreground_log
+
+    writing, release = threading.Event(), threading.Event()
+
+    def full_disk(*_args, **_kwargs):
+        writing.set()
+        assert release.wait(20)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
+    owner = _owner(tmp_path)
+    try:
+        command = asyncio.ensure_future(_run(owner))
+        assert await asyncio.to_thread(writing.wait, 20)
+        if cancelled:
+            command.cancel()
+            await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancelled else OSError):
+            await command
+    finally:
+        release.set()
+        await owner.shutdown()
+
+
+def test_a_log_lines_relative_file_name_survives_a_missing_working_folder(monkeypatch):
+    from infra.otel_logs import capture
+
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(os, "getcwd", gone)
+
+    assert capture._relative_path("folder/<string>") == "<string>"
 
 
 def test_naming_a_log_lines_file_never_reads_the_disk(monkeypatch):

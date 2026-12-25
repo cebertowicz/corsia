@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from infra.db_async import run_off_db
+
+if TYPE_CHECKING:
+    from host_access.processes import _RuntimeProcess
 
 
 def prepare_log_path(process_dir: Path, handle: str, finished: Iterable[Path]) -> Path:
@@ -24,3 +33,29 @@ def write_foreground_log(log_path: Path, stdout: bytes, stderr: bytes, *, max_by
     )
     with os.fdopen(descriptor, "wb") as log_file:
         log_file.write(payload[: max_bytes])
+
+
+@contextmanager
+def log_pending(runtime: _RuntimeProcess) -> Iterator[None]:
+    """Keep the command's record while its log may still be written, so pruning never misses the file."""
+    runtime.log_pending = True
+    try:
+        yield
+    finally:
+        runtime.log_pending = False
+
+
+async def write_then_finish(
+    runtime: _RuntimeProcess, stdout: bytes, stderr: bytes, *, max_bytes: int,
+    finish: Callable[[_RuntimeProcess], Awaitable[bool]] | None,
+) -> bool | Exception:
+    """Write the log, then ``finish`` the record; run it shielded, so a cancel never leaves one without the other.
+
+    A failure is returned, not raised, so a cancel that arrives meanwhile still ends the command as cancelled.
+    """
+    try:
+        await run_off_db(write_foreground_log, runtime.record.log_path, stdout, stderr, max_bytes=max_bytes)
+        return False if finish is None else await finish(runtime)
+    except Exception as exc:
+        logger.warning("managed process {} did not settle: {!r}", runtime.record.handle, exc)
+        return exc

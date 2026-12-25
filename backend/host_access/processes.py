@@ -31,7 +31,7 @@ from host_access.managed_lifecycle import (
     LONG_RUNNING_TAIL_BYTES,
     ManagedLifecycleMixin,
 )
-from host_access.foreground_log import prepare_log_path, write_foreground_log
+from host_access.foreground_log import log_pending, prepare_log_path, write_then_finish
 from host_access.managed_runtime import read_log_tail
 from host_access.process_launch import (
     bind_process_launch,
@@ -162,6 +162,7 @@ class _RuntimeProcess:
     pending_reason: str | None = None
     transition_task: asyncio.Task[None] | None = None
     admitting: bool = False
+    log_pending: bool = False  # a foreground command's log may still be written, whatever its state
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,7 +442,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
     def _prune_terminal_records(self) -> list[Path]:
         """Drop settled finished records once the table reaches ``prune_settled_at``; return the logs to delete.
 
-        Live records, and finished ones whose transition or cleanup is pending, are kept;
+        Live records, and finished ones whose log, transition or cleanup is pending, are kept;
         no spawn is refused. 128 basis: the owner's original value, unmeasured.
         """
         finished: list[Path] = []
@@ -451,6 +452,7 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                     (handle, runtime)
                     for handle, runtime in self._runtimes.items()
                     if runtime.record.terminal_state in _TERMINAL_STATES
+                    and not runtime.log_pending
                     and not self._lifecycle_cleanup_pending(runtime)
                 ),
                 None,
@@ -633,9 +635,8 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
                 name=f"managed-process-output:{handle}",
             )
 
-        return await self._wait_foreground(
-            runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter,
-        )
+        with log_pending(runtime):
+            return await self._wait_foreground(runtime, timeout_seconds=float(timeout_seconds), output_filter=output_filter)
 
     async def _wait_foreground(
         self,
@@ -674,7 +675,10 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
         stderr = self._redact_owner_marker(stderr, runtime.owner_marker)
         if output_filter is not None:
             stdout, stderr = output_filter(stdout), output_filter(stderr)
-        undeclared = await self._shield_cleanup(self._settle_foreground(runtime, stdout, stderr, timed_out=timed_out))
+        undeclared = await self._shield_cleanup(write_then_finish(
+            runtime, stdout, stderr, max_bytes=self.max_log_bytes, finish=None if timed_out else self._finish_normal_foreground))
+        if isinstance(undeclared, Exception):
+            raise undeclared
         return ForegroundProcessResult(
             record=runtime.record, stdout=stdout, stderr=stderr,
             returncode=int(runtime.process.returncode or 0),
@@ -682,11 +686,6 @@ class ProcessOwner(BrowserProcessMixin, ManagedLifecycleMixin):
             undeclared_background_stopped=undeclared,
             stop_reason=runtime.pending_reason,
         )
-
-    async def _settle_foreground(self, runtime: _RuntimeProcess, stdout: bytes, stderr: bytes, *, timed_out: bool) -> bool:
-        """Write the log, then finish the record; shielded, so a cancel never leaves one without the other."""
-        await run_off_db(write_foreground_log, runtime.record.log_path, stdout, stderr, max_bytes=self.max_log_bytes)
-        return False if timed_out else await self._finish_normal_foreground(runtime)
 
     async def _finish_normal_foreground(
         self,

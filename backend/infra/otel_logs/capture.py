@@ -158,10 +158,13 @@ def _format_exception(exc_type: Any, exc_value: Any, exc_tb: Any) -> str | None:
 
 
 def _relative_path(path: str | None) -> str | None:
-    """The path below the repository, else the bare name; text only, as this runs in every log call."""
+    """The path below the repository, else the bare name; never looks at the file, as this runs in every log call."""
     if not path:
         return None
-    absolute = Path(os.path.abspath(path))
+    try:
+        absolute = Path(os.path.abspath(path))
+    except OSError:  # a relative name, and the working directory is gone
+        return Path(path).name
     for root in _REPO_ROOTS:
         if absolute.is_relative_to(root):
             return absolute.relative_to(root).as_posix()
