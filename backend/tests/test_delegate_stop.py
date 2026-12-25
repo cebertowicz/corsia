@@ -103,15 +103,17 @@ async def test_a_worker_started_during_the_stop_is_stopped_too(spawns_during_sto
 
 
 @pytest.mark.asyncio
-async def test_a_standing_agent_beneath_a_late_worker_is_left_alone(spawns_during_stop):
-    await _stop("parent", "worker")
+async def test_a_standing_agent_beneath_a_late_worker_is_left_alone_and_named(spawns_during_stop):
+    out = await _stop("parent", "worker")
+    assert out.count("late-standing: skipped, a standing agent") == 1
+    assert [e["standing_skipped"] for e in spawns_during_stop.events] == [1]
     assert _state(spawns_during_stop.db, "late")[0] == "archived"
     assert _state(spawns_during_stop.db, "late-standing")[0] == "active"
     assert _state(spawns_during_stop.db, "under-late-standing")[0] == "active"
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_on_a_later_look_keeps_the_result(tree, monkeypatch):
+async def test_a_refusal_on_a_later_look_is_said_and_keeps_the_result(tree, monkeypatch):
     from tools import delegation_stop
 
     plan, calls = delegation_stop._stop_plan, []
@@ -123,6 +125,8 @@ async def test_a_refusal_on_a_later_look_keeps_the_result(tree, monkeypatch):
     monkeypatch.setattr(delegation_stop, "_stop_plan", refuse_later)
     out = await _stop("parent", "worker")
     assert len(calls) == 2 and "Error" not in out
+    assert "Could not check for workers started beneath worker during the stop" in out
+    assert "so one may still be running: refused" in out
     assert "worker: was idle" in out and "grand: was idle" in out
 
 

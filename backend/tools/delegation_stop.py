@@ -142,11 +142,12 @@ async def _stop_one(sid: str, why: str | None, notify_parent: bool) -> tuple[str
 
 
 async def _stop_all(
-    caller: str, target: str, user_id: str, stop: list[str], why: str | None, notify_parent: bool,
+    caller: str, target: str, user_id: str, stop: list[str], skipped: list[str], why: str | None, notify_parent: bool,
 ) -> tuple[list[str], bool, list[str | None]]:
     """Stop each thread once: the ones listed, then any started while those were being stopped.
 
-    Returns (one result line each, an open step still delegates to the target, each stop's outcome).
+    A standing agent that a later look finds is added to ``skipped``.
+    Returns (the result lines, an open step still delegates to the target, each stop's outcome).
     """
     lines: list[str] = []
     outcomes: dict[str, str | None] = {}
@@ -158,8 +159,13 @@ async def _stop_all(
             lines.append(line)
         # A worker lower in the list ran on while those above it were stopped, so it may have
         # started another. Look again until every thread beneath the target has been handled.
-        beneath, _, _, refused = await run_in_db(_stop_plan, caller, target, user_id)
-        stop = [] if refused else [sid for sid in beneath if sid not in outcomes]
+        beneath, standing, _, refused = await run_in_db(_stop_plan, caller, target, user_id)
+        stop = [sid for sid in beneath if sid not in outcomes]
+        skipped += [sid for sid in standing if sid not in skipped]
+        if refused:
+            lines.append(
+                f"Could not check for workers started beneath {target} during the stop, so one may still be "
+                f"running: {refused.removeprefix('Error: ')}")
     return lines, step_open, list(outcomes.values())
 
 
@@ -212,7 +218,7 @@ class DelegateStopTool(Tool):
         if refusal:
             return refusal
         lines, step_open, outcomes = await _stop_all(
-            caller, target, current["user_id"], stop, (reason or "").strip() or None, caller != parent)
+            caller, target, current["user_id"], stop, skipped, (reason or "").strip() or None, caller != parent)
         ended = [outcome for outcome in outcomes if outcome is not None]
         _record_stop(caller, len(outcomes), len(ended), sum(outcome != "stopped" for outcome in ended),
                      len(skipped), caller == parent)
