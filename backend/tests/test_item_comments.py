@@ -18,10 +18,17 @@ from plans import decisions, service
 from tests.plan_writer_authorizer import raw_plan_seed
 from test_chat_comment_not_in_chat import frames, notices, publish_only, user_rows  # noqa: F401
 
-WAITING_DECISION = "A comment on a decision is a question or a remark, not their answer to it."
-CLOSED_DECISION = ("[A comment on a decision that no longer waits for them: if it goes against what they chose, "
-                   "stop the work it affects and ask them.]\n")
-TASK_LINE = "[A comment on a task"
+# Word for word, so a change to what agents are told is a change here too.
+WAITING_DECISION = (
+    "[A comment on a decision is a question or a remark, not their answer to it. The marked words only show what the "
+    "note is about. Don't go ahead or treat the decision as answered because of a comment, even one that sounds like a "
+    "yes. Only if the note itself says which one they want, ask them to choose it on the decision. Read the decision "
+    "again before you change it.]\n"
+)
+CLOSED_DECISION = (
+    "[A comment on a decision that no longer waits for them: if it goes against what they chose, stop the work it "
+    "affects and ask them.]\n"
+)
 GONE = (400, "comment_quote_gone")
 
 
@@ -37,6 +44,13 @@ def lines(db, input_id="box-1") -> str:
     from core.reply_context import reply_context_lines
 
     return reply_context_lines(stored(db, input_id))
+
+
+def adds_no_line(text: str) -> bool:
+    """The reply grounding is the last thing said, as for a chat comment."""
+    from core.reply_context import _REPLY_GROUNDING
+
+    return text.count(_REPLY_GROUNDING) == 1 and text.endswith(_REPLY_GROUNDING)
 
 
 def refused(item, **changes) -> tuple[int, str]:
@@ -56,7 +70,7 @@ def test_a_comment_on_a_decision_reaches_its_agent_with_the_decision_named(db):
     assert (f' {cid}. On the decision "Which bank to use" ({key}, waiting for their answer when they wrote this): '
             'marked "the joint account" | note: what happens to the card?]\n') in text
     assert text.count(WAITING_DECISION) == 1
-    assert CLOSED_DECISION not in text and TASK_LINE not in text
+    assert CLOSED_DECISION not in text
     assert text.index("[Reply grounding:") < text.index(WAITING_DECISION)
 
 
@@ -67,7 +81,7 @@ def test_a_comment_on_a_task_that_asks_something_carries_the_question_and_the_an
     text, cid = lines(db), stored(db)["comments"][0]["cid"]
     assert (f' {cid}. On the task "{question}" ({key}, waiting for them to do it when they wrote this): '
             f'marked "{question}" | note: Tuesday]\n') in text
-    assert "[Reply grounding:" in text and "[A comment on a " not in text
+    assert adds_no_line(text)
 
 
 def test_the_title_is_escaped_as_the_quote_is(db):
@@ -178,7 +192,7 @@ def test_a_task_that_ended_is_accepted_as_no_longer_waiting(db, how):
     post(f"task:{node}")
     text = lines(db)
     assert "no longer waiting for them when they wrote this" in text
-    assert "[Reply grounding:" in text and "[A comment on a " not in text
+    assert adds_no_line(text)
 
 
 def test_a_decision_is_accepted_after_its_plan_is_archived(db):
@@ -189,23 +203,15 @@ def test_a_decision_is_accepted_after_its_plan_is_archived(db):
     assert "no longer waiting for them when they wrote this" in lines(db)
 
 
-def test_each_kind_of_item_in_one_message_has_its_line_once():
+def test_each_line_is_said_once_however_many_comments_it_is_for():
     from core.reply_context import reply_context_lines
 
+    kinds = [("task", True), ("decision", True), ("decision", True), ("task", False), ("decision", False)]
     comments = [
         {**item_comment(f"{kind}:{n}"), "cid": f"c1.{n}", "item_title": "T", "item_waiting": waiting}
-        for n, (kind, waiting) in enumerate([("task", True), ("task", True), ("task", False), ("decision", True)], 1)
+        for n, (kind, waiting) in enumerate(kinds, 1)
     ]
-    text = reply_context_lines({"render": 2, "comments": comments})
-    assert [text.count(line) for line in (WAITING_DECISION, CLOSED_DECISION, TASK_LINE)] == [1, 0, 0]
-
-
-def test_a_line_left_out_of_the_table_prints_nothing(monkeypatch):
-    from core import reply_context
-
-    monkeypatch.setattr(reply_context, "ITEM_GROUNDING", {})
-    comment = {**item_comment("task:1"), "cid": "c1.1", "item_title": "T", "item_waiting": True}
-    assert reply_context.reply_context_lines({"render": 2, "comments": [comment]}).endswith(reply_context._REPLY_GROUNDING)
+    assert reply_context_lines({"render": 2, "comments": comments}).endswith(WAITING_DECISION + CLOSED_DECISION)
 
 
 # -- the item itself, the agent's effort, and Retry

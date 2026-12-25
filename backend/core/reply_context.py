@@ -101,25 +101,25 @@ def _item_row(item: dict) -> str:
             f'{_reply_to(item)}: marked "{quote}" | note: {note}')
 
 
-# What a comment on each kind of item means, by (kind, whether it waited for the person). Each is
-# said once, after the reply grounding, to the turn that gets the comments. One left out prints
-# nothing: a comment on a task needs no line of its own.
-ITEM_GROUNDING: dict[tuple[str, bool], str] = {
-    ("decision", True): (
-        "A comment on a decision is a question or a remark, not their answer to it. Don't go ahead or treat it "
-        "as answered because of a comment, even one that sounds like a yes. If their note says which one they "
-        "want, ask them to choose it on the decision. Read the decision again before you change it."
+# What a comment on a decision means, by whether it still waited for the person. Each is said once,
+# after the reply grounding, to the turn that gets the comments. A comment on a task needs no line.
+DECISION_GROUNDING = {
+    True: (
+        "A comment on a decision is a question or a remark, not their answer to it. The marked words only show "
+        "what the note is about. Don't go ahead or treat the decision as answered because of a comment, even one "
+        "that sounds like a yes. Only if the note itself says which one they want, ask them to choose it on the "
+        "decision. Read the decision again before you change it."
     ),
-    ("decision", False): (
+    False: (
         "A comment on a decision that no longer waits for them: if it goes against what they chose, stop the "
         "work it affects and ask them."
     ),
 }
 
 
-def _item_grounding(comments: list[dict]) -> str:
-    present = dict.fromkeys((_item_kind(item), item["item_waiting"]) for item in comments if _is_item_row(item))
-    return "".join(f"[{ITEM_GROUNDING[key]}]\n" for key in present if key in ITEM_GROUNDING)
+def _decision_grounding(comments: list[dict]) -> str:
+    present = dict.fromkeys(item["item_waiting"] for item in comments if _is_item_row(item) and _item_kind(item) == "decision")
+    return "".join(f"[{DECISION_GROUNDING[waiting]}]\n" for waiting in present)
 
 
 # The turn that gets the comments is told how to answer them; a later history read is not.
@@ -172,7 +172,7 @@ def reply_context_lines(value: Any) -> str:
     if comments:
         comments += _REPLY_GROUNDING
         if _version(value) >= REPLY_CONTEXT_RENDER_ITEMS:
-            comments += _item_grounding(value["comments"])
+            comments += _decision_grounding(value["comments"])
     if comments and value.get("possible_duplicate") is True:
         comments += f"{DELIVERY_WARNING}\n"
     return (
