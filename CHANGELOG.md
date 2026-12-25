@@ -113,6 +113,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When the files on disk are newer than the CORSIA that is running, `corsia restart` and `corsia stop` now wait for agents' running turns, up to the usual limit. Before, they could skip that wait and cut the turns off. If CORSIA can't be asked to wait, the command now says why.
 - When your Claude plan resets one model's weekly limit early, that model is available again on the account as soon as CORSIA next reads its usage. Opening the model picker now starts that read. Before, CORSIA kept showing the model as used up, and kept its work off that account, until the original reset time.
 - When you let CORSIA look for the projects you already work on, the list no longer stops at the 50 most recent folders, and no longer leaves out a folder because you last used it with Codex more than 180 days ago.
+- When you stop an agent on Codex in the moment its program is starting, nothing of that program keeps running. Before, programs it had already started could live on unseen, still holding what they held, like a file lock. An agent on Claude Code stopped at that moment can still leave programs running.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
 
