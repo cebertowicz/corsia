@@ -64,7 +64,7 @@ The state folder is `~/Library/Application Support/CORSIA/state` for the desktop
 
 **At rest:** CORSIA adds no encryption of its own. Turn on FileVault (macOS) or disk encryption (Linux) to protect the disk when the machine is off or locked. While you are signed in, anything running as your user can read these files.
 
-**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more. CORSIA never deletes a chat's messages because of its age, archived or not. Deleting a chat from the sidebar deletes its messages. A chat you archive yourself leaves the sidebar, and the app can't list, restore or delete it. Long tool outputs are trimmed after 30 days once a checkpoint covers them. What agents recorded about a correction is erased with its chat, or 30 days after the file of the document it was made on is gone. Source: `backend/core/thread_lifecycle.py`, `backend/core/correction_erase.py`. Lease and review records are kept; see [Audit](audit.md).
+**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more. CORSIA never deletes a chat's messages because of its age, archived or not. Deleting a chat from the sidebar deletes its messages. A chat you archive yourself leaves the sidebar, and the app can't list, restore or delete it. Each tool result, short or long, is replaced by a note of its size after 30 days once a checkpoint covers it. What agents recorded about a correction is erased with its chat, or 30 days after the file of the document it was made on is gone. Source: `backend/core/thread_lifecycle.py`, `backend/core/correction_erase.py`. Lease and review records are kept; see [Audit](audit.md).
 
 ## Removing everything
 

@@ -2,7 +2,7 @@
 
 What CORSIA records about what agents and people did, where it's kept, for how long, and how to read it.
 
-**In short:** every lease, every reviewed command and every change to a connected app or account is recorded in CORSIA's database, with no automatic deletion. Ordinary agent actions are recorded only in the chat that made them: long results are trimmed after 30 days, and the rest goes when the chat is deleted. The records aren't tamper-proof: anything running as your user can change them.
+**In short:** every lease, every reviewed command and every change to a connected app or account is recorded in CORSIA's database, with no automatic deletion. Ordinary agent actions are recorded only in the chat that made them. After 30 days, once a checkpoint covers it, a tool result is replaced by a note of its size; the rest goes when the chat is deleted. The records aren't tamper-proof: anything running as your user can change them.
 
 ## What's recorded
 
@@ -13,7 +13,7 @@ What CORSIA records about what agents and people did, where it's kept, for how l
 | Connected apps | Each add, approval, reach change and removal, with whether a person, agent or CORSIA did it, and the reach before and after. Refused agent attempts too | No deletion path found | `connected_app_audit` table |
 | Google, Microsoft and mail-host accounts | Connect, sign-in, sign-out and removal, with who did it and why | No deletion path found | `connected_account_audit` table |
 | Email screen verdicts | One verdict per message; never the mail itself | 90 days | `backend/connections/mail/email_screen.py` |
-| Everything an agent did in a chat: its messages, every tool call and shell command, and the results | The chat's messages | Long results trimmed after 30 days once a checkpoint covers them; messages never deleted because of a chat's age, only when the chat is deleted ([Data and privacy](data-and-privacy.md#whats-stored-and-where)) | `backend/core/thread_lifecycle.py` |
+| Everything an agent did in a chat: its messages, every tool call and shell command, and the results | The chat's messages | Each tool result, short or long, replaced by a note of its size after 30 days once a checkpoint covers it; messages never deleted because of a chat's age, only when the chat is deleted ([Data and privacy](data-and-privacy.md#whats-stored-and-where)) | `backend/core/thread_lifecycle.py` |
 | Server requests | The access log, without query strings, so tokens passed as `?token=` aren't written | Not checked for this page | `backend/infra/access_log.py` |
 | CORSIA's own log records | `otel_logs.db` in the state folder | 14 days | `backend/infra/otel_logs/store.py` |
 
