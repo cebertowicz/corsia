@@ -186,12 +186,10 @@ def test_a_new_lead_gets_its_own_first_review(db, sweep):  # noqa: F811
     assert sweep(minutes=1) == ["other"]
 
 
-def test_only_a_due_look_reads_places_and_only_an_emptied_today_reads_versions(db, sweep, rank, monkeypatch):  # noqa: F811
-    from automation.continuation.sources import activity_ranking
-
+def test_only_a_due_look_sorts_owners_and_only_an_emptied_today_reads_versions(db, sweep, rank, monkeypatch):  # noqa: F811
     looks: list[str] = []
-    places, versions = activity_ranking.annotate_places, ask_review.read_asks
-    monkeypatch.setattr(activity_ranking, "annotate_places", lambda *a, **k: looks.append("places") or places(*a, **k))
+    owners, versions = ask_review.placed_by, ask_review.read_asks
+    monkeypatch.setattr(ask_review, "placed_by", lambda *a, **k: looks.append("owners") or owners(*a, **k))
     monkeypatch.setattr(ask_review, "read_asks", lambda *a, **k: looks.append("versions") or versions(*a, **k))
     key = _task_ask(db)["key"]
     sweep()
@@ -203,7 +201,7 @@ def test_only_a_due_look_reads_places_and_only_an_emptied_today_reads_versions(d
     sweep.read_through(key, minutes=2)
     looks.clear()
     sweep(minutes=3)
-    assert looks == ["places", "versions"]  # Today emptied
+    assert looks == ["owners", "versions"]  # Today emptied
     looks.clear()
     sweep(minutes=4)
-    assert looks == ["places"]  # it was empty already
+    assert looks == ["owners"]  # it was empty already

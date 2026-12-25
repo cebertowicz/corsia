@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from plans import ask_place_read, decisions, operator_projection, service
+from plans import ask_place, ask_place_read, decisions, operator_projection, service
 from plans.boundary import PlanActor, mutate
 from registry import attention
 from tests.test_ask_pile_journeys import _ask, _asked, _document, _pile, _plan_op
@@ -207,6 +207,10 @@ def test_the_ranking_agent_sees_no_ask_its_agent_set_aside(db, ask):  # noqa: F8
     assert ask["key"] in keys()
     _park(db, ask)
     assert ask["key"] not in keys()
+    ask_place.person_move(db, "user", ask["key"], "today")  # brought back, it needs an order again
+    assert ask["key"] in keys()
+    ask_place.person_move(db, "user", ask["key"], "later")
+    assert ask["key"] in keys()  # his own Later is still the lead's to order
     _park(db, ask, later=False)
     assert ask["key"] in keys()
 

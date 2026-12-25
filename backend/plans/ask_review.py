@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Collection
+from typing import Any, Collection
 
 from infra import config
 from infra.activity_rank_scope import ranker_for
@@ -78,20 +78,19 @@ def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]], *,
             if leads[row["source"].get("project_id")] and read["title"] == row["title"]]
 
 
-def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, placed: Callable[[], list[dict[str, Any]]],
+def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, rows: list[dict[str, Any]],
           documents: DocumentWords, now: str) -> str | None:
     """Open the scope's review if one is due; the lead's id when it was woken.
 
-    This runs every minute for every list, so what costs least is asked first. ``placed`` returns the
-    list with each ask's place; it is called only for a lead that could take a review now, and the
-    asks' versions are read only when Today has just emptied.
+    This runs every minute for every list, so what costs least is asked first: whose asks they are is
+    worked out only for a lead that could take a review now, and their versions are read only when
+    Today has just emptied. ``rows`` is the lead's own list, each ask with its place.
     """
     review = stored(read_db, user_id, scope)
     if review.review_lead == lead_id and not _past(review.review_at, now):
         return None
     if not _judges(read_db, lead_id):
         return None
-    rows = placed()
     mine = placed_by(read_db, user_id, lead_id, rows, documents=documents)
     today_empty = int(not any(row["place"] == TODAY for row in rows))
     why = _why(read_db, review, user_id=user_id, lead_id=lead_id, mine=mine,

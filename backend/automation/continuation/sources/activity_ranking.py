@@ -13,7 +13,7 @@ from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
 from infra.database import get_db, write_transaction
 from infra.product_events import emit_product_event
-from plans.public import annotate_places, ask_arrivals, ask_review, thread_paused_since
+from plans.public import ask_arrivals, ask_review, thread_paused_since
 from prompts.ask_review import ARRIVALS_NOTE
 
 # The note lands in the ranker's context on its next turn, and its details keep every key for
@@ -78,13 +78,8 @@ def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: s
     if not ranker or ranker['thread_id'] != thread_id:
         return None
     _note_new_items(read_db, db, user_id, project_id, thread_id, now, rows, last_note)
-
-    def placed() -> list[dict]:
-        annotate_places(read_db, user_id, rows)
-        return rows
-
     return ask_review.sweep(read_db, db, user_id=user_id, scope=project_id or WORKSPACE_SCOPE,
-                            lead_id=thread_id, placed=placed,
+                            lead_id=thread_id, rows=rows,
                             documents=document_words(thread_id, db=read_db), now=now)
 
 

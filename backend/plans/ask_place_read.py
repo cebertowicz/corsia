@@ -73,6 +73,12 @@ def annotate(db, user_id: str, rows: list[dict], *,
     }
 
 
+def without_set_aside(db, user_id: str, rows: list[dict]) -> list[dict]:
+    """The rows in the order given, each with its place, less those now in Later because their agent set them aside."""
+    annotate(db, user_id, list(rows))  # a copy: it reorders the list it is given
+    return [row for row in rows if (row["place_reason"] or {}).get("by") != "agent"]
+
+
 def asker_dates(db, user_id: str, asks: Mapping[str, SourceAsk]) -> dict[str, str]:
     """The day each ask's own asker gave it, whatever places it now; ``asks`` is what ``read_asks`` returned."""
     dated = {str(row["ask_key"]): dict(row) for row in db.execute(
