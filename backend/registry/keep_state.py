@@ -203,7 +203,7 @@ def first_wait(db, entries: Iterable[Path] | None = None) -> FirstWait:
 
     rollout, starts = _date(rollout_date(db)), read_starts(db)
     helpers = starts.helpers or (rollout if starts.everything else None)
-    asked, agents = "", ()
+    asked, agents = "", tuple[str, ...]()
     if entries is not None:
         named = {agent for entry in entries if (agent := agent_of(entry)) is not None}
         if not named:
