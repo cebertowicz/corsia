@@ -64,6 +64,15 @@ async def test_a_night_warns_the_parent_which_keeps_the_clone_as_quoted(
     assert str(plain) in removals(db) and str(clone) not in removals(db)
 
 
+def test_no_note_is_worded_while_the_database_is_held(db, agent, owner, monkeypatch):
+    thread(db)
+    path = make_file(agent / "working" / "own.txt")
+    held: list[bool] = []
+    just_before(monkeypatch, text, "leaving_note", lambda: held.append(db.in_transaction))
+    settle_night(db, local(newest(path) + 6 * DAY, time(18)))
+    assert held == [False] and text.quoted(str(path)) in notes(db, AGENT, LEAVING)[0]
+
+
 def change(db, thread_id, **columns):
     db.execute(f"UPDATE threads SET {','.join(f'{name}=?' for name in columns)} WHERE id=?", (*columns.values(), thread_id))
     db.commit()

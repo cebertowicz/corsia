@@ -308,7 +308,7 @@ def test_a_start_that_fails_is_recorded_and_leaves_nothing_else(fresh, workspace
     make_file(agent / "scratch" / "a.md")
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
     with monkeypatch.context() as patch:
-        patch.setattr(starter, "activate", lambda *_: (_ for _ in ()).throw(RuntimeError("no")))
+        patch.setattr(starter, "activate", lambda *_, **__: (_ for _ in ()).throw(RuntimeError("no")))
         with pytest.raises(RuntimeError, match="no"):
             starter.start(fresh, NOW, everything=True)
     assert not_started(fresh) and stopped_records(fresh) == [{**FULL, "reason": "failed"}]

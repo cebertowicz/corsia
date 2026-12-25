@@ -15,7 +15,7 @@ from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_listed import WARNING_OUTCOME, warning_outcome
 from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
-from core.file_cleanup_notes import remember_failure, write_night_notes
+from core.file_cleanup_notes import leaving_notes, remember_failure, write_night_notes
 from core.file_cleanup_start import EVERYTHING, start, waits_for_tomorrow
 from core.file_cleanup_state import CleanupReport, failure_category, first_start, is_activated, load_state
 from core.file_cleanup_warned import find_warnings
@@ -227,15 +227,16 @@ def _finish_notes(db, now: datetime, zone) -> None:
     if latest is None or not _needs_notes(latest):
         return
     key, status, result = latest
+    night = day.night_label(key)
     try:
         written = False
         while not written:  # Sort again when what the paths were sorted by has changed since.
             rules = sorting_rules(db)
             warned = find_warnings(db, result.get("leaving", {}))
-            unnamed = counted_only(db, result)
+            unnamed, leaving = counted_only(db, result), leaving_notes(night, warned, zone)
             with write_transaction(db, scope="file_cleanup_night_notes") as connection:
                 if written := still_sorted(connection, rules, warned.projects):
-                    write_night_notes(connection, day.night_label(key), result, zone, unnamed, warned)
+                    write_night_notes(connection, night, result, leaving, unnamed, warned.unwarned)
                     day.save(connection, key, status, {**result, "notes_written": True, "readers": warned.readers}, now)
                     _record_attempt(connection, key, result, now)
     except Exception as error:
@@ -244,6 +245,6 @@ def _finish_notes(db, now: datetime, zone) -> None:
         result["notes_failed"] = status == "ended"
         with write_transaction(db, scope="file_cleanup_note_failure") as connection:
             if result["notes_failed"]:
-                remember_failure(connection, day.night_label(key), result["failure"])
+                remember_failure(connection, night, result["failure"])
             day.save(connection, key, status, result, now)
             _record_attempt(connection, key, result, now)

@@ -18,6 +18,7 @@ from core.thread_lifecycle import reactivate_retired_worker
 from core.thread_lifecycle_keep import keep_verdicts
 from core.thread_lifecycle_workers import archive_settled_worker
 from infra import config
+from infra.conductor import set_project_conductor
 from jobs import file_cleanup_job as job, file_cleanup_run as run
 from prompts.file_cleanup_text import quoted
 from registry.holding import holding_instant, holding_name
@@ -30,7 +31,7 @@ from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     workspace,
 )
 from tests.test_file_cleanup_first_wait import HELPER, KINDS, STARTER, add, nights, settled
-from tests.test_file_cleanup_names import break_notes
+from tests.test_file_cleanup_names import break_notes, projects  # noqa: F401  (fixture)
 from tests.test_file_cleanup_night import state, thread
 from tests.test_file_cleanup_notes import OWNER, notes, owner, refuse  # noqa: F401  (fixture)
 from tests.test_file_cleanup_start import fresh, keeps, marked, started_record, stopped_records  # noqa: F401
@@ -442,3 +443,69 @@ def test_a_file_nobody_could_be_told_of_stays_until_someone_is(fresh, workspace)
     told, left = nights(fresh, begun, 21, 24)
     assert set(told) == {(21, STARTER), (22, STARTER)} and left == {23: [str(entry)]}
     assert all(quoted(str(entry)) in note for note in told.values())
+
+
+# --- nobody to warn ---------------------------------------------------------------
+
+
+@pytest.fixture
+def local_helpers_file(fresh, projects, owner):  # noqa: F811
+    """A finished helper's file in a project set to Local models only, its starter not active."""
+    for name in (STARTER, "conductor"):
+        thread(fresh, name)
+    add(fresh)
+    fresh.execute("UPDATE threads SET project_id='id-secret' WHERE id IN (?,?,'conductor')", (HELPER, STARTER))
+    fresh.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (STARTER,))
+    assert archive_settled_worker(fresh, HELPER)
+    fresh.commit()
+    return make_file(projects / "secret" / ".threads" / HELPER / "scratch" / "payroll.txt")
+
+
+@pytest.mark.usefixtures("real_listings")
+@pytest.mark.parametrize("kept", [False, True])
+def test_in_a_local_only_project_a_file_waits_for_an_agent_that_may_keep_it(
+        fresh, local_helpers_file, kept):  # noqa: F811
+    entry, begun = local_helpers_file, _midday()
+    run.run_once(fresh, begun)
+
+    told, left = nights(fresh, begun, 1, 20)
+    assert (told, left) == ({}, {}) and entry.exists()
+    assert notes(fresh, "conductor", LEAVING) == notes(fresh, OWNER, LEAVING) == []
+
+    assert set_project_conductor("id-secret", "conductor", db=fresh)
+    _told, left = nights(fresh, begun, 21, 22)
+    said = notes(fresh, "conductor", LEAVING)
+    assert left == {} and len(said) == 2 and all(quoted(str(entry)) in note for note in said)
+    assert notes(fresh, OWNER, LEAVING) == []
+    if kept:
+        assert json.loads(keep(entry, "conductor"))["entry"] == str(entry)
+    _told, left = nights(fresh, begun, 23, 26)
+    assert left == ({} if kept else {23: [str(entry)]}) and entry.exists() is kept
+
+
+@pytest.mark.usefixtures("real_listings")
+def test_a_file_nobody_can_be_told_of_is_reported_and_leaves_only_after_two_nights_warning(
+        fresh, projects, owner):  # noqa: F811
+    """The maker's starter has finished too, and the CORSIA agent may not open the project's folders."""
+    thread(fresh, STARTER)
+    add(fresh)
+    fresh.execute("UPDATE threads SET project_id='id-secret' WHERE id IN (?,?)", (HELPER, STARTER))
+    fresh.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (STARTER,))
+    assert archive_settled_worker(fresh, HELPER)
+    fresh.commit()
+    begun = _midday()
+    entry = make_file(projects / "secret" / ".threads" / HELPER / "scratch" / "payroll.txt")
+    run.run_once(fresh, begun)
+
+    for night in range(1, 12):
+        _told, left = nights(fresh, begun, night, night)
+        reports = " ".join(notes(fresh, OWNER))
+        assert left == {} and entry.exists() and entry.name not in reports
+        assert ("It left 1 entry in place that was due to leave, because it found no agent to warn." in reports) is (night >= 5)
+
+    fresh.execute("UPDATE threads SET lifecycle_state='active' WHERE id=?", (STARTER,))
+    fresh.commit()
+    told, left = nights(fresh, begun, 12, 13)
+    assert set(told) == {(12, STARTER), (13, STARTER)} and left == {} and entry.exists()
+    told, left = nights(fresh, begun, 14, 14)
+    assert left == {14: [str(entry)]} and not entry.exists()
