@@ -192,7 +192,7 @@ def _announce_with_chat_count(chat_count: int) -> tuple[int, int]:
 
 
 def test_one_state_change_writes_one_row_whatever_the_chat_count() -> None:
-    small_rows, small_statements = _announce_with_chat_count(1)
+    small_rows, small_statements = _announce_with_chat_count(5)
     large_rows, large_statements = _announce_with_chat_count(200)
 
     assert (small_rows, large_rows) == (1, 1)
