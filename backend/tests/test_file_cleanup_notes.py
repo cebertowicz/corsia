@@ -201,6 +201,28 @@ def test_unread_report_withdrawal_survives_change_back_and_no_holder(db, workspa
     assert quoted(path.name) in consume(db, SUCCESSOR)
 
 
+@pytest.mark.parametrize("gone", ["DELETE FROM threads WHERE id=?",
+                                  "UPDATE threads SET lifecycle_state='archived' WHERE id=?"])
+def test_what_a_corsia_agent_that_is_gone_never_read_is_told_to_the_next_one(
+        db, workspace, agent, owner, monkeypatch, gone):
+    stray, stuck = make_file(workspace / "stray.txt"), make_file(agent / "working" / "stuck.txt")
+    refuse(stuck, monkeypatch)
+    db.execute(gone, (OWNER,))
+    db.commit()
+    now = local(WHEN)
+    for night in (now, now + DAY):
+        run.run_once(db, night)
+        status, result = state(db, night)
+        assert (status, result["attempt"], result["notes_written"]) == ("ok", 1, True)
+
+    thread(db, SUCCESSOR)
+    set_corsia_agent(SUCCESSOR, db=db)
+    run.run_once(db, now + 2 * DAY)
+
+    told = consume(db, SUCCESSOR)
+    assert quoted(stray.name) in told and quoted(str(stuck)) in told
+
+
 def test_report_already_in_a_queued_input_is_left_in_place(db, workspace, owner):
     thread(db, SUCCESSOR)
     path = make_file(workspace / "stray.txt")

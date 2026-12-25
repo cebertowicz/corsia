@@ -448,6 +448,27 @@ def test_a_file_nobody_could_be_told_of_stays_until_someone_is(fresh, workspace)
 # --- nobody to warn ---------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("real_listings")
+@pytest.mark.parametrize("gone", ["DELETE FROM threads WHERE id=?",
+                                  "UPDATE threads SET lifecycle_state='archived' WHERE id=?"])
+def test_a_corsia_agent_that_is_gone_is_told_nothing_and_the_notes_are_sorted_once(
+        fresh, workspace, owner, monkeypatch, gone):  # noqa: F811
+    """The designation still names its thread, and nobody else is above the finished helper."""
+    settled(fresh)
+    fresh.execute(gone, (OWNER,))
+    fresh.commit()
+    entry, begun = helpers_file(workspace), _midday()
+    run.run_once(fresh, begun)
+    same, still_sorted = [], run.still_sorted
+    # One answer for each sort. The night goes on whatever it is, so that a wrong one can't hold up this test.
+    monkeypatch.setattr(run, "still_sorted", lambda *args: same.append(still_sorted(*args)) or True)
+
+    told, left = nights(fresh, begun, 1, 10)
+
+    assert same == [True] * 10
+    assert (told, left) == ({}, {}) and entry.exists() and notes(fresh, OWNER, LEAVING) == []
+
+
 @pytest.fixture
 def local_helpers_file(fresh, projects, owner):  # noqa: F811
     """A finished helper's file in a project set to Local models only, its starter not active."""
