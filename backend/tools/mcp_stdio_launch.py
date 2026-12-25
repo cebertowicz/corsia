@@ -12,7 +12,7 @@ from types import TracebackType
 from loguru import logger
 
 from host_access.credential_sanitizer import REDACTION_MARKER, is_credential_name, sanitize_credential_text
-from tools.mcp_config import MCPConfigError
+from tools.mcp_config import MCPConnectionError
 from tools.mcp_local_transport import mcp_oserror_detail, safehouse_stdio_parameters
 
 TAIL_LINES = 20
@@ -185,4 +185,4 @@ async def open_stdio(name: str, config: dict, secret_env: dict[str, str], stack:
     try:
         return await stack.enter_async_context(stdio_client(params, errlog=tail.file))
     except OSError as error:
-        raise MCPConfigError(mcp_oserror_detail(error)) from None
+        raise MCPConnectionError(mcp_oserror_detail(error), "cannot_start") from None

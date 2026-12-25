@@ -119,6 +119,8 @@ def choose(parent_thread_id: str, requested: Any, *, db=None) -> Step | None:
 def _choose(
     db, parent_thread_id: str, requested: Any, *, attached_worker: str | None = None,
 ) -> Step | None:
+    from plans import review_settle_script
+
     wanted = requested.strip() if isinstance(requested, str) else None
     plan = db.execute(
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?",
@@ -134,7 +136,10 @@ def _choose(
                 " your task ids, 'none', or omit it for your current task"
             )
         _require_open(node, attached_worker=attached_worker)
-        already = attached_worker is not None and node["spawned_thread_id"] == attached_worker
+        already = (
+            attached_worker is not None and node["spawned_thread_id"] == attached_worker
+            and not review_settle_script.awaits_new_hand_over(db, node)
+        )
         return _step(node, already_attached=already, brief=None if already else _reviewer_brief(db, node))
     if plan is None:
         return None
@@ -213,7 +218,9 @@ def choose_for_send(
 
     Only a task the caller names is handed over, and only to a worker it
     started that holds no other open task; anything else raises
-    ``PlanInputError`` so nothing is sent.
+    ``PlanInputError`` so nothing is sent. A worker already on the task takes it
+    over again only when its review is left with nothing to settle it
+    (``review_settle_script.awaits_new_hand_over``).
     """
     wanted = requested.strip() if isinstance(requested, str) else ""
     if not wanted or kept(wanted):
@@ -230,9 +237,9 @@ def choose_for_send(
         step = _choose(
             connection, parent_thread_id, wanted, attached_worker=child_thread_id,
         )
-        if step is not None and step.already_attached:
+        if step is None or step.already_attached:
             return step
-        if has_open_structured_attachment(child_thread_id, db=connection):
+        if has_open_structured_attachment(child_thread_id, besides=step.node_id, db=connection):
             raise PlanInputError(
                 f"worker {child_thread_id} still holds an open task; settle or"
                 " close it before handing it another, or send without plan_node_id"
@@ -289,7 +296,7 @@ def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
             project_id=parent.get("project_id"),
         ),
         provenance=f"tool.{via}",
-        mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id),
+        mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id, int(revision)),
         db=db,
     )
 

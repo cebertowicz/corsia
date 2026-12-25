@@ -11,8 +11,8 @@ from infra.db_async import run_in_db
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.mcp_config import (
-    RESULT_REFUSED, MCPConfigError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name,
-    result_refused, safe_error, timeout_seconds, url_origin,
+    RESULT_REFUSED, MCPConfigError, MCPConnectionError, _active_auth, allowed_names, http_options,
+    protect_transport_logs, public_name, result_refused, safe_error, timeout_seconds, url_origin,
 )
 from tools.mcp_local_transport import _mcp_denial_guidance, prepare_managed_runtime
 from tools.mcp_stamp import build_stamp
@@ -52,14 +52,6 @@ class _StoredHeadersAuth(httpx.Auth):
         if isinstance(value, list):
             return [self.redact(item) for item in value]
         return value
-
-
-class MCPConnectionError(MCPConfigError):
-    """A safe connection error retaining the fixed runtime failure class."""
-
-    def __init__(self, message: str, failure_class: str) -> None:
-        super().__init__(message)
-        self.failure_class = failure_class
 
 
 class MCPConnectionFailure(str):
