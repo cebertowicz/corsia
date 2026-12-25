@@ -268,9 +268,9 @@ async def maintain_external_tool_boundary(
 ) -> bool:
     """Decide one settled external Step's boundary and swap onto what it adopts.
 
-    A checkpoint that installs while the swap is prepared retires the session it
-    was prepared against. That refusal wrote nothing, so the boundary decides
-    once more, onto the newer install. Any other refusal, or a second, raises.
+    A checkpoint installing mid-swap retires the session the swap was prepared on. The
+    old process still owns the Turn, so decide once more, onto that install. One repeat
+    is enough: with that session retired, no later install can refuse the second swap.
     """
     from subagents.cc_runtime_errors import CCPreparedDestinationStale
 

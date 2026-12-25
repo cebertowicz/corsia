@@ -277,7 +277,11 @@ async def read_boundary_contexts(
 async def newer_install_overtook(
     thread_id: str, turn_id: str, refused_checkpoint_id: str | None,
 ) -> bool:
-    """Whether a checkpoint installed after the one a refused swap was adopting."""
+    """Whether a checkpoint installed after the one a refused swap was adopting.
+
+    Nothing the refused launch wrote is reused: its transcript and seed files are its
+    own, and the newer checkpoint supersedes its delivery record.
+    """
     from infra.checkpoint_queries import current_installed
     from infra.db_async import run_in_db
 
