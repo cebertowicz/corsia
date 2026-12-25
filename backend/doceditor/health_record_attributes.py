@@ -52,9 +52,9 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "unread": count_attr(), "seconds": numeric_attr(),
             "unlisted": count_attr(),  # work areas nobody could list; nothing in them was marked
         },
-        # The start was put off: the first reason of a day, and how many folders of documents couldn't be listed.
+        # The start was put off: one for each reason of a day, and how many folders of documents couldn't be listed.
         "document.file_cleanup.start_stopped": {
-            "reason": enum_attr("inventory", "documents", "failed"), "unlisted": count_attr(),
+            "reason": enum_attr("inventory", "documents", "failed", "crashed"), "unlisted": count_attr(),
         },
         # Someone opened a path that cleanup had removed: one per removal and kind of reader.
         "document.file_cleanup.needed": {

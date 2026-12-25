@@ -15,7 +15,7 @@ from core.file_cleanup import run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_names import counted_only
 from core.file_cleanup_notes import write_night_notes
-from core.file_cleanup_start import start
+from core.file_cleanup_start import start, waits_for_tomorrow
 from core.file_cleanup_state import CleanupReport, failure_category, is_activated, load_state
 from core.file_cleanup_warned import find_warnings
 from core.workspace_top_entries import undeclared_top_entries
@@ -48,7 +48,8 @@ def _run_lock(db):
 def needs_worker(db, now: datetime, *, recovery_only: bool = False) -> bool:
     activated = load_state(db).get("activated_at")
     if not activated:
-        return not recovery_only  # The worker starts the cleanup; the check at app start only settles.
+        # The worker starts the cleanup; the check at app start only settles.
+        return not recovery_only and not waits_for_tomorrow(db, now)
     latest = day.latest(db)
     if latest and (latest[1] == "running" or _needs_notes(latest)):
         return True

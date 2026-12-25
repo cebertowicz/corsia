@@ -5,29 +5,32 @@ Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 
 import pytest
 
 from core import file_cleanup_start as starter
 from core.file_cleanup_state import is_activated, load_state
+from infra.constants import NIGHTLY_CHECK_INTERVAL
 from jobs import file_cleanup_job as job, file_cleanup_run as run
 from registry.keep_areas import WorkAreas
 from registry.keep_state import keep_state, rollout_date
 from registry.keep_store import write_resolved_keep
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, DAY, STARTED, agent, db, holding_folders, make_file, make_folder, removals, workspace,
+    AGENT, DAY, SECOND, STARTED, agent, db, holding_folders, make_file, make_folder, removals, workspace,
 )
 from tests.project_ref_helpers import project_ref, select_workspace
 from tests.test_file_cleanup_night import child, joined, local, state
 
 ID = "0a1b2c3d-1111-4222-8333-444455556666"
 NOW = datetime.now(timezone.utc)
+CHECK = timedelta(seconds=NIGHTLY_CHECK_INTERVAL)
 MARKED = ("migrated_marker", "agent", None)
 
 
@@ -198,6 +201,8 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
         first = {"reason": "documents", "unlisted": 1} if locked else {"reason": "inventory"}
         assert stopped_records(fresh) == [first]
         assert starter.start(fresh, NOW) is False and stopped_records(fresh) == [first]
+        # Only an attempt that went as far as listing and reading waits for the next day.
+        assert run.needs_worker(fresh, NOW) is (locked is None) and run.needs_worker(fresh, NOW + DAY)
         assert starter.start(fresh, NOW + DAY) is False and stopped_records(fresh) == [first, first]
     finally:
         if broken == "the project list":
@@ -208,6 +213,77 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
             locked.chmod(0o755)
         fresh.commit()
     assert starter.start(fresh, NOW) and marked(fresh) == {str(agent / "scratch" / "a.md")}
+
+
+def test_a_start_that_stopped_after_listing_is_tried_again_the_next_day(
+        fresh, workspace, agent, monkeypatch):  # noqa: F811
+    entry = make_file(agent / "scratch" / "a.md")
+    page = make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
+    noon, listings, list_all = local(STARTED), [], starter.list_entries
+    monkeypatch.setattr(starter, "list_entries", lambda *args: listings.append(1) or list_all(*args))
+    page.parent.chmod(0)
+    try:
+        run.run_once(fresh, noon)
+        for check in range(1, 21):
+            assert not run.needs_worker(fresh, noon + check * CHECK)
+            run.run_once(fresh, noon + check * CHECK)
+    finally:
+        page.parent.chmod(0o755)
+    midnight = local(STARTED + DAY, time(0))
+    assert not run.needs_worker(fresh, midnight - SECOND) and not_started(fresh) and len(listings) == 1
+    run.run_once(fresh, midnight)
+    assert is_activated(fresh) and marked(fresh) == {str(entry)} and len(listings) == 2
+
+
+def test_a_start_that_stopped_before_listing_is_tried_at_the_next_check(fresh, workspace, agent):  # noqa: F811
+    """And one stopped after listing later that day still waits for the next: each has its own record."""
+    make_file(workspace / "shared" / "page.md")
+    noon, early, late = local(STARTED), {"reason": "inventory"}, {"reason": "documents", "unlisted": 1}
+    fresh.execute("ALTER TABLE projects RENAME TO projects_away")
+    fresh.commit()
+    try:
+        for check in range(3):
+            run.run_once(fresh, noon + check * CHECK)
+            assert run.needs_worker(fresh, noon + (check + 1) * CHECK) and stopped_records(fresh) == [early]
+    finally:
+        fresh.execute("ALTER TABLE projects_away RENAME TO projects")
+        fresh.commit()
+    (workspace / "shared").chmod(0)
+    try:
+        run.run_once(fresh, noon + 3 * CHECK)
+    finally:
+        (workspace / "shared").chmod(0o755)
+    assert stopped_records(fresh) == [early, late] and not run.needs_worker(fresh, noon + 4 * CHECK)
+    run.run_once(fresh, noon + 4 * CHECK)
+    assert not_started(fresh)
+    run.run_once(fresh, noon + DAY)
+    assert is_activated(fresh)
+
+
+def test_an_inventory_lost_after_listing_waits_for_the_next_day(fresh, agent, monkeypatch):  # noqa: F811
+    def lose_it(_db, areas, *_args):
+        areas.valid = False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(starter, "Standing", lose_it)
+        run.run_once(fresh, local(STARTED))
+    assert stopped_records(fresh) == [{"reason": "inventory"}] and not run.needs_worker(fresh, local(STARTED))
+    run.run_once(fresh, local(STARTED) + DAY)
+    assert is_activated(fresh)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending, waits", [("kill -9 $$", True), ("exit 1", False), ("exit 0", False)])
+async def test_a_start_whose_process_died_waits_for_the_next_day(fresh, tmp_path, monkeypatch, ending, waits):
+    """A process that ends by itself has recorded what stopped it, or ended because the app did."""
+    script = tmp_path / "ends"
+    script.write_text(f"#!/bin/sh\n{ending}\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(script))
+    now = datetime.now().astimezone()
+    await job._launch(False)
+    assert stopped_records(fresh) == ([{"reason": "crashed"}] if waits else [])
+    assert run.needs_worker(fresh, now) is not waits and run.needs_worker(fresh, now + DAY)
 
 
 def test_every_folder_of_documents_that_cannot_be_listed_is_counted(fresh, workspace, agent):  # noqa: F811

@@ -8,10 +8,13 @@ none, and the next check tries again.
 
 An inventory that can't be read, or a folder of documents or instructions that can't be
 listed, puts the start off: starting without it could let something pointed to leave.
-The health record says so, once a day. One document that can't be read does not put it
+The health record says so, once a day for each reason. One document that can't be read does not put it
 off, nor does a work area that can't be listed: each is counted, and a night takes
 nothing from an area it can't list. A mention written into a document after it was read
 is missed; the 14 days are there for that.
+
+Listing and reading take minutes on a large install. An attempt that got that far and
+stopped is made again on the next local day; one that stopped before, at the next check.
 
 Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-21.
 """
@@ -71,22 +74,23 @@ def start(db, now: datetime | None = None) -> bool:
     """Mark what is pointed to and start the cleanup; say whether this call started it. Removes nothing."""
     if is_activated(db):
         return False
+    began = now or datetime.now().astimezone()
+    areas = WorkAreas(db)
+    if not areas.valid:
+        _record_stopped(db, began, CannotStart("inventory"), listed=False)
+        return False
     try:
-        return _start(db, now)
+        return _start(db, areas, now)
     except CannotStart as stop:
-        logger.warning("file cleanup did not start, the next check tries again: {}", stop.reason)
-        _record_stopped(db, now, stop)
+        _record_stopped(db, began, stop, listed=True)
         return False
     except Exception:
-        _record_stopped(db, now, CannotStart("failed"))
+        _record_stopped(db, began, CannotStart("failed"), listed=True)
         raise
 
 
-def _start(db, now: datetime | None) -> bool:
-    began = monotonic()
-    areas, report = WorkAreas(db), CleanupReport()
-    if not areas.valid:
-        raise CannotStart("inventory")
+def _start(db, areas: WorkAreas, now: datetime | None) -> bool:
+    began, report = monotonic(), CleanupReport()
     with background_disk_io():
         folders = list(work_folders(areas, report))
         entries = list_entries(areas, report)
@@ -120,17 +124,31 @@ def _start(db, now: datetime | None) -> bool:
     return True
 
 
-def _record_stopped(db, now: datetime | None, stop: CannotStart) -> None:
-    """Say in the health record that the start is put off. Checks repeat, so only a day's first is kept."""
-    now = now or datetime.now().astimezone()
-    key = f"{_STOPPED}:{now.date().isoformat()}"
+def waits_for_tomorrow(db, now: datetime) -> bool:
+    """Whether an attempt to start already listed the work areas and stopped on this local day."""
+    day = f"{_STOPPED}:{now.date().isoformat()}:listed"
+    return db.execute("SELECT 1 FROM outcome_events WHERE dedupe_key>? AND dedupe_key<? LIMIT 1",
+                      (f"{day}:", f"{day};")).fetchone() is not None
+
+
+def record_crash(db, began: datetime) -> None:
+    """Record that the process making an attempt died. How far it got is unknown, so it counts as far."""
+    if not is_activated(db):
+        _record_stopped(db, began, CannotStart("crashed"), listed=True)
+
+
+def _record_stopped(db, began: datetime, stop: CannotStart, *, listed: bool) -> None:
+    """Say in the health record that the start is put off, once for each reason on the local day the attempt began."""
+    logger.warning("file cleanup did not start, {} tries again: {}",
+                   "the next day" if listed else "the next check", stop.reason)
+    key = f"{_STOPPED}:{began.date().isoformat()}:{'listed' if listed else 'early'}:{stop.reason}"
     if db.execute("SELECT 1 FROM outcome_events WHERE dedupe_key=?", (key,)).fetchone():
         return
     counted = {} if stop.unlisted is None else {"unlisted": stop.unlisted}
     with write_transaction(db, scope="file_cleanup_start") as connection:
         record_outcome_event(
             connection, dedupe_key=key, event_name=_STOPPED, source="corsia", provenance="instrumented",
-            ts=now.isoformat(), attributes={"reason": stop.reason, **counted})
+            ts=began.isoformat(), attributes={"reason": stop.reason, **counted})
 
 
 def _scratch_promises(db, folders: list[WorkFolder]) -> dict[Path, tuple[str, str | None]]:
