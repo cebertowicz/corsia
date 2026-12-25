@@ -28,10 +28,12 @@ let failCounts = false;
 let afterPage: (() => void) | null = null;
 /** A list whose reads never answer. */
 let silent: ListId | null = null;
+/** Lists answer once this has. */
+let slow: Promise<void> | null = null;
 let scopes = 0;
 
 // Counts and lists are kept for each project while the app is open, so each test looks at a project of its own.
-beforeEach(() => { asked = []; failList = failCounts = false; afterPage = silent = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
+beforeEach(() => { asked = []; failList = failCounts = false; afterPage = silent = slow = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
@@ -51,6 +53,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 		if (!url.pathname.endsWith('/list') && failCounts) return { ok: false, status: 500, json: async () => ({ reference: 'ref-0' }) };
 		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts }) };
 		if (url.searchParams.get('list') === silent) return new Promise(() => {});
+		if (slow) await slow;
 		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
 		const all = lists[url.searchParams.get('list') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
@@ -71,6 +74,13 @@ async function opened(id: ListId) {
 	count(id).click();
 	await vi.waitFor(() => { flushSync(); expect(rows().length).toBeGreaterThan(0); });
 }
+/** jsdom lays nothing out: here each row is 100 px tall, nothing else has a height, and the window shows eight rows. */
+const layOut = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+	if (this === host) return { top: 0, bottom: 800 } as DOMRect;
+	const above = rows().filter((row) => row !== this && row.compareDocumentPosition(this) & Node.DOCUMENT_POSITION_FOLLOWING).length;
+	const top = above * 100 - host.scrollTop;
+	return { top, bottom: top + (this.matches('li.point') ? 100 : 0) } as DOMRect;
+});
 const names = () => [...host.querySelectorAll('.name')].map(words);
 const button = (name: string) => [...host.querySelectorAll('button')].find((item) => words(item)?.startsWith(name));
 
@@ -256,16 +266,69 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		expect(rows()).toHaveLength(1);
 		// Its own read must not be what holds the place.
 		silent = 'sorted';
-		// jsdom lays nothing out: here each row is 100 px tall and nothing else has a height.
-		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-			if (this === host) return { top: 0, bottom: 800 } as DOMRect;
-			const above = rows().filter((row) => row !== this && row.compareDocumentPosition(this) & Node.DOCUMENT_POSITION_FOLLOWING).length;
-			const top = above * 100 - host.scrollTop;
-			return { top, bottom: top + (this.matches('li.point') ? 100 : 0) } as DOMRect;
-		});
+		layOut();
 		connectionState.set('connected');
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
 		await vi.waitFor(() => expect(host.scrollTop).toBe(300));
+	});
+	it('leaves a failed list’s line between two rows in the window, and loads it once they are not both there', async () => {
+		await shown({ waiting: 3, set_aside: 1 }, { waiting: many(3), sorted: many(2), set_aside: [point({ subject_key: 'read' })] }, true);
+		await opened('waiting');
+		failList = true;
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+		failList = false;
+		count('set_aside').click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		layOut();
+		connectionState.set('connected');
+		await new Promise((done) => setTimeout(done, 50));
+		flushSync();
+		expect(rows()).toHaveLength(4);
+		expect(words(host.querySelector('[data-list="sorted"] .problem'))).toBe('Couldn’t load this list. Retry Reference: ref-1');
+		// The three rows above it are scrolled past, so the row below it can be held.
+		host.scrollTop = 300;
+		connectionState.set('disconnected');
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(6); });
+		await vi.waitFor(() => expect(host.scrollTop).toBe(500));
+		expect(host.querySelector('.problem')).toBeNull();
+	});
+	it('loads a failed list between two rows at once when Retry is pressed', async () => {
+		await shown({ waiting: 3, set_aside: 1 }, { waiting: many(3), sorted: many(2), set_aside: [point({ subject_key: 'read' })] }, true);
+		await opened('waiting');
+		failList = true;
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(button('Retry')).toBeDefined(); });
+		failList = false;
+		count('set_aside').click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		layOut();
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(6); });
+	});
+	it('stays at its first rows when "Show fewer" is pressed while the list is read again', async () => {
+		await shown({ waiting: 1, sorted_points: 9 }, { waiting: many(1), sorted: many(9) });
+		await opened('sorted');
+		button('Show all')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
+		failList = true;
+		count('waiting').click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+		failList = false;
+		let answer = () => {};
+		slow = new Promise((done) => { answer = done; });
+		const before = asked.length;
+		connectionState.set('connected');
+		await vi.waitFor(() => expect(asked.slice(before).some((url) => url.searchParams.get('list') === 'sorted')).toBe(true));
+		button('Show fewer')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
+		answer();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t load this list.'); });
+		await new Promise((done) => setTimeout(done, 50));
+		flushSync();
+		expect(host.querySelectorAll('[data-list="sorted"] li.point')).toHaveLength(5);
+		expect(button('Show all 9')).toBeDefined();
 	});
 	it('tries again by itself, for as long as it fails, without saying so again or taking Retry away', async () => {
 		await shown({});

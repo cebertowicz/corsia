@@ -313,6 +313,97 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await places(), 'its leaving moved something').toEqual(before);
 			seen.push(`the heading, the notes, the counts and the section below kept their places both times; the line left with no press`);
 		});
+		await step('4f. A failed list between two rows in view keeps its line, and loads with no press once they are not both in view', 'ideal', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			await openList(page, 'waiting');
+			await page.route('**/corrected-mistakes/list?*list=sorted*', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await countButton(page, 'sorted').click();
+			const says = section(page).getByText('Couldn’t load this list.');
+			await expect(says).toBeVisible();
+			await openList(page, 'set_aside');
+			const above = listItems(page, 'waiting').last();
+			const row = listItems(page, 'set_aside').first();
+			const put = async (target: Locator, from: number) => {
+				await target.evaluate((el, y) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().bottom - box.getBoundingClientRect().top - y; }, from);
+				await settle(page);
+			};
+			const at = () => row.evaluate((el) => el.getBoundingClientRect().top);
+			await put(above, 40);
+			await expect(above).toBeInViewport();
+			await expect(row).toBeInViewport();
+			const before = await at();
+			await page.unroute('**/corrected-mistakes/list?*list=sorted*');
+			await page.waitForTimeout(21_000);
+			await expect(says).toBeVisible();
+			expect(await at(), 'the row moved while the line stayed').toBe(before);
+			await shot(page, 'line-between-rows');
+			await put(above, -20);
+			const read = await at();
+			await expect(listItems(page, 'sorted').first()).toBeAttached({ timeout: 60_000 });
+			await expect(says).toHaveCount(0);
+			await settle(page);
+			const moved = Math.abs(await at() - read);
+			seen.push(`the line stayed through two tries with a row above and a row below in view, and nothing moved; scrolled past the row above, the list loaded with no press and the row being read moved ${moved} px`);
+			expect(moved, 'the row moved').toBeLessThanOrEqual(0.51);
+		});
+		await step('4g. "Show fewer" pressed while the list is read again stays closed', 'many', async (page, seen) => {
+			await showAll(page, 'sorted');
+			await expect(listItems(page, 'sorted')).toHaveCount(1000);
+			await page.route(/\/corrected-mistakes\/list\?.*list=(waiting|set_aside)/, (route) => route.fulfill({ status: 500, json: FAILURE }));
+			const other = section(page).locator('button.count:not([data-opener="sorted"])').first();
+			await other.scrollIntoViewIfNeeded();
+			await other.click();
+			await expect(section(page).getByText('Couldn’t load this list.')).toHaveCount(1);
+			let reads = 0;
+			await page.route(/\/corrected-mistakes\/list\?.*list=sorted/, async (route) => { reads += 1; await new Promise((done) => setTimeout(done, 900)); await route.fallback(); });
+			await expect.poll(() => reads, { timeout: 60_000 }).toBeGreaterThan(0);
+			const fewer = section(page).locator('[data-list="sorted"] button.all');
+			await fewer.focus();
+			await page.keyboard.press('Enter');
+			await expect(listItems(page, 'sorted')).toHaveCount(5, { timeout: 20_000 });
+			await page.waitForTimeout(8_000);
+			await expect(listItems(page, 'sorted')).toHaveCount(5);
+			await expect(fewer).toHaveText('Show all 1,000');
+			seen.push(`Show fewer was pressed during a read of all 1,000; ${reads} pages were asked for, and the list still had 5 rows 8 s later`);
+		});
+		for (const state of ['stale', 'empty']) await step(`4h. All of the counts' Retry takes a tap: ${state}`, state, async (page, seen) => {
+			let reads = 0;
+			await page.route(/\/corrected-mistakes\?/, (route) => { reads += 1; return route.fulfill({ status: 500, json: FAILURE }); });
+			if (state === 'empty') {
+				if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
+				await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+				await expect(section(page)).toHaveCount(0);
+				await openSidebarLink(page);
+			}
+			for (const width of narrow(page) ? [393, 320] : [1440]) {
+				await page.setViewportSize({ width, height: page.viewportSize()!.height });
+				const retry = section(page).locator('.old').getByRole('button', { name: 'Retry' });
+				await expect(retry).toBeVisible();
+				await toSection(page);
+				await settle(page);
+				const found = await retry.evaluate((el) => {
+					const at = el.getBoundingClientRect(), x = at.left + at.width / 2, middle = at.top + at.height / 2;
+					const hit = (y: number) => !!document.elementFromPoint(x, y)?.closest('button')?.isSameNode(el);
+					let up = 0, down = 0;
+					while (hit(middle - up - 1)) up += 1;
+					while (hit(middle + down + 1)) down += 1;
+					const reference = el.closest('.old')!.querySelector('.reference')?.getBoundingClientRect().bottom ?? 0;
+					const nothing = el.closest('section')!.querySelector('.nothing')?.getBoundingClientRect().top;
+					return { drawn: at.height, up, down, middle, clear: nothing === undefined ? null : nothing - reference };
+				});
+				seen.push(`${width}: ${JSON.stringify(found)}`);
+				if (narrow(page)) for (const off of [-12, 0, 12]) {
+					const before = reads;
+					await page.touchscreen.tap((await retry.boundingBox())!.x + 10, found.middle + off);
+					await expect.poll(() => reads, { message: `a tap ${off} px from the middle at ${width}` }).toBeGreaterThan(before);
+					await page.waitForTimeout(400);
+				}
+				expect(Math.min(found.up, found.down), `half the tap height at ${width}`).toBeGreaterThanOrEqual(found.drawn / 2 - 1);
+				if (narrow(page)) expect(found.up + found.down + 1, `tap height at ${width}`).toBeGreaterThanOrEqual(43);
+				if (narrow(page) && found.clear !== null) expect(found.clear, `the reference and the text under it at ${width}`).toBeGreaterThanOrEqual(0);
+				await shot(page, `retry-${state}-${width}`);
+			}
+		});
 		await step('5a. A correction made in chat opens at its message, and coming back keeps the place', 'ideal', async (page, seen) => {
 			await openList(page, 'waiting');
 			await openList(page, 'sorted');

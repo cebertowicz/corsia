@@ -18,7 +18,7 @@
  import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num, type Counts, type ListId, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
- import { dropReturn, glide, holdPlace, keepReturn, lookedAt, read, readRows, referenceOf, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { dropReturn, glide, hemmed, holdPlace, keepReturn, lookedAt, read, readRows, referenceOf, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -165,17 +165,19 @@
 
  /**
   * Reads a list nobody has just pressed for: one that is open, or one whose press failed, which then gets all it asked
-  * for. What is being read does not move. If this fails, what is there stays and the list says so, once.
+  * for. What is being read does not move, so a hemmed list waits. If this fails, what is there stays and it says so, once.
   */
  async function renew(id: ListId) {
   const all = full[id] || !!listFailed[id]?.all;
   const grows = all && !full[id];
   if (!rows[id] && !listFailed[id]) busy[id] = 'opening';
   try {
+   if (hemmed(listOf(id))) return;
    const page = await readList(id, all ? Infinity : OPENING);
-   if (!page) return;
+   if (!page || hemmed(listOf(id))) return;
    await change(() => {
-    rows = { ...rows, [id]: page }; full[id] = all; open[id] = true;
+    rows = { ...rows, [id]: page }; open[id] = true;
+    if (grows) full[id] = true; // Not otherwise: "Show fewer" can have been pressed while this was reading.
     delete busy[id]; delete listFailed[id];
    }, false, () => (grows && firstNew(id)) || standIn(id));
   } catch (problem) {
@@ -372,13 +374,13 @@
  h3:focus{outline:none} h3:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  /* It takes no width, so it never pushes the heading onto a second line, and is always laid out so it can fade both ways. */
  .refreshing{color:var(--text-secondary);width:0;display:flex;justify-content:flex-end;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity calc(var(--dur-tight) * 0.7) var(--ease-snap),visibility 0s calc(var(--dur-tight) * 0.7)} .refreshing.on{opacity:1;visibility:visible;transition:opacity var(--dur-tight) var(--ease-snap)}
- /* Over the heading's row and the gap under it, so it moves nothing when it comes or goes. */
- .old{position:absolute;inset-block:0;inset-inline-end:0;text-align:end;white-space:nowrap;opacity:0} .old.on{opacity:1;transition:opacity var(--dur-tight) var(--ease-snap)}
+ /* Over the heading's row and the gap under it, so it moves nothing when it comes or goes, and over what follows, so all of Retry takes a press. */
+ .old{position:absolute;z-index:1;inset-block:0;inset-inline-end:0;text-align:end;white-space:nowrap;opacity:0} .old.on{opacity:1;transition:opacity var(--dur-tight) var(--ease-snap)}
  .old p{display:flex;align-items:center;height:100%;gap:var(--space-1);font-size:var(--text-footnote)} .old :global(.reference){margin:0;font-size:var(--text-footnote)}
  /* The ring takes the word's place: a wider button would push the line, which ends at the section's edge, over the heading. */
  .old :global(.btn:has(.spinner)){-webkit-text-fill-color:transparent} .old :global(.spinner){position:absolute;inset:0;margin:auto}
  /* No room beside the heading: it goes in the gap below, beside "Since", which is short. An empty section's line is not, so it always sits lower. */
- @container corrected (max-width:22.5rem){ .old{inset-block:100% -100%} .nothing{margin-top:var(--space-6)} }
+ @container corrected (max-width:22.5rem){ .old{inset-block:100% -100%} .nothing{margin-top:var(--space-7)} }
  /* As tall as one count with its notes: none is shorter, three are taller, so what is below moves least whichever comes. */
  .swap{position:relative;min-width:0} .none{min-height:calc(5 * var(--touch-target) / 2)} .skeleton{height:calc(5 * var(--touch-target) / 2);border-radius:var(--radius-xs);background:var(--bg-hover)}
  /* Set in change(): out of the layout while it fades. */

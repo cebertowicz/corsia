@@ -80,18 +80,33 @@ export async function glide(box: HTMLElement, top: number) {
 	}
 }
 
+const inView = (box: HTMLElement) => {
+	const view = box.getBoundingClientRect();
+	return (node: Element) => { const at = node.getBoundingClientRect(); return at.bottom > view.top && at.top < view.bottom; };
+};
+
+/**
+ * The line saying `list` failed has rows in the window both above and below it, so putting anything in its place would
+ * move some of what is being read. The line and its Retry stay, and a later try finds it anywhere else.
+ */
+export function hemmed(list: HTMLElement | undefined) {
+	const line = list?.querySelector('.problem'), box = list?.closest<HTMLElement>('.measurement-scroller');
+	if (!line || !box) return false;
+	const sides = [...list!.closest('section')!.querySelectorAll('li.point')].filter(inView(box)).map((row) => line.compareDocumentPosition(row));
+	return [Node.DOCUMENT_POSITION_PRECEDING, Node.DOCUMENT_POSITION_FOLLOWING].every((side) => sides.some((at) => at & side));
+}
+
 /**
  * What the person is looking at, which a change to the section must not move: the first row in the window, else the
  * heading, else a count, else what is under the section. After a Retry they are waiting for the section, so its heading
  * is held while any of it is in the window. Null when all of that is below the window.
  */
 export function lookedAt(root: HTMLElement, box: HTMLElement, pressed: boolean): Element | null {
-	const view = box.getBoundingClientRect();
-	const seen = (node: Element) => { const at = node.getBoundingClientRect(); return at.bottom > view.top && at.top < view.bottom; };
+	const seen = inView(box);
 	const heading = root.querySelector('h3')!;
 	const held = pressed ? (seen(root) ? heading : null) : [...root.querySelectorAll('li.point'), heading, ...root.querySelectorAll('.line')].find(seen);
 	const under = held ?? root.nextElementSibling;
-	return under && under.getBoundingClientRect().top < view.bottom ? under : null;
+	return under && under.getBoundingClientRect().top < box.getBoundingClientRect().bottom ? under : null;
 }
 
 /**
