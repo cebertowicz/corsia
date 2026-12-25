@@ -113,7 +113,7 @@
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
-		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
+		<button type="button" class="rb-dock-ask press-tint" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
 			<span class="rb-dock-text" bind:this={lineTextEl}><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
 		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen} heading={lineCut ? full || ask : undefined}>{@render details()}</ReviewBarDetails>{/if}

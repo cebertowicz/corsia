@@ -35,7 +35,7 @@
 			{@const title = emailTabTitle(t.artifactId ? $emailDraftHeaders[t.artifactId] : undefined, t.title)}
 			<li class="sheet-row" class:active={t.instanceId === activeKey}>
 				<button
-					class="sheet-pick"
+					class="sheet-pick press-tint"
 					type="button"
 					aria-current={t.instanceId === activeKey}
 					data-drawer-autofocus={t.instanceId === activeKey ? '' : undefined}
