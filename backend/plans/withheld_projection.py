@@ -200,7 +200,7 @@ def for_activity(
                 named = [hidden.get(label, label) for label in row["detail"]["agents"]]
                 row = {**row, "detail": {**row["detail"], "agents": named}}
             for part, by, text in _REASONS:
-                if words := chats.get((row.get(part) or {}).get(by)):
+                if words := chats.get(str((row.get(part) or {}).get(by))):
                     row = {**row, part: {**row[part], text: words}}
         out.append(row)
     return out
