@@ -33,6 +33,7 @@ _RESERVED_EXECUTION_PREFIXES = (
     "_lease_",
     "_checkpoint_",
     "_review_",
+    "_reader_",
 )
 
 # Tool names (resolved, post-dispatch) whose own execution enters
@@ -56,11 +57,11 @@ class ToolRegistry(ToolStore):
 
     async def execute(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
-        review_reader_model: str | None = None) -> str:
-        """Execute a tool with optional backend-owned review scope."""
+        reader_model: str | None = None) -> str:
+        """Execute a tool; only the backend sets the review request and the model that reads the result."""
         try:
             result = sanitize_result(await self._execute_unredacted(
-                name, params, review_request_id=review_request_id, review_reader_model=review_reader_model,
+                name, params, review_request_id=review_request_id, reader_model=reader_model,
             ))
             if isinstance(result, ConnectedAppResult):
                 from registry.tool_result_observation import observe_in_db
@@ -202,19 +203,19 @@ class ToolRegistry(ToolStore):
         return tool
 
     @staticmethod
-    def _execution_params(model_params, thread_context, name, review_request_id, review_reader_model):
+    def _execution_params(model_params, thread_context, name, review_request_id, reader_model):
         """Add trusted execution scope only after model arguments are validated."""
         execution_params = inject_context(model_params, thread_context, tool_name=name)
         if review_request_id is not None:
             execution_params["_review_request_id"] = review_request_id
         # A comment side run names its model too, with no review request.
-        if name == 'doc_comments_list' and (review_request_id is not None or review_reader_model is not None):
-            execution_params['_review_reader_model'] = review_reader_model
+        if name == 'doc_comments_list' and (review_request_id is not None or reader_model is not None):
+            execution_params['_reader_model'] = reader_model
         return execution_params
 
     async def _execute_unredacted(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
-        review_reader_model: str | None = None,
+        reader_model: str | None = None,
     ) -> str:
         """Execute once, a ``tool_call`` as the tool it names; the boundary sanitizes."""
         name, params, dispatcher = resolve_dispatch(name, params)
@@ -236,10 +237,10 @@ class ToolRegistry(ToolStore):
                 return await tool.execute(name=TOOL_CALL)
 
             # Stamped from the tool this call ran: every string it returns carries it.
-            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span)
+            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, reader_model, _tool_span)
             return with_connected_app_stamp(tool, result)
 
-    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span) -> str:
+    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, reader_model, _tool_span) -> str:
         """Validate, authorize and run one resolved tool; errors it does not author keep the hint."""
         _HINT = "\n\n[Analyze the error above and try a different approach.]"
         # A tool that states its own remedy gets no generic hint on the
@@ -274,7 +275,7 @@ class ToolRegistry(ToolStore):
             if reach_refusal is not None:
                 return reach_refusal
             execution_params = self._execution_params(
-                model_params, thread_context, name, review_request_id, review_reader_model,
+                model_params, thread_context, name, review_request_id, reader_model,
             )
 
             drain_refusal = await self._restart_drain_refusal(
