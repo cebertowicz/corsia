@@ -7,7 +7,8 @@ longer hashes to the recorded revision, or whose recorded time the person's
 newest message does not follow. Nothing else writes these columns.
 
 While a draft is ``open``, its ``recorded_revision`` is the version the agent last
-saved and nothing else changes it. A send claims the draft in the one statement
+saved. Only the startup format conversion also moves it, and only while the file still
+is that save. A send claims the draft in the one statement
 that also records the person's version -- the hash of the bytes that go out -- and
 a claim released because the send provably did not happen puts the agent's version
 back.

@@ -199,7 +199,7 @@ class ReadFileTool(Tool):
         # The observer touches only loop-owned document and read-base state.
         record_read_base(kwargs.get("_thread_id"), authorized.resolved, outcome.data)
         # The draft save guard needs the version read of draft files only; other reads return at once.
-        draft_reads.record_read(kwargs.get("_thread_id"), authorized.resolved, outcome.data, offset=offset, limit=limit)
+        draft_reads.record_read(kwargs.get("_thread_id"), authorized.resolved, outcome.data, outcome.text, offset=offset, limit=limit)
         await self._record_skill_read(authorized.resolved, outcome, kwargs)
         from tools.workflow_task_fields import skill_read_notice
 

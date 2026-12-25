@@ -11,8 +11,11 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import pytest
+
 import infra.config as config
 from api.email_drafts import send_now
+from connections.mail.draft_format_conversion import convert_open_drafts
 from delegation_fixtures import deleg_db  # noqa: F401 - fixture for the messages world
 from doceditor.document_scope import revision as document_revision
 from infra.database import get_db
@@ -22,6 +25,7 @@ from tests.test_google_email import _draft, _mime, _row, mail  # noqa: F401 - fi
 from tests.test_google_sign_in import client_file, conductor, google  # noqa: F401 - fixtures
 from tests.test_messages_gate import env  # noqa: F401 - fixture
 from tools import draft_reads
+from tools.action_drafts import record_draft
 from tools.action_gate import Approved, STALE_REVISION, check_action
 from tools.calendar_list import CalendarDraftInviteTool
 from tools.filesystem_rw import ReadFileTool
@@ -313,14 +317,78 @@ async def test_6_reading_some_of_a_draft_is_not_reading_it(mail):
             _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
             subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
 
-    for part in ({"limit": 1}, {"offset": 2}):
+    for part in ({"limit": 1}, {"offset": 3}):  # line 2 is never shown
         read = await reader.execute(path=str(path), _thread_id=mail.thread, **part)
         assert not read.startswith("Error"), read
         assert await save() == f"Error: {_refusal(first['path'])}"
-    # A limit that covers every line is a read of the whole draft.
-    await reader.execute(path=str(path), _thread_id=mail.thread, limit=500)
+    # The one line left makes it a read of the whole draft.
+    await reader.execute(path=str(path), _thread_id=mail.thread, offset=2, limit=1)
     out = await save()
     assert not out.startswith("Error"), out
+
+
+# Over what a model gets uncut, and over read_file's own cuts at 30,000 characters and at 2,000 lines.
+@pytest.mark.parametrize("line,count", [("A line of the plan for the week ahead.", 350), ("A line of the plan for the week ahead.", 1100), ("x", 2100)])
+async def test_6_a_long_draft_is_read_only_once_every_part_of_it_was_shown(mail, line, count):
+    body = "\n".join([line] * count) + "\nNoon works?"
+
+    async def save(**draft) -> str:
+        return await EmailDraftTool().execute(
+            _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"], subject="Lunch", body=body, **draft)
+
+    first = json.loads(await save())
+    path = mail.workspace / first["path"]
+    path.write_text(path.read_text().replace("Noon works?", "Noon works? Changed by the person."))
+    refused = (
+        f"Error: Not saved: this draft changed since you last read it, maybe by the person. It is too long for one read: "
+        f"read all of it with read_file ({first['path']}), using offset and limit, in parts small enough to come back uncut, "
+        f"keep what they changed, then save again with this draft_id."
+    )
+    await _read_now(path, mail.thread)
+    assert await save(draft_id=first["draft_id"]) == refused
+    assert "Changed by the person." in path.read_text()
+
+    reader, total, shown = ReadFileTool(workspace=config.WORKSPACE), len(path.read_text().splitlines()), ""
+    for offset in range(1, total + 1, 200):
+        assert await save(draft_id=first["draft_id"]) == refused
+        shown += await reader.execute(path=str(path), _thread_id=mail.thread, offset=offset, limit=200)
+    assert "Changed by the person." in shown
+    out = await save(draft_id=first["draft_id"])
+    assert not out.startswith("Error"), out
+
+
+async def test_6_parts_of_two_versions_are_not_a_read_of_either(mail):
+    first = await _draft(mail)
+    path = mail.workspace / first["path"]
+    reader = ReadFileTool(workspace=config.WORKSPACE)
+    path.write_text(path.read_text().replace("Noon works?", "Noon works? Changed once."))
+    await reader.execute(path=str(path), _thread_id=mail.thread, limit=3)
+    path.write_text(path.read_text().replace("Changed once.", "Changed twice."))
+    await reader.execute(path=str(path), _thread_id=mail.thread, offset=4)
+    out = await EmailDraftTool().execute(
+        _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
+        subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
+    assert out == f"Error: {_refusal(first['path'])}"
+
+
+@pytest.mark.parametrize("edited", [True, False])
+async def test_6_converting_an_old_draft_never_counts_the_persons_edit_as_the_agents_save(mail, edited):
+    first = await _draft(mail)
+    path = mail.workspace / first["path"]
+    path.write_bytes(path.read_bytes().replace(b"Subject:", b"In reply to: m-1\nSubject:", 1))
+    record_draft(first["draft_id"], path.read_bytes())  # the agent's last save, in the old format
+    if edited:
+        path.write_text(path.read_text().replace("Noon works?", "Noon works? Changed by the person."))
+    await convert_open_drafts()
+    assert "In reply to:" not in path.read_text()
+    out = await EmailDraftTool().execute(
+        _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
+        subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
+    if edited:
+        assert out == f"Error: {_refusal(first['path'])}"
+        assert "Changed by the person." in path.read_text()
+    else:
+        assert not out.startswith("Error"), out
 
 
 async def test_7_a_deleted_draft_file_is_written_back(mail):
