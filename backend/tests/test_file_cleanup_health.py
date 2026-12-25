@@ -23,6 +23,7 @@ from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     workspace,
 )
 from tests.registry_helpers import make_thread
+from tests.test_file_cleanup_names import break_notes
 from tests.test_file_cleanup_night import local, state, thread
 from tests.test_file_cleanup_notes import notes, owner  # noqa: F401  (fixture)
 
@@ -163,13 +164,33 @@ def test_a_keep_on_the_folder_above_counts_for_all_in_it(db, workspace, agent, o
     assert (records(db)[-1]["warned"], records(db)[-1]["warned_kept"]) == (2, 2)
 
 
-def test_entries_nobody_was_warned_of_are_not_counted_as_warned(db, workspace, agent):  # noqa: F811
+def test_entries_nobody_was_warned_of_are_counted_apart_from_the_warned(db, workspace, agent):  # noqa: F811
     """There is no row for this agent and no agent of CORSIA's to tell instead."""
     path = make_file(agent / "working" / "draft.md")
     listed = local(newest(path) + 6 * DAY, time(18))
     run.run_once(db, listed)
     run.run_once(db, listed + DAY)
-    assert state(db, listed)[1]["leaving"] == {} and records(db)[-1]["warned"] == 0
+    assert state(db, listed)[1]["leaving"] == {}
+    assert [(record["warned"], record["unwarned"]) for record in records(db)] == [(0, 1), (0, 1)]
+
+    thread(db)
+    run.run_once(db, listed + 2 * DAY)
+    assert records(db)[-1]["unwarned"] == 0
+
+
+def test_an_attempt_without_notes_records_the_last_known_count_of_the_unwarned(
+        db, workspace, agent, monkeypatch):  # noqa: F811
+    path = make_file(agent / "working" / "draft.md")
+    listed = local(newest(path) + 6 * DAY, time(18))
+    with monkeypatch.context() as patch:
+        patch.setattr(run, "undeclared_top_entries", lambda _db: (_ for _ in ()).throw(OSError("unreadable")))
+        run.run_once(db, listed)  # Cut short before its notes were sorted.
+    break_notes(monkeypatch, times=1)
+    run.run_once(db, listed)  # Sorted, but its notes could not be written.
+    run.run_once(db, listed + DAY)
+
+    assert [(record["result"], record["unwarned"]) for record in records(db)] == [
+        ("failed", 0), ("failed", 1), ("ok", 1)]
 
 
 @pytest.mark.parametrize("attempts", [2])

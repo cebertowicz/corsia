@@ -76,6 +76,7 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             # same for the ones that hold a Git repository.
             "warned": count_attr(), "warned_kept": count_attr(),
             "warned_repositories": count_attr(), "warned_repositories_kept": count_attr(),
+            "unwarned": count_attr(),  # due to leave, but there was no agent to warn, so they stay
         },
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),

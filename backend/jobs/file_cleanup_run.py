@@ -212,7 +212,7 @@ def _record_attempt(connection, key: str, result: dict, now: datetime) -> None:
         source="corsia", provenance="instrumented", ts=now.isoformat(),
         attributes={"result": "failed" if result["failure"] else "ok", "attempt": result["attempt"],
                     "seconds": round(result["seconds"], 3), "stuck": len(result.get("stuck", [])),
-                    **{field: result.get(field, 0) for field in (*_COUNTS, *_HIGHEST, *WARNING_OUTCOME)}},
+                    **{field: result.get(field, 0) for field in (*_COUNTS, *_HIGHEST, *WARNING_OUTCOME, "unwarned")}},
     )
 
 
@@ -233,6 +233,7 @@ def _finish_notes(db, now: datetime, zone) -> None:
         while not written:  # Sort again when what the paths were sorted by has changed since.
             rules = sorting_rules(db)
             warned = find_warnings(db, result.get("leaving", {}))
+            result["unwarned"] = warned.unwarned
             unnamed, leaving = counted_only(db, result), leaving_notes(night, warned, zone)
             noted = {**result, "notes_written": True, "readers": warned.readers}
             noted["leaving"] = told_only(noted)  # Until its notes are written, a night needs the whole list.
