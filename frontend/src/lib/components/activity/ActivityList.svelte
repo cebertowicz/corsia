@@ -87,6 +87,8 @@
 	const orderedAt = $derived(rankedAt(tasks));
 	const rankerName = $derived(ranker?.label ?? null);
 	let listEl = $state<HTMLElement | undefined>(undefined);
+	// The list's own frame, focusable so focus has somewhere to land once its last row is gone.
+	let panelEl = $state<HTMLElement | undefined>(undefined);
 	let tabsEl = $state<HTMLElement | undefined>(undefined);
 
 	const TABS: { id: ActivityTab; label: string }[] = [
@@ -122,9 +124,10 @@
 		rows[to]?.focus();
 	}
 
-	/** Puts focus on the open row, for after an act moves it. */
+	/** After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. */
 	export function focusOpen() {
-		listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]')?.focus();
+		const row = listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
+		(row ?? listEl ?? panelEl)?.focus();
 	}
 
 	const asides = $state<Record<string, RowAside | undefined>>({});
@@ -176,7 +179,8 @@
 			>{label}{#if count !== null}<span class="count">{count}</span>{/if}</button>
 		{/each}
 	</div>
-	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}">
+	<!-- `tabindex` here and on the list only so focus can land once no row is open; both stay out of the tab order. -->
+	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}" tabindex="-1" bind:this={panelEl}>
 		{#if stale}<p class="by" role="status">Showing last known items.</p>{/if}
 		{#if failure !== null}
 			<div class="empty" role="alert">
@@ -208,7 +212,7 @@
 					{/each}
 				</div>
 			{:else}
-				<ol class="rows" class:notes={tab === 'notifications'} bind:this={listEl} aria-label={tab === 'tasks' ? 'Your tasks' : 'Notifications'}>
+				<ol class="rows" class:notes={tab === 'notifications'} bind:this={listEl} tabindex="-1" aria-label={tab === 'tasks' ? 'Your tasks' : 'Notifications'}>
 					{#each todayRows as item, index (item.key)}
 						{@render taskRow(item, index, false)}
 					{/each}

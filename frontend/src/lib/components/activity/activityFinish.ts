@@ -1,9 +1,8 @@
 import { readNodeAsk, type ActivityQueueItem } from '$lib/api/activityQueue';
 import { dismissCommentAttention } from '$lib/api/docs';
-import { emitProductEvent } from '$lib/product_events';
 import { toasts } from '$lib/stores/toast';
 import { decisionOf, taskOf } from './activityItems';
-import { CLOSED_FAILED, DONE_FAILED, markTaskDonePress, wontDoTaskPress, type Pressed } from './activityPress';
+import { CLOSED_FAILED, DONE_FAILED, emitActed, markTaskDonePress, wontDoTaskPress, type Pressed } from './activityPress';
 import type { FinishAction } from './askMenu';
 
 export type { FinishAction };
@@ -32,7 +31,7 @@ async function wontDoDecisionPress(decision: { plan_id: string; node_id: string 
 		: pressed;
 }
 
-const EVENT_ACTION: Record<FinishAction, string> = { dismiss_comments: 'dismiss_comments', mark_done: 'done', close_node: 'wont_do' };
+const EVENT_ACTION = { dismiss_comments: 'dismiss_comments', mark_done: 'done', close_node: 'wont_do' } as const;
 
 async function finishPress(item: ActivityQueueItem, action: FinishAction): Promise<Pressed> {
 	const task = taskOf(item);
@@ -63,10 +62,7 @@ export function createFinish(options: {
 }) {
 	return async (item: ActivityQueueItem, action: FinishAction): Promise<void> => {
 		const pressed = await finishPress(item, action);
-		emitProductEvent('activity', 'acted', {
-			surface: 'activity', kind: item.kind, action: EVENT_ACTION[action], outcome: pressed.outcome,
-			...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
-		});
+		emitActed('activity', item.kind, EVENT_ACTION[action], pressed.outcome, pressed.outcome === 'refused' ? pressed.reason : undefined);
 		if (pressed.outcome !== 'succeeded' && pressed.text) toasts.show(pressed.text, 'error');
 		if (pressed.outcome === 'failed') return;
 		if (pressed.outcome === 'succeeded' && item.key === options.openKey()) await options.actOnOpen();

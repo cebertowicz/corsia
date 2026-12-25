@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from api.measurement_registry import REGISTRY, period_measured
-from core.measurement_scope import Grain
 
 
 def requested_series(ids: str) -> list[str]:
@@ -24,8 +23,7 @@ def requested_series(ids: str) -> list[str]:
 
 
 def metric_spine(metric: str, spine: list[str], first_limit_period: str | None,
-                 first_presence_period: str | None, source_start: str | None,
-                 grain: Grain) -> list[str]:
+                 first_presence_period: str | None, source_start: str | None) -> list[str]:
     """Return only periods the metric can describe for this scope."""
     if metric == "limit_hits":
         first = max(first_limit_period, source_start) if first_limit_period and source_start else first_limit_period or source_start
