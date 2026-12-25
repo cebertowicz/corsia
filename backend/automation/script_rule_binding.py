@@ -86,6 +86,17 @@ def script_rule_bindings(schedule_id: str, db: sqlite3.Connection) -> list[tuple
     return bindings_for([schedule_id], db)[schedule_id]
 
 
+def rules_left_behind(schedule_id: str, db: sqlite3.Connection) -> list[str]:
+    """The enabled rules that would still start this schedule once its script is registered again, by id.
+
+    A rule CORSIA installed is left out: its installer keeps the rule and the schedule's id together.
+    """
+    return [row[0] for row in db.execute(
+        "SELECT id FROM event_rules WHERE action='run_script' AND enabled=1 AND script_id=? "
+        "AND origin NOT LIKE 'rule_set:%' ORDER BY id", (schedule_id,),
+    )]
+
+
 def rules_hash(bindings: list[tuple[str, str]]) -> str:
     """The hash of a schedule's rule list, as the panel loads it and the decision sends it back."""
     return hashlib.sha256(json.dumps([list(pair) for pair in bindings]).encode("utf-8")).hexdigest()
