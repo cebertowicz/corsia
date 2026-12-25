@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from infra.model_switch_inputs import next_input_model
 from llm.locality import locality_refusal
 from llm.locality import cloud_off_project_ids, locality_cause, project_cloud_models_off
 from prompts.cloud_off import thread_local_only_text
@@ -176,8 +177,8 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
 
     True for a Local only sender (its own switch or its project's) and a recipient bound to a cloud
     model, or to none yet. Every recipient thread is read by its own bound model, so only its
-    locality decides; a person's chat on a cloud model is still cloud-bound. A pending switch
-    decides over the current model, because queued inputs run on it.
+    locality decides; a person's chat on a cloud model is still cloud-bound. The model that decides
+    is the one the message would run on (``next_input_model``).
     """
     from infra.database import get_db
 
@@ -187,7 +188,7 @@ def send_needs_hold(sender: dict, recipient: dict, *, db: sqlite3.Connection | N
     try:
         if not sender.get("local_only") and not project_cloud_models_off(sender.get("project_id"), db=conn):
             return False
-        recipient_model = recipient.get("pending_model") or recipient.get("model")
+        recipient_model = next_input_model(recipient)
         if isinstance(recipient_model, str) and recipient_model.strip() and not _is_cloud(recipient_model.strip(), db=conn):
             return False
     finally:
