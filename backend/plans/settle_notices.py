@@ -74,7 +74,7 @@ def report_moved_on(
     plan_wake.append(
         connection,
         recipient=author,
-        kind=plan_wake.CHILD_RETURNED,
+        kind=plan_wake.REVIEW_MOVED_ON,
         subject_id=node_id,
         revision=int(node["revision"]),
         plan_id=plan_id,

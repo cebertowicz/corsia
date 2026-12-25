@@ -161,3 +161,48 @@ def test_a_running_agent_starts_on_an_event(agent) -> None:
 
     assert _named(agent.start()) == ["merged"]
     assert agent.ending("merged")[1] is None
+
+
+def test_a_question_withdrawn_while_paused_lands_in_the_digest(agent, main_db) -> None:
+    """The person closes a task in a paused plan and its raised question goes with
+    it (#3504). Nothing in the plan says the question was ever waiting, so resume
+    cannot work it out again: the news is queued, starts no Turn, and is one
+    digest line (rule 2: not lost)."""
+    import plans.service as service
+    from plans import closure, decisions
+    from plans.boundary import PlanActor
+
+    owner = main_db.execute(
+        "SELECT user_id, project_id FROM threads WHERE id=?", (THREAD,),
+    ).fetchone()
+    actor = PlanActor(THREAD, owner[0], owner[1])
+    plan = service.ensure_plan("thread", THREAD, db=main_db)
+    node = service.add_node(
+        plan.id, kind="task", title="Book the room", acceptance_criteria="Booked", db=main_db,
+    )
+    main_db.commit()
+    decision = decisions.draft(
+        plan.id, source_node_id=node.id, mutation_id="draft", actor=actor, provenance="p",
+        db=main_db, title="Which venue?", context="c", tradeoff="t", recommendation="A",
+        rationale="r", other_enabled=True,
+        options=[{"id": "A", "label": "One", "detail": ""}, {"id": "B", "label": "Two", "detail": ""}],
+    ).result["decision"]
+    for name, step in (("review", decisions.parent_review), ("raise", decisions.raise_to_user)):
+        decision = step(
+            decision["id"], expected_revision=decision["revision"], mutation_id=name,
+            actor=actor, provenance="p", db=main_db,
+        ).result["decision"]
+    main_db.commit()
+    agent.change("pause")
+
+    closure.close_node(node.id, reason="Not needed", actor_id=f"user:{owner[0]}", provenance="test", db=main_db)
+    main_db.commit()
+
+    wake = main_db.execute(
+        "SELECT id FROM messages WHERE thread_id=?"
+        " AND json_extract(metadata,'$.event_type')='plan.decision_withdrawn'", (THREAD,),
+    ).fetchone()
+    assert wake is not None, "the withdrawal was dropped while the plan was paused"
+    assert agent.start() is None
+    assert agent.ending(wake[0]) == ("cancelled", "held_while_paused")
+    assert "Arrived while paused: Decision withdrawn: “Which venue?”" in _digest(agent.say("hello"))
