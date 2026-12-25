@@ -4,6 +4,9 @@ import logging
 import threading
 import time
 
+import infra.gc_totals as gc_totals  # mypy resolves a new submodule only this way
+from infra import proc_rusage
+
 log = logging.getLogger(__name__)
 
 
@@ -14,6 +17,7 @@ class WriteLockWindow:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._started = time.monotonic()
+        self._proc_started, self._gc_started = proc_rusage.counters(), gc_totals.totals.read()
         self._reset()
 
     def _reset(self) -> None:
@@ -47,15 +51,17 @@ class WriteLockWindow:
                 return
             scopes = sorted(self.scopes.items(), key=lambda item: item[1][1], reverse=True)[:5]
             top = "; ".join(f"{name} {count}/{held:.2f}s" for name, (count, held) in scopes)
+            proc_now, gc_now = proc_rusage.counters(), gc_totals.totals.read()
             # WARNING is required for the served process; see cpu_sampler.emit_summary.
             log.warning(
                 "SQLite write lock window: window_seconds=%.1f writes=%d held_seconds=%.2f "
                 "short_held_seconds=%.2f max_held_seconds=%.2f waited_seconds=%.2f "
-                "waited_writes=%d max_waited_seconds=%.2f top_scopes=[%s]",
+                "waited_writes=%d max_waited_seconds=%.2f top_scopes=[%s]%s%s",
                 elapsed, self.writes, self.held, self.short_held, self.max_held,
                 self.waited, self.waited_writes, self.max_waited, top,
+                proc_rusage.format_minute(self._proc_started, proc_now), gc_totals.format_minute(self._gc_started, gc_now),
             )
-            self._started = now
+            self._started, self._proc_started, self._gc_started = now, proc_now, gc_now
             self._reset()
 
 

@@ -59,7 +59,7 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
         cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
                if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
         log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s", scope, held_for,
-                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_usage(started_usage))
+                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage))
 
 
 def is_lock_refusal(error: BaseException) -> bool:
