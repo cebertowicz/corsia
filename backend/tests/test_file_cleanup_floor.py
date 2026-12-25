@@ -1,8 +1,8 @@
-"""Which entries wait out the 14 days after the rollout.
+"""Every entry waits out the 14 days after the rollout, however new it looks.
 
-Everything that existed at the rollout does. Only a folder made after it doesn't, by the
-folder's own creation time; without one, as on Linux, it waits too. The files here are
-made, copied and moved for real, around a rollout stamped at the real time between.
+Nothing on disk shows that an entry is new: a save can replace an old file with a new one,
+and an old file can be moved into a folder made a minute ago. The files here are made,
+copied and moved for real, around a rollout stamped at the real time between.
 
 Approved file keep and cleanup design, project owner's decision 2026-12-01: FK1 and FK9.
 """
@@ -13,10 +13,8 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 from time import sleep
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,8 +27,6 @@ from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, DAY, SECOND, STARTED, agent, make_file, make_folder, newest, register, workspace,
 )
 
-has_creation_time = pytest.mark.skipif(
-    not hasattr(os.stat(__file__), "st_birthtime"), reason="this system gives no creation time")
 OLD = (STARTED - 100 * DAY).timestamp()
 
 
@@ -73,23 +69,29 @@ def test_a_folder_that_existed_waits_though_a_file_in_it_is_new(isolated_db, wor
     _leaves_at(db, folder, started + 14 * DAY)
 
 
-@has_creation_time
 @pytest.mark.parametrize("place", ["working", "scratch"])
-def test_a_folder_made_after_the_rollout_leaves_seven_days_after_its_last_change(
+def test_a_new_folder_waits_with_what_existed_and_was_moved_into_it(
         isolated_db, workspace, agent, place):  # noqa: F811
     db = get_db()
-    _start(db)
-    folder = make_folder(agent / place / "draft")
+    notes = make_file(agent / place / "old-notes.md")
+    unit = make_folder(agent / place / "old-unit")
+    started = _start(db)
+    archive = agent / place / "archive"
+    archive.mkdir()
+    notes.rename(archive / notes.name)
+    unit.rename(archive / unit.name)
 
-    _leaves_at(db, folder, newest(folder) + 7 * DAY)
+    _leaves_at(db, archive, started + 14 * DAY)
 
 
-@pytest.mark.parametrize("kind", ["file", "link to a folder"])
-def test_a_file_or_a_link_made_after_the_rollout_waits(isolated_db, workspace, agent, kind):  # noqa: F811
+@pytest.mark.parametrize("kind", ["folder", "file", "link to a folder"])
+def test_what_is_made_in_the_first_week_waits_too(isolated_db, workspace, agent, kind):  # noqa: F811
     db = get_db()
     started = _start(db)
     entry = agent / "working" / "new"
-    if kind == "file":
+    if kind == "folder":
+        make_folder(entry)
+    elif kind == "file":
         make_file(entry)
     else:
         entry.symlink_to(make_folder(workspace / "elsewhere"), target_is_directory=True)
@@ -97,15 +99,15 @@ def test_a_file_or_a_link_made_after_the_rollout_waits(isolated_db, workspace, a
     _leaves_at(db, entry, started + 14 * DAY)
 
 
-#: Each way an item with old dates can arrive, and whether the folder that arrives counts as made then.
+#: Each way an item with old dates can arrive.
 ARRIVALS = {
-    "cp -R": (lambda source, target: subprocess.run(["cp", "-R", source, target], check=True), True),
-    "cp -Rp": (lambda source, target: subprocess.run(["cp", "-Rp", source, target], check=True), False),
-    "copytree or copy2": (
-        lambda source, target: (shutil.copytree if source.is_dir() else shutil.copy2)(source, target), False),
-    "a rename": (lambda source, target: source.rename(target), False),
-    "made again and dated back": (
-        lambda source, target: _date_back(make_folder(target) if source.is_dir() else make_file(target)), False),
+    "cp -R": lambda source, target: subprocess.run(["cp", "-R", source, target], check=True),
+    "cp -Rp": lambda source, target: subprocess.run(["cp", "-Rp", source, target], check=True),
+    "copytree or copy2": lambda source, target: (
+        shutil.copytree if source.is_dir() else shutil.copy2)(source, target),
+    "a rename": lambda source, target: source.rename(target),
+    "made again and dated back": lambda source, target: _date_back(
+        make_folder(target) if source.is_dir() else make_file(target)),
 }
 
 
@@ -117,47 +119,32 @@ def _date_back(path: Path) -> None:
 @pytest.mark.parametrize("how", ARRIVALS)
 @pytest.mark.parametrize("kind", ["folder", "file"])
 def test_an_item_that_arrives_with_old_dates_never_leaves_early(isolated_db, workspace, agent, how, kind):  # noqa: F811
-    """Arriving is itself a change, so 7 days count from it; and what looks old waits out the 14."""
+    """Arriving is itself a change, and the entry waits out the 14 days like any other."""
     db = get_db()
     source = (make_folder if kind == "folder" else make_file)(workspace / "elsewhere" / "source")
     _date_back(source)
     started = _start(db)
-    arrive, new = ARRIVALS[how]
     target = agent / "working" / "arrived"
-    arrive(source, target)
+    ARRIVALS[how](source, target)
 
-    arrived = newest(target)
-    created = getattr(target.lstat(), "st_birthtime", None)
-    assert arrived > started
-    if kind == "folder" and created is not None:
-        assert (created > started.timestamp()) is new
-    counts_as_new = kind == "folder" and created is not None and new
-    _leaves_at(db, target, arrived + 7 * DAY if counts_as_new else started + 14 * DAY)
+    assert newest(target) > started
+    _leaves_at(db, target, started + 14 * DAY)
 
 
-def test_only_a_real_folder_with_a_creation_time_has_one():
-    from registry.keep_walk import folder_created
-
-    folder, file = SimpleNamespace(st_mode=stat.S_IFDIR), SimpleNamespace(st_mode=stat.S_IFREG, st_birthtime=5.0)
-    assert folder_created(folder) is None and folder_created(file) is None
-    folder.st_birthtime = 5.0
-    assert folder_created(folder) == 5.0
-
-
-def test_a_folder_without_a_creation_time_waits(isolated_db, workspace, agent, monkeypatch):  # noqa: F811
-    from registry import keep_walk
-
+def test_a_change_after_the_first_week_counts_seven_days_from_it(isolated_db, workspace, agent):  # noqa: F811
+    """The floor only ever delays: once 7 days from the last change is later, that is the date."""
     db = get_db()
-    started = _start(db)
     folder = make_folder(agent / "working" / "draft")
-    monkeypatch.setattr(keep_walk, "folder_created", lambda _info: None, raising=False)
+    changed = newest(folder)
+    db.execute("DELETE FROM file_cleanup_rollout")
+    db.commit()
+    activate(db, changed - 10 * DAY)
 
-    _leaves_at(db, folder, started + 14 * DAY)
+    _leaves_at(db, folder, changed + 7 * DAY)
 
 
 @pytest.mark.parametrize("made", ["before", "after"])
 def test_the_files_list_shows_the_date_the_cleanup_uses(isolated_db, workspace, agent, made):  # noqa: F811
-    """The list reads the cached walk, which stores no creation time."""
     db = get_db()
     folder = agent / "working" / "draft"
     if made == "before":
