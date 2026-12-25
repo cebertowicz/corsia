@@ -208,12 +208,12 @@ def keep_file(
         # about on that alone (Keep is a mark and changes no file); anything else is
         # another thread's work, and a peer's files are not the caller's to keep.
         folder = _agent_folder(target)
-        in_others_folder = folder is not None and folder.name != thread_id
-        if in_others_folder and not (
-                _is_direct_worker(db, target, folder.name, thread_id) or _is_warned(db, folder, thread_id)):
+        others = folder if folder is not None and folder.name != thread_id else None
+        if others is not None and not (
+                _is_direct_worker(db, target, others.name, thread_id) or _is_warned(db, others, thread_id)):
             return NOT_YOURS.format(path=path)
 
-        if not in_others_folder:
+        if others is None:
             try:
                 resolve_path(
                     str(target), workspace, allowed_dir, for_write=True, thread_id=thread_id,

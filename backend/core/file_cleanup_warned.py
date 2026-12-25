@@ -64,10 +64,12 @@ class WarnedAgents:
             return agent.id
         if agent is not None and self._is_home(agent, folder):
             passed = {agent.id}
-            while (agent := self._agent(agent.above)) is not None and agent.id not in passed:
-                if agent.active and not self.fenced(agent.id, folder):
-                    return agent.id
-                passed.add(agent.id)
+            above = self._agent(agent.above)
+            while above is not None and above.id not in passed:
+                if above.active and not self.fenced(above.id, folder):
+                    return above.id
+                passed.add(above.id)
+                above = self._agent(above.above)
         return get_corsia_agent(db=self._db)
 
     def name_of(self, folder: Path) -> str:
