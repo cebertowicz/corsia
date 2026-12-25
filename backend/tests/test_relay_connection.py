@@ -442,6 +442,28 @@ async def test_one_dead_address_does_not_keep_the_install_from_the_relay(world, 
     assert tried == [dead, "127.0.0.1"] and client.state == "connected" and relay.reached == 1
 
 
+async def test_finding_an_address_and_opening_the_connection_share_one_limit(world, monkeypatch) -> None:
+    """A limit each would let a try that never signed in last long enough to pass for a connection that worked."""
+    _, client, _ = world
+    loop, looked = asyncio.get_running_loop(), []
+    real_lookup = loop.getaddrinfo
+
+    async def slow_lookup(*args, **kwargs):
+        looked.append(time.time())
+        await asyncio.sleep(1.8)
+        return await real_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "getaddrinfo", slow_lookup)
+    monkeypatch.setattr(relay_client, "REPLY_SECONDS", 2)
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the connection and never says a word
+        port = silent.getsockname()[1]
+        await client.start(relay_settings.Connection(f"ws://127.0.0.1:{port}/v1/connect", OWNER, PERSON))
+        await until(lambda: client.state == "waiting")
+        assert client.detail == "can't reach the relay (TimeoutError)"
+        assert client.since - looked[0] < 3.5  # 2 when shared, 3.8 with a limit each
+        await client.stop()
+
+
 async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> None:
     relay, client, _ = world
 
