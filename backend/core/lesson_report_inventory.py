@@ -97,12 +97,17 @@ def _review_work(row: dict[str, Any], now: str) -> None:
 
 
 def _known_files(candidates: list[dict[str, Any]], retained: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Where a version with no one current file came from: the lesson's files now, and those it was recorded in."""
-    places = [(source.get("path"), source.get("source_scope")) for source in candidates]
-    places += [(fact.get("path"), {"scope": "thread", "scope_id": fact["owner_id"]} if fact.get("owner_id") else None)
-               for fact in retained]
-    files = [{"path": path, "source_scope": scope} for path, scope in places if path]
-    return [file for index, file in enumerate(files) if file not in files[:index]]
+    """Where a version with no one current file came from: the lesson's files now, and those it was recorded in.
+
+    ``owner_id`` is the chat the file's text names, or the one an installed copy came from.
+    """
+    files: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for fact in (*candidates, *retained):
+        if path := fact.get("path"):
+            scope = fact.get("source_scope")
+            owner = fact.get("owner_id") or (fact.get("recorded_source") or {}).get("owner_id")
+            files.setdefault((path, owner, *(scope or {}).values()), {"path": path, "source_scope": scope, "owner_id": owner})
+    return list(files.values())
 
 
 def build_inventory(

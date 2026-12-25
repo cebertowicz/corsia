@@ -22,6 +22,7 @@ from tests.test_measurement_workflows import end_run, measure, phase, step
 from tools import conductor_api_words
 from tools.conductor_api_policy import registered_routes, route_class
 from tools.conductor_api_words import READS
+from tools.corsia_api import CorsiaApiTool
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")
 
@@ -41,7 +42,10 @@ CALLS = {
     "lessons (opened)": ("/api/measurement/lessons", {"project": "all", "agent": "none", "lesson_id": LESSON}),
 }
 #: Measurement reads that name no chat, project or anything one wrote: figures, model names and fixed text.
-WORDLESS = {f"/api/measurement/{name}" for name in ("series", "series/index", "models", "cost", "limits", "key-figures")}
+WORDLESS = {f"/api/measurement/{name}" for name in (
+    "series", "series/index", "models", "cost", "limits", "key-figures", "corrected-mistakes")}
+#: Measurement reads only the signed-in person gets.
+PERSON_ONLY = {"/api/measurement/corrected-mistakes/list": {**ALL, "list": "sorted"}}
 
 
 def _sealed(answer) -> bool:
@@ -108,15 +112,24 @@ def _mark(db):
 
 
 def test_every_open_measurement_read_is_guarded_or_wordless():
-    """A new Measurement read agents can call must be added to ``READS``, or ruled out in ``WORDLESS``."""
+    """A new Measurement read agents can call must be added to ``READS``, or ruled out in one of the two sets above."""
     from main import app
 
     found = {route.path for route in registered_routes(app)
              if getattr(route, "path", "").startswith("/api/measurement")
              and "GET" in (getattr(route, "methods", None) or ()) and route_class(route) == "open"}
     guarded = {path for path in READS if path.startswith("/api/measurement")}
-    assert found == guarded | WORDLESS
+    assert found == guarded | WORDLESS | PERSON_ONLY.keys()
     assert guarded == {path for path, _query in CALLS.values()}
+
+
+@pytest.mark.parametrize("path", PERSON_ONLY)
+@pytest.mark.asyncio
+async def test_a_read_for_the_person_only_refuses_an_agent(measured, path):
+    query = {key: value for key, value in PERSON_ONLY[path].items() if key != "timezone"}
+    _person(path, query)
+    answer = json.loads(await CorsiaApiTool().execute("GET", path, query=query, _thread_id="agent"))
+    assert answer["status"] == 403 and "items" not in json.dumps(answer)
 
 
 @pytest.mark.parametrize("name", CALLS)
@@ -415,6 +428,101 @@ def test_a_readable_lessons_reference_to_a_local_only_file_is_withheld(measured)
     assert out["id"] == LESSON and not _sealed(out) and _shape(out) == _shape(answer["detail"])
     assert out["references"][0]["value"]["message_id"] == "m"
     assert out["references"][1:] == answer["detail"]["references"][1:]
+
+
+def _read_once(measured, monkeypatch, path, *, owner="plain"):
+    """The plain chat's read of a file that is gone since, whose text named ``owner``; the version it held."""
+    from core import lesson_report_access
+    from core.lesson_files import raw_sha256, read_trial, render_trial
+    from core.lesson_trials import Trial
+    from tests.test_lesson_report_reads import read_call
+
+    text = render_trial(
+        lesson_id=LESSON, owner=owner, name="sealed-lesson", description="A lesson.", text="SEALED earlier statement",
+        trial=Trial("hypothesis", "2030-10-01"), source_refs=[{"kind": "test", "reference": "SEALED"}])
+    db, digest = measured["db"], raw_sha256(text.encode())
+    read_call(db, path=str(path), thread="plain")
+    db.execute("INSERT INTO guidance_loads(id,thread_id,turn_id,path,raw_sha256,git_blob_oid,delivered_sha256,byte_count,"
+               "partial,created_at) VALUES('load','plain','turn',?,?,?,?,100,0,'2026-12-01')", (str(path), digest, "a" * 40, "b" * 64))
+    db.commit()
+
+    class History:
+        def __call__(self, oid, sha):
+            return (text.encode(), None) if sha == digest else (None, "unavailable")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(lesson_report_access, "recorded_blob_reader", lambda workspace: (History(), None))
+    (measured["root"] / "projects" / "beta" / "skills" / "sealed-lesson" / "SKILL.md").unlink()
+    return read_trial(text).behavioral_sha256
+
+
+@pytest.mark.parametrize("folder, owner", [
+    (".threads/sealed", "plain"),
+    ("projects/alpha/.threads/sealed", "plain"),
+    (".threads/sealed/box/.threads/plain", "plain"),
+    (".threads/plain/box/.threads/sealed", "plain"),
+    ("projects/alpha", "sealed"),
+])
+async def test_a_version_known_from_a_read_goes_by_its_files_chats(measured, monkeypatch, folder, owner):
+    """The one record of it is a readable chat's read: the file was in a marked chat's folder, or named it as owner."""
+    from infra import local_only
+
+    version = _read_once(measured, monkeypatch, measured["root"] / folder / "skills" / "sealed-lesson" / "SKILL.md", owner=owner)
+    row, detail = await _versions(version)
+    assert row["id"] == detail["id"] == LESSON and row["owner_ids"] == [] and _sealed([row, detail])  # nothing is marked yet
+    _mark(measured["db"])
+    row, detail = await _versions(version)
+    assert row["id"] == detail["id"] == WITHHELD_LOCAL_ONLY_CHAT and not _sealed([row, detail])
+    with monkeypatch.context() as local_reader:
+        local_reader.setattr(local_only, "_is_cloud", lambda selector, *, db: False)
+        row, detail = await _versions(version)
+        assert row["id"] == detail["id"] == LESSON and _sealed([row, detail])
+
+
+async def test_a_version_known_from_a_read_in_a_readable_chats_folder_stays(measured, monkeypatch):
+    version = _read_once(measured, monkeypatch, measured["root"] / ".threads" / "plain" / "skills" / "moved" / "SKILL.md")
+    _mark(measured["db"])
+    row, detail = await _versions(version)
+    assert row["id"] == detail["id"] == LESSON
+
+
+async def test_an_earlier_version_goes_by_who_owns_its_file_now(measured):
+    """The file is in a readable project and only its text now names the marked chat; the earlier copy names nobody."""
+    db, folder = measured["db"], measured["root"] / "projects"
+    path = folder / "alpha" / "skills" / "moved" / "SKILL.md"
+    path.parent.mkdir()
+    (folder / "beta" / "skills" / "sealed-lesson" / "SKILL.md").rename(path)
+    _installed(db, "plain", "a" * 64, path)
+    row, detail = await _versions("a" * 64)
+    assert row["owner_ids"] == [] and row["id"] == LESSON
+    _mark(db)
+    row, detail = await _versions("a" * 64)
+    assert row["id"] == detail["id"] == WITHHELD_LOCAL_ONLY_CHAT and not _sealed([row, detail])
+
+
+@pytest.mark.parametrize("reader", ["agent", "sealed"])
+def test_every_file_the_lesson_report_names_goes_by_its_chats(measured, reader):
+    """A readable lesson's records, a read matched to no lesson, and a file that could not be read."""
+    _mark(measured["db"])
+    paths = [str(measured["root"] / ".threads" / chat / "skills" / word / "SKILL.md")
+             for chat, word in (("sealed", "SEALED"), ("plain", "a"))]
+    read = {"thread_id": "plain", "id": None, "version": None, "kind": "guidance"}
+    records = [{"path": path, "name": path} for path in paths] + [
+        {"path": "/moved/SKILL.md", "name": "SEALED", "owner_id": "sealed"},
+        {"path": "/moved/SKILL.md", "name": "SEALED", "recorded_source": {"owner_id": "sealed", "statement": "SEALED"}}]
+    answer = {"unidentified_reads": [{**read, "path": path} for path in paths],
+              "coverage": {"unavailable_sources": [{"path": path, "reason": "OSError"} for path in paths]},
+              "detail": _report_row(owner_ids=["plain"], references=[{"kind": "body_read", "value": value} for value in records])}
+    out = READS["/api/measurement/lessons"](conductor_api_words._Reader(reader, {}, measured["db"]), answer)
+    if reader == "sealed":  # its own words
+        assert out == answer
+        return
+    assert not _sealed(out) and _shape(out) == _shape(answer) and out["detail"]["id"] == LESSON
+    for part in (out["unidentified_reads"], out["coverage"]["unavailable_sources"]):
+        assert [item["path"] for item in part] == [WITHHELD_LOCAL_ONLY_CHAT, paths[1]]
+    assert out["detail"]["references"][1] == answer["detail"]["references"][1]
 
 
 def test_withholding_reads_no_more_for_more_rows(measured):

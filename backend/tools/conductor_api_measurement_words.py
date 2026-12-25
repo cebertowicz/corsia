@@ -12,6 +12,7 @@ from collections.abc import Iterable
 import json
 from typing import Any
 
+from core.workspace_layout import thread_tray_owners
 from plans.public import DocumentWords, Withheld, project_withheld
 
 #: A lesson row's parts in the report's own words. The rest is the lesson's, its id included: an agent
@@ -183,25 +184,28 @@ def _owner_withheld(row: dict, words: str) -> dict:
 def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> dict:
     """The lesson report: its lessons, the file reads it could not match to one, and the files it could not read.
 
-    A lesson is withheld with any chat that owns or reviews it, or with the project or chat whose folder its
-    file is in. A version no current file matches goes by the files it is known from; one with none, and no
-    owner, carries only its id (a UUID) and figures. A read of a file is withheld with the chat that read it, or
-    with the file.
+    A lesson is withheld with any chat that owns or reviews it, or with its file. A version no current file
+    matches goes by the files it is known from; one with none, and no owner, carries only its id (a UUID) and
+    figures. A read of a file is withheld with the chat that read it, or with the file. ``_file_places`` says
+    whose a file is, wherever the report names one.
     """
     detail = answer.get("detail")
     listed = [*answer.get("rows", ()), *answer.get("unidentified_reads", ()), *([detail] if detail else ())]
     unread = (answer.get("coverage") or {}).get("unavailable_sources") or []
     references = (detail or {}).get("references", ())
-    hidden = documents({path for row in [*listed, *unread, *(item["value"] for item in references)]
-                        for path in _lesson_paths(row)})
-    withheld.chats([thread for row in listed for _kind, thread in _lesson_places(row)])
+    files = [file for row in listed for file in _row_files(row)] + [*unread, *(item["value"] for item in references)]
+    hidden = documents({file["path"] for file in files if file.get("path")})
+    withheld.chats([owner for kind, owner in [*(place for row in listed for place in _row_chats(row)),
+                                              *(place for file in files for place in _file_places(file))]
+                    if kind == "thread"])
 
-    def words_for(row: dict) -> str | None:
-        return next(filter(None, (*(withheld.owner(*place) for place in _lesson_places(row)),
-                                  *map(hidden.get, _lesson_paths(row)))), None)
+    def words_for(files: list[dict], chats: Iterable[tuple[str, str | None]] = ()) -> str | None:
+        return next(filter(None, (*(withheld.owner(*place) for place in chats),
+                                  *(withheld.owner(*place) for file in files for place in _file_places(file)),
+                                  *(hidden.get(file.get("path")) for file in files))), None)
 
     def lesson(row: dict) -> dict:
-        words = words_for(row)
+        words = words_for(_row_files(row), _row_chats(row))
         if words is None:
             return row
         return {**project_withheld(row, words=words), **{key: row[key] for key in _LESSON_FACTS if key in row},
@@ -209,7 +213,7 @@ def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> di
 
     def reference(item: dict) -> dict:
         """One record of a lesson the reader may read, which may name a file it may not: the lesson has moved."""
-        words = next(filter(None, map(hidden.get, _lesson_paths(item["value"]))), None)
+        words = words_for([item["value"]])
         return item if words is None else {**item, "value": project_withheld(item["value"], words=words)}
 
     out = dict(answer)
@@ -220,19 +224,27 @@ def lessons(withheld: Withheld, answer: dict, *, documents: DocumentWords) -> di
         out["detail"] = lesson({**detail, **({"references": [reference(item) for item in references]} if references else {})})
     if unread:
         out["coverage"] = {**answer["coverage"], "unavailable_sources": [
-            _named(item, hidden.get(item["path"]), "path") for item in unread]}
+            _named(item, words_for([item]), "path") for item in unread]}
     return out
 
 
-def _lesson_places(row: dict) -> list[tuple[str | None, str | None]]:
-    """The chats and projects a report row belongs to, as (kind, id): a lesson's, or the one chat of a file read."""
-    if "owner_ids" not in row:
-        return [("thread", row["thread_id"])]
-    scopes = [row["source_scope"], *(file["source_scope"] for file in row.get("known_files", ()))]
-    return [*(("thread", owner) for owner in row["owner_ids"]),
-            *((scope.get("scope"), scope.get("scope_id")) for scope in scopes if scope)]
+def _row_chats(row: dict) -> list[tuple[str, str | None]]:
+    """The chats a report row belongs to, whatever its files: a lesson's owners, or the one that read a file."""
+    return [("thread", chat) for chat in row.get("owner_ids", (row.get("thread_id"),))]
 
 
-def _lesson_paths(row: dict) -> list[str]:
-    """The files a report row, or one record of a lesson, names."""
-    return [path for path in (row.get("path"), *(file["path"] for file in row.get("known_files", ()))) if path]
+def _row_files(row: dict) -> list[dict]:
+    """The files a report row names: the one it is about, and those a version with no current file is known from."""
+    return [row, *row.get("known_files", ())]
+
+
+def _file_places(file: dict) -> list[tuple[str | None, str | None]]:
+    """The chats and projects whose words one file holds, as (kind, id).
+
+    The owner its text or its record names, the scope it was found in, and each chat whose folder it is in: a
+    workspace can itself be inside a chat's folder. Its project's own rule is ``documents``' to answer.
+    """
+    scope = file.get("source_scope") or {}
+    return [("thread", file.get("owner_id")), ("thread", (file.get("recorded_source") or {}).get("owner_id")),
+            (scope.get("scope"), scope.get("scope_id")),
+            *(("thread", chat) for chat in thread_tray_owners(file.get("path") or ""))]
