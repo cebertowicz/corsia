@@ -475,5 +475,5 @@ async def test_delayed_agent_early_period_is_a_measured_zero(isolated_db, measur
 
 
 def test_week_before_instrument_start_is_not_measured() -> None:
-    before_start = _row("outcomes", "2026-08-03", None, True, grain=_grain(), source_start="2026-08-10")
+    before_start = _row("outcomes", "2026-08-03", None, True, source_start="2026-08-10")
     assert (before_start["value"], before_start["raw_value"], before_start["n"]) == (None, None, 0)

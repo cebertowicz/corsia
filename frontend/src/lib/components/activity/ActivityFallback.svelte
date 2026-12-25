@@ -16,7 +16,7 @@
 		? 'Open the chat' : `Open ${item.source.thread_label}’s chat`);
 </script>
 
-<h1 class="dh">{item.title}</h1>
+<h1 class="dh" tabindex="-1">{item.title}</h1>
 {#snippet chatButton()}
 	{#if thread}
 		<span class="chat-action"><Button size="sm" variant="secondary" onclick={() => onOpenChat(thread)}><span class="chat-label">{label}</span></Button></span>
@@ -34,6 +34,7 @@
 	.chat-action :global(button) { min-width: 0; max-width: 100%; }
 	.chat-label { overflow: hidden; text-overflow: ellipsis; }
 	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
+	.dh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 	.dctx { font-size: var(--text-body); line-height: var(--lh-relaxed); margin: 0 0 var(--space-3); color: var(--text-secondary); }
 	:global(.activity.phone) .dctx { font-size: var(--text-input); }
 </style>
