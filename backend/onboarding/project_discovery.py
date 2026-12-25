@@ -33,8 +33,6 @@ from pathlib import Path
 from onboarding import consent
 
 HEAD_BYTES = 64 * 1024
-MAX_RESULTS = 50
-CODEX_HORIZON_DAYS = 180
 
 CLAUDE_CODE = "claude-code"
 CODEX = "codex"
@@ -234,20 +232,11 @@ def _numeric_children(parent: Path) -> list[Path]:
         return []
 
 
-def _codex_sessions(root: Path, now: datetime.datetime):
-    """(cwd, mtime) from each rollout in the last ``CODEX_HORIZON_DAYS``."""
-    cutoff = (now - datetime.timedelta(days=CODEX_HORIZON_DAYS)).date()
+def _codex_sessions(root: Path):
+    """(cwd, mtime) from each rollout, however old."""
     for year in _numeric_children(root / "sessions"):
         for month in _numeric_children(year):
             for day in _numeric_children(month):
-                try:
-                    dated = datetime.date(
-                        int(year.name), int(month.name), int(day.name),
-                    )
-                except ValueError:
-                    continue
-                if dated < cutoff:
-                    continue
                 for path in day.glob("rollout-*.jsonl"):
                     mtime = _mtime(path)
                     cwd = _codex_cwd(path) if mtime is not None else None
@@ -259,24 +248,18 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def discover(
-    roots: Roots,
-    *,
-    excluded: Iterable[str | Path],
-    now: datetime.datetime | None = None,
-) -> list[dict]:
-    """Folders sessions started in: newest first, deduped, at most 50.
+def discover(roots: Roots, *, excluded: Iterable[str | Path]) -> list[dict]:
+    """Every folder a session started in: newest first, deduped.
 
     Each row is exactly ``{path, name, last_used, sources, is_git}``. A folder
     that no longer exists, or that is one of ``excluded`` (CORSIA's own
     workspace, state, install and config folders) or inside one, is left out.
     """
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     excluded_roots = tuple(os.path.realpath(str(root)) for root in excluded)
     seen: dict[str, dict] = {}
     for source, sessions in (
         (CLAUDE_CODE, _claude_sessions(roots.claude)),
-        (CODEX, _codex_sessions(roots.codex, now)),
+        (CODEX, _codex_sessions(roots.codex)),
     ):
         for cwd, mtime in sessions:
             path = os.path.normpath(os.path.expanduser(cwd))
@@ -302,4 +285,4 @@ def discover(
             "is_git": os.path.exists(os.path.join(key, ".git")),
         })
     rows.sort(key=lambda row: (row["last_used"], row["path"]), reverse=True)
-    return rows[:MAX_RESULTS]
+    return rows

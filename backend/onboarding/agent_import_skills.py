@@ -21,7 +21,6 @@ from onboarding.project_discovery import Roots
 
 MAX_FILES = 100
 MAX_BYTES = 512 * 1024
-DESCRIPTION_CHARS = 500
 HERMES_DEPTH = 3
 SCRIPT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1"})
 
@@ -155,12 +154,8 @@ def _listing(candidate: Candidate) -> list[tuple[str, Path]] | str:
 
 
 def shown_description(text: str) -> str:
-    """Control characters gone, line breaks collapsed, at most 500 characters cut at a word."""
-    flat = " ".join(_CONTROL.sub(" ", text).split())
-    if len(flat) <= DESCRIPTION_CHARS:
-        return flat
-    cut = flat[:DESCRIPTION_CHARS - 1]
-    return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip() + "…"
+    """The whole description: control characters gone, line breaks collapsed."""
+    return " ".join(_CONTROL.sub(" ", text).split())
 
 
 def _parse(candidate: Candidate) -> str:

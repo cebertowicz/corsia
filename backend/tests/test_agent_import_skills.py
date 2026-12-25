@@ -138,10 +138,9 @@ def test_the_agent_gets_metadata_never_a_body(home):
     assert "Steps." not in repr(offers) and "fixture-value" not in repr(offers)
 
 
-def test_a_long_description_is_cut_at_a_word_within_500_characters():
+def test_a_long_description_is_shown_whole_on_one_line():
     text = ("word " * 200).strip()
-    shown = skills.shown_description(text + "\n\x07")
-    assert len(shown) <= 500 and shown.endswith("word…")
+    assert skills.shown_description(text + "\n\x07") == text
     assert skills.shown_description("two\nlines") == "two lines"
 
 
@@ -208,8 +207,7 @@ def test_install_writes_the_description_that_was_shown(home):
 
     assert _install(home, _ids(_offers(home), "long-said"))[0]["outcome"] == "installed"
     meta = yaml.safe_load((workspace / "skills" / "long-said" / "SKILL.md").read_text().split("---\n")[1])
-    assert meta["description"] == shown
-    assert len(shown) <= 500
+    assert meta["description"] == shown == ("word " * 200).strip()
 
 
 def test_import_keeps_workflow_but_drops_upstream_handler(home):

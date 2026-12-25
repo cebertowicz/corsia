@@ -20,10 +20,10 @@ class ProjectDiscoveryListTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "List the folders the user has been working in, from the start "
+            "List every folder the user has worked in, from the start "
             "of each of their Claude Code and Codex session files: path, "
             "name, last used, which tool, and whether it is a git repo; newest "
-            "first, at most 50. Never any conversation text.\n\n"
+            "first. Never any conversation text.\n\n"
             "USE THIS when the user asked you to find or set up the projects "
             "they already work on.\n\n"
             "It needs the user's consent first: call it with no "
