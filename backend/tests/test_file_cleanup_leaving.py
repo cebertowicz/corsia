@@ -251,12 +251,12 @@ def test_a_role_change_withdraws_an_unread_note_about_another_agents_files(db, w
 
 def test_a_role_change_withdraws_a_note_that_only_counts_another_agents_files(
         db, warned_early, monkeypatch):
-    from core import file_cleanup_names
+    from tools import project_fence
 
     def unreadable(*_args, **_kwargs):
         raise sqlite3.OperationalError("private")
 
-    monkeypatch.setattr(file_cleanup_names, "_local_only", unreadable)
+    monkeypatch.setattr(project_fence, "fence_for_project", unreadable)
     paths, note, _now = warned_early("worker")
     assert "find it in that agent's folder" in note and str(paths[0]) not in note
     set_corsia_agent(SUCCESSOR, db=db)
