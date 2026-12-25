@@ -51,11 +51,25 @@ async def write_then_finish(
 ) -> bool | Exception:
     """Write the log, then ``finish`` the record; run it shielded, so a cancel never leaves one without the other.
 
-    A failure is returned, not raised, so a cancel that arrives meanwhile still ends the command as cancelled.
+    A failed write still runs ``finish``, so the record settles and leftover children are checked
+    even when the log could not be written. A failure is returned, not raised, so a cancel that
+    arrives meanwhile still ends the command as cancelled. When both the write and ``finish``
+    fail, ``finish``'s error is returned with the write error as its cause: a program that
+    survived cleanup matters more than a lost log.
     """
+    write_error: Exception | None = None
     try:
         await run_off_db(write_foreground_log, runtime.record.log_path, stdout, stderr, max_bytes=max_bytes)
-        return False if finish is None else await finish(runtime)
     except Exception as exc:
+        logger.warning("managed process {} log write failed: {!r}", runtime.record.handle, exc)
+        write_error = exc
+    if finish is None:
+        return write_error if write_error is not None else False
+    try:
+        settled = await finish(runtime)
+    except Exception as exc:
+        if write_error is not None:
+            exc.__cause__ = write_error
         logger.warning("managed process {} did not settle: {!r}", runtime.record.handle, exc)
         return exc
+    return write_error if write_error is not None else settled

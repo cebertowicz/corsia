@@ -220,7 +220,7 @@ async def test_a_failed_log_write_and_failed_finish_return_finishs_error(tmp_pat
     def full_disk(*_args, **_kwargs):
         raise OSError(28, "No space left on device")
 
-    async def failed_finish(runtime):
+    async def failed_finish(_self, runtime):
         raise RuntimeError("cleanup failed")
 
     monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
