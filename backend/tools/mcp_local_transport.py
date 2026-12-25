@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 from tools.host_path_resolution import denied_paths_in
-from tools.mcp_config import MCPConfigError
+from tools.mcp_config import MCPConfigError, MCPConnectionError
 
 
 _MCP_DENIED_PATH = re.compile(
@@ -124,6 +124,21 @@ def _uv_runtime_env(command: str, runtime_bin: Path | None) -> dict[str, str]:
     return env
 
 
+def _checked_safehouse():
+    """The Agent Safehouse to launch with; a missing one and one that fails its check are refused as themselves."""
+    from tools.shell_guard import _safehouse_executable, safehouse_version_error
+
+    try:
+        safehouse_path = _safehouse_executable()
+    except FileNotFoundError:
+        from host_access.refusal_messages import safehouse_unavailable_refusal
+
+        raise MCPConnectionError(safehouse_unavailable_refusal(os.environ.get("PATH")), "cannot_start") from None
+    if version_error := safehouse_version_error():
+        raise MCPConnectionError(_mcp_setup_refusal(version_error), "cannot_start")
+    return safehouse_path
+
+
 def safehouse_stdio_parameters(
     name: str,
     config: dict,
@@ -138,14 +153,8 @@ def safehouse_stdio_parameters(
     from infra.config import STATE_ROOT, WORKSPACE
     from tools.managed_runtime import ManagedRuntimeDownloadError, ManagedRuntimeError, command_bin_dir, command_path
     from tools.safehouse_launch import direct_safehouse_argv, mcp_envelope_dir, mcp_private_state_profile, write_no_proctitle_shim
-    from tools.shell_guard import _safehouse_executable, safehouse_version_error
 
-    if version_error := safehouse_version_error():
-        if "unavailable" in version_error.lower():
-            from host_access.refusal_messages import safehouse_unavailable_refusal
-
-            raise MCPConfigError(safehouse_unavailable_refusal(os.environ.get("PATH")))
-        raise MCPConfigError(_mcp_setup_refusal(version_error))
+    safehouse_path = _checked_safehouse()
     workspace = Path(WORKSPACE).expanduser().resolve(strict=False)
     cache_identity = config.get("connected_app_id") or _mcp_app_id(name)
     if not isinstance(cache_identity, str) or not cache_identity:
@@ -166,7 +175,7 @@ def safehouse_stdio_parameters(
     except ManagedRuntimeDownloadError:
         raise
     except ManagedRuntimeError as error:
-        raise MCPConfigError(_mcp_setup_refusal(str(error))) from None
+        raise MCPConnectionError(_mcp_setup_refusal(str(error)), "cannot_start") from None
     if resolved_command is None:
         resolved_command = command
     runtime_bin = command_bin_dir(command) if user_command is None and resolved_command != command else None
@@ -190,7 +199,6 @@ def safehouse_stdio_parameters(
     )
     profile_path = Path(raw_profile).resolve(strict=False)
     try:
-        safehouse_path = _safehouse_executable()
         with os.fdopen(descriptor, "w", encoding="utf-8") as profile:
             profile.write(mcp_private_state_profile(
                 profile_path, safehouse_path, Path(STATE_ROOT), cache_dir,
@@ -202,5 +210,5 @@ def safehouse_stdio_parameters(
         )
     except (OSError, ValueError) as error:
         profile_path.unlink(missing_ok=True)
-        raise MCPConfigError(_mcp_setup_refusal(type(error).__name__)) from None
+        raise MCPConnectionError(_mcp_setup_refusal(type(error).__name__), "cannot_start") from None
     return StdioServerParameters(command=argv[0], args=argv[1:], env=server_env, cwd=cwd), profile_path

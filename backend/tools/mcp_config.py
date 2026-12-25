@@ -16,6 +16,14 @@ class MCPConfigError(ValueError):
     """An actionable configuration error whose message contains no input values."""
 
 
+class MCPConnectionError(MCPConfigError):
+    """A safe connection error retaining the fixed runtime failure class."""
+
+    def __init__(self, message: str, failure_class: str) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
+
+
 def read_bearer_file(path: str) -> str:
     """Read a small, private regular file without following a final symlink."""
     try:

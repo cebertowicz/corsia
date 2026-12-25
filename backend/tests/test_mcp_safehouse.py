@@ -329,22 +329,73 @@ def test_mcp_safehouse_native_error_paths_are_guided_only_when_private(
     assert _mcp_denial_guidance(render(non_private_path)) is None
 
 
-@pytest.mark.asyncio
-async def test_missing_safehouse_refuses_stdio_without_spawning(monkeypatch, tmp_path):
-    from tools import shell_guard
-
-    _configure_roots(monkeypatch, tmp_path)
+async def _refused_start(tmp_path: Path):
+    """Connect a local app that leaves a marker if it ever runs; return why it was refused."""
     marker = tmp_path / "spawned"
     app = tmp_path / "app.py"
     app.write_text(f'from pathlib import Path; Path({str(marker)!r}).write_text("ran")\n', encoding="utf-8")
-    monkeypatch.setattr(shell_guard, "safehouse_version_error", lambda: "could not verify the Agent Safehouse version: Agent Safehouse is unavailable")
-
     async with AsyncExitStack() as stack:
         errors = await connect_mcp_servers(
             {"local": {"command": sys.executable, "args": [str(app)]}}, ToolRegistry(), stack,
         )
-    assert "Agent Safehouse was not found" in errors["local"]
     assert not marker.exists()
+    return errors["local"]
+
+
+@pytest.mark.asyncio
+async def test_missing_safehouse_refuses_stdio_without_spawning(monkeypatch, tmp_path):
+    _configure_roots(monkeypatch, tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    refusal = await _refused_start(tmp_path)
+
+    assert "Agent Safehouse was not found" in refusal
+    assert refusal.failure_class == "cannot_start"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("probe", "said"), [
+    # macOS words a refused fork this way; it is not a missing program.
+    (BlockingIOError(35, "Resource temporarily unavailable"), "Resource temporarily unavailable"),
+    (subprocess.TimeoutExpired("safehouse", 5), "timed out"),
+    (subprocess.CompletedProcess([], 1, "", "broken"), "could not verify the Agent Safehouse version"),
+    (subprocess.CompletedProcess([], 0, "Agent Safehouse 0.1.0", ""), "or newer is required (found 0.1.0)"),
+])
+async def test_a_failed_safehouse_check_says_what_failed_and_that_the_app_did_not_start(
+    monkeypatch, tmp_path, probe, said,
+):
+    from tools import shell_guard
+
+    def run(*_args, **_kwargs):
+        if isinstance(probe, Exception):
+            raise probe
+        return probe
+
+    _configure_roots(monkeypatch, tmp_path)
+    monkeypatch.setattr(shell_guard, "_safehouse_executable", lambda: tmp_path / "safehouse")
+    monkeypatch.setattr(shell_guard.subprocess, "run", run)
+
+    refusal = await _refused_start(tmp_path)
+
+    assert said in refusal and "Nothing ran" in refusal
+    assert "not found" not in refusal
+    assert refusal.failure_class == "cannot_start"
+
+
+@pytest.mark.asyncio
+async def test_a_launch_the_system_refuses_is_an_app_that_did_not_start(monkeypatch, tmp_path):
+    from tools import shell_guard
+
+    _configure_roots(monkeypatch, tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(shell_guard, "_safehouse_executable", lambda: tmp_path / "missing-safehouse")
+    monkeypatch.setattr(shell_guard, "safehouse_version_error", lambda: None)
+    monkeypatch.setattr("tools.safehouse_launch.mcp_private_state_profile", lambda *_args: "(version 1)")
+
+    refusal = await _refused_start(tmp_path)
+
+    assert "missing-safehouse" in refusal
+    assert refusal.failure_class == "cannot_start"
 
 
 async def _connect(name: str, config: dict):
