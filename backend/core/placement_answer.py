@@ -90,6 +90,10 @@ def thread_place(db: sqlite3.Connection, thread_id: str) -> ThreadPlace:
     )
 
 
+class ClosedDestination(InvalidDecision):
+    """The answer's destination is behind a link to a file the agent can't open."""
+
+
 def open_destination(db: sqlite3.Connection, place: ThreadPlace, decision: Decision) -> Destination:
     """Where this answer goes, refused when a link leads it to a file the agent can't open.
 
@@ -107,7 +111,7 @@ def open_destination(db: sqlite3.Connection, place: ThreadPlace, decision: Decis
         overflow = placement_room.overflow_file(destination.kind, destination.path, place.reference_dir)
         files += [overflow] if overflow is not None else []
     if closed_links(files, root=place.tray.parent.parent, thread_id=place.thread_id, db=db):
-        raise InvalidDecision(
+        raise ClosedDestination(
             f"the place this lesson would go {LEFT_OUT}; choose another skill_name, q1 or q2"
         )
     return destination

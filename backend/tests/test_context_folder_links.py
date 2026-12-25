@@ -374,6 +374,36 @@ def test_a_trial_is_not_placed_behind_a_link_the_agent_cannot_open(folders):
         _stage(folders, _answer("skill_folder", trial=trial))
 
 
+@pytest.mark.parametrize("target", ["other_project", "local_only", "state", "own_project"])
+@pytest.mark.parametrize("shape", ["skill_file", "skill_folder"])
+@pytest.mark.parametrize("state", ["trial", "retired"])
+def test_a_lesson_joins_an_earlier_trial_only_where_the_agent_can_open_its_file(
+    folders, monkeypatch, state, shape, target,
+):
+    from types import SimpleNamespace
+
+    from core import lesson_files
+    from core.lesson_trial_targeting import target_trials
+    from core.lesson_trials import Trial
+
+    file = _linked_destination(folders, shape, target, "short\n")
+    file.write_text(lesson_files.render_trial(
+        lesson_id="9ece0e89-3e4d-5e77-b235-d678598db53b", owner=ALPHA_AGENT, name="mine",
+        description="Use when stating facts.", text="Read the source.",
+        trial=Trial(kind="hypothesis", review_after="2099-01-01", boundary="Not for opinions."),
+        source_refs=[{"kind": "turn", "reference": "turn-1"}],
+        case_metadata={"new_target_path": "context/facts.md"},
+    ).replace("state: trial", f"state: {state}"), encoding="utf-8")
+    monkeypatch.setattr("infra.config.WORKSPACE", folders.workspace)
+    place = SimpleNamespace(tray=folders.scopes["thread"], thread_id=ALPHA_AGENT)
+    decision = SimpleNamespace(case_metadata={"new_target_path": "context/facts.md"})
+
+    found = [path for group in target_trials(folders.db, place, decision) for path, _ in group]
+
+    listed = folders.scopes["thread"] / "skills" / "mine" / "SKILL.md"
+    assert found == ([listed] if target == "own_project" else [])
+
+
 def test_room_is_not_made_in_an_overflow_file_the_agent_cannot_open(folders):
     from infra.continuity_store import ContinuityError
 
@@ -409,7 +439,7 @@ def test_the_worker_does_not_save_a_lesson_behind_a_link_made_after_the_answer(f
 
     asyncio.run(placement_worker._place(entry))
 
-    assert settled == [("unplaced", "invalid-output")]
+    assert settled == [("unplaced", "closed-link")]
     assert file.read_bytes() == before
 
 
