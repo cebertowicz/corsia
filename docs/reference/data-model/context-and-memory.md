@@ -30,6 +30,19 @@ Source: `backend/infra/checkpoint_schema.py`.
 
 Indexes: `checkpoint_entry_search_identity` (thread_id, history_epoch, entry_id), `sqlite_autoindex_checkpoint_entry_search_1` (thread_id, history_epoch, entry_id, revision, unique).
 
+### `checkpoint_sizes`
+
+Source: `backend/infra/checkpoint_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `generation_order` | INTEGER | Yes | No | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `installed_at` | TEXT | No | Yes | — | — |
+| `sizes_json` | TEXT | No | Yes | — | — |
+
+Indexes: `checkpoint_sizes_installed` (installed_at).
+
 ### `checkpoint_staged_edits`
 
 Source: `backend/infra/continuity_staging.py`.
