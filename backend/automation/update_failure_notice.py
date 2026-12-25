@@ -96,11 +96,13 @@ async def _tell_conductor_about_owner_notice(
         return
     from events.delivery import deliver_to_thread
 
+    # A classifier fault that outlives a restart is reported again under the same id.
     sent = await deliver_to_thread(
         str(contact["id"]),
         event_type,
         summary,
         delivery_id=delivery_id,
+        resend_failed=True,
     )
     if not sent:
         logger.warning("{} conductor notice could not be delivered", notice_name)

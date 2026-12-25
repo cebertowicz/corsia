@@ -7,7 +7,8 @@ the lock a removal only compares the stamp: unchanged, the reading is still the
 truth, and it serves the next entry too.
 
 The stamp covers Keeps, registrations, identities and registered repositories.
-Waiting-draft and project rows are compared under the lock after their file checks.
+Waiting drafts, registered scripts and project rows are compared under the lock after
+their file checks.
 Git's lists of working copies are read for each entry before its record.
 
 A removal that finds the registry changed reads it again with its entry already moved
@@ -29,9 +30,9 @@ from core.thread_lifecycle_keep import NOT_KEPT, UNKNOWN, keep_verdicts
 from registry.entry_index import EntryIndex
 from registry.keep_areas import WorkAreas, project_scope_rows
 from registry.keep_removals import active_identities, taken_with
-from registry.keep_state import collect_draft_marks
+from registry.keep_state import LiveHolds, collect_live_marks, live_holds
+from registry.keep_walk import EntryFacts
 from registry.path_spelling import Respelling
-from registry.waiting_drafts import waiting_drafts
 
 #: What a registry read raises when it cannot answer.
 _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
@@ -87,16 +88,16 @@ class Snapshot:
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def live_inputs_match(self, db, drafts: list[dict]) -> bool:
-        """Check the database inputs to the most recent project and draft file checks."""
+    def live_inputs_match(self, db, holds: LiveHolds) -> bool:
+        """Check the database inputs to the most recent project, draft and script checks."""
         try:
-            return project_scope_rows(db) == self.areas.project_rows and waiting_drafts(db) == drafts
+            return project_scope_rows(db) == self.areas.project_rows and live_holds(db) == holds
         except _UNREADABLE as error:
             raise Unchecked from error
 
-    def still_due(self, db, entry: Entry, facts: tuple, now: datetime, rollout: str,
-                  held: Mapping[Path, Path] | None = None) -> tuple[bool, list[dict]]:
-        """Whether the entry is due, with the waiting-draft rows used to check it.
+    def still_due(self, db, entry: Entry, facts: EntryFacts, now: datetime, rollout: str,
+                  held: Mapping[Path, Path] | None = None) -> tuple[bool, LiveHolds]:
+        """Whether the entry is due, with the waiting drafts and registered scripts used to check it.
 
         The shared Keep answer must be ``NOT_KEPT``. That also covers the platform's own
         entries and entries not yet due, so it is needed and never enough.
@@ -105,12 +106,12 @@ class Snapshot:
         if verdict == UNKNOWN:
             raise Unchecked
         if verdict != NOT_KEPT or not self._standing.allows(entry):
-            return False, []
+            return False, LiveHolds([], [])
         try:
-            drafts = waiting_drafts(db)
-            marks = collect_draft_marks(drafts, [entry.location], areas=self.areas,
-                                        index=spelled_index([entry], held=held))
-            return not marks[entry.path] and self._standing.leaves(entry, facts, now, rollout) <= now, drafts
+            holds = live_holds(db)
+            marks = collect_live_marks(holds, [entry.location], areas=self.areas,
+                                       index=spelled_index([entry], held=held))
+            return self._standing.leaves(entry, facts, now, rollout, live=marks[entry.path]) <= now, holds
         except _UNREADABLE as error:
             raise Unchecked from error
 

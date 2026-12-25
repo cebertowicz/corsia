@@ -67,7 +67,7 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         **TEXT,
         "description": "Owned document with a person step's how-to.",
     },
-    # Runtime validation owns the intent byte limit.
+    # Runtime validation owns the intent length limit.
     "intent": {"type": "string"},
     # Runtime validation owns the 200-character bound; repeating it in each
     # operation schema spends the published contract budget without teaching.
