@@ -188,7 +188,9 @@ async def _refresh_once() -> None:
 
     Only the second step holds up a stop. It uses the database, so a cancelled refresh waits for it
     before the pool closes. The fetch waits on the network, for as long as a stalled connection
-    likes, and writes nothing but its own cache file (replaced whole), so a stop leaves it behind.
+    likes, and writes nothing but its own cache file (replaced whole), so a stop by SIGTERM (quit,
+    restart, update) leaves it behind. Ctrl+C still waits for it: Python joins its worker threads
+    when it exits normally.
     """
     from library import load_index
 

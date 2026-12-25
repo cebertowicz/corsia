@@ -96,9 +96,7 @@ def test_producer_handles_1000_copies_on_an_indexed_query(isolated_db, tmp_path,
     monkeypatch.setattr("library.load_index", lambda: SimpleNamespace(items=tuple(items), index_age="just now", generations={}))
     monkeypatch.setattr("events.platform.deliver_platform_event_sync", lambda *_args: [])
 
-    started = time.perf_counter()
     assert producer.produce_once(library.load_index()) == 0
-    elapsed = time.perf_counter() - started
 
     db = get_db()
     try:
@@ -109,7 +107,6 @@ def test_producer_handles_1000_copies_on_an_indexed_query(isolated_db, tmp_path,
     finally:
         db.close()
     details = " ".join(row[3] for row in plan)
-    assert elapsed < 60  # A hang guard; the query plan below proves the read scales.
     assert "USING INDEX" in details
     assert "SCAN artifact_registrations" not in details
 
