@@ -84,7 +84,8 @@ def locality_disposition(
     """
     from infra.local_only import send_held_text, send_needs_hold
 
-    recipient = db.execute("SELECT id,model,pending_model,title FROM threads WHERE id=?", (recipient_id,)).fetchone()
+    recipient = db.execute("SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?",
+                           (recipient_id,)).fetchone()
     name = (recipient["title"] if recipient else None) or recipient_id
     if sender is None:
         # The writing agent's row is gone, so its locality can't be read: fail closed.
@@ -332,7 +333,8 @@ def thread_context(db, item: dict, recipient_id: str) -> str:
         prior.append(f'- {row["author"]}: ' + ("(not shown: this agent is Local only)" if hidden else row["body"]))
     measure = lambda value: len(value.encode("utf-8"))
     def marker(count: int) -> str:
-        return f'… {count} earlier comments not shown; read them all with doc_comments_list(comment_id="{root}")'
+        return (f'… {count} earlier comments not shown; read them all with '
+                f'doc_comments_list(artifact_id="{item["artifact_id"]}", comment_id="{root}")')
 
     selected: list[str] = []
     for index in range(len(prior) - 1, -1, -1):
