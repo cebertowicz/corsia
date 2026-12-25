@@ -201,7 +201,7 @@
     "backend/core/skill_workflow_validation.py::validate_workflow": 24,
     "backend/core/thread_history.py::_fix_tool_pairing": 20,
     "backend/core/thread_identity.py::root_visible_thread_ids": 15,
-    "backend/core/thread_lifecycle.py::_evaluate_thread": 18,
+    "backend/core/thread_lifecycle.py::_evaluate_thread": 13,
     "backend/core/thread_lifecycle_trims.py::_trim_working_tmp": 15,
     "backend/core/thread_warm.py::_run_warm_with_progress": 15,
     "backend/core/thread_warm.py::await_thread_warm": 16,
