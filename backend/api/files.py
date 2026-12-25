@@ -216,7 +216,8 @@ async def write_content(token: str, body: WriteBody):
         if word := _REFUSED_SAVE_WORDS.get(exc.kind):
             await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
-            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+            # The tab keys on the code: once the person has read this, closing drops the text, as it says.
+            raise HTTPException(404, {"code": exc.kind, "message": MISSING_SAVE_MESSAGE}) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.
             # Typed text is different: nothing retries, the tab keeps it, and the person decides.

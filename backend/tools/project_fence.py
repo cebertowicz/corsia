@@ -300,6 +300,15 @@ def setup_refusal(thread_id: str | None, *folders: str | Path, project_name: str
     return None
 
 
+def fence_for_project(workspace: Path, db, project_id: str | None) -> Fence:
+    """Every Local only project but ``project_id``, for what is written to one project's readers, or to none's.
+
+    A folder no project claims has no id. It counts as Local only while such a project's folder is lost.
+    """
+    return Fence(tuple(_project_roots(
+        workspace, db, lambda project, local_only: local_only and (project is None or project != project_id))))
+
+
 def fence_for_local_mcp(*, db=None) -> Fence:
     """Every Local only project: a local MCP server has no caller, so no ordinary project is fenced."""
     from infra.config import WORKSPACE

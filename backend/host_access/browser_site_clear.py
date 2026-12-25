@@ -1,7 +1,8 @@
 """Clear one site's browser data using the origins CDP can identify.
 
 Every page that shows the site closes, another site's page with one of its frames included. Other pages stay open.
-Closed origins are cleared when they were recorded or have a matching cookie.
+Closed origins are cleared when they were recorded or have a matching cookie, and a closed frame's saved data when its
+storage key was recorded.
 """
 from __future__ import annotations
 
@@ -278,7 +279,8 @@ async def _close(cdp, page: str, frames: set[str]) -> None:
         await asyncio.sleep(0.02)
 
 
-async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
+async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = (),
+                recorded_keys: tuple[str, ...] = ()) -> None:
     """Close the pages that show the site, delete its cookies and saved data, then look again.
 
     Returning means every delete succeeded, and after the last one no page or frame of the site was open, no shared or
@@ -320,7 +322,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             await _call(cdp, "Network.deleteCookies", session=session, **params)
         for origin in sorted(origins):
             await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
-        for key in sorted(found.storage_keys):
+        for key in sorted(found.storage_keys.union(recorded_keys)):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
         # Ending a service worker leaves it registered until the deletes, so something could have started it again.
         if (await _look(cdp, domain)).origins or await _workers(cdp, domain, "shared_worker", "service_worker"):

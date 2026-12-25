@@ -113,7 +113,7 @@
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
-		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
+		<button type="button" class="rb-dock-ask press-tint" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
 			<span class="rb-dock-text" bind:this={lineTextEl}><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
 		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen} heading={lineCut ? full || ask : undefined}>{@render details()}</ReviewBarDetails>{/if}
@@ -217,8 +217,11 @@
 	.rb-dock-sep { margin-inline: var(--space-1); color: var(--text-tertiary); }
 	.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }
 	.rb-dock.open .rb-dock-by { display: flex; min-width: 0; white-space: normal; }
-	/* Activity: at rest the asker leads the question on its one line. */
-	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
+	/* Activity: at rest the asker leads the question. They share a line while both fit whole; otherwise the question takes the next line and the name has the first to itself, cut in the middle only if it alone is too long. The dot between them belongs to the question and sits in the --sep of room before it: the line is clipped that far in at its start, so the dot shows only when the question follows the name on one line. */
+	.rb-dock.asker:not(.open) .rb-dock-text { --sep: calc(2 * var(--space-1) + 0.5em); display: flex; flex-wrap: wrap; align-items: baseline; margin-left: calc(-1 * var(--sep)); overflow: visible; clip-path: inset(0 0 0 var(--sep)); -webkit-line-clamp: none; line-clamp: none; }
+	.rb-dock.asker:not(.open) .rb-dock-by { display: flex; flex: 0 1 auto; min-width: 0; max-width: calc(100% - var(--sep)); margin-left: var(--sep); } .rb-dock.asker:not(.open) .rb-dock-who { max-width: 100%; min-width: 0; }
+	.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; padding-left: var(--sep); }
+	.rb-dock.asker:not(.open) .rb-dock-q::before { content: '·'; display: inline-block; width: var(--sep); margin-left: calc(-1 * var(--sep)); text-align: center; color: var(--text-tertiary); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
 	.rb-dock.inline { position: relative; inset: auto; }
@@ -231,6 +234,8 @@
 	.rb-dock :global(.rb-derived) { flex: 1 1 auto; width: max-content; max-width: 100%; min-width: 0; margin: 0; }
 	.rb-dock.open :global(.rb-derived) { flex-basis: 100%; white-space: normal; }
 	.rb-dock :global(.rb-actions) { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-4); flex: 0 0 auto; margin-left: auto; }
+	/* Activity's pane is narrow beside the list or with the Workspace panel open, at any window width: there the answers wrap, each at the trailing edge, instead of running past the band's edge. */
+	.rb-dock.asker :global(.rb-actions) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }
 	.rb-dock.noting :global(.rb-note) { flex: 1 0 100%; height: auto; min-height: var(--space-6); padding: var(--space-1) var(--space-2); line-height: var(--lh-normal); }
 	/* Touch: 44px answers, and the question's tap area (8px below its line) keeps 8px clear of the answers' row. */
 	@media (any-pointer: coarse), (max-width: 48rem) {

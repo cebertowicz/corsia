@@ -31,6 +31,8 @@ _HOLDS_ITSELF = "/api/delegation/docs/"
 _COMMENT_ROUTE = "/api/comments/{comment_id}"
 #: Routes that open, save or list files by path, as the file tools do.
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
+#: Routes that read or change the instruction files and skills of a project or chat.
+_INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
 #: Calls that give a project a folder or take one from it, and so decide whose documents are in it.
 SETUP_CALLS = frozenset({
     ("POST", "/api/projects"),
@@ -62,8 +64,6 @@ _CHAT_CHANGES = frozenset({
     ("PATCH", "/api/agents/{thread_id}"),
     ("DELETE", "/api/agents/{thread_id}"),
 })
-#: Routes that read or change the instruction files and skills of a project or chat.
-_INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
 _LEFT_LOCAL_ONLY = (
     "`{}` was once in a Local only project, so corsia_api doesn't return its history. "
     "Use get_thread_history, which returns the messages sent since it left.")
@@ -90,9 +90,15 @@ def _targets(route, scope: dict, payload: bytes) -> tuple[dict[str, str], tuple[
     return dict(matched.get("path_params", {})), (query, body if isinstance(body, dict) else {})
 
 
+class _NotText(Exception):
+    """A name sent as something other than text. A route may still read it, so it can't count as not sent."""
+
+
 def _text(values: dict[str, Any], key: str) -> str | None:
     value = values.get(key)
-    return value if isinstance(value, str) and value.strip() else None
+    if value is not None and not isinstance(value, str):
+        raise _NotText(f"`{key}` must be text.")
+    return value if value and value.strip() else None
 
 
 class _Check:
@@ -182,7 +188,7 @@ class _Check:
         if refusal := self.listing(_text(values, "thread_id"), _text(values, "project_id")) or self.listing(target, target):
             return refusal
         files = values.get("files")
-        named = [name.strip() for name in (values.get("path"), *(files if isinstance(files, list) else ()))
+        named = [name.strip() for name in (_text(values, "path"), *(files if isinstance(files, list) else ()))
                  if isinstance(name, str) and name.strip()]
         if not named:
             return None
@@ -193,12 +199,10 @@ class _Check:
         except HTTPException:  # the route refuses it
             return None
         listed = set(_current_files(layer, self.db))
-        for name in named:
-            # Read as the route reads it: a relative name sits in the layer's own folder.
-            file = str((layer.root.expanduser().resolve() / name).resolve())
-            if not {name, file} & listed and (refusal := other_project_refusal(self.actor, file, db=self.db)):
-                return refusal
-        return None
+        # Read as the route reads it: a relative name sits in the layer's own folder.
+        root = layer.root.expanduser().resolve()
+        added = [file for name in named if not {name, file := str((root / name).resolve())} & listed]
+        return other_project_refusal(self.actor, *added, db=self.db)
 
     def set_up(self, project_id: str | None, body: dict[str, Any]) -> str | None:
         """The project whose folders change, and each folder it would be given."""
@@ -248,5 +252,7 @@ def project_route_refusal(actor: str, user_id: str, route, scope: dict, payload:
             return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES
         return next(filter(None, (check.named(place, handover=handover) for place in places)), None)
+    except _NotText as refused:
+        return str(refused)
     finally:
         db.close()

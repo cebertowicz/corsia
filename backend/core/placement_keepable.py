@@ -32,10 +32,11 @@ def check_keepable(
     """Refuse now an answer whose file the workspace's Git ignores.
 
     Only an answer that would write is checked: proposal and stays write
-    nothing there, and a ``duplicate_of`` the file already says settles
-    ``already`` with no save. It asks Git, so it runs before the write
-    transaction opens and off the database workers; a fault or a path outside
-    the repository is only a warning, and the save's gate still guards the write.
+    nothing there, and a ``duplicate_of`` the file already says, or a lesson
+    already on its own line, settles ``already`` with no save. It asks Git, so
+    it runs before the write transaction opens and off the database workers; a
+    fault or a path outside the repository is only a warning, and the save's
+    gate still guards the write.
     """
     from infra.config import WORKSPACE
     from infra.continuity_store import ContinuityError
