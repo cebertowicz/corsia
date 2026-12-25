@@ -141,9 +141,7 @@ def request_switch(
                 thread_id,
             ),
         )
-        current = connection.execute(
-            "SELECT * FROM threads WHERE id=?", (thread_id,),
-        ).fetchone()
+        current = connection.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
         current, changed, held = _move_unread(connection, current)
         _log_requested_choice(thread_id, current, checkpoint_choice)
         return _request_value(
