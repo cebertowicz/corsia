@@ -227,7 +227,9 @@ def _filter_local_only_paths(report: MovementReport, db: sqlite3.Connection) -> 
     if not fenced:
         return report
     workspace = Path(config.WORKSPACE)
-    roots = Fence(tuple(_project_roots(workspace, db, lambda project, local: local and project != own)))
+    # A folder no project claims has no id. It counts as Local only while such a project's folder is lost.
+    roots = Fence(tuple(_project_roots(
+        workspace, db, lambda project, local: local and (project is None or project != own))))
 
     def visible(change: PrecedingChange) -> bool:
         path = Path(change.ref).expanduser()
