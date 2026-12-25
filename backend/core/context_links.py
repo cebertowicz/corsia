@@ -33,17 +33,24 @@ def closed_links(paths: Iterable[Path], *, root: Path, thread_id: str | None, db
     """
     real_root = root.resolve(strict=False)
     links: dict[Path, tuple[Path, Path]] = {}
+    closed: set[Path] = set()
     for path in paths:
         written = real_root / path.relative_to(root) if path.is_relative_to(root) else path
-        target = path.resolve(strict=False)
+        try:
+            target = path.resolve(strict=False)
+        except RuntimeError:  # Python before 3.13 raises on a link loop, which nobody can open
+            closed.add(path)
+            continue
         if target != written:
             links[path] = (written, target)
-    if not links or thread_id is None:
+    if thread_id is None:
         return set()
+    if not links:
+        return closed
     from tools.project_fence import fence_for_thread
 
     fence = fence_for_thread(thread_id, db=db)
-    return {path for path, pair in links.items() if _closed(*pair, fence)}
+    return closed | {path for path, pair in links.items() if _closed(*pair, fence)}
 
 
 def left_out_source(

@@ -37,8 +37,8 @@ from typing import Any
 from loguru import logger
 
 from core import placement_outcomes as outcomes
-from core.placement_answer import load, thread_place
-from core.placement_decide import InvalidDecision, ThreadPlace, map_destination
+from core.placement_answer import load, open_destination, thread_place
+from core.placement_decide import Decision, Destination, InvalidDecision, ThreadPlace
 from infra.db_async import run_in_db, run_off_db
 
 _task: asyncio.Task | None = None
@@ -120,7 +120,7 @@ async def _place(entry: dict[str, Any]) -> None:
     place = await run_in_db(_thread_place, entry["thread_id"])
     try:
         decision, room = load(entry["answer"])
-        destination = map_destination(place, decision)
+        destination = await run_in_db(_destination, place, decision)
     except InvalidDecision:
         await run_in_db(outcomes.settle, entry, "unplaced", "invalid-output")
         return
@@ -147,6 +147,16 @@ def _read(reader, entry: dict[str, Any]):
     db = get_db()
     try:
         return reader(db, entry["thread_id"], entry["history_epoch"], entry["entry_id"])
+    finally:
+        db.close()
+
+
+def _destination(place: ThreadPlace, decision: Decision) -> Destination:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return open_destination(db, place, decision)
     finally:
         db.close()
 

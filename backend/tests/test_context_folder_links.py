@@ -296,3 +296,129 @@ def test_a_workspace_agent_follows_the_same_rule(folders):
 
     assert not _loaded(_collect(folders, WORKSPACE_AGENT, None))
     assert os.path.islink(context / "note.md")
+
+
+LONG = "# Notes\n\n## Lessons\n" + "".join(f"- 2026-01-0{n}: {MARK} {'word ' * 200}\n" for n in range(1, 6))
+SHAPES = ["context_file", "context_folder", "skill_file", "skill_folder"]
+
+
+def _answer(shape: str, **changes) -> dict:
+    skill = shape.startswith("skill")
+    return {
+        "q1": "agent", "q2": "task_start" if skill else "every_turn", "duplicate_of": None,
+        "text": "Read the source before stating a fact.", "skill_name": "mine" if skill else None,
+        "skill_description": "Use when stating facts." if skill else None, "reference_file": None,
+        "rationale": "r", **changes,
+    }
+
+
+def _linked_destination(world, shape: str, target: str, text: str) -> Path:  # noqa: F811
+    """Put a link where ``shape``'s answer goes and return the file it leads to."""
+    skill, name = shape.startswith("skill"), "SKILL.md" if shape.startswith("skill") else "RESPONSIBILITY.md"
+    away = world.targets[target].parent / "away"
+    away.mkdir()
+    body = f"---\nname: mine\ndescription: Use when stating facts.\n---\n\n{text}" if skill else text
+    (away / name).write_text(body, encoding="utf-8")
+    thread = world.scopes["thread"].resolve()
+    home = thread / "skills" / "mine" if skill else thread / "context"
+    home.parent.mkdir(parents=True, exist_ok=True)
+    if shape.endswith("folder"):
+        home.symlink_to(away)
+    else:
+        _link(home, name, away / name)
+    return away / name
+
+
+def _stage(world, placement: dict, room=None) -> dict:  # noqa: F811
+    from core.placement_answer import stage
+
+    entry = {"entry_id": 1, "revision": 1, "history_epoch": 0, "field": "decisions",
+             "body": {"statement": "x", "rationale": "y", "source_refs": []}}
+    return stage(world.db, ALPHA_AGENT, entry, placement, room)
+
+
+@pytest.mark.parametrize("text", [LONG, "short\n"], ids=["over_cap", "fits"])
+@pytest.mark.parametrize("target", ["other_project", "local_only", "state"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_lesson_is_not_placed_behind_a_link_the_agent_cannot_open(folders, shape, target, text):
+    from infra.continuity_store import ContinuityError
+
+    _linked_destination(folders, shape, target, text)
+
+    with pytest.raises(ContinuityError) as refused:
+        _stage(folders, _answer(shape))
+
+    assert MARK not in str(refused.value) and str(folders.targets[target].parent) not in str(refused.value)
+    assert "choose another" in str(refused.value)
+
+
+@pytest.mark.parametrize("shape", ["context_folder", "skill_folder"])
+def test_a_lesson_behind_a_link_the_agent_can_open_is_still_placed(folders, shape):
+    from infra.continuity_store import ContinuityError
+
+    file = _linked_destination(folders, shape, "own_project", "short\n")
+    assert _stage(folders, _answer(shape))["room"] is None
+
+    file.write_text(file.read_text(encoding="utf-8") + LONG, encoding="utf-8")
+    with pytest.raises(ContinuityError, match=MARK):
+        _stage(folders, _answer(shape))
+
+
+def test_a_trial_is_not_placed_behind_a_link_the_agent_cannot_open(folders):
+    from infra.continuity_store import ContinuityError
+
+    _linked_destination(folders, "skill_folder", "other_project", "short\n")
+    trial = {"kind": "hypothesis", "review_after": "2099-01-01", "boundary": "Not for opinions."}
+
+    with pytest.raises(ContinuityError, match="choose another"):
+        _stage(folders, _answer("skill_folder", trial=trial))
+
+
+def test_room_is_not_made_in_an_overflow_file_the_agent_cannot_open(folders):
+    from infra.continuity_store import ContinuityError
+
+    skill = folders.scopes["thread"] / "skills" / "mine"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        f"---\nname: mine\ndescription: Use when stating facts.\n---\n\n{LONG}", encoding="utf-8")
+    _link(skill, "reference.md", folders.targets["other_project"])
+
+    with pytest.raises(ContinuityError, match="choose another"):
+        _stage(folders, _answer("skill_file"))
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_worker_does_not_save_a_lesson_behind_a_link_made_after_the_answer(folders, monkeypatch, shape):
+    import asyncio
+
+    from core import placement_worker
+    from infra import placement_marks
+
+    file = _linked_destination(folders, shape, "other_project", "short\n")
+    before = file.read_bytes()
+    entry = {
+        "thread_id": ALPHA_AGENT, "entry_id": 1, "revision": 1, "history_epoch": 0,
+        "body": {"source_refs": [{"kind": "file", "reference": "x"}]},
+        "answer": {"placement": _answer(shape), "room": None},
+    }
+    live = {"state": "active", "revision": 1, "placement_state": "selected"}
+    settled = []
+    monkeypatch.setattr(placement_marks, "current_entry", lambda *_a: live)
+    monkeypatch.setattr(placement_worker.outcomes, "settle", lambda _entry, *how, **_k: settled.append(how))
+    monkeypatch.setattr(placement_worker.outcomes, "write", lambda *_a: settled.append(("write",)))
+
+    asyncio.run(placement_worker._place(entry))
+
+    assert settled == [("unplaced", "invalid-output")]
+    assert file.read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["RESPONSIBILITY.md", "note.md"])
+def test_a_link_loop_does_not_stop_the_lesson_review_or_the_chat(folders, monkeypatch, name):
+    context = folders.scopes["thread"].resolve() / "context"
+    _link(context, name, context / name)
+    skills = folders.scopes["thread"].resolve() / "skills"
+    _link(skills, "loop", skills / "loop")
+
+    assert "bootloader" not in _review_texts(folders, monkeypatch)
+    _collect(folders)
