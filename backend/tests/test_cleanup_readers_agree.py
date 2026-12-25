@@ -1,7 +1,7 @@
 """Every reader of what cleanup may remove gives one answer for one item.
 
 The readers: the nightly cleanup, the Files list, ``keep_file``, the 7-day sweep of
-``working`` folders and the purge of an archived agent's folder. Each is the real one,
+``working`` folders and the cleanup of a purged agent's folder. Each is the real one,
 and each starts from its own fresh copy of the case, because three of them remove files
 and one adds a Keep.
 
@@ -113,12 +113,12 @@ CASES = {
 
 @pytest.fixture(params=CASES)
 def case(request, db, workspace):  # noqa: F811
-    """One case built for an agent archived long enough to be purged at ``SOON``."""
+    """One case built for an agent an earlier release purged."""
     file, arrange, item, answer = CASES[request.param]
     owner = _thread(db, "owner")
     agent = workspace / ".threads" / _worker(db, owner, SOON)
     made = make_file(agent / file)
-    # Something the purge takes in every case, so that it is seen to have run.
+    # Something that cleanup takes in every case, so that it is seen to have run.
     make_file(workspace / ".threads" / _worker(db, owner, SOON) / "working" / "control.md")
     arrange(db, workspace, agent, made)
     db.commit()
@@ -177,7 +177,7 @@ def test_the_sweep_of_working_folders(case):
     assert report.working_trim_errors == 0
 
 
-def test_the_purge_of_an_archived_agent(case):
+def test_the_cleanup_of_a_purged_agent(case):
     db, workspace, agent, file, _item, answer = case  # noqa: F811
 
     report = run_retention_sweep(db, now=SOON, workspace=workspace)

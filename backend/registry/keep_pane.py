@@ -31,7 +31,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     list costs a few lstats per row. An estimate can only be earlier than the walk's
     answer, so an estimated leave date that has already passed is not shown. An unkept
     folder may hold a nested marker the estimate cannot see, so it reads unknown.
-    What only the purge of an archived agent removes has no leave date.
+    What goes only once its agent is purged has no leave date.
     """
     states = cached_states(db, list(resolved_paths.values()))
     unknown = set()
