@@ -278,14 +278,14 @@ ensure_python_env() {
     run_with_update_mutex "$CORSIA_HOME" "Install refused" ensure_python_env_locked
 }
 
-# The shared mutex wrapper reports failures through fail().
+# The shared mutex wrapper passes its failure reason as the second argument.
 fail() {
-    case "$*" in
-        *"another Update is already preparing this checkout"*)
+    case "${2:-}" in
+        busy)
             printf '%s\n' "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again." >&2 ;;
-        *"is not a git checkout"*|*"could not resolve the serving checkout Git directory"*)
+        not-checkout|no-git-dir)
             printf '%s\n' "Couldn’t find the CORSIA folder. Run the installer again." >&2 ;;
-        *"could not open the Update mutex"*)
+        no-lock)
             printf '%s\n' "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again." >&2 ;;
         *) printf '%s\n' "Couldn’t prepare CORSIA for installation. Run the installer again." >&2 ;;
     esac
