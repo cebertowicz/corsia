@@ -371,3 +371,118 @@ async def test_a_project_with_no_lead_cannot_be_checked(world):
         "so it can't tell whether agents are handed this file. "
         "A standard under another name may already hold lines: read it before you write to it."
     )
+
+
+@pytest.fixture
+def probe(monkeypatch):
+    """What a save's reads see: whether the guidance lock is held when each one runs.
+
+    Each read asks for the lock itself without waiting, on its own open file, as another process's
+    save would. ``held`` lists the reads made while the saved-file line is built, each with whether
+    the lock was held; ``line_reads`` counts the workflow reads among them. The registry's own check
+    of who may create a shared file reads workflows inside the write, and is not this line's.
+    """
+    import fcntl
+    import os
+
+    from infra import guidance_git
+    from registry import instruction_owners
+    from tools import file_write_completion, workflow_owners
+
+    seen = {"locks": 0, "held": [], "line_reads": 0, "in_line": False}
+    lock_files: list[Path] = []
+    real = {
+        "acquire": guidance_git._acquire,
+        "workflows": workflow_owners.thread_workflow_owners,
+        "owner": instruction_owners.ensure_owner,
+        "line": file_write_completion.saved_file_line,
+    }
+
+    def acquire(repo, directory=None):
+        lock_files.append((directory or guidance_git.git_dir(repo)) / guidance_git._LOCK_NAME)
+        seen["locks"] += 1
+        return real["acquire"](repo, directory)
+
+    def held() -> bool:
+        for lock in lock_files:
+            handle = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            except BlockingIOError:
+                return True
+            finally:
+                os.close(handle)
+        return False
+
+    def workflows(*args, **kwargs):
+        if seen["in_line"]:
+            seen["held"].append(("workflows", held()))
+            seen["line_reads"] += 1
+        return real["workflows"](*args, **kwargs)
+
+    def owner(*args, **kwargs):
+        if seen["in_line"]:
+            seen["held"].append(("owner", held()))
+        return real["owner"](*args, **kwargs)
+
+    def line(*args, **kwargs):
+        seen["in_line"] = True
+        try:
+            return real["line"](*args, **kwargs)
+        finally:
+            seen["in_line"] = False
+
+    monkeypatch.setattr(guidance_git, "_acquire", acquire)
+    monkeypatch.setattr(workflow_owners, "thread_workflow_owners", workflows)
+    monkeypatch.setattr(instruction_owners, "ensure_owner", owner)
+    monkeypatch.setattr(file_write_completion, "saved_file_line", line)
+    return seen
+
+
+async def test_a_shared_files_workflows_are_read_after_the_guidance_lock(world, probe):
+    """The save takes the lock every process's history waits on; the line's reads run once it is free."""
+    _skill(world, "ship")
+    path = _standards_folder(world / "projects" / "alpha") / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+
+    assert json.loads(saved)["standards_check"] == "This file is a standard of this project's workflow \"ship\"."
+    assert probe["locks"] >= 1, probe
+    assert probe["held"] == [("workflows", False)], probe
+
+
+async def test_an_own_files_reads_never_hold_the_guidance_lock(own, probe):
+    """An agent's own file: the owner is recorded and the workflows read with no lock held.
+
+    The first save reads the workflows twice, once to choose the file's owner and once for the
+    line; every later save reads them once.
+    """
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert _line(saved) == 'This file is a standard of your workflow "ship".'
+    assert ("owner", False) in probe["held"] and ("workflows", False) in probe["held"], probe
+    assert not [read for read in probe["held"] if read[1]], probe
+    probe["line_reads"] = 0
+
+    again = await _save(workspace, path, "Be more careful.\n", agent)
+
+    assert _line(again) == 'This file is a standard of your workflow "ship".'
+    assert probe["line_reads"] == 1, probe
+    assert not [read for read in probe["held"] if read[1]], probe
+
+
+async def test_the_line_reads_the_leads_workflows_once(world, probe):
+    """One read answers both what the name means and whether the file's owner fits."""
+    _skill(world, "ship")
+    path = _standards_folder(world / "projects" / "alpha") / "ship.md"
+    await _save(world, path, "Be careful.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+    probe["line_reads"] = 0
+
+    again = await _save(world, path, "Be more careful.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+
+    assert json.loads(again)["standards_check"] == "This file is a standard of this project's workflow \"ship\"."
+    assert probe["line_reads"] == 1, probe

@@ -5,9 +5,11 @@ the agent file tools wrap a string result here, and the document-editor API
 attaches the same failure text to its JSON receipt.
 
 A completed save also says what the file it wrote is (``own_owner`` and
-``_saved_file``): whose it is when it is the agent's own, and what its name means for the
+``saved_file_line``): whose it is when it is the agent's own, and what its name means for the
 workflow it is named after, so a standards file that no workflow uses is not mistaken for one
-that is in force.
+that is in force. That read resolves skills from disk and may record an owner, so it runs after
+the save, outside the guidance lock: ``managed_write`` adds it when no caller holds the lock, and
+``save_guided_write`` adds it once ``save_with_history`` has released it.
 """
 
 from __future__ import annotations
@@ -82,19 +84,21 @@ def complete_file_write(
     failure = record_context_source_change(
         path, thread_id=thread_id, workspace=workspace
     )
-    if thread_id:
-        result = _saved_file(path, result, thread_id=thread_id, workspace=workspace)
     if failure is None:
         return result
     return _with_line(result, "context_notice_error", _NOTICE_FAILURE)
 
 
-def _saved_file(path: Path, result: str, *, thread_id: str, workspace: Path) -> str:
+def saved_file_line(path: Path, result: str, *, thread_id: str | None, workspace: Path) -> str:
     """Say what the file an agent just saved is: whose it is, and what its name means for a workflow.
 
-    The file is classified once and both reads take it. Neither changes the save: a failure is
-    logged and the result stands, so the reply is always the write's own, at most with a line added.
+    Blocking, and never called while the guidance lock is held: it resolves an agent's skills from
+    disk and may record an owner. The file is classified once and both reads take it. Neither
+    changes the save: a failure is logged and the result stands, so the reply is always the
+    write's own, at most with a line added.
     """
+    if not thread_id:
+        return result
     from infra.database import get_db
     from registry.instruction_owners import classify
 
@@ -123,7 +127,7 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
     CORSIA could not check rather than naming an owner that may not be there.
     """
     from core.placement_proposal import is_local_only
-    from registry.instruction_owners import is_allowed_owner, recorded_owner, scope_lead
+    from registry.instruction_owners import owner_allowed, recorded_owner, scope_lead
     from tools.standards_save_line import standards_save_line
     from tools.workflow_owners import thread_workflow_owners
 
@@ -131,8 +135,13 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> str:
         return standards_save_line(file.workflow_ref, file.scope, None)
     try:
         lead = scope_lead(file, db=db)
-        names = None if lead is None else list(thread_workflow_owners(lead, db))
-        owner_ok = is_allowed_owner(recorded_owner(file.path, db=db), file, db=db)
+        # One read of the lead's workflows answers both questions: the names, and the owner check.
+        workflows = None if lead is None else thread_workflow_owners(lead, db)
+        names = None if workflows is None else list(workflows)
+        entry = None if workflows is None else workflows.get(file.workflow_ref)
+        owner_ok = owner_allowed(
+            recorded_owner(file.path, db=db), file, None if entry is None else entry.owner, db=db
+        )
         local_only = is_local_only(db, thread_id)
     except Exception:
         _log.warning("workflows could not be read for saved file %s", file.path, exc_info=True)
@@ -200,7 +209,9 @@ def managed_write(
     place through ``handle`` or a bound descriptor; then the context notice. Returns the result.
 
     Blocking, so a coroutine runs it on a worker, the registry's notice to open tabs included.
-    ``notify=False`` leaves that notice to the caller's :func:`announce_published_write`."""
+    ``notify=False`` is the caller that finishes after its own lock: it leaves that notice to the
+    caller's :func:`announce_published_write` and the saved-file line to the caller's
+    :func:`saved_file_line`."""
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
     from registry.registration_origin import origin_from_tool_context
@@ -232,6 +243,8 @@ def managed_write(
     result = complete_file_write(path, success, thread_id=thread_id, workspace=WORKSPACE) if thread_id else success
     if reported is not None:
         _report_plain_write(reported[0], path, reported[1], thread_id)
+    if notify:
+        result = saved_file_line(path, result, thread_id=thread_id, workspace=WORKSPACE)
     return result
 
 
@@ -293,6 +306,8 @@ def save_guided_write(
         ),
     )
     receipt = results[0] if results else None
+    if receipt is not None:  # the bytes landed and the lock is released: say what the file is
+        receipt = saved_file_line(path, receipt, thread_id=kwargs.get("_thread_id"), workspace=WORKSPACE)
     result = (
         _with_line(receipt, f"{target.kind}_history", saved.line)
         if receipt is not None and saved.line

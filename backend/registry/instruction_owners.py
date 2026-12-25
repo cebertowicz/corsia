@@ -166,7 +166,17 @@ def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
     """Whether ``owner`` (a recorded owner, or None for none) may own the file."""
     if owner is None:
         return False
-    return owner == UI_PRINCIPAL or owner in agent_owners(file, db=db)
+    return owner_allowed(owner, file, workflow_owner(file, db=db), db=db)
+
+
+def owner_allowed(owner: str | None, file: InstructionFile, named: str | None, *, db) -> bool:
+    """:func:`is_allowed_owner` for a caller that already read ``named``, the workflow's owner.
+
+    The one rule both use, so a caller holding the lead's workflows does not resolve them twice.
+    """
+    if owner is None:
+        return False
+    return owner == UI_PRINCIPAL or owner in _agent_owners(file, named, db=db)
 
 
 def default_owner(file: InstructionFile, *, db) -> str | None:
