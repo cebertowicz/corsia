@@ -117,7 +117,12 @@ def _worker_site():
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    class Server(ThreadingHTTPServer):
+        # The page asks for everything at once. With Python's queue of 5 a request was now and then lost, and a worker
+        # looked as if it had not run, in a Chrome with nothing attached too.
+        request_queue_size = 128
+
+    server = Server(('127.0.0.1', 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f'http://127.0.0.1:{server.server_port}', ran
