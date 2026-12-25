@@ -160,6 +160,80 @@ async def test_a_failed_log_write_never_hides_a_cancel(tmp_path, monkeypatch, ca
         await owner.shutdown()
 
 
+async def test_a_failed_log_write_still_ends_the_command_record(tmp_path, monkeypatch):
+    from host_access import foreground_log
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
+    owner = _owner(tmp_path)
+    try:
+        with pytest.raises(OSError):
+            await _run(owner)
+        # Checked before shutdown: shutdown also settles outstanding records.
+        (runtime,) = owner._runtimes.values()
+        assert runtime.record.terminal_state == "exited"
+    finally:
+        await owner.shutdown()
+
+
+async def test_a_failed_log_write_still_stops_a_child_the_command_left(tmp_path, monkeypatch):
+    import psutil
+
+    from host_access import foreground_log
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
+    pid_file = tmp_path / "child.pid"
+    owner = _owner(tmp_path)
+    try:
+        with pytest.raises(OSError):
+            await owner.spawn(
+                [sys.executable, "-c",
+                 "import subprocess, sys\n"
+                 "child = subprocess.Popen(\n"
+                 "    [sys.executable, '-c', 'import time; time.sleep(300)'],\n"
+                 "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                 "with open(sys.argv[1], 'w') as pid_file:\n"
+                 "    pid_file.write(str(child.pid))\n",
+                 str(pid_file)],
+                thread_id="thread-a", turn_id="turn-a",
+                cwd=Path.cwd(), env=os.environ, timeout_seconds=20.0, background=False)
+        # Checked before shutdown: shutdown also settles outstanding records.
+        (runtime,) = owner._runtimes.values()
+        assert runtime.record.terminal_state == "undeclared_background_stopped"
+        child_pid = int(pid_file.read_text())
+        deadline = asyncio.get_running_loop().time() + 5
+        while psutil.pid_exists(child_pid) and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
+        assert not psutil.pid_exists(child_pid)
+    finally:
+        await owner.shutdown()
+
+
+async def test_a_failed_log_write_and_failed_finish_return_finishs_error(tmp_path, monkeypatch):
+    from host_access import foreground_log, processes
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    async def failed_finish(runtime):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(foreground_log, "write_foreground_log", full_disk)
+    monkeypatch.setattr(processes.ProcessOwner, "_finish_normal_foreground", failed_finish)
+    owner = _owner(tmp_path)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            await _run(owner)
+        assert isinstance(caught.value.__cause__, OSError)
+    finally:
+        await owner.shutdown()
+
+
 def test_a_log_lines_relative_file_name_survives_a_missing_working_folder(monkeypatch):
     from infra.otel_logs import capture
 
