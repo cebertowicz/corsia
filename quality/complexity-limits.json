@@ -438,7 +438,7 @@
     "backend/infra/skill_install.py::update_skill_bundle": 21,
     "backend/infra/thread_inputs.py::start_idle_turn": 21,
     "backend/infra/thread_updates.py::latest_by_thread_with_attention": 15,
-    "backend/infra/update_changes.py::_changelog_changes": 16,
+    "backend/infra/update_changes.py::_changelog_changes": 15,
     "backend/infra/vendor_login.py::read_turn_receipt": 15,
     "backend/infra/workspace_paths.py::WorkspaceReference.parse": 16,
     "backend/infra/worktree_reaper.py::_walk_candidates": 15,
