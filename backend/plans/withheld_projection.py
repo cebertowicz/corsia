@@ -111,7 +111,10 @@ def fences_thread(
 
 
 def notice_words(db, *, recipient: str, owners: Iterable[str | None]) -> dict[str, str]:
-    """Each of these owners whose own words a plan notice to ``recipient`` leaves out, and what stands in for them.
+    """Each of these owners whose own words a plan notice to ``recipient`` leaves out, and the rule that says so.
+
+    ``WITHHELD_LOCAL_ONLY`` is also the text to send in their place. ``WITHHELD_LOCAL_ONLY_CHAT`` is not: it
+    doesn't say which chat it means, so the caller writes its line from ``prompts.plan_local_only_chat``.
 
     A notice is a message nobody typed, so a chat marked Local only is held to the rule of one it
     sends (``send_needs_hold``): its words don't go to an agent whose next input runs on a cloud

@@ -102,12 +102,12 @@ def _stored(db, thread_id: str) -> str:
 
 
 @CONDUCTORS
-@ENDINGS
+@pytest.mark.parametrize("how", ["done", "failed", "closed"])
 def test_who_added_the_task_hears_which_ended_and_how_without_its_words(db, actor, how):
     node_id = _added(db, actor, how)
 
     line, facts = _notice(db, actor.thread_id, "conductor_task_settled")
-    ended = {"done": "is done", "closed": "was closed"}[how]
+    ended = {"done": "is done", "failed": "failed", "closed": "was closed"}[how]
     assert line == (
         f"[CORSIA plan] The task you added in a Local only chat's plan {ended}. Its words are withheld."
         " Check that the outcome is what you needed; add a new task if it is not.")
