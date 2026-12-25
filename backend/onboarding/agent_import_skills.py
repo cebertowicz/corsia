@@ -23,6 +23,7 @@ MAX_FILES = 100
 MAX_BYTES = 512 * 1024
 #: A command with no description shows the start of its prompt's first line instead. A prompt can be
 #: one long line, so the excerpt is cut or it would be the body. Nothing is lost: the skill keeps it whole.
+#: Size: the cut this line already had, about 125 tokens in the skill list an agent carries.
 COMMAND_EXCERPT_CHARS = 500
 HERMES_DEPTH = 3
 SCRIPT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1"})
