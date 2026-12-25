@@ -150,7 +150,7 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> tuple[str, s
     check, as it does when a repair failed or a read raised, rather than say nothing uses the name.
     """
     from core.placement_proposal import is_local_only
-    from registry.instruction_owners import owner_allowed, recorded_owner, scope_lead
+    from registry.instruction_owners import is_allowed_owner, recorded_owner, scope_lead
     from tools.standards_save_line import standards_save_line, standards_save_outcome
     from tools.workflow_owners import thread_workflow_owners
 
@@ -167,10 +167,7 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> tuple[str, s
         names = None if workflows is None else list(workflows)
         if names is not None and file.scope != "agent" and file.workflow_ref not in names:
             names = None  # only the lead's workflows were compared: not enough to say nobody uses it
-        entry = None if workflows is None else workflows.get(file.workflow_ref)
-        owner_ok = owner_allowed(
-            recorded_owner(file.path, db=db), file, None if entry is None else entry.owner, db=db
-        )
+        owner_ok = is_allowed_owner(recorded_owner(file.path, db=db), file, db=db, workflows=workflows)
         local_only = is_local_only(db, thread_id)
     except Exception:
         _log.warning("workflows could not be read for saved file %s", file.path, exc_info=True)
