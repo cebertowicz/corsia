@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from tests.event_routing_helpers import mk_thread
 from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup helpers and fixtures
     REFUSED,
     _file,
@@ -51,6 +52,38 @@ async def test_a_lead_is_refused_another_projects_instructions(two_projects):  #
         assert await _call("alpha-lead", "GET", "/api/skills", query=query) == f"Error: `{named}` {REFUSED}"
 
     assert (_listed("beta-agent"), sorted(beta.rglob("*"))) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["thread_id", "target_id", "project_id"])
+@pytest.mark.parametrize("value", [23456789, True, ["23456789"]], ids=str)
+async def test_an_id_that_is_not_text_is_refused_before_the_route_reads_it(two_projects, key, value):  # noqa: F811
+    """A route may turn a number into the id it looks like, so the check can't pass over one as if no id was sent."""
+    mk_thread("23456789", project_id="beta")
+    doc = str(_file(two_projects, "alpha", "shared/doc.md"))
+    _write("UPDATE threads SET bootloader_files=? WHERE id='23456789'", json.dumps([doc]))
+    before = _listed("23456789")
+    scope = "project" if key == "project_id" else "thread"
+
+    for method, route, fields in (
+        ("PATCH", "/api/context/bootloader", {"files": []}),
+        ("POST", "/api/context/bootloader/attach", {"path": doc}),
+        ("POST", "/api/context/bootloader/file", {"path": "a.md", "content": "A."}),
+        ("POST", "/api/skills", {"name": "a", "description": "A."}),
+    ):
+        result = await _call("alpha-lead", method, route, body={"scope": scope, key: value, **fields})
+        assert result == f"Error: `{key}` must be text.", (route, result[:300])
+
+    assert _listed("23456789") == before
+    assert not list((two_projects / "projects" / "beta").rglob("a.md"))
+
+
+@pytest.mark.asyncio
+async def test_a_lead_is_refused_the_instructions_another_projects_chat_would_start_with(two_projects):  # noqa: F811
+    route = "/api/threads/{}/context-snapshot/next-turn"
+
+    assert await _call("alpha-lead", "GET", route.format("beta-agent")) == f"Error: `beta-agent` {REFUSED}"
+    assert REFUSED not in await _call("alpha-lead", "GET", route.format("alpha-agent"))
 
 
 @pytest.mark.asyncio

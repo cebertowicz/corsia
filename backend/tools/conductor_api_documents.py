@@ -33,6 +33,8 @@ _COMMENT_ROUTE = "/api/comments/{comment_id}"
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
 #: Routes that read or change the instruction files and skills of a project or chat.
 _INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
+#: Returns the instructions a chat's next turn would start with.
+_NEXT_TURN_ROUTE = "/api/threads/{thread_id}/context-snapshot/next-turn"
 #: Calls that give a project a folder or take one from it, and so decide whose documents are in it.
 SETUP_CALLS = frozenset({
     ("POST", "/api/projects"),
@@ -46,7 +48,7 @@ _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"}
 
 def holds_to_project(path: str) -> bool:
     """Whether a registered route reaches documents, files or instructions, by its path template."""
-    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path == _COMMENT_ROUTE or (
+    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path in (_COMMENT_ROUTE, _NEXT_TURN_ROUTE) or (
         "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
@@ -64,9 +66,15 @@ def _targets(route, scope: dict, payload: bytes) -> tuple[dict[str, str], tuple[
     return dict(matched.get("path_params", {})), (query, body if isinstance(body, dict) else {})
 
 
+class _NotText(Exception):
+    """A name sent as something other than text. A route may still read it, so it can't count as not sent."""
+
+
 def _text(values: dict[str, Any], key: str) -> str | None:
     value = values.get(key)
-    return value if isinstance(value, str) and value.strip() else None
+    if value is not None and not isinstance(value, str):
+        raise _NotText(f"`{key}` must be text.")
+    return value if value and value.strip() else None
 
 
 class _Check:
@@ -151,7 +159,7 @@ class _Check:
         if refusal := self.listing(_text(values, "thread_id"), _text(values, "project_id")) or self.listing(target, target):
             return refusal
         files = values.get("files")
-        named = [name.strip() for name in (values.get("path"), *(files if isinstance(files, list) else ()))
+        named = [name.strip() for name in (_text(values, "path"), *(files if isinstance(files, list) else ()))
                  if isinstance(name, str) and name.strip()]
         if not named:
             return None
@@ -214,5 +222,7 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES
         return next(filter(None, (check.named(place, handover=handover) for place in places)), None)
+    except _NotText as refused:
+        return str(refused)
     finally:
         db.close()
