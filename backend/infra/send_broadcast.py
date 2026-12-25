@@ -12,6 +12,7 @@ from loguru import logger
 from core.installed_context import INSTALLED_SOURCES
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
 from infra.chat_comment_answers import LINK_VISIBILITY, message_answer_fields
+from infra.chat_comment_ids import is_item_key
 from infra.chat_comment_index import comment_only
 from infra.database import get_db
 from infra.message_update_schema import not_replaced_sql
@@ -238,14 +239,18 @@ def broadcast_input_rows(
 
 
 def chat_comments_changed_payload(thread_id: str, rows: list[InputBroadcastRow]) -> dict:
-    """Tell chat clients which commented rows to re-read, without the input row."""
-    seqs = sorted({
-        comment["seq"]
-        for row in rows
-        for comment in (row.metadata or {})["reply_context"]["comments"]
-        if isinstance(comment, dict) and isinstance(comment.get("seq"), int)
-    })
-    return {"type": "chat_comments_changed", "thread_id": thread_id, "target_seqs": seqs}
+    """Tell chat clients which commented rows to re-read, without the input row.
+
+    ``target_items`` names commented tasks and decisions by their Activity keys, when there are any.
+    """
+    comments = [
+        comment for row in rows for comment in (row.metadata or {})["reply_context"]["comments"]
+        if isinstance(comment, dict)
+    ]
+    seqs = sorted({comment["seq"] for comment in comments if isinstance(comment.get("seq"), int)})
+    items = sorted({comment["item"] for comment in comments if is_item_key(comment.get("item"))})
+    return {"type": "chat_comments_changed", "thread_id": thread_id, "target_seqs": seqs,
+            **({"target_items": items} if items else {})}
 
 
 def _read_input_broadcast_rows(
