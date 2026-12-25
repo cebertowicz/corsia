@@ -77,7 +77,7 @@ allow_calls = [
     ["backend/api/settings_restart.py", "_launch_settings_restart", "open"],  # pid file
     ["backend/api/thread_cache_warm.py", "_prove_warm_target", "get_db"],  # admission check
     ["backend/api/thread_cache_warm.py", "_start_warm_owner", "_admission_check"],
-    ["backend/api/thread_cache_warm.py", "warm_session_cache", "_load_warm_target"],
+    ["backend/api/thread_cache_warm.py", "warm_thread_cache", "_load_warm_target"],
     ["backend/api/thread_runtime.py", "active_turn_state", "get_db"],
     ["backend/api/uploads.py", "serve_upload", "_canonical_upload_path"],
     ["backend/api/uploads.py", "upload_file", "_thread_upload_root"],
@@ -95,16 +95,12 @@ allow_calls = [
     ["backend/host_access/processes.py", "ProcessOwner._terminate_owned_marker_processes", "self._signal_owned_marker_process"],
     ["backend/infra/host_resources.py", "check_can_load", "model_room_bytes"],
     ["backend/infra/host_resources.py", "get_host_resources", "psutil.virtual_memory"],
-    ["backend/infra/thread_execution.py", "_request_active_boundary", "connection.execute"],
-    ["backend/infra/thread_execution.py", "_request_active_boundary", "get_db"],
     ["backend/subagents/cc_event_tool_settlement.py", "settle_committed_tool_result", "get_db"],
     ["backend/subagents/cc_feed_transition.py", "replace_if_required", "_replacement_reason"],
     ["backend/subagents/cc_runtime_resume.py", "start_cc_for_row", "get_db"],
     ["backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"],
     ["backend/subagents/cc_spawn.py", "spawn", "get_db"],
     ["backend/subagents/codex_process.py", "CodexProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
-    ["backend/subagents/codex_runtime.py", "_finish_failed_app_server_spawn", "_retire_registered_thread_artifacts"],
-    ["backend/subagents/codex_runtime.py", "_hard_preempt_live_turn", "_retire_registered_thread_artifacts"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"],
     ["backend/tools/delegation.py", "DelegateCreateThreadTool.execute", "_require_context"],  # both tool methods
@@ -189,7 +185,7 @@ exclude_globs = [
     "frontend/src/lib/homeLifecycle.ts",
     "frontend/src/lib/components/VersionOverlay.svelte",
     # cebertowicz/maestro#3415
-    "frontend/src/lib/components/StatusBanners.svelte",
+    "frontend/src/lib/components/StatusNotices.svelte",
     # cebertowicz/maestro#3416
     "frontend/src/lib/components/v7/ProviderModelsBody.svelte",
 ]

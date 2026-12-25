@@ -1,10 +1,8 @@
 
 from __future__ import annotations
 
-import pytest
 
 
-@pytest.mark.integration
 class TestModelsEndpoint:
 
     def test_models_returns_200(self, integration_client):

@@ -31,7 +31,7 @@
 		<div class="attention-list" aria-label={`${title} items`}>
 			<!-- Access requests carry no node, so two with one purpose key by position. -->
 			{#each items as item, i (`${item.kind}:${item.node_id ?? i}:${item.title}`)}
-				<button class="attention-item" onclick={() => select(threadId, item)}>
+				<button class="attention-item press-tint" onclick={() => select(threadId, item)}>
 					<span>{item.title}</span>
 					<small>{attentionKindWord(item.kind)}</small>
 				</button>

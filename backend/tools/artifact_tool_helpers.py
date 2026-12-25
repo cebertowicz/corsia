@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from infra.workspace_paths import resolve_registered_path
 from tools.filesystem_gate import join_and_resolve
 
 
@@ -24,6 +26,31 @@ def tool_path(path: str, workspace: Path) -> str:
     promote tools built on that workspace; the registry receives it absolute.
     """
     return str(join_and_resolve(path, workspace))
+
+
+def artifact_file(row: Mapping[str, Any]) -> str | None:
+    """The local file a registry row stands for, also when the row holds only the file's identity."""
+    external_id = row["external_id"]
+    try:
+        path = resolve_registered_path(external_id, row["path"])
+    except ValueError:  # another workspace's identity: the recorded path is all there is
+        path = row["path"]
+    return path or (external_id if str(external_id).startswith("/") else None)
+
+
+def other_project_refusal(thread_id: str, *paths: str | None, db) -> str | None:
+    """Why this agent may not name one of these files, or None.
+
+    The file tools' own project check, for the artifact and document tools that take a file by
+    path or by its registry row. A row with no local file (a URL, or no path) names nothing to check.
+    """
+    from tools.project_fence import fence_for_thread
+
+    local = [Path(path) for path in paths if path and "://" not in path]
+    if not local:
+        return None
+    fence = fence_for_thread(thread_id, db=db)
+    return next(filter(None, (fence.refusal(path, leasable=False) for path in local)), None)
 
 
 def to_json(data: dict[str, Any]) -> str:

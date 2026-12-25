@@ -271,6 +271,23 @@ def move_preview_layout(app_dir: Path, state_root: Path) -> list[str]:
     return moved
 
 
+def stat_bootstrap(path: Path) -> bool | None:
+    """Whether the bootstrap config exists: True/False, or None when this
+    process is not allowed to look, as in a sandbox that denies the home folder.
+
+    Asks ``os.stat`` rather than ``Path.exists()``, which returns False for a
+    denied file from Python 3.14 on, so "denied" would read as "not set up".
+    Any other error is raised: it says nothing about whether the file exists.
+    """
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        return None
+    return True
+
+
 def load_bootstrap(path: Path) -> RuntimePaths | LegacyRuntimePaths:
     """Load a v2 bootstrap or an explicit pre-G4 legacy selection."""
     bootstrap_path = Path(path)

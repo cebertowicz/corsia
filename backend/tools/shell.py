@@ -48,15 +48,15 @@ from tools.shell_policy import load_shell_repo_policies
 import tools.controlled_git_sandbox as controlled_git_sandbox
 import tools.shell_sandbox as shell_sandbox
 from tools.shell_guard import (
-    chained_base_git_denial_guidance,
     check_command_safety,
-    check_worktree_targets,
-    controlled_fast_forward_policy,
     execution_envelope_profile,
     is_safehouse_available,
     is_sandbox_denial,
     safehouse_argv,
     safehouse_version_error,
+)
+from tools.shell_worktree_guard import (
+    chained_base_git_denial_guidance, check_worktree_targets, controlled_fast_forward_policy,
 )
 
 log = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ async def _run_controlled_git(
         )
     finally:
         if profile_path is not None:
-            profile_path.unlink(missing_ok=True)
+            await run_off_db(profile_path.unlink, missing_ok=True)
 
 
 class BashTool(Tool):

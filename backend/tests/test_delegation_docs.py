@@ -4,7 +4,6 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-import pytest
 
 from delegation_docs_fixtures import (
     _OTHER,
@@ -15,8 +14,6 @@ from delegation_docs_fixtures import (
     _registrable_roots,
     doc,
 )
-
-pytestmark = pytest.mark.integration
 
 
 def test_shared_integration_client_suspends_background_loops_for_isolated_db(

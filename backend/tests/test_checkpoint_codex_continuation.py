@@ -131,6 +131,7 @@ async def test_outer_write_owner_settles_codex_rejection_before_turn_terminal(
     from infra.database import get_db
     from infra.input_writes import begin_batch_write
     from subagents import codex_runtime as runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_app_server_errors import CodexAppServerError
     from subagents.codex_runtime_state import _LiveCodex
 
@@ -153,7 +154,7 @@ async def test_outer_write_owner_settles_codex_rejection_before_turn_terminal(
         return None
 
     with pytest.raises(CodexAppServerError, match="provider rejected"):
-        await runtime._accept_app_server_input(
+        await codex_turn_spawn._accept_app_server_input(
             batch.thread_id,
             live,
             reject,
@@ -186,6 +187,7 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     import infra.thread_execution as execution
     from registry.service import register_codex_thread
     from subagents import codex_runtime as runtime
+    from subagents import codex_runtime_retire
     from subagents import codex_live_fence
     from subagents import codex_turn_transitions as transitions
 
@@ -233,7 +235,7 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     monkeypatch.setattr(runtime, "_spawn_turn", reject_replacement)
     monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fenced)
     monkeypatch.setattr(
-        runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda _sid, **kwargs: retired.append(kwargs.get("keep_thread_id")),
     )
@@ -282,6 +284,8 @@ async def test_accepted_checkpoint_continuation_retires_cache_then_warm_source(
     """The old rollout remains available until its replacement is accepted."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime as runtime
+    from subagents import codex_turn_spawn
+    from subagents import codex_runtime_retire
     from subagents import codex_turn_transitions as transitions
     from subagents.codex_runtime_state import _LiveCodex
 
@@ -329,12 +333,12 @@ async def test_accepted_checkpoint_continuation_retires_cache_then_warm_source(
         runtime._CODEX_THREADS["thread-1"] = "provider-new"
         return identity
 
-    monkeypatch.setattr(runtime, "_spawn_app_server_turn", start_provider)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", start_provider)
     # The replacement spawn checks the host's Codex connection first; this test
     # is about rollout retirement, not whether this machine is signed in.
-    monkeypatch.setattr(runtime, "_spawn_binary", lambda binary, _db: binary)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_binary", lambda binary, _db: binary)
     monkeypatch.setattr(
-        runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda _sid, **kwargs: kept.append(kwargs.get("keep_thread_id")),
     )
@@ -371,6 +375,7 @@ async def test_checkpoint_continuation_retires_artifacts_off_the_event_loop(
     from infra.db_loop_guard import LOOP_WRITE_STRICT_ENV
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime as runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_turn_transitions as transitions
     from subagents.codex_runtime_state import _LiveCodex
 
@@ -412,8 +417,8 @@ async def test_checkpoint_continuation_retires_artifacts_off_the_event_loop(
         runtime._CODEX_THREADS["thread-1"] = "provider-new"
         return identity
 
-    monkeypatch.setattr(runtime, "_spawn_app_server_turn", start_provider)
-    monkeypatch.setattr(runtime, "_spawn_binary", lambda binary, _db: binary)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", start_provider)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_binary", lambda binary, _db: binary)
     monkeypatch.setattr(
         "llm.resolution.resolve_execution_target", lambda _model, **_k: target,
     )

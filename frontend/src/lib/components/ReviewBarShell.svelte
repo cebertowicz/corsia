@@ -8,6 +8,7 @@
 	import { get } from 'svelte/store';
 	import { cubicIn } from 'svelte/easing';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
+	import { ms } from '$lib/popoverMotion';
 	import { Avatar } from '$lib/components/ui';
 	import MiddleName from './MiddleName.svelte';
 	import { measureClearance } from './reviewBarClearance';
@@ -89,10 +90,9 @@
 		else if (view === 'receipt' && askedHere) void tick().then(() => receiptEl?.focus());
 	});
 
-	const token = (name: string) => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 	/** A new state replaces the old in place: the old row fades out as the new fades in, stacked in one grid cell, so the slot keeps its height (motion.md, content swaps in place). `content` fades only the ask's in-flow text, never the floating capsule, which has its own slide. */
 	function swap(node: Element, { leaving, content = false }: { leaving: boolean; content?: boolean }) {
-		const duration = token('--dur-tight') * (leaving ? 0.7 : 1);
+		const duration = ms('--dur-tight') * (leaving ? 0.7 : 1);
 		if (content) return { duration, tick: (t: number) => (node as HTMLElement).style.setProperty('--rb-fade', String(t)) };
 		return { duration, css: (t: number) => `opacity: ${t}` };
 	}
@@ -101,7 +101,7 @@
 		const capsule = node as HTMLElement;
 		if (get(prefersReducedMotion) || view === 'ask' || getComputedStyle(capsule).position !== 'fixed') return { duration: 0 };
 		const distance = window.innerHeight - capsule.getBoundingClientRect().top;
-		return { duration: token('--dur-standard') * 0.7, easing: cubicIn, css: (_t: number, u: number) => `transform: translateY(${u * distance}px)` };
+		return { duration: ms('--dur-standard') * 0.7, easing: cubicIn, css: (_t: number, u: number) => `transform: translateY(${u * distance}px)` };
 	}
 	// The capsule's size (it grows with a status or the note) and the window's decide whether and how far it floats; `suppressed` tucks it away.
 	$effect(() => watchSize(capsuleEl, () => { capsuleClearance = measureClearance(capsuleEl, slotEl, { docked, suppressed: suppressed || placement === 'inline' }); }, true));
@@ -113,7 +113,7 @@
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
-		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
+		<button type="button" class="rb-dock-ask press-tint" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
 			<span class="rb-dock-text" bind:this={lineTextEl}><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
 		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen} heading={lineCut ? full || ask : undefined}>{@render details()}</ReviewBarDetails>{/if}

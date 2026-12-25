@@ -59,6 +59,9 @@ TRANSITION_WRITERS = {
     # inside that writer's transaction, and the writer's terminal release and
     # boot recovery are the hold's only release paths.
     "infra/live_writer_hold.py",
+    # A one-time upgrade step. It renames one key inside saved delivery options and
+    # reads ``input_order`` only to find the inputs; it moves no input or Turn.
+    "infra/migration_232_to_233_stored_thread_names.py",
 }
 
 _WRITE_RE = re.compile(

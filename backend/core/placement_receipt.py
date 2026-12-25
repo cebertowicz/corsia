@@ -68,9 +68,10 @@ def verify(
     return str(path.relative_to(workspace))
 
 
-def _resolve(
+def destination_candidates(
     db: sqlite3.Connection, thread_id: str, destination: str, workspace: Path
-) -> Path | None:
+) -> list[Path]:
+    """Where a file a thread names may be: under its project's directory first, then the workspace."""
     from core.placement_answer import thread_place
 
     given = Path(destination).expanduser()
@@ -78,8 +79,13 @@ def _resolve(
     tray = thread_place(db, thread_id).tray
     if tray is not None:
         roots.insert(0, tray.parent.parent)
-    candidates = [given] if given.is_absolute() else [root / given for root in roots]
-    for candidate in candidates:
+    return [given] if given.is_absolute() else [root / given for root in roots]
+
+
+def _resolve(
+    db: sqlite3.Connection, thread_id: str, destination: str, workspace: Path
+) -> Path | None:
+    for candidate in destination_candidates(db, thread_id, destination, workspace):
         resolved = candidate.resolve()
         if resolved.is_relative_to(workspace) and resolved.is_file():
             return resolved

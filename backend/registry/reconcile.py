@@ -5,7 +5,7 @@ revalidates the exact path and identity version immediately before mutating
 lifecycle — only an authoritative ENOENT/ENOTDIR result qualifies; any other
 I/O outcome is a visible skip and never a mutation. It never deletes a file
 and never infers relocation. Every attempt produces a durable receipt keyed by
-(artifact, identity version, owner session); only an ``applied`` receipt acts as
+(artifact, identity version, owner thread); only an ``applied`` receipt acts as
 an idempotency barrier, so a replayed apply never double-mutates while a
 transient I/O failure or a lost race never permanently blocks a later repair.
 An unresolved receipt is cleared again as soon as its path verifies healthy, so
@@ -22,6 +22,7 @@ from typing import Any
 from loguru import logger
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
+from registry.holding import is_held
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.registration_events import _now
 from registry import models
@@ -51,15 +52,17 @@ def _is_local_path(path: str | None) -> bool:
 
 def _missing_authoritative(path: str) -> tuple[bool, str | None]:
     """Return ``(missing, io_error)``. ``missing`` is True only for an
-    authoritative ENOENT/ENOTDIR; any other OSError is reported, never
-    treated as missing."""
+    authoritative ENOENT/ENOTDIR on a file the cleanup is not holding; any
+    other OSError is reported, never treated as missing."""
     try:
         os.stat(path)
         return False, None
-    except FileNotFoundError:
-        return True, None
-    except NotADirectoryError:
-        return True, None
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    try:
+        return not is_held(path), None
     except OSError as exc:
         return False, f"{type(exc).__name__}: {exc}"
 

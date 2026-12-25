@@ -58,7 +58,7 @@ def admit_input(
     from connections.fact_memo import fact_reads
     # Shared account, catalog, policy and home facts stay unchanged; close before commit.
     with write_transaction(db, scope="admit_input") as connection, fact_reads():
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
         from infra.passive_changes import materialize_pending_digest
         passive = materialize_pending_digest(connection, thread_id) if materialize_passive_digest else None
         accepted = accept_thread_input(
@@ -76,7 +76,7 @@ def admit_input(
             created_at=admitted_at,
             db=connection,
         )
-        held_for_restart = restart_holds_new_work(db=connection)
+        held_for_restart = holds_new_turns(db=connection)
         batch = (
             None
             if accepted.duplicate or held_for_restart
@@ -298,7 +298,7 @@ def _claim_after_terminal(
     """
 
     from automation.restart_resumption import idle_threads_with_held_input
-    from automation.self_restart import restart_holds_new_work
+    from infra.shutdown_claims import holds_new_turns
     from infra.model_switches import activate_ready_switch, resolvable_switch
 
     switch_transition = activate_ready_switch(
@@ -310,7 +310,7 @@ def _claim_after_terminal(
     held_input = False
     if fail_closed is not None:
         successor = fail_claimable_prefix(connection, thread_id, error=fail_closed)
-    elif restart_holds_new_work(db=connection):
+    elif holds_new_turns(db=connection):
         # A restart hold admits no new work: inputs stay queued until the hold
         # releases, then startup or the abort wake claims them in FIFO order.
         successor = None
@@ -374,25 +374,3 @@ def consume_idle_checkpoint_marker(connection: sqlite3.Connection, turn_id: str)
         (turn_id,),
     )
     return updated.rowcount == 1
-
-
-def retire_legacy_waiting_retry_turns(conn: sqlite3.Connection) -> None:
-    """Migration-only: return legacy waiting-retry rows to dead-boot recovery."""
-
-    legacy_turn_ids = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM active_turns WHERE status='waiting_retry'"
-        ).fetchall()
-    ]
-    for turn_id in legacy_turn_ids:
-        conn.execute(
-            "UPDATE messages SET delivery_attempt_id=NULL,write_started_at=NULL,"
-            "write_outcome=NULL,next_attempt_at=NULL WHERE active_turn_id=? "
-            "AND delivery_state='queued' AND write_outcome='proved_no_write'",
-            (turn_id,),
-        )
-    conn.execute(
-        "UPDATE active_turns SET status='running',retry_at=NULL "
-        "WHERE status='waiting_retry'"
-    )

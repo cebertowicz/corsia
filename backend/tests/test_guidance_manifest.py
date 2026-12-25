@@ -23,7 +23,7 @@ from core.guidance_manifest import (
     stamp_raw_versions,
 )
 from infra.schema import SCHEMA_SQL
-from tests.schema_rewind import rewind_to_v88_policy
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 HEADER = ManifestHeader("claude-code", "claude-code/sonnet", "claude-sonnet-5", "catalog")
 
@@ -462,58 +462,21 @@ async def test_partial_comes_from_the_render_not_marker_text(skill, monkeypatch)
 # -- schema ---------------------------------------------------------------------
 
 
-def test_migration_adds_the_tables_and_columns_once(tmp_path):
-    from infra.database import initialize_schema
+def test_an_upgrade_leaves_an_older_turn_unmarked_and_a_new_one_unbound():
     from infra.database_migrations import migrate_to_current
     from infra.schema import SCHEMA_VERSION
 
-    def shape(db):
-        return {
-            table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
-            for table in ("context_manifests", "guidance_loads", "llm_usage", "active_turns")
-        }
-
-    with closing(sqlite3.connect(":memory:")) as fresh:
-        initialize_schema(fresh)
-        expected = shape(fresh)
-    path = tmp_path / "legacy.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        db.execute("DROP TABLE context_manifests")
-        db.execute("DROP TABLE guidance_loads")
-        db.execute("DROP INDEX idx_llm_usage_context_manifest")
-        db.execute("DROP INDEX idx_llm_usage_node_usage")
-        db.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
-        db.execute("ALTER TABLE llm_usage DROP COLUMN context_manifest_id")
-        db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_id")
-        db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_status")
-        db.execute("ALTER TABLE active_turns DROP COLUMN guidance_load_status")
-        db.execute(
-            "INSERT INTO threads (id,user_id,created_at,updated_at) "
-            "VALUES ('thread-1','user-1','t0','t0')"
-        )
-        db.execute(
-            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
-            "started_at,boot_epoch) VALUES ('old','thread-1',0,'m','completed','t0','b')"
-        )
-        rewind_to_v88_policy(db)
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("DROP TABLE system_bulletins")
-        db.execute("DROP TABLE system_bulletin_identity")
-        db.execute("PRAGMA user_version=46")
+    assert_upgrade_matches_fresh("context_manifests", "guidance_loads", "llm_usage", "active_turns")
+    with closing(v041_database()) as db:
+        # A turn from before manifests existed carries no status.
+        db.execute("UPDATE active_turns SET context_manifest_status=NULL WHERE id='turn-1'")
         db.commit()
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 46, SCHEMA_VERSION,
-        )
-        assert shape(db) == expected
-        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
+        migrate_to_current(db, SCHEMA_VERSION)
         db.execute(
             "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
             "started_at,boot_epoch) VALUES ('new','thread-1',0,'m','running','t1','b')"
         )
-        statuses = dict(db.execute(
+        statuses = {row[0]: row[1] for row in db.execute(
             "SELECT id, context_manifest_status FROM active_turns",
-        ).fetchall())
-        assert statuses == {"old": None, "new": "unbound"}
+        )}
+        assert statuses == {"turn-1": None, "new": "unbound"}

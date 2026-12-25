@@ -16,9 +16,7 @@ from infra.plan_pane_views_schema import PLAN_PANE_VIEWS_SCHEMA_SQL
 from infra.plan_status_schema import PLAN_STATUS_DIRTY_SCHEMA_SQL
 from infra.unattributed_dispatch_schema import UNATTRIBUTED_DISPATCH_SCHEMA_SQL
 
-#: A hold's identity never changes and it is cleared once. Its own constant so
-#: a schema step that must rewrite one recorded fact re-creates this guard
-#: from the one definition (migration_58_to_59).
+#: A hold's identity never changes and it is cleared once.
 HOLD_UPDATE_GUARD_SQL = """
     CREATE TRIGGER IF NOT EXISTS restrict_plan_hold_update
     BEFORE UPDATE ON plan_node_holds

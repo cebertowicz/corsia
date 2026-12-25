@@ -16,6 +16,7 @@ import sqlite3
 
 import pytest
 
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from history.types import (
     PORTABLE_HISTORY_FORMAT_VERSION,
     HistoryBoundary,
@@ -73,6 +74,7 @@ def _db() -> sqlite3.Connection:
             boot_epoch TEXT NOT NULL
         );
         """
+        + SCOPED_HISTORY_INDEX_SQL
     )
     db.execute(
         "INSERT INTO threads (id, history_epoch) VALUES ('thread-1', ?)",

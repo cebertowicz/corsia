@@ -5,6 +5,8 @@ import sqlite3
 
 import pytest
 
+from infra.learning_schema import LEARNING_INDEX_SQL
+
 
 def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
@@ -92,6 +94,7 @@ def _db() -> sqlite3.Connection:
             UNIQUE(artifact_id, parent_thread_id)
         );
         """
+        + LEARNING_INDEX_SQL
     )
     conn.execute(
         "INSERT INTO threads (id, user_id, project_id, updated_at) "
@@ -539,7 +542,7 @@ async def test_project_agent_roster_includes_only_workspace_conductor(monkeypatc
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "workspace-conductor"}),
+            json.dumps({"thread_id": "workspace-conductor"}),
             "t",
         ),
     )
@@ -585,7 +588,7 @@ def test_project_roster_lists_designated_conductor_that_is_not_a_registered_agen
     conn = _db()
     _insert_workspace_conductor(conn, agent_enabled=0)
     _designate_workspace_conductor(
-        conn, json.dumps({"session_id": "workspace-conductor"}),
+        conn, json.dumps({"thread_id": "workspace-conductor"}),
     )
 
     current, rows = agent_rows("sess-1", conn)
@@ -606,7 +609,7 @@ def test_project_roster_lists_designated_conductor_that_is_not_a_registered_agen
     ("setting", "overrides", "reason"),
     [
         (None, None, "none designated"),
-        (json.dumps({"session_id": None}), None, "none designated"),
+        (json.dumps({"thread_id": None}), None, "none designated"),
         ("{not-json", None, "the CORSIA agent setting is malformed"),
         (None, {}, "none designated"),
         ("designated", None,
@@ -640,7 +643,7 @@ def test_project_roster_names_why_workspace_conductor_is_missing(
     if overrides is not None:
         _insert_workspace_conductor(conn, **overrides)
     if setting == "designated":
-        setting = json.dumps({"session_id": "workspace-conductor"})
+        setting = json.dumps({"thread_id": "workspace-conductor"})
     if setting is not None:
         _designate_workspace_conductor(conn, setting)
 
@@ -771,7 +774,7 @@ def test_context_registry_composes_agent_then_conductor_context(tmp_path):
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "sess-1"}),
+            json.dumps({"thread_id": "sess-1"}),
             "t",
         ),
     )

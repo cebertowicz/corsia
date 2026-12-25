@@ -162,6 +162,14 @@ WAKE_CHILD_TURN_ERRORED = (
     " still open. Read what it last did with delegate_status, then re-run it"
     " with delegate_send, re-brief it, or stop it."
 )
+#: The same event when another message was already waiting: only the parent's
+#: own message was lost, and the child is running the next one.
+CHILD_ASK_NOT_RUN = (
+    "[CORSIA plan] Your message to the child delegated for {title} did not run:"
+    " its Turn failed to start: {error} The child is now running the next"
+    " message in its queue. If what you sent is still needed, send it again"
+    " with delegate_send."
+)
 #: The child cannot run on its model: the provider refused it (usage, session,
 #: quota or credit limit, #2148) or the model is unavailable and its input is
 #: held (#3317). Its work and history are intact, so the recovery is the same

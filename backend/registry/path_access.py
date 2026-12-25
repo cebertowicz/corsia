@@ -8,6 +8,7 @@ and role files, with their own identity and read semantics.
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any, NamedTuple
 
 from core.context_source_paths import role_file_label
@@ -80,18 +81,29 @@ def checked_read(raw_path: str, bases: list[Path], *, db=None) -> Path:
     return path
 
 
-def lookup_file(raw_path: str, bases: list[Path], *, db=None) -> FileLookup:
+def lookup_file(raw_path: str, bases: list[Path], *, db=None, strict: bool = False) -> FileLookup:
     """Resolve a path to its file and registered identity within the scope."""
     try:
         candidate = Path(raw_path).expanduser().resolve()
     except OSError:
+        if strict:
+            raise
         return FileLookup(None, False, False, None)
     if not path_allowed(candidate, bases, db=db):
         return FileLookup(candidate, False, False, None)
-    if not candidate.is_file():
+    if not _is_file(candidate, strict):
         return FileLookup(candidate, True, False, None)
     identity = registry_service.prepare_file_identity(str(candidate), db=db)
     if identity is None:
         return FileLookup(candidate, True, True, None)
     artifact, has_identity = registry_service.inspect_file_identity(identity, db=db)
     return FileLookup(candidate, True, True, artifact, has_identity)
+
+
+def _is_file(candidate: Path, strict: bool) -> bool:
+    if not strict:
+        return candidate.is_file()
+    try:
+        return S_ISREG(candidate.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False

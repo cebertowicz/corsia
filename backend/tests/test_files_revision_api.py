@@ -11,8 +11,6 @@ from auth_fixtures import OWNER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 _AUTH = "?token=" + _TOKEN
 
@@ -107,6 +105,7 @@ def test_revision_reports_missing_file_without_erroring(
         "artifact_id": None,
         "artifact": None,
         "freshness": None,
+        "gone": "missing",
     }
 
 
@@ -269,6 +268,7 @@ def test_revision_treats_nonactive_or_unregistered_identity_as_unavailable(
         "artifact_id": None,
         "artifact": None,
         "freshness": None,
+        "gone": None,
     }
 
 
@@ -338,8 +338,80 @@ def test_revision_hides_foreign_artifact_identity_without_enumerating_it(integra
             "size": None,
             "writable": False,
             "artifact_id": None,
-        "artifact": None,
-        "freshness": None,
+            "artifact": None,
+            "freshness": None,
+            "gone": None,
         }
+        # Its file going away tells this reader nothing either.
+        foreign_file.unlink()
+        assert _revision(integration_client, str(foreign_file), foreign["id"])["gone"] is None
     finally:
         foreign_file.unlink(missing_ok=True)
+
+
+def _registered(client, path):
+    response = client.post("/api/files/register" + _AUTH, json={"path": str(path)})
+    assert response.status_code == 200, response.text
+    return response.json()["artifact"]["id"]
+
+
+@pytest.mark.parametrize(
+    ("retired", "gone"),
+    [
+        (None, "missing"),
+        ({"cause": "file_gone"}, "missing"),
+        ({"tombstone": True, "cause": "promoted"}, "moved"),
+    ],
+    ids=["still-active", "retired-because-gone", "promoted"],
+)
+def test_revision_says_why_a_document_has_no_file(integration_client, rev_file, retired, gone):
+    """An open tab keeps its text only when a message beside it says where the file went."""
+    from infra.database import get_db
+    from registry import models as registry_models
+
+    artifact_id = _registered(integration_client, rev_file)
+    rev_file.unlink()
+    if retired is not None:
+        db = get_db()
+        try:
+            registry_models.retire(artifact_id, db=db, **retired)
+        finally:
+            db.close()
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["gone"]) == (False, gone)
+
+
+def test_a_document_moved_out_of_reach_reads_as_moved(integration_client, rev_file, tmp_path):
+    from infra.database import get_db
+
+    artifact_id = _registered(integration_client, rev_file)
+    elsewhere = tmp_path / rev_file.name
+    rev_file.rename(elsewhere)
+    db = get_db()
+    try:
+        db.execute("UPDATE artifact_identities SET path=? WHERE id=?", (str(elsewhere.resolve()), artifact_id))
+        db.commit()
+    finally:
+        db.close()
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["path"], body["gone"]) == (False, None, "moved")
+
+
+def test_a_file_that_vanishes_while_it_is_read_is_missing(integration_client, rev_file, monkeypatch):
+    from api import files_revision
+
+    artifact_id = _registered(integration_client, rev_file)
+
+    def vanished(path):
+        path.unlink()
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(files_revision, "_text_revision", vanished)
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["gone"]) == (False, "missing")

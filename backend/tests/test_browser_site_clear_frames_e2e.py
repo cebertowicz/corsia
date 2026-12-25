@@ -23,10 +23,11 @@ SITE_FRAMES = {
     "/to-blob": "location = URL.createObjectURL(new Blob(['<script>mark = localStorage.getItem(\"mark\")</' + 'script>'], {type: 'text/html'}))",
     "/to-blank": "setTimeout(() => { location = 'about:blank' }, 100)",
 }
-# Pages that are busy for a while, then save and ask for "/cookie". The two with a worker do so in it, over and over.
-SITE_FRAMES["/busy-leaving"] = (
-    "addEventListener('pagehide', () => { const start = Date.now(); while (Date.now() - start < 2000) {} "
-    "localStorage.setItem('leaving', 'yes'); fetch('/cookie?' + Date.now(), {keepalive: true}) })")
+# Pages that are busy for a while, then save and ask for "/cookie". The ones with a worker do so in it, over and over.
+for name, busy_ms in (("busy-leaving", 2000), ("quick-leaving", 50), ("slower-leaving", 200)):
+    SITE_FRAMES[f"/{name}"] = (
+        f"addEventListener('pagehide', () => {{ const start = Date.now(); while (Date.now() - start < {busy_ms}) {{}} "
+        "localStorage.setItem('leaving', 'yes'); fetch('/cookie?' + Date.now(), {keepalive: true}) })")
 SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
 SITE_FRAMES["/busy-service-worker"] = (
     "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
@@ -80,7 +81,8 @@ class Handler(BaseHTTPRequestHandler):
                 "nested": f"<iframe src='http://other.localhost:{port}/middle'></iframe>",
             }.get(name, f"<iframe style='border:0' src='{site}/{name}?in'></iframe>") for name in query.split("&"))
         elif path == "/second":
-            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account'></iframe>"
+            save = "?in" if query == "in" else ""
+            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account{save}'></iframe>"
         elif path == "/ticking":  # a page of another site whose script and workers keep running
             body = ("<script>ticks = worked = shared = 0; setInterval(() => ticks++, 20); "
                     "new Worker('/ticks.js').onmessage = event => { worked = event.data }; "
@@ -235,6 +237,20 @@ async def test_a_frame_of_the_site_that_never_answers_fails_the_clear():
             await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
 
+def note_deletes(monkeypatch):
+    """When each of the clear's deletes started, in ms."""
+    deletes, call_in = [], browser_cdp.CdpClient.call_in
+
+    async def noting(self, session, method, **params):
+        if method == "Network.enable":  # The scripts have ended. How fast Chrome deletes is not what this tests.
+            monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 30)
+        if method in ("Network.deleteCookies", "Storage.clearDataForOrigin"):
+            deletes.append(time.time() * 1000)
+        return await call_in(self, session, method, **params)
+    monkeypatch.setattr(browser_cdp.CdpClient, "call_in", noting)
+    return deletes
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["page", "frame"])
@@ -252,15 +268,7 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
         await attached()
         await browser.call("Target.closeTarget", targetId=before)
         await asyncio.sleep(1)  # the worker is inside one of its busy spells
-        deletes, call_in = [], browser_cdp.CdpClient.call_in
-
-        async def noting(self, session, method, **params):
-            if method == "Network.enable":  # The scripts have ended. How fast Chrome deletes is not what this tests.
-                monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", 30)
-            if method in ("Network.deleteCookies", "Storage.clearDataForOrigin"):
-                deletes.append(time.time() * 1000)
-            return await call_in(self, session, method, **params)
-        monkeypatch.setattr(browser_cdp.CdpClient, "call_in", noting)
+        deletes = note_deletes(monkeypatch)
 
         await browser_site_clear.clear(endpoint, site)
 
@@ -278,6 +286,32 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
             later = await open_alone(browser, f"{site}/account")
         else:
             [later] = await frames_in(browser, await open_page(browser, f"http://localhost:{port}/later", 1))
+        assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["quick-leaving", "slower-leaving"])
+async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, monkeypatch):
+    async with site_and_browser() as (port, endpoint, browser, attached):
+        site = f"http://127.0.0.1:{port}"
+        before = await open_alone(browser, f"{site}/account")  # keeps the site's process ready, as above
+        await open_page(browser, f"http://localhost:{port}/around?elsewhere", 1)
+        page = await open_alone(browser, f"{site}/{kind}?in")
+        await attached()
+        await browser.call("Target.closeTarget", targetId=before)
+        await asyncio.sleep(1)
+        deletes = note_deletes(monkeypatch)
+        await browser.call("Target.closeTarget", targetId=page)
+
+        await browser_site_clear.clear(endpoint, site)
+
+        assert page not in await open_pages(browser)
+        await asyncio.sleep(1.5)  # longer than the page is busy
+        assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
+        cookies = (await browser.call("Storage.getCookies"))["cookies"]
+        assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []
+        later = await open_alone(browser, f"{site}/account")
         assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
 
 

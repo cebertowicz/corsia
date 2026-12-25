@@ -1,7 +1,8 @@
 """Clear one site's browser data using the origins CDP can identify.
 
 Every page that shows the site closes, another site's page with one of its frames included. Other pages stay open.
-Closed origins are cleared when they were recorded or have a matching cookie.
+Closed origins are cleared when they were recorded or have a matching cookie, and a closed frame's saved data when its
+storage key was recorded.
 """
 from __future__ import annotations
 
@@ -150,8 +151,11 @@ async def _read(cdp, target: dict, domain: str) -> _Shown:
             if key and (origin := _origin(key.split("^")[0], domain)):
                 shown.origins.add(origin)
                 shown.storage_keys.add(key)
-    except CdpCallError as exc:
-        if exc.reason not in GONE or target_id in await _targets(cdp):
+    except (CdpCallError, TimeoutError) as exc:
+        # A page that has gone gives no answer. Its address still says whose it was. A frame or a blank page that gives
+        # no answer fails the clear.
+        unknown = isinstance(exc, TimeoutError) and not (named and target["type"] == "page")
+        if unknown or not await _went_away(cdp, target_id, exc):
             raise
         shown.session = None
     return shown
@@ -164,7 +168,8 @@ async def _look(cdp, domain: str) -> _Shown:
         raise RuntimeError("browser contexts could not be read")
     targets = await _targets(cdp)
     found, others = _Shown(), {}
-    for target_id, target in targets.items():
+    # Frames first, so a page that gives no answer doesn't hold up reading its frames.
+    for target_id, target in sorted(targets.items(), key=lambda item: item[1]["type"] != "iframe"):
         shown = await _read(cdp, target, domain)
         if shown.origins:
             found.origins |= shown.origins
@@ -198,8 +203,8 @@ async def _end_worker(cdp, session: str) -> None:
     the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
 
-    A worker that gives no answer fails the clear, even one that only waits for a slow response: nothing else shows
-    that it has ended.
+    A worker that gives no answer fails the clear, even one that only waits for a slow response, unless it or the page
+    or frame it belongs to has gone by then.
     """
     try:
         await _end_workers_of(cdp, session)
@@ -274,7 +279,8 @@ async def _close(cdp, page: str, frames: set[str]) -> None:
         await asyncio.sleep(0.02)
 
 
-async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
+async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = (),
+                recorded_keys: tuple[str, ...] = ()) -> None:
     """Close the pages that show the site, delete its cookies and saved data, then look again.
 
     Returning means every delete succeeded, and after the last one no page or frame of the site was open, no shared or
@@ -316,7 +322,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             await _call(cdp, "Network.deleteCookies", session=session, **params)
         for origin in sorted(origins):
             await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
-        for key in sorted(found.storage_keys):
+        for key in sorted(found.storage_keys.union(recorded_keys)):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
         # Ending a service worker leaves it registered until the deletes, so something could have started it again.
         if (await _look(cdp, domain)).origins or await _workers(cdp, domain, "shared_worker", "service_worker"):

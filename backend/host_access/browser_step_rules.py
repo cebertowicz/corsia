@@ -80,12 +80,17 @@ def decide(state: StepState, event: Event) -> Decision:
     probe's shown fields (browser_shown), never its box-visible ones: a field the person can't see opens no step
     and ends one. No writes, clock, task scheduling or plan reads."""
     decision = _decide_rules(state, event)
-    if event.ready_login is not None and decision.open_kind == "password":
+    if event.ready_login is not None and asks_for_sign_in(decision):
         # An approved saved login the agent may fill: the page stays the agent's, and the refusal names the fill.
         decision = replace(decision, open_kind=None, refusal="password_saved_login", ready_login=event.ready_login)
     if (result := event.result) is not None and not result.shown_nodes:
         decision = replace(decision, forget_done=result.visit)
     return decision
+
+
+def asks_for_sign_in(decision: Decision) -> bool:
+    """Whether the refusal sends the agent to the person for a password: by the step it opens, or a tab list's own words."""
+    return decision.open_kind == "password" or decision.refusal == "password_no_step"
 
 
 def _decide_rules(state: StepState, event: Event) -> Decision:

@@ -10,8 +10,6 @@ import sys
 import psutil
 import pytest
 
-pytestmark = pytest.mark.integration
-
 
 def _seed_threads(db) -> None:
     db.executemany(
