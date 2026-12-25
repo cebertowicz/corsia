@@ -9,7 +9,8 @@ from loguru import logger
 def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
     """Record a notice in the settlement transaction, isolating notice failures.
 
-    A child whose next Turn is already claimed is running, so its owner is not told: that Turn's own end is.
+    A child whose next Turn is already claimed has not stopped, so its owner hears only of its own
+    message the failed Turn lost; that next Turn's end is told on its own.
     """
     from automation.plan_liveness_terminal import successor_claimed
     from events.worker_starts import started_by
@@ -23,8 +24,10 @@ def record_failed_child(db, thread_id, error, *, turn_id=None, message_ids=()):
         return (), False
     try:
         rule = started_by(db, thread_id)
-        if not successor_claimed(db, thread_id, turn_id):
-            with public.collect_wake_recipients(db, drives):
+        with public.collect_wake_recipients(db, drives):
+            if successor_claimed(db, thread_id, turn_id):
+                public.notify_ask_not_run(db, thread_id, turn_id=turn_id, error=str(error or ""))
+            else:
                 public.notify_turn_error(
                     db, thread_id, turn_id=turn_id, error=str(error or ""), message_ids=tuple(message_ids),
                 )
