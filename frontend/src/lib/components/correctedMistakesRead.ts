@@ -135,7 +135,7 @@ export function holdPlace(page: HTMLElement, apply: () => void, done: () => void
 }
 
 /** Makes a change, and gives the focus to `instead` if what had it in `root` left with the change. */
-export async function keepFocus(root: HTMLElement | null, apply: () => void, instead: () => HTMLElement | null | undefined) {
+export async function keepFocus(root: HTMLElement | null | undefined, apply: () => void, instead: () => HTMLElement | null | undefined) {
 	const focused = !!root?.contains(document.activeElement);
 	apply();
 	await tick();
