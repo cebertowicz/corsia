@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 
+from loguru import logger
 import pytest
 
 from core.thread_lifecycle import run_retention_sweep
@@ -57,11 +58,19 @@ async def test_the_sweep_still_works_beside_a_folderless_project(
     stale = _file(workspace, owner, "working/stale/a.md")
     await _keep(kept, owner, workspace)
     db.commit()
-
-    run_retention_sweep(db, now=_now() + 8 * DAY, workspace=workspace)
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        run_retention_sweep(db, now=_now() + 8 * DAY, workspace=workspace)
+    finally:
+        logger.remove(sink)
 
     assert kept.exists()
     assert not stale.parent.exists()
+    # The log names what went, and only that.
+    assert [line for line in lines if line.startswith("working trim removed")] == [
+        f"working trim removed {stale.parent}"
+    ]
 
 
 def test_the_other_projects_are_still_read(db, workspace):
