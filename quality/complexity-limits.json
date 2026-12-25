@@ -195,8 +195,6 @@
     "backend/core/placement_room.py::validate_operations": 20,
     "backend/core/reasoning_provenance.py::normalize_reasoning_provenance": 16,
     "backend/core/size_rating_import.py::import_size_ratings": 21,
-    "backend/core/skill_data_conversion.py::_convert_file": 15,
-    "backend/core/skill_data_conversion.py::rewrite_skill_data": 25,
     "backend/core/skill_resolution.py::resolve_effective_skills": 17,
     "backend/core/skill_validation.py::_origin_errors": 26,
     "backend/core/skill_workflow_validation.py::_workflow_step_shape_errors": 26,
