@@ -9,6 +9,7 @@ from pathlib import Path
 
 from infra.database import get_db, write_transaction
 from infra.path_resolve import resolve_with_memo
+from registry.keep_walk import folder_created
 
 log = logging.getLogger(__name__)
 
@@ -41,14 +42,36 @@ def apply_keep(db, path: str, when: str, source: str) -> None:
                        (when, source, str(entry), when))
 
 
+def _is_outdated(path: Path, root: str | None) -> bool:
+    """Whether a cached answer for a path inside an agent's ``scratch`` took that whole folder for one entry.
+
+    Each thing in it is an entry of its own, under the root ``scratch``.
+    """
+    parts = path.parts
+    roots = [str(Path(*parts[:at + 3])) for at in range(len(parts) - 3)
+             if parts[at] == ".threads" and parts[at + 2] == "scratch"]
+    return bool(roots) and root not in roots
+
+
+def _folder_created_at(entry: Path) -> float | None:
+    """The one entry fact the cache doesn't hold: one lstat; None, which only delays leaving, when it fails."""
+    try:
+        return folder_created(entry.lstat())
+    except OSError:
+        return None
+
+
 def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
     """Return cached full answers for canonical paths; missing keys need a cold read."""
     result: dict[Path, dict | None] = {}
     values = {str(path): path for path in paths}
     entries = dict(values)
-    for row in db.execute('''SELECT p.path,f.in_work_area,f.kept,f.kept_at,f.source,f.newest,f.path
+    created: dict[str, float | None] = {}
+    for row in db.execute('''SELECT p.path,f.in_work_area,f.kept,f.kept_at,f.source,f.newest,f.path,f.root
                              FROM file_keep_paths p JOIN file_keep_entry_facts f ON f.path=p.entry_path
                              WHERE p.path IN (SELECT value FROM json_each(?))''', (json.dumps(list(values)),)):
+        if _is_outdated(values[row[0]], row[7]):
+            continue
         if not row[1]:
             result[values[row[0]]] = None
         else:
@@ -56,9 +79,11 @@ def cached_states(db, paths: list[Path]) -> dict[Path, dict | None]:
             entry = entries.get(row[6])
             if entry is None:
                 entry = entries[row[6]] = Path(row[6])
+            if row[6] not in created:
+                created[row[6]] = _folder_created_at(entry)
             result[values[row[0]]] = {'kept': bool(row[2]), 'kept_at': kept_at, 'source': row[4],
                                     'last_change': datetime.fromtimestamp(row[5], timezone.utc),
-                                    'entry': entry}
+                                    'folder_created': created[row[6]], 'entry': entry}
     return result
 
 

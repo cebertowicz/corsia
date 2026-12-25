@@ -23,15 +23,17 @@ from loguru import logger
 from core.file_cleanup_state import CleanupReport, failure_category
 from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
-from registry.keep_areas import PLATFORM_ENTRIES, WorkAreas
+from registry.keep_areas import AGENT_WORK_FOLDERS, PLATFORM_ENTRIES, PURGE_ONLY_ENTRIES, WorkAreas
 from registry.keep_state import collect_marks, keep_state, leave_date
-from registry.keep_walk import DIRECTORY_FLAGS, _entry_time
+from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time
 from registry.path_spelling import Respelling
 from tools.host_path_resolution import containment_key
 
 #: FK1 and FK4 under the same decision: the shortest way an entry can leave.
 _UNKEPT_LIFE = timedelta(days=7)
 _KEPT_LIFE = timedelta(days=90)
+#: What is no entry of an agent's own folder here.
+_PLATFORMS_OWN = PLATFORM_ENTRIES | PURGE_ONLY_ENTRIES
 
 
 @dataclass(frozen=True)
@@ -113,12 +115,13 @@ def work_folders(areas: WorkAreas, report: CleanupReport) -> Iterator[WorkFolder
             _unread(report, threads, error)
         for agent in agents:
             yield WorkFolder(scope, (".threads", agent), agent)
-            working = WorkFolder(scope, (".threads", agent, "working"), agent)
-            try:
-                if _real_folder(working.path):
-                    yield working
-            except OSError as error:
-                _unread(report, working.path, error)
+            for name in AGENT_WORK_FOLDERS:
+                inner = WorkFolder(scope, (".threads", agent, name), agent)
+                try:
+                    if _real_folder(inner.path):
+                        yield inner
+                except OSError as error:
+                    _unread(report, inner.path, error)
 
 
 def _unread(report: CleanupReport, path: Path, error: OSError) -> None:
@@ -128,10 +131,10 @@ def _unread(report: CleanupReport, path: Path, error: OSError) -> None:
 
 def _reserved(fd: int, name: str) -> bool:
     """Whether an item of an agent's own folder is one of the platform's, however it is spelled."""
-    if name in PLATFORM_ENTRIES:
+    if name in _PLATFORMS_OWN:
         return True
     usual = containment_key(Path(name))
-    if usual not in PLATFORM_ENTRIES:
+    if usual not in _PLATFORMS_OWN:
         return False
     try:
         first, second = (os.stat(item, dir_fd=fd, follow_symlinks=False) for item in (name, usual))
@@ -208,8 +211,12 @@ class Standing:
             return False
         return all(at is not None and at + _KEPT_LIFE <= horizon for at, _source in self._marks[entry.path])
 
-    def leaves(self, entry: Entry, facts: tuple[float, float | None], now: datetime, rollout: str) -> datetime:
-        """The instant a walked entry leaves; ``allows`` must have said yes."""
+    def leaves(self, entry: Entry, facts: EntryFacts, now: datetime, rollout: str,
+               live: Iterable[tuple[datetime | None, str]] = ()) -> datetime:
+        """The instant a walked entry leaves; ``allows`` must have said yes.
+
+        ``live`` adds marks read since this standing was.
+        """
         state = keep_state(str(entry.path), self._db, now, areas=self._areas, location=entry.location,
-                           marks=self._marks, facts={entry.path: facts})
+                           marks={entry.path: [*self._marks[entry.path], *live]}, facts={entry.path: facts})
         return leave_date(state, self._db, now, rollout=rollout)[0]

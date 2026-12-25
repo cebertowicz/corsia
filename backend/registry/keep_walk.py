@@ -6,12 +6,26 @@ import errno
 import os
 import stat
 from pathlib import Path
+from typing import NamedTuple
 
 _MARKER = ".corsia-keep"
 
 
 def _raise(error: OSError) -> None:
     raise error
+
+
+class EntryFacts(NamedTuple):
+    """What one entry's items say about when it leaves."""
+
+    newest: float  # the newest addition or change anywhere in it
+    marker: float | None  # its newest keep marker's time
+    folder_created: float | None  # a real folder's own creation time; None for a file, a link or an unknown time
+
+
+def folder_created(info: os.stat_result) -> float | None:
+    """``EntryFacts.folder_created`` for the entry's own item."""
+    return getattr(info, "st_birthtime", None) if stat.S_ISDIR(info.st_mode) else None
 
 
 def _entry_time(entry: os.stat_result) -> float:
@@ -77,7 +91,7 @@ def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     return found
 
 
-def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> tuple[float, float | None]:
+def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> EntryFacts:
     """``entry_facts`` read from ``walk_at``'s answer for entry ``name``.
 
     A keep marker counts in any capitals: a volume that ignores case takes
@@ -87,11 +101,11 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> tup
     markers = [times[parts] for parts, info in found.items()
                if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
-    return max(times.values()), max(markers, default=None)
+    return EntryFacts(max(times.values()), max(markers, default=None), folder_created(found[()]))
 
 
-def entry_facts(entry: Path) -> tuple[float, float | None]:
-    """Return newest addition/change and the newest keep marker's time.
+def entry_facts(entry: Path) -> EntryFacts:
+    """Return newest addition/change, the newest keep marker's time and a folder's creation time.
 
     An I/O error propagates; a failed walk cannot establish that an entry is safe
     to remove. Directory symlinks are measured as links and never traversed.
@@ -106,10 +120,10 @@ def entry_facts(entry: Path) -> tuple[float, float | None]:
                 newest = max(newest, changed)
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
-    return newest, marker
+    return EntryFacts(newest, marker, folder_created(info))
 
 
-def entry_estimate(entry: Path) -> tuple[float, float | None]:
+def entry_estimate(entry: Path) -> EntryFacts:
     """Return the entry's own times and its top keep marker, without walking it.
 
     The Files list shows a date per row and never lists a folder's contents, so it
@@ -123,11 +137,11 @@ def entry_estimate(entry: Path) -> tuple[float, float | None]:
         try:
             found = (entry / _MARKER).lstat()
         except FileNotFoundError:
-            return newest, marker
+            return EntryFacts(newest, marker, folder_created(info))
         if not stat.S_ISDIR(found.st_mode):
             marker = _entry_time(found)
             newest = max(newest, marker)
-    return newest, marker
+    return EntryFacts(newest, marker, folder_created(info))
 
 
 def folder_may_hide_marker(entry: Path) -> bool:
