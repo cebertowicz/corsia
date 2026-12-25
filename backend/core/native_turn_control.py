@@ -18,6 +18,7 @@ class TurnCancelEvent(asyncio.Event):
         self.replacement_requested = False
         self.user_stop_requested = False
         self.restart_boundary_stopped = False
+        self.restart_operations: set[str] = set()
         self.completion: asyncio.Future[bool] = (
             asyncio.get_running_loop().create_future()
         )
@@ -41,6 +42,7 @@ class TurnCancelEvent(asyncio.Event):
 def request_native_restart(
     thread_id: str,
     expected_turn_id: str,
+    operation_id: str,
     message: str,
 ) -> bool:
     """Use the exact cancellation handle to request one restart boundary."""
@@ -50,6 +52,7 @@ def request_native_restart(
     identity = _require_native_turn_identity(thread_id, cancel_event)
     if identity.turn_id != expected_turn_id:
         return False
+    getattr(cancel_event, "restart_operations").add(operation_id)
     setattr(cancel_event, "restart_pending", True)
     setattr(cancel_event, "restart_pending_message", message)
     setattr(cancel_event, "restart_cancelled_message", None)
@@ -57,29 +60,20 @@ def request_native_restart(
     return True
 
 
-def cancel_native_restart(
-    thread_id: str,
-    expected_turn_id: str,
-    message: str,
-) -> bool:
-    """Compensate restart control through the same exact cancellation handle."""
-    cancel_event = state._active_turns.get(thread_id)
-    if cancel_event is None:
-        return False
-    identity = _require_native_turn_identity(thread_id, cancel_event)
-    if identity.turn_id != expected_turn_id:
-        return False
-    setattr(cancel_event, "restart_pending", False)
-    setattr(cancel_event, "restart_pending_message", None)
-    setattr(cancel_event, "restart_cancelled_message", message)
-    return True
+def cancel_native_restarts(operation_id: str, message: str) -> None:
+    """Withdraw one given-up restart from every running Native turn it marked.
 
-
-def cancel_native_restarts(message: str) -> None:
-    """Compensate every running Native turn once its restart is given up."""
-    for thread_id, handle in list(state._active_turns.items()):
-        if getattr(handle, "restart_pending", False):
-            cancel_native_restart(thread_id, handle.turn_identity.turn_id, message)
+    A turn another restart has also marked still stops for that one.
+    """
+    for handle in list(state._active_turns.values()):
+        operations = getattr(handle, "restart_operations", set())
+        if operation_id not in operations:
+            continue
+        operations.remove(operation_id)
+        if not operations:
+            setattr(handle, "restart_pending", False)
+            setattr(handle, "restart_pending_message", None)
+            setattr(handle, "restart_cancelled_message", message)
 
 
 def _require_native_turn_identity(

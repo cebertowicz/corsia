@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
@@ -162,4 +163,83 @@ async def test_a_release_that_ends_no_restart_leaves_the_mark(running_turn):
     assert handle.restart_pending is True
 
     await _give_up(operation_id, cancelled=True)
+    assert handle.restart_pending is False
+
+
+@pytest.mark.asyncio
+async def test_turns_marked_after_the_restart_was_given_up_are_cleared(running_turn, monkeypatch):
+    """The restart ends between the start of steering and the marking of turns."""
+    from automation import restart, self_restart
+
+    handle = await running_turn()
+    steer_turns = restart._steer_turns
+
+    async def given_up_first(turns):
+        await _give_up(self_restart.in_flight_request()["id"], cancelled=True)
+        outcomes = await steer_turns(turns)
+        assert handle.restart_pending is True
+        return outcomes
+
+    monkeypatch.setattr(restart, "_steer_turns", given_up_first)
+    with pytest.raises(RuntimeError, match="changed before steering settled"):
+        await restart.begin_restart_drain("test restart", allow_hard_cap=True)
+
+    assert handle.restart_pending is False
+
+
+@pytest.mark.asyncio
+async def test_a_slow_release_leaves_the_next_restarts_mark(running_turn, monkeypatch):
+    """A second restart starts after the first one's release commits, before it returns."""
+    from automation import restart, self_restart
+    from infra import database
+
+    handle = await running_turn()
+    first = await _begin_restart()
+    checkpoint_after_write = database.checkpoint_after_write
+    held, go = threading.Event(), threading.Event()
+
+    def slow_checkpoint(connection):
+        if not held.is_set() and self_restart.in_flight_request() is None:
+            held.set()
+            go.wait(20)
+        return checkpoint_after_write(connection)
+
+    monkeypatch.setattr(database, "checkpoint_after_write", slow_checkpoint)
+    release = asyncio.create_task(restart.abort_restart_control(first, cancelled=True))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        second = await _begin_restart()
+    finally:
+        go.set()
+    assert await release
+    await asyncio.gather(*release_detached_tasks())
+
+    assert self_restart.in_flight_request()["id"] == second
+    assert handle.restart_pending is True
+    await _give_up(second, cancelled=True)
+    assert handle.restart_pending is False
+
+
+@pytest.mark.asyncio
+async def test_a_late_start_leaves_the_next_restarts_mark(running_turn, monkeypatch):
+    """The first start marks turns only after a second restart has marked them."""
+    from automation import restart, self_restart
+
+    handle = await running_turn()
+    steer_turns = restart._steer_turns
+    second: list[str] = []
+
+    async def overtaken(turns):
+        monkeypatch.setattr(restart, "_steer_turns", steer_turns)
+        await _give_up(self_restart.in_flight_request()["id"], cancelled=True)
+        second.append(await _begin_restart())
+        return await steer_turns(turns)
+
+    monkeypatch.setattr(restart, "_steer_turns", overtaken)
+    with pytest.raises(RuntimeError, match="changed before steering settled"):
+        await restart.begin_restart_drain("test restart", allow_hard_cap=True)
+
+    assert self_restart.in_flight_request()["id"] == second[0]
+    assert handle.restart_pending is True
+    await _give_up(second[0], cancelled=True)
     assert handle.restart_pending is False
