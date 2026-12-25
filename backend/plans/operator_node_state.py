@@ -12,7 +12,7 @@ from plans import operator_node_facts as facts, operator_intent
 from plans.operator_display_state import (
     _HUMAN_REVIEWS,
     ask_deferred, display_from_facts, node_paused, plan_paused,
-    review_deferred, row_asks_user, shown_condition_from_facts,
+    review_deferred, row_ask_listed, row_asks_user, shown_condition_from_facts,
 )
 #: Leaves whose shown condition makes them current work. Being current does
 #: not open a path by itself: the sheet opens a current leaf's path only while
@@ -253,6 +253,7 @@ def project(
     ), named=stable and costs)
     states: dict[str, dict] = {}
     for item in projected:
+        parents = node_states.parent_ids(item.nodes)
         for node in item.nodes:
             execution = executions[node["id"]]
             executor_id = executor_by_node[node["id"]]
@@ -281,8 +282,7 @@ def project(
                 "initiative": initiatives.get(node["id"]),
                 "last_transition_at": None if lean else changed[node["id"]],
                 "requires_user_action": asks_user and not (paused_ask or ask_deferred(later=bool(node.get("later")))),
-                "ask_open": asks_user and not ask_deferred(
-                    plan_paused=plan_paused(execution), node_paused=node_paused(execution), later=bool(node.get("later")), later_asks=True),
+                "ask_open": row_ask_listed(node, review, execution, parent=node["id"] in parents),
                 "executor_stopped": stopped is not None,
             }
     return states

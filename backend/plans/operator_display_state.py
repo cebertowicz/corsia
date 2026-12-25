@@ -149,6 +149,16 @@ def row_asks_user(node: dict, review: dict | None, execution: dict) -> bool:
     )
 
 
+def row_ask_listed(node: dict, review: dict | None, execution: dict, *, parent: bool) -> bool:
+    """Whether Activity lists this row's ask, in Today or Later (``ask_open``).
+
+    The person's own task is listed only as a leaf (``activity_rows._due_person_tasks``); a
+    question or a document asked from a ``parent`` keeps its row.
+    """
+    asks = row_asks_user({**node, "assignee": None} if parent else node, review, execution)
+    return asks and not ask_deferred(plan_paused=plan_paused(execution), node_paused=node_paused(execution))
+
+
 def display_from_facts(
     state: str,
     condition: str,

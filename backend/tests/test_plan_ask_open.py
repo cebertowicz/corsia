@@ -1,9 +1,8 @@
-"""``ask_open``: a plan row asks the person and isn't paused, whether or not it is in Later.
+"""``ask_open``: Activity lists the plan row's ask, in Today or Later.
 
 The plan's menu and its Pause rule go by it. ``requires_user_action`` means owed now, so it is false for an ask
 whose agent set its own task aside, which Activity still lists in Later. Every case puts one ask through both real
-reads, Activity's route and the plan's projection. They agree on every ask that is a leaf of its plan. Activity
-lists no step with open work under it, so there the menu's own read has the last word.
+reads, Activity's route and the plan's projection, and they must agree.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ import pytest
 from plans import decisions, operator_projection, service, status
 from plans.boundary import mutate
 from tests.test_agent_later_asks import ASKS, PERSON, _id, _listed, _node_op, _park
-from tests.test_ask_pile_journeys import _asked, _withdraw
+from tests.test_ask_pile_journeys import _ask, _asked, _document, _withdraw
 from tests.test_later_pile_places import AGENT, _add_user_task, _client, db, person  # noqa: F401
 from tests.test_plan_decisions import _draft_kwargs
 
@@ -157,8 +156,8 @@ def test_a_finished_task_has_no_open_ask(db, person, monkeypatch, kind, parked):
 
 
 @pytest.mark.parametrize("parked", [False, True])
-def test_a_step_with_open_work_under_it_has_no_row_in_activity_and_its_menu_read_says_so(db, person, monkeypatch, parked):  # noqa: F811
-    """Activity lists the person's leaves only. The row then has nothing to set aside, and no Pause either."""
+def test_a_step_with_open_work_under_it_has_no_row_in_activity_and_keeps_pause(db, person, monkeypatch, parked):  # noqa: F811
+    """Activity lists the person's leaves only, so the row has no open ask and nothing to set aside."""
     client = _client(db, monkeypatch)
     plan_id = service.ensure_plan("thread", "owner", db=db).id
     run = service.add_node(plan_id, kind="phase", title="Open the account", acceptance_criteria="Open",
@@ -170,11 +169,31 @@ def test_a_step_with_open_work_under_it_has_no_row_in_activity_and_its_menu_read
         _park(db, {"plan": plan_id, "node": step, "parks": step})
 
     row = _plan_row(db, step)
-    assert row.get("ask_open") is True
+    assert row.get("ask_open") is False
     assert row["requires_user_action"] is not parked
     assert _listed(client, f"task:{step}")[0] is None
     assert client.get(f"/api/attention/places/nodes/{step}").json()["ask"] is None
-    assert row["user_actions"] == ["reorder", "mark_done", "close_node"]
+    assert row["user_actions"] == ["reorder", "mark_done", "pause_node", "close_node"]
+
+
+@pytest.mark.parametrize("assignee", [None, "user"])
+def test_a_document_asked_from_a_step_with_open_work_under_it_stays_open(db, person, monkeypatch, assignee):  # noqa: F811
+    """Only the person's own task leaves Activity when work opens under it; a document asked from it stays listed."""
+    plan_id = service.ensure_plan("thread", "owner", db=db).id
+    run = service.add_node(plan_id, kind="phase", title="Open the account", acceptance_criteria="Open",
+                           workflow_ref="example", intent="Open the account", db=db)
+    if assignee:
+        step = _add_user_task(db, plan_id, parent_id=run.id, workflow_step="sign", difficulty="routine")["node"]["id"]
+    else:
+        step = service.add_node(plan_id, kind="task", title="Draft the letter", acceptance_criteria="Drafted",
+                                parent_id=run.id, workflow_step="sign", difficulty="routine", db=db).id
+    artifact_id = _document(db, "letter.md")
+    _ask(db, plan_id, step, artifact_id)
+    service.add_node(plan_id, kind="task", title="Find the branch", acceptance_criteria="Found", parent_id=step, db=db)
+    db.commit()
+
+    assert _listed(_client(db, monkeypatch), f"review:{artifact_id}")[0] is not None
+    assert _plan_row(db, step).get("ask_open") is True
 
 
 def test_an_agents_read_of_one_task_leaves_the_panes_field_out(db, person):  # noqa: F811
