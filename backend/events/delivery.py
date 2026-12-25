@@ -268,9 +268,8 @@ def _id_to_send(thread_id: str, message_id: str) -> str | None:
     from infra.delivery_retry import retry_id
 
     def read(input_id: str) -> sqlite3.Row | None:
-        return db.execute(
-            "SELECT created_at,delivery_state FROM messages WHERE id=? AND thread_id=?", (input_id, thread_id),
-        ).fetchone()
+        # In any thread: a notice for the CORSIA agent keeps its id when another agent takes that role.
+        return db.execute("SELECT created_at,delivery_state FROM messages WHERE id=?", (input_id,)).fetchone()
 
     db = get_db()
     try:

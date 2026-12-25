@@ -55,12 +55,12 @@ def model(isolated_db, monkeypatch):
     return state
 
 
-def _rows(event: str) -> list[tuple[str, str]]:
+def _rows(event: str, agent: str = AGENT) -> list[tuple[str, str]]:
     db = get_db()
     try:
         return [(row["id"], row["delivery_state"]) for row in db.execute(
             "SELECT id,delivery_state FROM messages WHERE thread_id=? AND content LIKE ? ORDER BY input_order",
-            (AGENT, f"[EVENT: {event}]%"),
+            (agent, f"[EVENT: {event}]%"),
         )]
     finally:
         db.close()
@@ -147,6 +147,24 @@ async def test_a_notice_someone_cancelled_stays_cancelled(model) -> None:
     await _another_turn_completes(model)
     assert await _send() is False
     assert _states() == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_a_notice_the_previous_agent_never_got_reaches_the_one_that_took_over(model) -> None:
+    assert await _send() is False
+    mk_thread("next-agent")
+
+    async def send_to_next() -> bool:
+        return await delivery.deliver_to_thread(
+            "next-agent", "test.notice", "Read this.", delivery_id="notice", resend_failed=True,
+        )
+
+    model["ready"] = True
+    assert await delivery.deliver_to_thread("next-agent", "test.other", "Something else.", delivery_id="next")
+    assert await send_to_next() is True
+    assert await send_to_next() is True
+    assert _states() == ["failed"]
+    assert [state for _id, state in _rows("test.notice", "next-agent")] == ["delivered"]
 
 
 async def _press_retry(message_id: str) -> str:
