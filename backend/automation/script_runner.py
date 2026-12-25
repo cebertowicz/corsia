@@ -82,13 +82,18 @@ def _live() -> set[str]:
 
 
 async def drive(now: str, *, db=None) -> int:
-    """Recover interrupted runs and start due ones, then queued rule runs; return how many started."""
+    """Recover interrupted runs and start queued step runs, then due runs, then queued rule runs,
+    so full rule queues never hold a workflow step's check back (#4981); return how many started."""
     for key, task in tuple(_in_flight.items()):
         if task.done():
             _forget(key, task)
-    capacity = SCRIPT_RUN_CAP - len(_in_flight)
+    step_claims = await run_in_db_unless_owned(
+        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
+    )
+    for schedule, step_run in step_claims:
+        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
     claims = await run_in_db_unless_owned(
-        db, claim_due, now, capacity, _live(), db,
+        db, claim_due, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
     )
     for schedule in claims:
         _start(schedule.id, run_claimed(schedule, now))
@@ -97,11 +102,6 @@ async def drive(now: str, *, db=None) -> int:
     )
     for schedule, rule_run in rule_claims:
         _start(rule_run.key, run_claimed(schedule, now, rule_run=rule_run), holds=schedule.id)
-    step_claims = await run_in_db_unless_owned(
-        db, step_script_runs.claim, now, SCRIPT_RUN_CAP - len(_in_flight), _live(), db,
-    )
-    for schedule, step_run in step_claims:
-        _start(step_run.key, run_claimed(schedule, now, step_run=step_run), holds=schedule.id)
     return len(claims) + len(rule_claims) + len(step_claims)
 
 
