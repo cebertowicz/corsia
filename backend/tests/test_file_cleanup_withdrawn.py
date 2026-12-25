@@ -8,6 +8,7 @@ import pytest
 from api.thread_mutations import _write_metadata_patch
 from core.file_cleanup_notes import withdraw_unread_notes
 from core.file_cleanup_state import load_state
+from infra.conductor import set_project_conductor
 from infra.corsia_agent import set_corsia_agent
 from infra.database import write_transaction
 from infra.queued_input_settlement import cancel_queued
@@ -23,6 +24,8 @@ from tests.test_file_cleanup_night import local, thread
 from tests.test_file_cleanup_notes import OWNER, consume, notes, owner, refuse, settle_night  # noqa: F401
 
 SUCCESSOR = "next-owner"
+CONDUCTOR = "conductor"
+UNTOLD = "It left 1 entry in place that was due to leave, because it found no agent to warn."
 pytestmark = pytest.mark.usefixtures("real_listings")
 
 
@@ -45,23 +48,38 @@ def move(db, to="id-plain"):
     assert _write_metadata_patch(AGENT, user, {"project_id": to}, WHEN.isoformat())["status"] == "ok"
 
 
+def finish(db, agent):
+    """An agent with nobody above it finishes: the CORSIA agent is warned instead, where it may open the folder."""
+    db.execute("UPDATE threads SET agent_status='finished' WHERE id=?", (agent,))
+    db.commit()
+
+
+def appoint(db):
+    """Give the project "secret" a conductor, which may open the folders in it whatever its setting."""
+    thread(db, CONDUCTOR)
+    in_project(db, CONDUCTOR, "id-secret")
+    assert set_project_conductor("id-secret", CONDUCTOR, db=db)
+
+
 def rows(db):
     return [tuple(row) for row in db.execute("SELECT * FROM context_change_journal ORDER BY seq")]
 
 
 @pytest.fixture
 def warned(db, projects, owner):
-    """Warn an agent by name of its file in the project "secret", from outside that project or inside it."""
-    def warn(*, inside):
+    """Warn of a file in the project "secret": its maker, inside the project, or else the CORSIA agent."""
+    def warn(*, maker):
         thread(db)
-        local_only(db, "id-secret", inside)
-        in_project(db, AGENT, "id-secret" if inside else "id-plain")
+        local_only(db, "id-secret", maker)
+        in_project(db, AGENT, "id-secret")
+        if not maker:
+            finish(db, AGENT)
         path = make_file(projects / "secret" / ".threads" / AGENT / "working" / "payroll.txt")
-        now = due_soon(path)
+        now, reader = due_soon(path), AGENT if maker else OWNER
         settle_night(db, now)
-        [note] = notes(db, AGENT, LEAVING)
+        [note] = notes(db, reader, LEAVING)
         assert quoted(str(path)) in note
-        return path, now
+        return path, now, reader
     return warn
 
 
@@ -78,7 +96,7 @@ async def move_by_tool(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["setting", "edit", "edit to no project", "tool"])
 async def test_a_change_withdraws_the_waiting_warning_and_the_file_waits_for_a_new_one(db, warned, monkeypatch, how):
-    path, now = warned(inside=how != "setting")
+    path, now, reader = warned(maker=how != "setting")
     if how == "setting":
         switch(db)
     elif how == "tool":
@@ -86,20 +104,24 @@ async def test_a_change_withdraws_the_waiting_warning_and_the_file_waits_for_a_n
     else:
         move(db, None if how == "edit to no project" else "id-plain")
     project = db.execute("SELECT project_id FROM threads WHERE id=?", (AGENT,)).fetchone()[0]
-    assert project == (None if how == "edit to no project" else "id-plain")
-    assert not notes(db, AGENT, LEAVING) and path.name not in consume(db, AGENT)
+    assert project == {"setting": "id-secret", "edit to no project": None}.get(how, "id-plain")
+    assert not notes(db, reader, LEAVING) and path.name not in (consume(db, reader) or "")
 
-    settle_night(db, now + DAY)
-    [note] = notes(db, AGENT, LEAVING)
-    assert HELD.format(1) in note and path.name not in note
-    settle_night(db, now + 2 * DAY)
+    for night in (1, 2, 3):  # Past its date, and no agent may open it.
+        settle_night(db, now + night * DAY)
+        assert path.exists() and UNTOLD in notes(db)[-1]
+    appoint(db)
+    settle_night(db, now + 4 * DAY)
+    [note] = notes(db, CONDUCTOR, LEAVING)
+    assert quoted(str(path)) in note
+    settle_night(db, now + 5 * DAY)
     assert path.exists()  # Only one night that counts has warned of it.
-    settle_night(db, now + 3 * DAY)
-    assert not path.exists()
+    settle_night(db, now + 6 * DAY)
+    assert not path.exists() and not notes(db, reader, LEAVING)
 
 
 def test_without_a_change_the_same_file_leaves_two_nights_after_its_warning(db, warned):
-    path, now = warned(inside=False)
+    path, now, _reader = warned(maker=False)
     settle_night(db, now + DAY)
     assert path.exists()
     settle_night(db, now + 2 * DAY)
@@ -151,7 +173,7 @@ def test_a_report_already_delivered_is_not_told_again(db, projects, workspace, o
 
 def test_a_move_withdraws_only_the_moved_agents_notes(db, workspace, warned):
     make_file(workspace / "stray.txt")
-    warned(inside=True)
+    warned(maker=True)
     report = notes(db)
     move(db)
     assert report and notes(db) == report and not notes(db, AGENT, LEAVING)
@@ -190,7 +212,7 @@ def test_turning_the_setting_off_withdraws_nothing(db, projects, workspace, owne
 
 @pytest.mark.parametrize("how", ["setting", "move"])
 def test_a_change_that_rolls_back_leaves_the_notes_as_they_were(db, warned, monkeypatch, how):
-    warned(inside=how == "move")
+    warned(maker=how == "move")
     before, state = rows(db), load_state(db)
 
     def fail(*_args, **_kwargs):
@@ -201,8 +223,7 @@ def test_a_change_that_rolls_back_leaves_the_notes_as_they_were(db, warned, monk
         (switch if how == "setting" else move)(db)
     assert rows(db) == before and load_state(db) == state
     assert locality.cloud_off_project_ids(db=db) == ({"id-secret"} if how == "move" else set())
-    assert db.execute("SELECT project_id FROM threads WHERE id=?", (AGENT,)).fetchone()[0] == (
-        "id-secret" if how == "move" else "id-plain")
+    assert db.execute("SELECT project_id FROM threads WHERE id=?", (AGENT,)).fetchone()[0] == "id-secret"
 
 
 @pytest.mark.parametrize("how", ["setting", "move", "role"])
@@ -210,11 +231,10 @@ def test_a_change_after_the_paths_were_sorted_has_them_sorted_again(db, projects
     thread(db)
     thread(db, SUCCESSOR)
     local_only(db, "id-secret", how == "move")
-    in_project(db, AGENT, "id-secret" if how == "move" else "id-plain")
+    in_project(db, AGENT, "id-secret")
     path = make_file(projects / "secret" / ".threads" / AGENT / "working" / "payroll.txt")
-    if how == "role":  # A finished agent with nobody above it: the CORSIA agent is warned.
-        db.execute("UPDATE threads SET agent_status='finished' WHERE id=?", (AGENT,))
-        db.commit()
+    if how != "move":
+        finish(db, AGENT)
     changed = just_before(monkeypatch, run, "counted_only", {
         "setting": lambda: switch(db), "move": lambda: move(db),
         "role": lambda: set_corsia_agent(SUCCESSOR, db=db)}[how], after=True)
@@ -223,8 +243,7 @@ def test_a_change_after_the_paths_were_sorted_has_them_sorted_again(db, projects
     if how == "role":
         assert path.name in notes(db, SUCCESSOR, LEAVING)[0]
     else:
-        [note] = notes(db, AGENT, LEAVING)
-        assert HELD.format(1) in note and path.name not in note
+        assert not notes(db, AGENT, LEAVING) and UNTOLD in notes(db)[-1]
 
 
 def end_unwritten(db, reader):
@@ -238,19 +257,22 @@ def end_unwritten(db, reader):
 @pytest.mark.parametrize("changes", [False, True])
 @pytest.mark.parametrize("how", ["setting", "move"])
 def test_a_note_in_a_message_that_ends_unwritten_is_offered_again_only_without_a_change(db, warned, how, changes):
-    path, now = warned(inside=how == "move")
-    assert path.name in consume(db, AGENT)
-    offered = len(notes(db, AGENT, LEAVING))
+    path, now, reader = warned(maker=how == "move")
+    assert path.name in consume(db, reader)
+    offered = len(notes(db, reader, LEAVING))
     if changes:
         (switch if how == "setting" else move)(db)
-    end_unwritten(db, AGENT)
-    assert len(notes(db, AGENT, LEAVING)) == offered + (not changes)
+    end_unwritten(db, reader)
+    assert len(notes(db, reader, LEAVING)) == offered + (not changes)
     if changes:
-        assert path.name not in consume(db, AGENT)
+        assert path.name not in (consume(db, reader) or "")
+        appoint(db)
         settle_night(db, now + DAY)
-        assert HELD.format(1) in notes(db, AGENT, LEAVING)[-1]
+        assert quoted(str(path)) in notes(db, CONDUCTOR, LEAVING)[-1]
         settle_night(db, now + 2 * DAY)
         assert path.exists()  # The night whose warning never arrived does not count.
+        settle_night(db, now + 3 * DAY)
+        assert not path.exists()
 
 
 def test_a_report_in_a_message_that_ends_unwritten_after_a_change_is_told_by_the_next_night(
@@ -266,7 +288,7 @@ def test_a_report_in_a_message_that_ends_unwritten_after_a_change_is_told_by_the
 
 
 def test_what_waits_is_looked_up_by_thread_not_read_from_the_whole_history(db, warned):
-    warned(inside=True)
+    warned(maker=True)
     plans = []
 
     class Explained:

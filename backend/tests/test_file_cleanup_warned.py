@@ -131,6 +131,44 @@ def only_a_parent_in_another_project(db, workspace, corsia):
     return Case(folder_of(alpha, owner), corsia, parent)
 
 
+def conducted(db, workspace, name, *, active=True):
+    root = _project(db, workspace, name)
+    lead = _thread(db, f"{name}-lead", project=name)
+    db.execute("UPDATE projects SET conductor_thread_id=? WHERE id=?", (lead, name))
+    finish(db, *([] if active else [lead]))
+    return root, lead
+
+
+def the_projects_conductor(db, workspace, corsia):
+    """Nobody above may open the files, so the conductor of their project is asked before the CORSIA agent."""
+    alpha, lead = conducted(db, workspace, "alpha")
+    _project(db, workspace, "beta")
+    owner, parent = chain(db, "owner", "parent", projects={"owner": "alpha", "parent": "beta"})
+    finish(db, owner)
+    return Case(folder_of(alpha, owner), lead, corsia)
+
+
+def a_conductor_not_active(db, workspace, corsia):
+    alpha, lead = conducted(db, workspace, "alpha", active=False)
+    owner = _thread(db, "owner", project="alpha")
+    finish(db, owner)
+    return Case(folder_of(alpha, owner), corsia, lead)
+
+
+def an_agent_above_before_the_conductor(db, workspace, corsia):
+    alpha, lead = conducted(db, workspace, "alpha")
+    owner, parent = chain(db, "owner", "parent", projects={"owner": "alpha", "parent": "alpha"})
+    finish(db, owner)
+    return Case(folder_of(alpha, owner), parent, lead)
+
+
+def an_active_agents_folder_in_a_project_it_left(db, workspace, corsia):
+    alpha, lead = conducted(db, workspace, "alpha")
+    _project(db, workspace, "beta")
+    owner = _thread(db, "owner", project="beta")
+    return Case(folder_of(alpha, owner), lead, corsia)
+
+
 def the_corsia_agents_own(db, workspace, corsia):
     above = _thread(db, "above")
     db.execute("UPDATE threads SET spawned_by=? WHERE id=?",
@@ -160,6 +198,10 @@ CASES = {
     "a loop": loop,
     "parent in another project": parent_in_another_project,
     "only a parent in another project": only_a_parent_in_another_project,
+    "the project's conductor": the_projects_conductor,
+    "a conductor not active": a_conductor_not_active,
+    "an agent above before the conductor": an_agent_above_before_the_conductor,
+    "an active agent's folder in a project it left": an_active_agents_folder_in_a_project_it_left,
     "the CORSIA agent's own": the_corsia_agents_own,
     "folder in the wrong project": folder_in_the_wrong_project,
 }
@@ -199,8 +241,9 @@ async def test_an_agent_that_starts_again_is_warned_itself_and_the_one_above_is_
     assert json.loads(await _keep(path, parent, workspace))["entry"] == str(path)  # A direct worker's, as before.
 
 
-async def test_a_corsia_agent_the_fence_keeps_out_is_warned_but_refused(
-        db, workspace, corsia, on_the_test_connection):
+@pytest.mark.parametrize("on_a_local_model", [False, True])
+async def test_the_corsia_agent_is_not_warned_of_a_local_only_projects_files(
+        db, workspace, corsia, on_the_test_connection, on_a_local_model):
     from core.file_cleanup_warned import WarnedAgents
     from tools.keep_file import NOT_YOURS
 
@@ -209,7 +252,9 @@ async def test_a_corsia_agent_the_fence_keeps_out_is_warned_but_refused(
     owner = _thread(db, "owner", project="secret")
     finish(db, owner)
     path = folder_of(secret, owner) / "notes.md"
-    assert WarnedAgents(db).agent_for(path.parent) == corsia
+    db.execute("UPDATE threads SET local_only=? WHERE id=?", (int(on_a_local_model), corsia))
+    db.commit()
+    assert WarnedAgents(db).agent_for(path.parent) is None
     for name in (path, path.with_name("missing.md")):  # The refusal is the same whether or not the file is there.
         assert await _keep(name, corsia, workspace) == NOT_YOURS.format(path=str(name))
     assert _marks(db) == []

@@ -14,7 +14,7 @@ from loguru import logger
 from core.file_cleanup import forget_uncovered, run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_listed import WARNING_OUTCOME, warning_outcome
-from core.file_cleanup_names import counted_only, still_sorted
+from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
 from core.file_cleanup_notes import remember_failure, write_night_notes
 from core.file_cleanup_start import EVERYTHING, start, waits_for_tomorrow
 from core.file_cleanup_state import CleanupReport, failure_category, first_start, is_activated, load_state
@@ -230,10 +230,11 @@ def _finish_notes(db, now: datetime, zone) -> None:
     try:
         written = False
         while not written:  # Sort again when what the paths were sorted by has changed since.
+            rules = sorting_rules(db)
             warned = find_warnings(db, result.get("leaving", {}))
-            unnamed = counted_only(db, result, warned.by_reader)
+            unnamed = counted_only(db, result)
             with write_transaction(db, scope="file_cleanup_night_notes") as connection:
-                if written := still_sorted(connection, unnamed):
+                if written := still_sorted(connection, rules, warned.projects):
                     write_night_notes(connection, day.night_label(key), result, zone, unnamed, warned)
                     day.save(connection, key, status, {**result, "notes_written": True, "readers": warned.readers}, now)
                     _record_attempt(connection, key, result, now)

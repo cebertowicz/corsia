@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 import json
 from datetime import datetime, tzinfo
 import os
@@ -50,38 +50,12 @@ def _not_named(projects: Counter[str | None]) -> str:
     return f"not named here: held in {where} set to Local models only ({named}{rest})"
 
 
-def ask_about_unopened(reader: str, corsia_agent: str | None, name: str) -> str:
-    """What a reader does about a file in a Local only project that it can't open and still needs.
-
-    Only the CORSIA agent, called ``name`` on this install, can write to another project's conductor.
-    ``corsia_agent`` is None when this reader can't write to it.
-    """
-    if corsia_agent is None:
-        return "tell the person"
-    if reader == corsia_agent:
-        return "ask that project's conductor"
-    return f"ask {_agent_name(name)} (thread {corsia_agent}), who can reach that project's conductor"
-
-
-def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None, hidden: Mapping[str, str | None],
-                 days: int, unopened: str) -> str:
-    """One agent's note about all it is warned of. Of the paths in ``hidden``, each with its project, it gives a count.
-
-    ``unopened`` is the reader's ``ask_about_unopened``.
-    """
-    counts = []
-    for own in (True, False):
-        found = [item for item in items if item.path in hidden and (item.agent is None) is own]
-        if found:
-            projects = Counter(hidden[item.path] for item in found)
-            counts.append(f"{_whose(found)} due to leave within {days} days, {_not_named(projects)}. "
-                          f"{_next_step(projects, own, unopened)}")
-    ordered = sorted((item for item in items if item.path not in hidden),
-                     key=lambda item: (not item.repository, item.when, item.path))
+def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None) -> str:
+    """One agent's note about all it is warned of."""
+    ordered = sorted(items, key=lambda item: (not item.repository, item.when, item.path))
 
     def note(named: int, folder: bool) -> str:
-        return f"File cleanup, night of {night}: " + " ".join(
-            [*([_leaving(ordered, named, zone, folder)] if ordered else []), *counts])
+        return f"File cleanup, night of {night}: {_leaving(ordered, named, zone, folder)}"
 
     # A path is given whole or not at all, so a note that would be too long names fewer, and gives up
     # the folder of the rest only to name one.
@@ -164,14 +138,6 @@ def _whose(items: Sequence[Leaving]) -> str:
     return f"{entries}, {yours}from {_agents(folders)}, {_was(len(items))}"
 
 
-def _next_step(projects: Mapping[str | None, int], own: bool, unopened: str) -> str:
-    """What the reader can do about entries it is only given a count of."""
-    if None not in projects:
-        return f"You can't open or keep these from here. If you still need one, {unopened}; otherwise do nothing."
-    folder = "your own folder" if own else "that agent's folder"
-    return f"If you still need one, find it in {folder} and call keep_file with its path; otherwise do nothing."
-
-
 def _yours(count: int) -> str:
     return "1 of your files or folders was" if count == 1 else f"{count} of your files or folders were"
 
@@ -226,7 +192,8 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     if count := unchecked.get("unread"):
         lines.append(f"It could not check {_entries(count)} in the work areas.")
     if count := unchecked.get("unwarned"):
-        lines.append(f"It could not check which agent to warn about {_entries(count)} due to leave.")
+        lines.append(f"It left {_entries(count)} in place that {_was(count)} due to leave, "
+                     "because it found no agent to warn.")
     # Its cause is already in the note when the failure of this night is.
     if (reason := unchecked.get("cleanup")) and (night, reason) not in names["failures"]:
         lines.append(f"It could not complete the work-area check: {quoted(reason)}.")

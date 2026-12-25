@@ -1,13 +1,14 @@
 """Which of a night's paths its notes count instead of naming.
 
-A path under a project set to Local models only is named only to an agent of that
-project. The project's setting alone decides, never the model a reader is on. When
-the settings or the folders cannot be read, every path is counted.
+The CORSIA agent's report gives no path under a project set to Local models only. The
+project's setting alone decides, never the model the agent is on. When the settings or
+the folders cannot be read, every path is counted. What is due to leave isn't sorted
+here: ``core.file_cleanup_warned`` finds an agent that may open it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import json
 import os
@@ -18,77 +19,67 @@ from loguru import logger
 
 from core.file_cleanup_state import failure_category
 from infra import config
-from prompts.file_cleanup_text import Leaving
 
 if TYPE_CHECKING:
     from tools.project_fence import FencedRoot
 
 
-class _Rules(NamedTuple):
+class Rules(NamedTuple):
+    """The settings that decide which paths a note may name."""
+
     local_only: set[str]
     corsia_agent: str | None
-    readers: dict[str, str | None]  # each agent told, with its project
 
 
 @dataclass(frozen=True)
 class CountedOnly:
-    """The paths the notes only count, each with its project's name; None when nobody could tell."""
+    """The paths the report only counts, each with its project's name; None when nobody could tell."""
 
     stuck: dict[str, str | None] = field(default_factory=dict)
     undeclared: dict[str, str | None] = field(default_factory=dict)
-    leaving: dict[str, dict[str, str | None]] = field(default_factory=dict)  # by the agent told
-    rules: _Rules | None = None  # what this was sorted by; None when every path is counted
 
 
-def counted_only(db, result: dict, warned: Mapping[str, Sequence[Leaving]] | None = None) -> CountedOnly:
-    """Sort out one night's paths; ``warned`` is what each agent is told is leaving, whoever's it is.
+def counted_only(db, result: dict) -> CountedOnly:
+    """Sort out one night's paths.
 
     This reads folders, so call it outside any write transaction, and in the one that
     writes the notes ask ``still_sorted``.
     """
     stuck, undeclared = result.get("stuck", ()), result.get("undeclared") or ()
-    leaving = {reader: [item.path for item in items] for reader, items in (warned or {}).items()}
     workspace = Path(config.WORKSPACE)
     try:
         from tools.project_fence import fence_for_project
 
-        rules = _rules(db, leaving)  # Read first, so a change while this sorts shows.
         inside = fence_for_project(workspace, db, None)
         return CountedOnly(
             _projects(inside, stuck, Path),
             _projects(inside, undeclared, workspace.joinpath),
-            {reader: _outside_reader(db, workspace, reader, found) for reader, paths in leaving.items()
-             if (found := _projects(inside, paths, Path))},
-            rules,
         )
     except Exception as error:
         logger.warning("file cleanup note names: {}", failure_category(error))
-        return CountedOnly(dict.fromkeys(stuck), dict.fromkeys(undeclared),
-                           {reader: dict.fromkeys(paths) for reader, paths in leaving.items()})
+        return CountedOnly(dict.fromkeys(stuck), dict.fromkeys(undeclared))
 
 
-def still_sorted(db, unnamed: CountedOnly) -> bool:
-    """Whether the settings and projects these paths were sorted by are still the same."""
-    return unnamed.rules is None or unnamed.rules == _rules(db, unnamed.rules.readers)
-
-
-def _rules(db, readers: Iterable[str]) -> _Rules:
+def sorting_rules(db) -> Rules | None:
+    """What a night's paths are sorted by, to read before any is; None when it cannot be read."""
     from infra.corsia_agent import get_corsia_agent
     from llm.locality import cloud_off_project_ids
 
-    told = dict(db.execute("SELECT id,project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
-                           (json.dumps(list(readers)),)).fetchall())
-    return _Rules(cloud_off_project_ids(db=db), get_corsia_agent(db=db), {reader: told.get(reader) for reader in readers})
+    try:
+        return Rules(cloud_off_project_ids(db=db), get_corsia_agent(db=db))
+    except Exception as error:
+        logger.warning("file cleanup note settings: {}", failure_category(error))
+        return None
 
 
-def _outside_reader(db, workspace: Path, reader: str, paths: Iterable[str]) -> dict[str, str | None]:
-    """The paths left when the agent told is not in the project that holds them."""
-    from infra.corsia_agent import get_corsia_agent
-    from tools.project_fence import fence_for_project
+def still_sorted(db, rules: Rules | None, projects: Mapping[str, str | None]) -> bool:
+    """Whether those settings, and the project of each agent that is told, are the same when the notes are written.
 
-    row = db.execute("SELECT project_id FROM threads WHERE id=?", (reader,)).fetchone()
-    project = row[0] if row and reader != get_corsia_agent(db=db) else None
-    return _projects(fence_for_project(workspace, db, project), paths, Path)
+    Settings that could not be read before are not read again here: every path of the report is then only counted.
+    """
+    now = dict(db.execute("SELECT id,project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+                          (json.dumps(list(projects)),)).fetchall())
+    return now == projects and (rules is None or sorting_rules(db) == rules)
 
 
 def _projects(fence, names: Iterable[str], path_of: Callable[[str], Path]) -> dict[str, str | None]:

@@ -9,7 +9,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-21.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -44,33 +44,41 @@ class WarnedAgents:
     def __init__(self, db):
         self._db = db
         self._agents: dict[str | None, _Agent | None] = {}
-        self._fences: dict[str, Fence] = {}
+        self._fences: dict[str, tuple[Fence, ...]] = {}
         self._homes: dict[str | None, Path | None] = {}
+        self._conductors: dict[Path | None, str | None] | None = None
 
     def agent_for(self, folder: Path) -> str | None:
         """The agent warned about the files in ``folder``, an agent's own ``.threads/<id>``.
 
-        The agent itself while it is active; otherwise the nearest active agent above it that the
-        project fence lets into the folder; otherwise the CORSIA agent, fenced or not. A folder that
-        is not where its agent's files are kept now, or whose agent has no row, has nobody above it.
-        None when no agent can be named.
+        The first of these that is active and may open the folder: the agent itself, the nearest agent
+        above it, and the conductor of the project that holds the folder. Otherwise the CORSIA agent, if
+        it may open the folder. A folder that is not where its agent's files are kept now, or whose agent
+        has no row, has nobody above it. None when there is no such agent: what is in the folder can
+        then be kept by none of them.
         """
         from infra.corsia_agent import get_corsia_agent
 
         agent = self._agent(folder.name)
         if agent is None and self._spelled_otherwise(folder.name):
             return None
-        if agent is not None and agent.active:
-            return agent.id
-        if agent is not None and self._is_home(agent, folder):
+        for reader in self._in_turn(agent, folder):
+            if reader.active and not self.fenced(reader.id, folder):
+                return reader.id
+        last = get_corsia_agent(db=self._db)
+        return last if last is not None and not self.fenced(last, folder) else None
+
+    def _in_turn(self, agent: _Agent | None, folder: Path) -> Iterator[_Agent]:
+        if agent is not None:
+            yield agent
+            above = self._agent(agent.above) if self._is_home(agent, folder) else None
             passed = {agent.id}
-            above = self._agent(agent.above)
             while above is not None and above.id not in passed:
-                if above.active and not self.fenced(above.id, folder):
-                    return above.id
+                yield above
                 passed.add(above.id)
                 above = self._agent(above.above)
-        return get_corsia_agent(db=self._db)
+        if (conductor := self._conductor(folder)) is not None:
+            yield conductor
 
     def name_of(self, folder: Path) -> str:
         """What to call the agent whose folder this is: its title, or only its id when it has none
@@ -80,13 +88,36 @@ class WarnedAgents:
             return folder.name
         return (agent.title or "").strip() or agent.id
 
+    def project_of(self, agent: str) -> str | None:
+        known = self._agent(agent)
+        return known.project if known is not None else None
+
     def fenced(self, agent: str, folder: Path) -> bool:
-        """Whether the project fence keeps this agent out of the folder."""
-        from tools.project_fence import fence_for_thread
+        """Whether this agent is kept out of the folder."""
+        return any(fence.matching_root(folder) is not None for fence in self._fences_of(agent))
+
+    def _fences_of(self, agent: str) -> tuple[Fence, ...]:
+        """The project fence, and for the CORSIA agent every project set to Local models only.
+
+        The project's setting alone decides that, never the model the CORSIA agent is on now: a note is
+        read later than it is written.
+        """
+        from infra.corsia_agent import get_corsia_agent
+        from tools.project_fence import fence_for_project, fence_for_thread
 
         if agent not in self._fences:
-            self._fences[agent] = fence_for_thread(agent, db=self._db)
-        return self._fences[agent].matching_root(folder) is not None
+            fences = [fence_for_thread(agent, db=self._db)]
+            if agent == get_corsia_agent(db=self._db):
+                fences.append(fence_for_project(Path(config.WORKSPACE), self._db, None))
+            self._fences[agent] = tuple(fences)
+        return self._fences[agent]
+
+    def _conductor(self, folder: Path) -> _Agent | None:
+        """The conductor of the project whose agents' folders this folder is among."""
+        if self._conductors is None:
+            self._conductors = {self._agents_folder(project): conductor for project, conductor in self._db.execute(
+                "SELECT id, conductor_thread_id FROM projects WHERE conductor_thread_id IS NOT NULL").fetchall()}
+        return self._agent(self._conductors.get(folder.parent))
 
     def _agent(self, agent: str | None) -> _Agent | None:
         if agent not in self._agents:
@@ -99,10 +130,14 @@ class WarnedAgents:
 
     def _is_home(self, agent: _Agent, folder: Path) -> bool:
         """Whether this is the agent's folder in its own project or workspace, not one with its id elsewhere."""
-        if agent.project not in self._homes:
-            home = thread_dir(self._db, agent.id, agent.project, config.WORKSPACE)
-            self._homes[agent.project] = home.parent if home is not None else None
-        return folder.parent == self._homes[agent.project]
+        return folder.parent == self._agents_folder(agent.project)
+
+    def _agents_folder(self, project: str | None) -> Path | None:
+        """The ``.threads`` folder of a project, or of the workspace."""
+        if project not in self._homes:
+            home = thread_dir(self._db, "agent", project, config.WORKSPACE)
+            self._homes[project] = home.parent if home is not None else None
+        return self._homes[project]
 
     def _spelled_otherwise(self, name: str) -> bool:
         """Whether an agent has this id in other capitals: on some volumes this is then that agent's folder."""
@@ -111,11 +146,12 @@ class WarnedAgents:
 
 @dataclass(frozen=True)
 class Warnings:
-    """One night's warnings: what each agent is told is leaving, and how many entries no agent could be found for."""
+    """One night's warnings: what each agent is told is leaving, and how many entries no agent is told of."""
 
     by_reader: dict[str, list[Leaving]] = field(default_factory=dict)
     unwarned: int = 0
     readers: dict[str, str] = field(default_factory=dict)  # by the folder of the agent whose entries they are
+    projects: dict[str, str | None] = field(default_factory=dict)  # each reader's, as it was when chosen
 
 
 def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]) -> Warnings:
@@ -131,6 +167,7 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
     agents = WarnedAgents(db)
     by_reader: dict[str, list[Leaving]] = {}
     reader_of: dict[str, str] = {}
+    projects: dict[str, str | None] = {}
     unwarned: Counter[str] = Counter()
     for folder, found in folders.items():
         try:
@@ -140,13 +177,14 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
             unwarned[failure_category(error)] += len(found)
             continue
         if reader is None:
-            unwarned["there is no agent to warn"] += len(found)
+            unwarned["there is no agent that may open them"] += len(found)
             continue
         reader_of[str(folder)] = reader
+        projects[reader] = agents.project_of(reader)
         by_reader.setdefault(reader, []).extend(Leaving(*item, str(folder), name) for item in found)
-    for reason, count in unwarned.items():
+    for reason, count in (+unwarned).items():
         logger.warning("file cleanup warned no agent about {} entries: {}", count, reason)
-    return Warnings(by_reader, unwarned.total(), reader_of)
+    return Warnings(by_reader, unwarned.total(), reader_of, projects)
 
 
 def _agent_folder(owner: str, entry: Path) -> Path:
