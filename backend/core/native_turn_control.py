@@ -66,7 +66,7 @@ def cancel_native_restarts(operation_id: str, message: str) -> None:
     A turn another restart has also marked still stops for that one.
     """
     for handle in list(state._active_turns.values()):
-        operations = getattr(handle, "restart_operations", set())
+        operations: set[str] = getattr(handle, "restart_operations", set())
         if operation_id not in operations:
             continue
         operations.remove(operation_id)
