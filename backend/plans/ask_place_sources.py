@@ -8,10 +8,11 @@ the two refuses the write.
 
 The instance is set only for per-document keys (``review:`` the earliest open hold, ``doc:`` the
 oldest unread reply): a row written for an earlier ask on the same document counts as no row.
-The marker is what the source already carries for a change (a task's own words, newest hold, when the
-decision was raised, the draft's recorded revision, the held reply's version, the fill id, the newest
-reply). A task's or decision's own revision also moves when it is only reordered, so neither is used;
-rewriting a decision raises it again.
+The marker is what the source already carries for a change (a task's own words, and for a document's
+comment task the newest comment to the person, read or not; newest hold, when the decision was raised,
+the draft's recorded revision, the held reply's version, the fill id, the newest reply). A task's or
+decision's own revision also moves when it is only reordered, so neither is used; rewriting a decision
+raises it again.
 The thread is the one the ask's Activity row names as its source, whose project is the ask's scope.
 """
 
@@ -75,8 +76,10 @@ def read_asks(db, user_id: str, ask_keys: Iterable[str]) -> dict[str, SourceAsk]
     return found
 
 
-def _tasks(db, _user_id: str, node_ids: list[str]) -> dict[str, SourceAsk]:
+def _tasks(db, user_id: str, node_ids: list[str]) -> dict[str, SourceAsk]:
+    from doceditor.person_comment_attention import newest_directed
     from plans.node_states import in_work_sql
+    from plans.person_comment_task import comment_tasks
     from plans.public import TERMINAL_STATES
 
     rows = db.execute(
@@ -85,8 +88,12 @@ def _tasks(db, _user_id: str, node_ids: list[str]) -> dict[str, SourceAsk]:
         f" WHERE n.id IN (SELECT value FROM json_each(?)) AND {in_work_sql('n')} AND p.state<>'archived'",
         (json.dumps(node_ids),),
     )
+    # One task stands for all of a document's comments, so a new one doesn't change its words.
+    documents = comment_tasks(db, node_ids)
+    newest = newest_directed(db, set(documents.values()), user_id)
     return {str(row["id"]): SourceAsk(
-                True, None, json.dumps([row["title"], row["description"], row["acceptance_criteria"]]),
+                True, None, json.dumps([row["title"], row["description"], row["acceptance_criteria"],
+                                        newest.get(documents.get(str(row["id"]), ""))]),
                 row["owner_id"], str(row["id"]))
             for row in rows if row["state"] not in TERMINAL_STATES}
 

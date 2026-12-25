@@ -98,6 +98,34 @@ def test_only_new_words_bring_a_set_aside_task_back(db, rank):  # noqa: F811
     assert _views(rank, ask["key"]) == [("today", None)] * 2
 
 
+def test_a_new_comment_brings_a_set_aside_comment_task_back_and_reading_one_does_not(  # noqa: F811
+        db, rank, monkeypatch):
+    """One task stands for every comment on the document, so its words stay the same when one arrives."""
+    from doc_feedback_helpers import seed_document
+    from doceditor import comment_thread_views, comments, feedback_batches
+    from infra.database import write_transaction
+    from plans import person_comment_task
+
+    monkeypatch.setattr(comment_thread_views, "get_db", lambda: _DbProxy(db))
+    artifact = seed_document(db, "owner")
+
+    def comment() -> tuple[dict, str]:
+        with write_transaction(db, scope="test_comment") as tx:
+            row, created = comments.create_with_status(
+                artifact, body="Please check this", author="Owner", author_kind="agent", author_thread_id="owner",
+                tagged_user_id="user", db=tx)
+            feedback_batches.record_comment(tx, row, created=created, delivery_policy=feedback_batches.IMMEDIATE)
+            return row, person_comment_task.reconcile(tx, artifact)
+
+    (first, node), _ = comment(), comment()
+    key = f"task:{node}"
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    comment_thread_views.mark_viewed("user", artifact, first["id"], first["id"])
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+    assert comment()[1] == node
+    assert _views(rank, key) == [("today", None)] * 2
+
+
 def test_a_draft_its_agent_set_aside_is_answered_where_the_list_shows_it(db, rank):  # noqa: F811
     from infra import config
     from tools import action_drafts
