@@ -353,7 +353,8 @@ def test_thousands_of_entries_from_hundreds_of_agents_fit_one_note_read_before_i
     for index in range(entries):
         name = f"worker-{index % agents:03d}"
         path = workspace / ".threads" / name / "working" / f"item-{index:04d}"
-        leaving.setdefault(name, {})[str(path)] = ((DATE + timedelta(seconds=index)).isoformat(), index == entries - 1)
+        leaving.setdefault(name, {})[str(path)] = (
+            when := (DATE + timedelta(seconds=index)).isoformat(), index == entries - 1, when)
 
     from core.file_cleanup_warned import find_warnings
 

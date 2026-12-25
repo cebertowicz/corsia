@@ -7,18 +7,13 @@ import json
 from datetime import date, datetime, time, timedelta
 
 from automation.update_schedule import possible_trigger
-from core.file_cleanup_state import load_state
+from core.file_cleanup_state import NIGHT_PREFIX, load_state, night_key as record_key
 from infra.database import write_transaction
 from infra.settings import get_update_schedule
 
-_PREFIX = "file-cleanup:"
 _END = "file-cleanup;"
 #: FK8, approved file keep and cleanup design, project owner's decision 2026-12-01: a failed night retries once.
 MAX_ATTEMPTS = 2
-
-
-def record_key(day: date) -> str:
-    return f"{_PREFIX}{day.isoformat()}"
 
 
 def planned_start(day: date, activated_at: str) -> datetime:
@@ -35,7 +30,7 @@ def is_due(db, now: datetime, activated_at: str) -> bool:
 def latest(db) -> tuple[str, str, dict] | None:
     row = db.execute(
         "SELECT run_date,status,result_json FROM fact_extraction_runs WHERE run_date>=? AND run_date<? "
-        "ORDER BY run_date DESC LIMIT 1", (_PREFIX, _END),
+        "ORDER BY run_date DESC LIMIT 1", (NIGHT_PREFIX, _END),
     ).fetchone()
     return (row[0], row[1], json.loads(row[2] or "{}")) if row else None
 
@@ -71,4 +66,4 @@ def save(db, key: str, status: str, result: dict, now: datetime) -> None:
 
 
 def night_label(key: str) -> str:
-    return key.removeprefix(_PREFIX)
+    return key.removeprefix(NIGHT_PREFIX)

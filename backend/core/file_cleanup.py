@@ -6,6 +6,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01:
 - FK4: a kept entry leaves 90 days after its last change or last keep.
 - FK7: each removal has one Deleted record, whole folders included.
 - FK9: nothing leaves before the rollout floor.
+- Nothing leaves an agent's folder unless a night at least two nights earlier warned of it.
 
 ``core.file_cleanup_judge`` says what may leave and when; ``core.file_cleanup_remove``
 removes one entry. Nothing is removed until the cleanup is activated, and a run
@@ -14,28 +15,29 @@ never activates it.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from loguru import logger
 
 from core.file_cleanup_judge import Entry, Standing, list_entries, spelled_index
+from core.file_cleanup_listed import hold_unwarned, warnings_of
 from core.file_cleanup_registry import Registry
 from core.file_cleanup_remove import remove_entry, settle_held
 from core.file_cleanup_state import (
-    INVENTORY, LEAVING_WINDOW, NOT_ACTIVATED, CleanupReport, failure_category, is_activated,
+    INVENTORY, LEAVING_WINDOW, NOT_ACTIVATED, CleanupReport, Due, Listed, failure_category, is_activated,
 )
 from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
 from registry.keep_areas import WorkAreas
 from registry.keep_state import rollout_date
-from registry.keep_walk import EntryFacts, entry_facts
+from registry.keep_walk import entry_facts
 
 
 def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None = None) -> CleanupReport:
     """Run once on a clean connection, accumulating findings even if a later step fails."""
     if db.in_transaction:
         raise TransactionOwnershipError("the file cleanup requires a clean connection")
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now().astimezone()  # Nights are counted by this computer's own dates.
     report = settle_held(db, report, now=now)
     if not is_activated(db):
         report.stopped = NOT_ACTIVATED
@@ -54,7 +56,8 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     rollout = rollout_date(db)
     with background_disk_io():
         due = _due(entries, standing, now, rollout, report)
-    registry = Registry(db, due, now)
+    hold_unwarned(db, due, now, report)
+    registry = Registry(db, {entry: found.facts for entry, found in due.items()}, now, warnings_of(due))
     for entry in due:
         try:
             remove_entry(db, registry, entry, now, rollout, report)
@@ -73,8 +76,8 @@ def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, rollout: 
 
 
 def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
-         report: CleanupReport) -> dict[Entry, EntryFacts]:
-    """The entries due by ``now``, each with the facts it was walked with.
+         report: CleanupReport) -> dict[Entry, Due]:
+    """The entries due by ``now``, each with the facts it was walked with and its date.
 
     An agent's own entries that leave soon after go in ``report.leaving``.
     """
@@ -95,8 +98,8 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
             report.unread.append(entry.path)
             continue
         if leaves <= now:
-            due[entry] = facts
+            due[entry] = Due(facts, leaves)
         elif leaves <= horizon and entry.folder.owner is not None:
             report.leaving.setdefault(entry.folder.owner, []).append(
-                (entry.path, leaves, bool(facts.repository)))
+                Listed(entry.path, leaves, bool(facts.repository), told=leaves))
     return due

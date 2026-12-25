@@ -9,6 +9,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from core.file_cleanup_listed import withdraw_listings
 from core.file_cleanup_names import CountedOnly
 from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, save_state
 from core.file_cleanup_warned import Warnings
@@ -209,15 +210,18 @@ def withdraw_corsia_notes(db, previous: str | None) -> None:
     """Called in the role change transaction. Already materialized input is left alone.
 
     A leaving note about the previous holder's own files alone stays: they are still its own.
+    What a withdrawn leaving note listed was not warned of, so a later night lists it again.
     """
     if previous:
-        db.execute(
+        withdrawn = db.execute(
             "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
             "AND (json_extract(details_json,'$.kind')=? "
             f"OR (json_extract(details_json,'$.kind')=? AND json_extract(details_json,'$.{_COVERS_OTHERS}'))) "
-            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?)",
+            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?) "
+            "RETURNING json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')",
             (previous, REPORT_KIND, LEAVING_KIND, previous),
-        )
+        ).fetchall()
+        withdraw_listings(db, {night for kind, night in withdrawn if kind == LEAVING_KIND})
     state = load_state(db)
     problems = state.get(_PROBLEMS)
     if not problems:

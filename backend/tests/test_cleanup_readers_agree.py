@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from core import file_cleanup_listed
 from core.file_cleanup import run_cleanup
 from core.file_cleanup_state import activate
 from core.thread_lifecycle import run_retention_sweep
@@ -25,7 +26,7 @@ from registry.keep_pane import pane_keep_fields
 from registry.keep_store import write_keep
 from registry.shared_principals import UI_PRINCIPAL
 from tests.cleanup_script_helpers import pause_script, register_script
-from tests.file_cleanup_helpers import make_file, register
+from tests.file_cleanup_helpers import all_listed, make_file, register
 from tests.test_deleters_honor_keep import _worker
 from tests.test_keep_file_tool import _keep, _thread, on_the_test_connection, workspace  # noqa: F401  (fixtures)
 
@@ -125,8 +126,9 @@ def case(request, db, workspace):  # noqa: F811
     return db, workspace, agent, made, agent / item, answer
 
 
-def test_the_nightly_cleanup(case):
+def test_the_nightly_cleanup(case, monkeypatch):
     db, _workspace, _agent, file, item, answer = case
+    monkeypatch.setattr(file_cleanup_listed, "first_listings", all_listed)
 
     report = run_cleanup(db, now=SOON)
 

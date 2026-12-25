@@ -11,22 +11,42 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import errno
 import json
 from pathlib import Path
 import sqlite3
 from traceback import extract_tb
+from typing import NamedTuple
 
 from infra.database import write_transaction
+from registry.keep_walk import EntryFacts
 
 STATE_KEY = "file_cleanup"
+#: Each local day's cleanup has one row in ``fact_extraction_runs``, under this and its date.
+NIGHT_PREFIX = "file-cleanup:"
 
 #: FK6: approved design, project owner's decision 2026-12-01.
 LEAVING_WINDOW = timedelta(days=2)
 
 NOT_ACTIVATED = "the cleanup is not activated"
 INVENTORY = "the work-area inventory failed"
+
+
+class Due(NamedTuple):
+    """An entry whose date has passed: what the night's walk found, and that date."""
+
+    facts: EntryFacts
+    leaves: datetime
+
+
+class Listed(NamedTuple):
+    """An entry of an agent's folder that is to leave, for its agent's warning."""
+
+    path: Path
+    leaves: datetime  # its own date, the same to the instant on every night until it changes or is kept
+    repository: bool  # it holds a Git repository
+    told: datetime  # the date the warning gives
 
 
 @dataclass
@@ -52,11 +72,14 @@ class CleanupReport:
     lookalikes: list[Path] = field(default_factory=list)  # named like a holding folder and not one
     unread: list[Path] = field(default_factory=list)
     refused: list[Path] = field(default_factory=list)
-    # By the agent whose folder it is, what leaves within ``LEAVING_WINDOW``: the entry, when, and whether
-    # it holds a Git repository.
-    leaving: dict[str, list[tuple[Path, datetime, bool]]] = field(default_factory=dict)
+    # By the agent whose folder it is, what leaves within ``LEAVING_WINDOW``.
+    leaving: dict[str, list[Listed]] = field(default_factory=dict)
     script_held: int = 0  # due by age, and staying only because a registered script's folder holds it
     record_passes: int = 0  # the most readings of the registry one removal's record took
+
+
+def night_key(day: date) -> str:
+    return f"{NIGHT_PREFIX}{day.isoformat()}"
 
 
 def failure_category(error: BaseException) -> str:

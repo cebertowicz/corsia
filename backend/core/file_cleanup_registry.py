@@ -66,8 +66,9 @@ class Snapshot:
     """One reading for every due entry."""
 
     def __init__(self, db, stamp: tuple[int, int | None], areas: WorkAreas,
-                 due: Mapping[Entry, tuple], now: datetime, paths: Paths):
+                 due: Mapping[Entry, tuple], now: datetime, paths: Paths, warned: Mapping[Path, datetime]):
         self.stamp = stamp
+        self._warned = warned
         self.areas = areas
         self._standing = Standing(db, areas, list(due), paths.spelled)
         if not areas.valid:
@@ -100,7 +101,8 @@ class Snapshot:
         """Whether the entry is due, with the waiting drafts and registered scripts used to check it.
 
         The shared Keep answer must be ``NOT_KEPT``. That also covers the platform's own
-        entries and entries not yet due, so it is needed and never enough.
+        entries and entries not yet due, so it is needed and never enough. An entry an agent
+        was warned about leaves only on the date the warning was for.
         """
         verdict = self._verdicts[entry.path]
         if verdict == UNKNOWN:
@@ -111,7 +113,8 @@ class Snapshot:
             holds = live_holds(db)
             marks = collect_live_marks(holds, [entry.location], areas=self.areas,
                                        index=spelled_index([entry], held=held))
-            return self._standing.leaves(entry, facts, now, rollout, live=marks[entry.path]) <= now, holds
+            leaves = self._standing.leaves(entry, facts, now, rollout, live=marks[entry.path])
+            return leaves <= now and self._warned.get(entry.path, leaves) == leaves, holds
         except _UNREADABLE as error:
             raise Unchecked from error
 
@@ -121,10 +124,13 @@ class Snapshot:
 
 
 class Registry:
-    """The latest ``Snapshot`` for one run's due entries, each given with the facts it was walked with."""
+    """The latest ``Snapshot`` for one run's due entries, each given with the facts it was walked with.
 
-    def __init__(self, db, due: Mapping[Entry, tuple], now: datetime):
-        self._db, self._due, self._now = db, due, now
+    ``warned`` has the date each entry's agent was warned of, for the entries that have an agent.
+    """
+
+    def __init__(self, db, due: Mapping[Entry, tuple], now: datetime, warned: Mapping[Path, datetime]):
+        self._db, self._due, self._now, self._warned = db, due, now, warned
         self._latest: Snapshot | None = None
         self._paths = Paths(due)
 
@@ -145,7 +151,8 @@ class Registry:
                     or (latest.areas.scopes, latest.areas.repos) != (areas.scopes, areas.repos)):
                 self._latest = None
                 self._paths.names.held = held or {}
-                self._latest = latest = Snapshot(self._db, stamp, areas, self._due, self._now, self._paths)
+                self._latest = latest = Snapshot(
+                    self._db, stamp, areas, self._due, self._now, self._paths, self._warned)
             return latest
         except _UNREADABLE as error:
             raise Unchecked from error

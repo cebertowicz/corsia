@@ -129,8 +129,8 @@ def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None
     findings = result.setdefault("leaving", {})
     for owner, entries in report.leaving.items():
         items = findings.setdefault(owner, {})
-        for path, due, repository in entries:
-            items[str(path)] = (due.isoformat(), repository)
+        for item in entries:
+            items[str(item.path)] = (item.leaves.isoformat(), item.repository, item.told.isoformat())
     # Every attempt settles what is held first, so a path in a holding folder is this attempt's to report again.
     # An attempt cut short may not have got there: its list stays, less what it did see leave or go back.
     settled = {_place(path) for path in (*report.removed, *report.finished, *report.kept, *report.put_back,

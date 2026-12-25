@@ -5,7 +5,8 @@ answer is a list with one answer each. ``remove`` runs the cleanup and exits har
 a killed process does: no ``finally``, no rollback, no close. ``look`` opens an
 agent's Files list through its real route twice, so its repair after the first
 answer is included, and reports what it showed. ``settle`` settles what is held.
-The workspace comes from the environment, as it does for the product.
+The workspace comes from the environment, as it does for the product. Every entry counts
+as listed by an earlier night, so one run can remove it.
 """
 
 from __future__ import annotations
@@ -158,6 +159,10 @@ def _message_then_stop(request: dict) -> None:
 def main() -> None:
     from infra import config, database
 
+    from core import file_cleanup_listed
+    from tests.file_cleanup_helpers import all_listed
+
+    file_cleanup_listed.first_listings = all_listed
     path = Path(sys.argv[1])
     config.DB_PATH = database.DB_PATH = path
     request = json.loads(sys.argv[2])

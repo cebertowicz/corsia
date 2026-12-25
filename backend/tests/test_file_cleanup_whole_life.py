@@ -21,13 +21,15 @@ from prompts.file_cleanup_text import quoted
 from registry import removal_needed
 from registry.keep_removals import removed_for_thread
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, DAY, agent, db, holding_folders, make_file, make_folder, register, removals, state_of, workspace,
+    AGENT, DAY, agent, db, holding_folders, make_file, make_folder, real_listings, register, removals, state_of,
+    workspace,
 )
 from tests.test_file_cleanup_night import state, thread
 from tests.test_file_cleanup_notes import notes
 from tests.test_file_cleanup_start import fresh, marked  # noqa: F401  (fixture)
 
 LEAVING = "file_cleanup.leaving"
+pytestmark = pytest.mark.usefixtures("real_listings")
 
 
 def _midday() -> datetime:
