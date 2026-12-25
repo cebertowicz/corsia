@@ -33,7 +33,7 @@ export async function arrange(page: Page, state: string) {
 		await openList(page, 'sorted');
 		await page.route(state === 'stale' ? /\/corrected-mistakes\?/ : /\/corrected-mistakes\/list\?/, (route) => route.fulfill({ status: 500, json: FAILURE }));
 		await openAndReturn(page, 'sorted', 2);
-		await expect(section(page)).toContainText(state === 'stale' ? 'Couldn’t refresh. These are the last counts loaded.' : 'Couldn’t refresh this list.');
+		await expect(section(page)).toContainText(state === 'stale' ? 'Couldn’t refresh.' : 'Couldn’t refresh this list.');
 	}
 	if (state === 'returned') {
 		await openList(page, 'sorted');

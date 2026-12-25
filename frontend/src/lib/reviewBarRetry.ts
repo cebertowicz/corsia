@@ -2,7 +2,7 @@
 // recovery: after a restart the socket reconnects, and the reconnect trigger already reloads the bar.
 // Decision: after three tries (about 65 s) the existing triggers (return, focus, reconnect) take over,
 // so the bar never polls forever against a server that is down.
-const RETRY_DELAYS = [5_000, 15_000, 45_000];
+export const RETRY_DELAYS = [5_000, 15_000, 45_000];
 
 /** Schedule at most three retries after a failed review-bar read. */
 export function createReviewBarRetry(retry: () => void) {

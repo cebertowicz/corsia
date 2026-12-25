@@ -4,16 +4,17 @@ import { RequestRefused } from '$lib/api/docs';
 import { referenceFrom } from '$lib/api/errorReference';
 import { apiFetch } from '$lib/api/request';
 import { connectionState } from '$lib/stores/connection';
+import { RETRY_DELAYS } from '$lib/reviewBarRetry';
 import type { MeasurementScope } from '$lib/stores/measurement';
 import { prefersReducedMotion } from '$lib/stores/viewport';
-import type { ListId } from './correctedPoints';
+import { keyOf, type ListId, type Page, type Point } from './correctedPoints';
 
 class ReadFailed extends Error {
 	reference: string | undefined;
 	constructor(message: string, reference?: string) { super(message); this.reference = reference; }
 }
 export const referenceOf = (problem: unknown) => problem instanceof ReadFailed || problem instanceof RequestRefused ? problem.reference : undefined;
-export const superseded = (problem: unknown) => problem instanceof DOMException && problem.name === 'AbortError';
+export const superseded = (problem: unknown) => problem instanceof Object && 'name' in problem && problem.name === 'AbortError';
 
 /** `path`: empty for the counts, `/list` for one list. */
 export async function read<T>(path: '' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
@@ -23,14 +24,49 @@ export async function read<T>(path: '' | '/list', scope: MeasurementScope, signa
 	return await result.json() as T;
 }
 
-/** Runs `again` each time the app gets its connection back. Returns what stops it. */
-export function onReconnect(again: () => void) {
+/** The most rows the server gives in one read (`PAGE_MAX` in its route). */
+const PAGE = 200;
+/**
+ * Reads a list from its start until it holds `size` rows or ends.
+ * A row added at the top between two reads moves the rest down, so a page can start with rows the last one ended with.
+ */
+export async function readRows(list: ListId, scope: MeasurementScope, size: number, signal: AbortSignal): Promise<Page> {
+	const items: Point[] = [];
+	const held = new Set<string>();
+	let offset: number | null = 0;
+	while (offset !== null && items.length < size) {
+		const page: Page = await read<Page>('/list', scope, signal, { list, limit: String(Math.min(PAGE, size - items.length)), offset: String(offset) });
+		signal.throwIfAborted();
+		if (!Array.isArray(page?.items)) throw new Error('corrected mistakes list shape');
+		for (const item of page.items) if (!held.has(keyOf(item))) { held.add(keyOf(item)); items.push(item); }
+		offset = page.items.length ? page.next_offset : null;
+	}
+	return { items, next_offset: offset };
+}
+
+/**
+ * Runs `again` until the returned stop is called: when the app gets its connection back, and after each of the review
+ * bar's waits, the last one repeating. It does not give up, so a failure that is over never waits for a press. One run
+ * ends before the next wait starts, and none starts while the window is hidden.
+ */
+export function untilRead(again: () => Promise<void>) {
+	let timer: ReturnType<typeof setTimeout>;
+	let tries = 0;
+	let stopped = false;
+	const wait = () => {
+		timer = setTimeout(async () => {
+			if (!document.hidden) await again();
+			if (!stopped) wait();
+		}, RETRY_DELAYS[Math.min(tries++, RETRY_DELAYS.length - 1)]);
+	};
+	wait();
 	let was = get(connectionState) === 'connected';
-	return connectionState.subscribe((state) => {
+	const unsubscribe = connectionState.subscribe((state) => {
 		const connected = state === 'connected';
-		if (connected && !was) again();
+		if (connected && !was) void again();
 		was = connected;
 	});
+	return () => { stopped = true; clearTimeout(timer); unsubscribe(); };
 }
 
 /** Scrolls, then resolves once there, or where the person's own scroll left it. */

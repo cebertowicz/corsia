@@ -193,10 +193,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await settle(page);
 			await shot(page, 'rest-not-loaded');
 			await page.unroute('**/corrected-mistakes/list**');
-			await section(page).getByRole('button', { name: 'Retry' }).click();
+			// With no press: it reads the rest by itself.
 			await expect(listItems(page, 'sorted')).toHaveCount(1000, { timeout: 60_000 });
 			await expect(says).toHaveCount(0);
-			seen.push('the line came under the five rows, in view; its Retry showed all 1,000');
+			seen.push('the line came under the five rows, in view; all 1,000 then showed with no press');
 		});
 		await step('4. A list that fails: Retry fails, then works', 'ideal', async (page, seen) => {
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: { reference: 'K7M4QX' } }));
@@ -217,7 +217,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect([afterFailing, afterWorking], 'a Retry left the focus nowhere').toEqual([true, true]);
 		});
 		await step('4b. Counts that could not be read again say so, and Retry reads them', 'stale', async (page, seen) => {
-			const old = section(page).getByText('These are the last counts loaded.');
+			const old = section(page).getByText('Couldn’t refresh.', { exact: true });
 			await expect(listItems(page, 'sorted').first()).toBeVisible();
 			await shot(page, 'stale');
 			const retry = section(page).getByRole('button', { name: 'Retry' });
@@ -232,7 +232,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('the old counts and the open list stayed under the line; the line left when Retry worked, and the heading took the focus');
 		});
 		await step('4c. When the connection comes back, what failed is read again and the row being read does not move', 'stale', async (page, seen, drop) => {
-			const counts = section(page).getByText('These are the last counts loaded.');
+			const counts = section(page).getByText('Couldn’t refresh.', { exact: true });
 			const list = section(page).getByText('Couldn’t refresh this list.');
 			// Chromium keeps the reading place by itself; the desktop app's engine does not.
 			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
@@ -269,6 +269,49 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(list).toHaveCount(0, { timeout: 60_000 });
 			await stays('the list line left', 1);
 			seen.push(`no press was needed; the row stayed within half a pixel per change while the lines above it left and came`);
+		});
+		await step('4d. A list that failed loads without a press, and the row being read below it does not move', 'ideal', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			await page.route('**/corrected-mistakes/list?*list=waiting*', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await countButton(page, 'waiting').click();
+			const says = section(page).getByText('Couldn’t load this list.');
+			await expect(says).toBeVisible();
+			await openList(page, 'sorted');
+			const row = listItems(page, 'sorted').nth(1);
+			await row.evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 200; });
+			await settle(page);
+			const at = () => row.evaluate((el) => el.getBoundingClientRect().top);
+			const before = await at();
+			await page.unroute('**/corrected-mistakes/list?*list=waiting*');
+			await expect(listItems(page, 'waiting').first()).toBeAttached({ timeout: 60_000 });
+			await expect(says).toHaveCount(0);
+			await settle(page);
+			const moved = Math.abs(await at() - before);
+			seen.push(`the list loaded by itself; the row being read moved ${moved} px`);
+			expect(moved, 'the row moved').toBeLessThanOrEqual(0.51);
+		});
+		await step('4e. Counts that could not be read again: nothing moves when that is said, nor when it is over, with no press', 'ideal', async (page, seen) => {
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const places = () => section(page).evaluate((el) => [...el.querySelectorAll('h3, .note, .line'), el.nextElementSibling!].map((node) => node.getBoundingClientRect().top - el.getBoundingClientRect().top));
+			const before = await places();
+			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ status: 500, json: FAILURE }));
+			if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
+			await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+			await expect(section(page)).toHaveCount(0);
+			await openSidebarLink(page);
+			const says = section(page).getByText('Couldn’t refresh.', { exact: true });
+			await expect(says).toBeVisible();
+			await toSection(page);
+			await settle(page);
+			expect(await places(), 'saying so moved something').toEqual(before);
+			await shot(page, 'counts-old');
+			await page.waitForTimeout(21_000);
+			await expect(says, 'the line left while the read still failed').toBeVisible();
+			await page.unroute(/\/corrected-mistakes\?/);
+			await expect(says).toHaveCount(0, { timeout: 60_000 });
+			await settle(page);
+			expect(await places(), 'its leaving moved something').toEqual(before);
+			seen.push(`the heading, the notes, the counts and the section below kept their places both times; the line left with no press`);
 		});
 		await step('5a. A correction made in chat opens at its message, and coming back keeps the place', 'ideal', async (page, seen) => {
 			await openList(page, 'waiting');

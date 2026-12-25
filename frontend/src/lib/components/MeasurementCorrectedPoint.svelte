@@ -30,6 +30,7 @@
  /* The link's own look is the section's (MeasurementCorrectedMistakes), which draws its counts with it too. */
  p,dl,dd{margin:0;overflow-wrap:anywhere} p{color:var(--text-primary);font-size:var(--text-subhead)}
  /* The first and last line's middles sit half a touch target inside the row, so no link's tap area reaches into the next row's. */
+ .point :global(.reference){font-size:var(--text-footnote)}
  .point{font-size:var(--text-footnote);padding-block:calc((var(--touch-target) - 1lh) / 2);max-width:46rem} .point:focus{outline:none} .point:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  .point > :is(p,dl,div):not(:first-child){margin-top:var(--space-1)}
  p.made{color:var(--text-secondary);font-size:var(--text-footnote)} p.muted{color:var(--text-secondary)} p.error-text{color:var(--red-text);font-size:var(--text-footnote)}

@@ -26,11 +26,15 @@ let failList = false;
 let failCounts = false;
 /** Runs after a page of a list has been cut, so a test can change the list between two reads. */
 let afterPage: (() => void) | null = null;
+/** A list whose reads never answer. */
+let silent: ListId | null = null;
 let scopes = 0;
 
 // Counts and lists are kept for each project while the app is open, so each test looks at a project of its own.
-beforeEach(() => { asked = []; failList = failCounts = false; afterPage = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
+beforeEach(() => { asked = []; failList = failCounts = false; afterPage = silent = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	if (component) unmount(component);
 	component = null;
 	host?.remove();
@@ -46,6 +50,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 		asked.push(url);
 		if (!url.pathname.endsWith('/list') && failCounts) return { ok: false, status: 500, json: async () => ({ reference: 'ref-0' }) };
 		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts }) };
+		if (url.searchParams.get('list') === silent) return new Promise(() => {});
 		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
 		const all = lists[url.searchParams.get('list') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
@@ -162,7 +167,9 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		await leave();
 		failCounts = true;
 		await visitAgain();
-		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('.loaded'))).toMatch(/^Couldn’t refresh\. These are the last counts loaded\. Retry Reference: ref-0/); });
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('.old'))).toBe('Couldn’t refresh. Retry Reference: ref-0'); });
+		// Beside the heading, so nothing under it moves.
+		expect(host.querySelector('.loaded')!.textContent).not.toContain('Couldn’t refresh');
 		expect(count('sorted')).not.toBeNull();
 		failCounts = false;
 		button('Retry')!.click();
@@ -225,6 +232,98 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		failList = false;
 		button('Retry')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
+	});
+	it('loads the rest without a press after a "Show all" that failed, and takes the focus to the first new row', async () => {
+		await shown({ sorted_points: 9 }, { sorted: many(9) });
+		await opened('sorted');
+		failList = true;
+		button('Show all')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load the rest of this list.'); });
+		button('Retry')!.focus();
+		failList = false;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
+		expect(host.textContent).not.toContain('Couldn’t load the rest');
+		await vi.waitFor(() => expect(document.activeElement).toBe(rows()[5]));
+	});
+	it('keeps the row being read in place when a list above it loads without a press', async () => {
+		await shown({ waiting: 3 }, { waiting: many(3), sorted: [point({ subject_key: 'read' })] }, true);
+		failList = true;
+		count('waiting').click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+		failList = false;
+		await opened('sorted');
+		expect(rows()).toHaveLength(1);
+		// Its own read must not be what holds the place.
+		silent = 'sorted';
+		// jsdom lays nothing out: here each row is 100 px tall and nothing else has a height.
+		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			if (this === host) return { top: 0, bottom: 800 } as DOMRect;
+			const above = rows().filter((row) => row !== this && row.compareDocumentPosition(this) & Node.DOCUMENT_POSITION_FOLLOWING).length;
+			const top = above * 100 - host.scrollTop;
+			return { top, bottom: top + (this.matches('li.point') ? 100 : 0) } as DOMRect;
+		});
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		await vi.waitFor(() => expect(host.scrollTop).toBe(300));
+	});
+	it('tries again by itself, for as long as it fails, without saying so again or taking Retry away', async () => {
+		await shown({});
+		await leave();
+		vi.useFakeTimers();
+		failCounts = true;
+		await visitAgain();
+		await vi.waitFor(() => { flushSync(); expect(button('Retry')).toBeDefined(); });
+		const said = host.querySelector('.old [role="alert"]');
+		const pressable = button('Retry');
+		const before = asked.length;
+		await vi.advanceTimersByTimeAsync(5_000 + 15_000 + 45_000 * 3);
+		flushSync();
+		expect(asked.length).toBe(before + 5);
+		expect(host.querySelector('.old [role="alert"]')).toBe(said);
+		expect(button('Retry')).toBe(pressable);
+		expect(pressable!.getAttribute('aria-disabled')).not.toBe('true');
+		failCounts = false;
+		await vi.advanceTimersByTimeAsync(45_000);
+		flushSync();
+		expect(button('Retry')).toBeUndefined();
+		const after = asked.length;
+		await vi.advanceTimersByTimeAsync(200_000);
+		expect(asked.length).toBe(after);
+	});
+	it('tries a failed list again by itself, and stops when the person leaves', async () => {
+		vi.useFakeTimers();
+		await shown({}, { sorted: many(3) });
+		failList = true;
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+		failList = false;
+		await vi.advanceTimersByTimeAsync(5_000);
+		flushSync();
+		expect(rows()).toHaveLength(3);
+		failList = true;
+		await vi.advanceTimersByTimeAsync(200_000);
+		expect(rows()).toHaveLength(3);
+		count('sorted').click();
+		count('sorted').click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('[role="alert"]')).not.toBeNull(); });
+		await leave();
+		const after = asked.length;
+		await vi.advanceTimersByTimeAsync(200_000);
+		expect(asked.length).toBe(after);
+	});
+	it('says a counts Retry that fails again a second time', async () => {
+		await shown({});
+		await leave();
+		failCounts = true;
+		await visitAgain();
+		await vi.waitFor(() => { flushSync(); expect(button('Retry')).toBeDefined(); });
+		const said = host.querySelector('.old [role="alert"]');
+		const pressed = button('Retry')!;
+		pressed.focus(); pressed.click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.old [role="alert"]')).not.toBe(said); });
+		expect(words(host.querySelector('.old [role="alert"]'))).toBe('Couldn’t refresh.');
+		expect(document.activeElement).toBe(pressed);
 	});
 	it('says so when an open list had no rows to keep', async () => {
 		failList = true;
