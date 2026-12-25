@@ -219,8 +219,9 @@ def _domains(sites: Iterable[str]) -> frozenset[str]:
 
 
 def listen(profile: str, listener: Callable[[frozenset[str]], None]) -> None:
-    """Tell ``listener`` the profile's recorded domains, now and after each site recorded or cleared.
+    """Tell ``listener`` the profile's recorded domains, now and after each ``arm`` and each site cleared.
 
+    ``end`` tells it nothing, also for a site it is the first to record: the clear it leads to reads what is open.
     It is called under the records lock, on whichever thread made the change, so it must only pass the domains on.
     """
     with _records_lock:

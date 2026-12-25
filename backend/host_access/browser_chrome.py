@@ -20,7 +20,7 @@ from host_access import browser_launch, browser_ports
 
 if TYPE_CHECKING:
     from host_access.browser_frame_watch import FrameWatch
-    from host_access.browser_ua_hints import HintKeeper
+    from host_access.browser_ua_hints import PageKeeper
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
 ENDPOINT_MISMATCH = "managed browser endpoint did not match its reserved listener"
@@ -80,7 +80,7 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
-    hints: HintKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
+    keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
     frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
 
     @classmethod
@@ -167,8 +167,8 @@ class ChromeProcess:
             self.frames = FrameWatch(site_profile)
             await self.frames.start()
         if ua or self.frames is not None:
-            from host_access.browser_ua_hints import HintKeeper
-            self.hints = await HintKeeper.start(self.endpoint, ua, self.frames)
+            from host_access.browser_ua_hints import PageKeeper
+            self.keeper = await PageKeeper.start(self.endpoint, ua, self.frames)
 
     @property
     def exited(self) -> bool:
@@ -185,9 +185,9 @@ class ChromeProcess:
         if self.closed:
             return
         self.release_stream()
-        if self.hints is not None:
-            await self.hints.stop()
-            self.hints = None
+        if self.keeper is not None:
+            await self.keeper.stop()
+            self.keeper = None
         if self.frames is not None:
             await self.frames.stop()
             self.frames = None

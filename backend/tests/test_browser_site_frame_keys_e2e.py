@@ -11,7 +11,7 @@ import pytest
 
 from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records, browser_ua_hints
 from host_access.browser_frame_watch import FrameWatch
-from host_access.browser_ua_hints import HintKeeper
+from host_access.browser_ua_hints import PageKeeper
 from tests.test_browser_site_clear_frames_e2e import READ_MARK, evaluate, frames_in, open_alone, open_page, open_pages, site_and_browser, until
 
 MEMORY = (records._states, records._grants, records._generation, records._fences, records._watched, records._listeners)
@@ -70,7 +70,7 @@ async def watched_site(tmp_path, host="127.0.0.1", *, armed=True):
         if armed:
             records.arm(world.profile, world.site)
         await world.watch.start()
-        keeper = await HintKeeper.start(endpoint, None, world.watch)
+        keeper = await PageKeeper.start(endpoint, None, world.watch)
         assert keeper is not None
         world.keeper = keeper
         try:
@@ -98,7 +98,7 @@ async def test_what_a_closed_frame_saved_is_deleted(how, tmp_path, outcomes):
             page = await open_page(browser, f"{world.around}/around?nested", 2)
         else:
             page = await open_page(browser, f"{world.around}/around?account", 1)
-        if how == "let go and attached again":  # as HintKeeper does when Chrome refuses a frame's release as too late
+        if how == "let go and attached again":  # as PageKeeper does when Chrome refuses a frame's release as too late
             await world.keys(1)
             before = dict(world.watch._sessions)
             middle = next(one.around for one in before.values() if one.inside)
@@ -147,14 +147,35 @@ async def test_what_a_frame_on_another_host_of_the_site_saved_is_deleted(around,
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize("armed", [True, False])
+async def test_a_frame_of_the_site_that_can_save_nothing_is_not_missed(armed, tmp_path):
+    """A sandboxed frame, opened after the site was recorded or before it."""
+    async with watched_site(tmp_path, armed=armed) as world:
+        await open_page(world.browser, f"{world.around}/around?sandboxed", 1)
+        if not armed:
+            await asyncio.to_thread(records.arm, world.profile, world.site)
+
+        async def read():
+            shown = any(frame.site[1] == world.domain for frame in world.watch._frames.values())
+            return shown and await world.watch.written(world.domain)
+        await until(read, True)
+        assert records.frames(world.profile, world.domain) == ((), True)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_frame_opened_while_the_connection_was_down_is_read_once_it_is_back(tmp_path, monkeypatch, outcomes):
     async with watched_site(tmp_path) as world:
-        back, reconnect = asyncio.Event(), HintKeeper._reconnect
+        back, reconnect = asyncio.Event(), PageKeeper._reconnect
 
         async def later(keeper):
             await back.wait()
             return await reconnect(keeper)
-        monkeypatch.setattr(HintKeeper, "_reconnect", later)
+        monkeypatch.setattr(PageKeeper, "_reconnect", later)
+
+        async def caught_up():
+            return world.keeper._caught_up
+        await until(caught_up, True)  # one dropped before that is not made again
         await world.keeper._cdp.socket.close()
         page = await open_page(world.browser, f"{world.around}/around?account", 1)
         assert records.frames(world.profile, world.domain) == ((), False)

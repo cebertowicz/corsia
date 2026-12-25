@@ -1,4 +1,5 @@
 """A recorded site's frame keys: which are kept, how a clear gets them, and when they go."""
+import asyncio
 import json
 import logging
 import stat
@@ -149,6 +150,26 @@ def test_a_failed_write_stops_no_approval_and_logs_only_the_recorded_domain(prof
     assert records.frames(profile, "example.com") == ((), False)
     assert "example.com (OSError)" in caplog.text
     assert "outer.org" not in caplog.text and "login." not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_launch", [False, True])
+async def test_two_recorded_addresses_of_one_domain_are_cleared_together(profile, monkeypatch, events, at_launch):
+    other = "https://www.example.com"
+    records.arm(profile, SITE)
+    records.arm(profile, other)
+    records.observe_frames(profile, [KEY])
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"),
+                              action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False)
+    if at_launch:
+        records.end(profile, SITE)
+        records.end(profile, other)
+        await cleanup.recover_launch(runtime)
+    else:
+        assert await cleanup._clear_runtime(None, runtime, [SITE, other], (), (KEY,))
+    clear.assert_awaited_once_with("ws://test", SITE, recorded_origins=(other,), recorded_keys=(KEY,))
 
 
 @pytest.mark.asyncio

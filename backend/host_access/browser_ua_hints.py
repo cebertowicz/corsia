@@ -4,7 +4,7 @@ Headless Chrome is launched with a ``--user-agent`` switch so it doesn't announc
 empties the version details a site can ask for (platform version, full version list, architecture), so the browser
 claims desktop Chrome while leaving them blank. A headed Chrome fills them itself.
 
-``HintKeeper`` holds one browser-level CDP connection for the life of a headless Chrome CORSIA launched. It
+``PageKeeper`` holds one browser-level CDP connection for the life of a headless Chrome CORSIA launched. It
 auto-attaches to every page (popups included) and, through each page, its cross-site frames, with
 ``waitForDebuggerOnStart``, and ``Emulation.setUserAgentOverride`` sets the user agent with its metadata on each. This
 connection holds a cross-site frame until it has sent those details, and always releases it, even if setting them fails;
@@ -17,8 +17,10 @@ the override goes out on attach, before the page's response arrives. The overrid
 attached, so the keeper stays open until the browser closes. Workers aren't covered.
 
 A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
-everything this connection attaches to and reads. If the connection drops while the browser runs, the keeper connects
-again once and attaches to every open page anew.
+everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
+keeper connects again and attaches to every open page anew. It stops when it can't connect, as when the browser has
+gone, or when a connection drops before Chrome has answered all it was asked: what ended that one could end each one
+after it too.
 """
 from __future__ import annotations
 
@@ -69,16 +71,21 @@ def metadata(brands: list[dict], full_version: str) -> dict:
             "wow64": False, "formFactors": ["Desktop"]}
 
 
-class HintKeeper:
-    """One browser-level connection that sets the version details on every page and frame of one Chrome."""
+class PageKeeper:
+    """One browser-level connection, attached to every page and frame of one Chrome.
+
+    Given a user agent, it sets the version details on each. Given a FrameWatch, it hands over all it reads.
+    """
 
     def __init__(self, cdp: CdpClient, user_agent: str | None, details: dict, frames: FrameWatch | None = None) -> None:
         self._cdp, self._user_agent, self._details, self._frames = cdp, user_agent, details, frames
         self._reader: asyncio.Task[None] | None = None
         self._releases: dict[int, str] = {}  # each unanswered frame release: the session that frame attached under
+        self._first = self._answers = 0  # the first request sent after attaching, and the answers read since
+        self._caught_up = False  # Chrome has answered all this connection had asked, at least once
 
     @classmethod
-    async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None) -> HintKeeper | None:
+    async def start(cls, endpoint: str, user_agent: str | None, frames: FrameWatch | None = None) -> PageKeeper | None:
         """Connect and attach before any agent opens a page; None (and no change) if the browser can't be read."""
         # A message can carry a whole data: address, far past the default cap, and one past the cap ends the connection.
         cdp = CdpClient(endpoint, max_size=PAGE_PROBE_MAX_MESSAGE)
@@ -94,7 +101,7 @@ class HintKeeper:
                 frames.lost()
             if not isinstance(exc, Exception):
                 raise  # A cancelled launch: the socket is closed, the launch's own cleanup runs.
-            log.warning("browser version details not filled (%s)", type(exc).__name__)
+            log.warning("browser page connection not made, so no %s (%s)", _uses(user_agent, frames), type(exc).__name__)
             return None
         keeper._reader = asyncio.create_task(keeper._run())
         return keeper
@@ -105,30 +112,32 @@ class HintKeeper:
             self._frames.connected(self._cdp)
         seen = len(self._cdp.attached)  # the throwaway page's attach is not one to fill
         await asyncio.wait_for(self._cdp.call("Target.setAutoAttach", **_PAGES), BROWSER_CALL_TIMEOUT)
+        self._first, self._answers, self._caught_up = self._cdp.next_request(), 0, False
         for target in self._cdp.attached[seen:]:
             await self._fill(target)
 
     async def _run(self) -> None:
         await self._read()
-        if self._frames is None:
-            return
-        self._frames.lost()
-        if await self._reconnect():
+        while self._frames is not None:
+            self._frames.lost()
+            if not self._caught_up or not await self._reconnect():
+                return
             await self._read()
-        self._frames.lost()
 
     async def _reconnect(self) -> bool:
-        """Once, after the connection dropped. It fails at once when the browser itself has gone."""
+        """After the connection dropped. It fails at once when the browser itself has gone."""
         self._cdp, self._releases = CdpClient(self._cdp.endpoint, max_size=PAGE_PROBE_MAX_MESSAGE), {}
         try:
             await self._cdp.__aenter__()
             await self._attach()
         except Exception as exc:  # noqa: BLE001 - logged by type; the browser runs on without this connection
-            log.info("browser version details: not connected again (%s)", type(exc).__name__)
+            log.info("browser page connection not made again (%s)", type(exc).__name__)
+            if self._frames is not None:
+                self._frames.lost()
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._cdp.__aexit__())
             return False
-        log.info("browser version details: connected again")
+        log.info("browser page connection made again")
         return True
 
     async def stop(self) -> None:
@@ -164,7 +173,7 @@ class HintKeeper:
         if not isinstance(error, dict):
             return
         # Id and numeric code only: an error's message can quote the request's params.
-        log.debug("browser version details: CDP request %s failed (%s)", request, error.get("code"))
+        log.debug("browser page connection: CDP request %s failed (%s)", request, error.get("code"))
         if parent is not None and error.get("code") == _SESSION_GONE:
             # Off lets go of every frame held under the parent; on attaches them again, not held, to be filled again.
             await self._cdp.send("Target.setAutoAttach", session_id=parent, autoAttach=False,
@@ -178,19 +187,26 @@ class HintKeeper:
                 if message.get("method") == "Target.attachedToTarget":
                     await self._fill(message.get("params"), message.get("sessionId"))
                 elif (request := message.get("id")) is not None:
+                    self._answers += 1
                     await self._answered(request, message.get("error"))
                 if self._frames is not None:
                     await self._frames.message(message)
+                self._caught_up |= self._first + self._answers == self._cdp.next_request()
                 del message, frame
         except (websockets.WebSocketException, OSError):
-            log.info("browser version details: connection closed")  # The browser closed, or the socket dropped.
+            log.info("browser page connection closed")  # The browser closed, or the socket dropped.
         except Exception as exc:  # noqa: BLE001 - logged by type; the finally below releases what was held
-            log.warning("browser version details stopped (%s)", type(exc).__name__)
+            log.warning("browser page connection stopped, so no %s (%s)", _uses(self._user_agent, self._frames), type(exc).__name__)
         finally:
             # Pages opened from now on aren't filled. Closing the connection releases any frame still held for it,
             # so a keeper that stopped reading never leaves a frame waiting.
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._cdp.__aexit__())
+
+
+def _uses(user_agent: str | None, frames: FrameWatch | None) -> str:
+    """What a browser goes without when it has no connection, for the log."""
+    return " or ".join([*(["version details"] if user_agent else []), *(["watch on recorded sites' frames"] if frames else [])])
 
 
 async def _read_details(cdp: CdpClient) -> dict:

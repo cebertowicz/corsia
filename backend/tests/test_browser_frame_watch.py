@@ -13,7 +13,8 @@ import pytest
 from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records, browser_ua_hints
 from host_access.browser_chrome import ChromeProcess
 from host_access.browser_frame_watch import FrameWatch
-from host_access.browser_ua_hints import HintKeeper
+from host_access.browser_site_clear import NO_STORAGE
+from host_access.browser_ua_hints import PageKeeper
 
 SITE = "https://login.example.com"
 KEY = f"{SITE}/^0https://outer.org"
@@ -64,13 +65,15 @@ class World:
         frame = {"id": ident, "url": url, **({"parentId": parent} if parent else {})}
         await self.watch.message({"method": "Page.frameNavigated", "sessionId": session, "params": {"frame": frame}})
 
-    async def answer(self, *, key: object = KEY, tree: dict | None = None) -> None:
-        """Answer every request sent since the last time, in order."""
+    async def answer(self, *, key: object = KEY, tree: dict | None = None, refused: str | None = None) -> None:
+        """Answer every request sent since the last time, in order; ``refused`` is Chrome's error for a key."""
         while self.answered < len(self.cdp.sent):
             session, method, _ = self.cdp.sent[self.answered]
             self.answered += 1
             result = {"Storage.getStorageKeyForFrame": {"storageKey": key}, "Page.getFrameTree": {"frameTree": tree}}.get(method, {})
-            await self.watch.message({"id": self.answered, "sessionId": session, "result": result})
+            failed = refused is not None and method == "Storage.getStorageKeyForFrame"
+            await self.watch.message({"id": self.answered, "sessionId": session,
+                                      **({"error": {"code": -32000, "message": refused}} if failed else {"result": result})})
 
     async def recorded(self) -> tuple[tuple[str, ...], bool]:
         settled = await self.watch.written("example.com")
@@ -189,6 +192,50 @@ async def test_a_key_asked_for_before_the_frame_changed_over_is_asked_for_again(
     asked = len(world.cdp.sent)
     await world.tells(method, "page", **params)
     assert len(world.cdp.sent) == asked  # it has its key
+
+
+async def test_a_key_is_asked_for_again_when_the_frame_changed_over_before_the_answer_came(world):
+    await world.page()
+    await world.frame()
+    await world.shows("frame", "F", f"{SITE}/sign-in", parent="P")
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer(key=LAST)  # the second answer is for another address too, and nothing more is asked
+    assert world.cdp.to("frame").count("Storage.getStorageKeyForFrame") == 2
+    assert await world.recorded() == ((), False)
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+
+
+@pytest.mark.parametrize("when", ["after its answer", "before its answer"])
+async def test_a_frame_that_has_no_saved_data_is_not_missed(world, when):
+    await world.page()
+    await world.frame()
+    await world.shows("frame", "F", f"{SITE}/embed", parent="P")
+    if when == "after its answer":
+        await world.answer(refused=NO_STORAGE)
+        assert await world.recorded() == ((), False)  # it could be about the address the frame showed before
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer(refused=NO_STORAGE)
+    assert await world.recorded() == ((), True)
+
+
+async def test_no_saved_data_at_the_last_address_does_not_hide_the_key_of_this_one(world):
+    await world.page()
+    await world.frame()
+    await world.shows("frame", "F", f"{SITE}/sign-in", parent="P")
+    await world.answer(refused=NO_STORAGE)
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+
+
+@pytest.mark.parametrize(("refused", "watched"), [(NO_STORAGE, True), ("Frame tree node for given frame not found", False)])
+async def test_a_frame_already_open_is_missed_only_when_its_key_could_not_be_read(world, refused, watched):
+    await world.page()
+    await world.answer(refused=refused, tree={"frame": {"id": "P", "url": "https://outer.org/"},
+                                              "childFrames": [{"frame": {"id": "F", "parentId": "P", "url": SITE}}]})
+    assert await world.recorded() == ((), watched)
 
 
 @pytest.mark.parametrize(("outer", "inner"), [("http", "https"), ("https", "http")])
@@ -449,10 +496,10 @@ async def _until(check) -> None:
 class _Socket:
     """The browser's end of one connection: it answers what the keeper waits for, and a frame key when told to."""
 
-    def __init__(self, *, keys: bool = True) -> None:
+    def __init__(self, *, keys: bool = True, around: str = "https://outer.org") -> None:
         self.sent: list[dict] = []
         self.inbox: asyncio.Queue[str | None] = asyncio.Queue()
-        self.keys = keys
+        self.keys, self.around = keys, around
 
     def push(self, message: dict | None) -> None:
         self.inbox.put_nowait(None if message is None else json.dumps(message))
@@ -466,7 +513,7 @@ class _Socket:
                        "params": {"sessionId": "tab", "waitingForDebugger": False, "targetInfo": {"type": "page", "url": "https://outer.org/"}}})
         if method == "Storage.getStorageKeyForFrame" and not self.keys:
             return
-        result = {"Storage.getStorageKeyForFrame": {"storageKey": KEY}, "Page.getFrameTree": {"frameTree": {
+        result = {"Storage.getStorageKeyForFrame": {"storageKey": f"{SITE}/^0{self.around}"}, "Page.getFrameTree": {"frameTree": {
             "frame": {"id": "P", "url": "https://outer.org/"},
             "childFrames": [{"frame": {"id": "F", "parentId": "P", "url": f"{SITE}/open?code=dummy#token=dummy"}}]}}}.get(method, {})
         self.push({"id": message["id"], "sessionId": session, "result": result})
@@ -506,7 +553,7 @@ async def keep(tmp_path, monkeypatch):
         monkeypatch.setattr(browser_ua_hints.CdpClient, "__aenter__", enter)
         watch = FrameWatch(profile)
         await watch.start()
-        keeper = await HintKeeper.start("ws://browser", None, watch)
+        keeper = await PageKeeper.start("ws://browser", None, watch)
         started.append((keeper, watch))
         return profile, keeper, watch
     yield start
@@ -543,7 +590,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
         started.append((endpoint, user_agent, frames and frames.profile))
         return SimpleNamespace(stop=AsyncMock(side_effect=lambda: started.append("keeper stopped")))
     monkeypatch.setattr("host_access.browser_frame_watch.FrameWatch", Watch)
-    monkeypatch.setattr(HintKeeper, "start", start)
+    monkeypatch.setattr(PageKeeper, "start", start)
     chrome = ChromeProcess(SimpleNamespace(returncode=0, wait=AsyncMock()), 1, 2, None, None, endpoint="ws://browser")
     monkeypatch.setattr(chrome, "_signal_group", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(chrome, "_group_present", lambda: False)
@@ -552,7 +599,7 @@ async def test_a_launched_chrome_watches_the_profile_its_sites_are_recorded_on_u
     watched, kept = ["watch"] if site_profile else [], bool(ua or site_profile)
     assert started == [*watched, *([("ws://browser", ua, "saved" if site_profile else None), "keeper stopped"] if kept else []),
                        *(["watch stopped"] if site_profile else [])]
-    assert chrome.closed and chrome.frames is None and chrome.hints is None
+    assert chrome.closed and chrome.frames is None and chrome.keeper is None
 
 
 async def test_a_key_answer_that_never_comes_holds_up_no_other_frame(keep):
@@ -566,15 +613,34 @@ async def test_a_key_answer_that_never_comes_holds_up_no_other_frame(keep):
     assert not await watch.written("example.com")
 
 
-async def test_a_dropped_connection_is_made_again_once_and_the_open_frames_are_read(keep, caplog):
-    first, second = _Socket(keys=False), _Socket()
-    with caplog.at_level(logging.INFO):
-        profile, keeper, _ = await keep(first, second)
-        first.push(None)
-        await _until(lambda: records.frames(profile, "example.com") == ((KEY,), False))  # read, and still partly watched
-        second.push(None)
-        await asyncio.wait_for(asyncio.shield(keeper._reader), 2)
-    assert caplog.text.count("connected again") == 1
+async def test_each_dropped_connection_is_made_again_and_the_open_frames_are_read(keep):
+    sockets = [_Socket(around=f"https://outer{number}.org") for number in range(4)]
+    profile, keeper, watch = await keep(*sockets)
+    for count, socket in enumerate(sockets, 1):
+        await _until(lambda: len(records.frames(profile, "example.com")[0]) == count and keeper._caught_up)
+        assert records.frames(profile, "example.com")[1] is (count == 1)  # still partly watched after a drop
+        socket.push(None)
+    await asyncio.wait_for(asyncio.shield(keeper._reader), 2)  # the browser can't be reached any more
+    assert not await watch.written("example.com")
+
+
+async def test_a_connection_that_drops_before_everything_open_is_read_is_not_made_again(keep):
+    """What ended it could end each one after it too."""
+    first, second, third = _Socket(), _Socket(keys=False), _Socket()
+    profile, keeper, watch = await keep(first, second, third)
+    await _until(lambda: keeper._caught_up)
+    first.push(None)
+    await _until(lambda: "Storage.getStorageKeyForFrame" in second.to("tab"))
+    second.push(None)
+    await asyncio.wait_for(asyncio.shield(keeper._reader), 2)
+    assert third.sent == []
+    assert not await watch.written("example.com") and records.frames(profile, "example.com") == ((KEY,), False)
+
+
+async def test_a_shown_windows_failed_connection_says_what_it_goes_without(keep, caplog):
+    _, keeper, _ = await keep()
+    assert keeper is None
+    assert "browser page connection not made, so no watch on recorded sites' frames (ConnectionRefusedError)" in caplog.text
 
 
 async def test_a_browser_that_cannot_be_reached_again_only_leaves_the_record_partial(keep):

@@ -1,15 +1,16 @@
 """Record the storage key of each frame a recorded site shows in one Chrome, so the site's clear can delete by it.
 
-``HintKeeper`` owns the connection to the browser and hands over what arrives on it: each page and frame attached, and
+``PageKeeper`` owns the connection to the browser and hands over what arrives on it: each page and frame attached, and
 every message. While a site is recorded (``browser_grant_records``), each attached page and frame reports its
 navigations here. For one on a recorded site this asks Chrome for its storage key and writes the key down.
 
 Nothing here holds up the browser: an answer is matched by its id when it comes, never waited for; files are written on
 a thread; and an error is logged by type and ends nothing. A frame can report a new address before Chrome has changed
-over to it, and its key is then still the last address's: it is asked for again once Chrome reports the change. A frame
-whose key couldn't be read makes the site's record partly watched, unless every page and frame around it is on the same
-site, scheme included, where its own address is enough for the clear. Of a frame's address only scheme, host and port are
-kept, and neither those nor a key reach a log.
+over to it, and the answer is then still about the last address: it is asked for again once Chrome reports the change. A
+frame with no storage key of its own (a sandboxed one) has no saved data, so nothing of it is missed. One whose key
+couldn't be read makes the site's record partly watched, unless every page and frame around it is on the same site,
+scheme included, where its own address is enough for the clear. Of a frame's address only scheme, host and port are kept,
+and neither those nor a key reach a log.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from host_access import browser_grant_records as records
 from host_access.browser_domain import url_domain
+from host_access.browser_site_clear import NO_STORAGE
 
 if TYPE_CHECKING:
     from host_access.browser_cdp import CdpClient
@@ -34,16 +36,18 @@ class _Frame(NamedTuple):
     session: str
     parent: str | None  # None for a page's own frame; "" when the frame around it isn't known
     site: tuple[str, str | None]
+    changed: bool  # Chrome has changed it over to this address, so what it answers from now on is about this one
 
 
 class _Asked(NamedTuple):
-    """A storage key asked for and not answered yet, or answered with another address's key."""
+    """A storage key asked for and not answered yet, or answered for another address."""
 
     session: str
     frame: str
     domain: str
     origin: str
     by_address: bool  # every page and frame around it is on its site, so its address finds its data
+    changed: bool  # asked once Chrome had changed the frame over to the address
 
 
 class _Step(NamedTuple):
@@ -93,9 +97,9 @@ class FrameWatch:
         self._sessions: dict[str, _Attached] = {}
         self._frames: dict[str, _Frame] = {}
         self._asked: dict[int, _Asked] = {}
-        self._early: set[_Asked] = set()  # answered with another address's key; asked again when the frame changes
+        self._early: set[_Asked] = set()  # answered for another address; asked again when the frame changes
         self._steps: dict[int, _Step] = {}
-        # Chrome attaches a held frame again as it shows its address, and every frame of a page again when HintKeeper has
+        # Chrome attaches a held frame again as it shows its address, and every frame of a page again when PageKeeper has
         # that page let its frames go. The new session reads the frame; one that had shown nothing and goes was missed.
         self._away: dict[str, _Away] = {}
         self._notes: asyncio.Queue[Note | asyncio.Future[None]] = asyncio.Queue()  # a future: done once it is reached
@@ -180,13 +184,16 @@ class FrameWatch:
             elif method == "Page.frameDetached" and params.get("reason") != "swap":  # swap: it goes on in a new session
                 self._removed(params["frameId"])
             elif asked := self._asked.pop(message.get("id", 0), None):
-                self._answered(asked, (message.get("result") or {}).get("storageKey"))
+                self._answered(asked, (message.get("result") or {}).get("storageKey"),
+                               none=(message.get("error") or {}).get("message") == NO_STORAGE)
+                if not asked.changed and (shown := self._frames.get(asked.frame)) and shown.changed:
+                    await self._again(asked.frame)  # it changed over while this answer was on its way
             elif step := self._steps.pop(message.get("id", 0), None):
                 if "error" in message:
                     self._unseen(step.domain)
                 elif tree := message["result"].get("frameTree"):
-                    for frame in _walk(tree):
-                        await self._show(step.session, frame)
+                    for frame in _walk(tree):  # each has told Chrome of its address before it is in the tree
+                        await self._show(step.session, frame, changed=True)
 
     def _told(self, domains: frozenset[str]) -> None:
         """From any thread, under the records lock: pass the recorded domains to the loop and return."""
@@ -220,7 +227,7 @@ class FrameWatch:
             self._steps[self._cdp.next_request()] = _Step(session, domain)
             await self._cdp.send(method, session_id=session)
 
-    async def _show(self, session: str, frame: dict) -> None:
+    async def _show(self, session: str, frame: dict, *, changed: bool = False) -> None:
         """A page or frame shows this address now: ask for its storage key if the address is on a recorded site."""
         try:
             origin = records.site_origin(frame.get("url"))
@@ -230,10 +237,10 @@ class FrameWatch:
         domain = site[1]
         parent = frame.get("parentId") or ("" if self._sessions.get(session, _Attached()).frame else None)
         self._left(frame["id"])  # one that was away is now shown by the page around it
-        self._frames[frame["id"]] = _Frame(session, parent, site)
+        self._frames[frame["id"]] = _Frame(session, parent, site, changed)
         self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
         if domain is not None and domain in self._domains:
-            await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site)))
+            await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site), changed))
 
     async def _ask(self, asked: _Asked) -> None:
         if self._cdp is not None:
@@ -242,9 +249,11 @@ class FrameWatch:
 
     async def _again(self, frame: str) -> None:
         """Chrome has changed the frame over to its address: ask again for a key that was asked for before that."""
+        if shown := self._frames.get(frame):
+            self._frames[frame] = shown._replace(changed=True)
         for asked in [asked for asked in self._early if asked.frame == frame]:
             self._early.discard(asked)
-            await self._ask(asked)
+            await self._ask(asked._replace(changed=True))
 
     def _give_up(self, gone: Callable[[_Asked], bool]) -> None:
         """The frame left an address whose key was never read."""
@@ -260,12 +269,15 @@ class FrameWatch:
             parent = around.parent
         return True
 
-    def _answered(self, asked: _Asked, key: object) -> None:
+    def _answered(self, asked: _Asked, key: object, *, none: bool = False) -> None:
+        """``none``: Chrome says the frame has no storage key, so no saved data either."""
         if isinstance(key, str) and key.split("^")[0].rstrip("/") == asked.origin:
             self._notes.put_nowait((None, key))
         elif asked.by_address:
             self._notes.put_nowait((records.observe, asked.origin))
-        elif isinstance(key, str) and asked.session in self._sessions:
+        elif none and asked.changed:
+            return
+        elif (none or isinstance(key, str)) and asked.session in self._sessions:
             self._early.add(asked)
         else:
             self._missed((asked.domain,))
