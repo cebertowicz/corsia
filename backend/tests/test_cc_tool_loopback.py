@@ -747,7 +747,10 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
     assert live.tool_config == ""
     assert live.pending_process_exit is None
     assert live.process_exit_resolved is False
-    assert not Path(str(captured["config"])).exists()
+    # A worker deletes the file, so a slow disk cannot hold the revocation above.
+    async with asyncio.timeout(20):
+        while Path(str(captured["config"])).exists():
+            await asyncio.sleep(0.01)
     cc_runtime_lifecycle.finalize("main-1", lambda *_args: None, emit_closed=False)
 
 
