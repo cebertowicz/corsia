@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from infra.passive_digest import DETAIL_LIMIT
@@ -25,6 +26,135 @@ def corsia_agent_contact_scope_id(user_id: str) -> str:
 # and agents on the thread, and nobody else is told.
 REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
 
+# One journal row per connected-app state change, however many chats it reaches.
+# The seq range holds this read to rows the chat has not seen, and the object
+# filter keeps it out of the other kinds the journal carries.
+APP_NOTE_READ_SQL = (
+    "SELECT * FROM context_change_journal AS change "
+    "WHERE change.seq>? AND change.seq<=? "
+    "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
+    "AND change.object_kind='connected_app' "
+    "ORDER BY change.seq DESC LIMIT ?"
+)
+
+# The reach snapshots an app row carries for deciding concern. They stay in the
+# journal; a note handed to a chat never carries them.
+REACH_DETAIL_KEYS = ("reach_before", "reach_after")
+
+
+def _concerns_thread(
+    db: sqlite3.Connection, details: dict, *, thread_id: str, snapshots: dict
+) -> bool:
+    """Apply the availability rule one app row's snapshots carry to this chat.
+
+    Without a ``before`` snapshot the chat is reached by ``after``; with one,
+    the chat's reachability differs between the two. An unreadable snapshot
+    fails closed, as the write-side resolver does.
+    """
+    from connections.app_reach import AppReachError, _reach_reaches_thread, normalize_reach
+
+    def snapshot(key: str):
+        """One snapshot key's reach, parsed once per distinct value per call."""
+        raw = details.get(key)
+        if raw is None:
+            return None
+        cache_key = (key, json.dumps(raw, sort_keys=True))
+        if cache_key not in snapshots:
+            try:
+                snapshots[cache_key] = normalize_reach(raw)
+            except (AppReachError, TypeError):
+                snapshots[cache_key] = None
+        return snapshots[cache_key]
+
+    def reaches(reach) -> bool:
+        """Whether this reach reaches this chat, resolved once per snapshot per call."""
+        if reach is None:
+            return False
+        cache_key = ("reaches", json.dumps(reach.as_dict(), sort_keys=True))
+        if cache_key not in snapshots:
+            snapshots[cache_key] = _reach_reaches_thread(reach, thread_id, db=db)
+        return bool(snapshots[cache_key])
+
+    before = snapshot(REACH_DETAIL_KEYS[0])
+    after = snapshot(REACH_DETAIL_KEYS[1])
+    if REACH_DETAIL_KEYS[0] not in details:
+        return reaches(after)
+    return reaches(before) != reaches(after)
+
+
+def _connected_app_notes(
+    db: sqlite3.Connection, rows: list[sqlite3.Row], *, thread_id: str
+) -> list[dict]:
+    """The newest connected-app row that concerns this chat, per app.
+
+    Rows arrive newest first. An older row can concern a chat when a newer one
+    does not (an app removed from its project, then reconnected), so each app
+    keeps scanning until a row concerns the chat or its rows run out. Each
+    winner is handed on looking like a row addressed to the chat, without the
+    reach snapshots, so the note text, event details and collapsing stay as
+    they are for a per-chat row.
+    """
+    snapshots: dict = {}
+    decided: set[str] = set()
+    winners: dict[str, dict] = {}
+    distinct = {row["object_id"] for row in rows}
+    for row in rows:
+        app_id = row["object_id"]
+        if app_id in decided:
+            continue
+        try:
+            details = json.loads(row["details_json"] or "{}")
+        except (TypeError, ValueError):
+            details = None
+        if not isinstance(details, dict):
+            decided.add(app_id)
+            continue
+        if _concerns_thread(db, details, thread_id=thread_id, snapshots=snapshots):
+            winners[app_id] = {
+                "seq": row["seq"],
+                "object_kind": "thread_context",
+                "object_id": thread_id,
+                "change_kind": row["change_kind"],
+                "summary": row["summary"],
+                "created_at": row["created_at"],
+                "details_json": json.dumps(
+                    {k: v for k, v in details.items() if k not in REACH_DETAIL_KEYS},
+                    sort_keys=True,
+                ),
+            }
+            decided.add(app_id)
+        if len(decided) == len(distinct):
+            break
+    return list(winners.values())
+
+
+def _addressed_notes(
+    db: sqlite3.Connection, *, thread_id: str, after: int, through: int
+) -> list[sqlite3.Row | dict]:
+    """Notes addressed to the thread plus the app rows that concern it, newest first."""
+    notes = db.execute(
+        "SELECT *, 0 AS review_row FROM context_change_journal AS change "
+        "WHERE change.seq>? AND change.seq<=? "
+        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
+        "AND change.object_kind='thread_context' AND change.object_id=? "
+        "ORDER BY change.seq DESC LIMIT ?",
+        (after, through, thread_id, thread_id, DETAIL_LIMIT + 1),
+    ).fetchall()
+    return sorted(
+        [
+            *notes,
+            *_connected_app_notes(
+                db,
+                db.execute(
+                    APP_NOTE_READ_SQL, (after, through, thread_id, DETAIL_LIMIT + 1)
+                ).fetchall(),
+                thread_id=thread_id,
+            ),
+        ],
+        key=lambda row: row["seq"],
+        reverse=True,
+    )
+
 
 def relevant_changes(
     db: sqlite3.Connection,
@@ -35,22 +165,17 @@ def relevant_changes(
     after: int,
     through: int,
     watched: dict[str, str] | None = None,
-) -> tuple[list[sqlite3.Row], bool]:
+) -> tuple[list[sqlite3.Row | dict], bool]:
     """The journal rows this thread is owed, newest first, and whether more were cut.
 
     Notes addressed to the thread are read apart from the rest so a busy
-    document can never push one out of the window.
+    document can never push one out of the window. Connected-app rows are
+    reduced here to the ones that concern this thread and ride with those
+    notes, so they count against the same limit and the same overflow flag.
     """
     from infra.reviewer_watch import watch_json
 
-    notes = db.execute(
-        "SELECT *, 0 AS review_row FROM context_change_journal AS change "
-        "WHERE change.seq>? AND change.seq<=? "
-        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
-        "AND change.object_kind='thread_context' AND change.object_id=? "
-        "ORDER BY change.seq DESC LIMIT ?",
-        (after, through, thread_id, thread_id, DETAIL_LIMIT + 1),
-    ).fetchall()
+    notes = _addressed_notes(db, thread_id=thread_id, after=after, through=through)
     kept = notes[:DETAIL_LIMIT]
     kinds = ",".join("?" for _ in REVIEWER_CHANGE_KINDS)
     # ``+object_kind`` keeps this read on the seq range the thread missed. Production never runs

@@ -74,6 +74,32 @@ def test_a_digest_costs_the_same_however_long_the_journal_is(db, monkeypatch):
     assert _digest_steps(db) < short + 500
 
 
+def test_the_app_note_read_never_scans_the_whole_journal(db):
+    """The connected-app read runs under the write lock for every input."""
+    from infra.passive_relevant import APP_NOTE_READ_SQL
+
+    _journal(db, 4000)
+    db.executemany(
+        "INSERT INTO context_change_journal"
+        "(object_kind,object_id,change_kind,summary,actor_thread_id,created_at) "
+        "VALUES ('connected_app',?,'updated','app','other','2026-12-24T00:00:00+00:00')",
+        [(f"app-{index}",) for index in range(200)],
+    )
+    db.commit()
+
+    plan = [
+        str(row["detail"])
+        for row in db.execute(
+            "EXPLAIN QUERY PLAN " + APP_NOTE_READ_SQL, (0, 1_000_000, "thread", 101)
+        ).fetchall()
+    ]
+    assert any(
+        "idx_context_changes_object" in detail or "PRIMARY KEY" in detail
+        for detail in plan
+    ), plan
+    assert not any(detail.startswith("SCAN context_change_journal") for detail in plan), plan
+
+
 def test_each_kind_a_thread_is_owed_still_reaches_it(db, monkeypatch):
     from infra.passive_changes import append_change, materialize_pending_digest
     from infra.passive_relevant import agent_roster_scope_id

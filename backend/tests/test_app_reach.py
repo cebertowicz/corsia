@@ -108,6 +108,24 @@ def test_reach_replace_is_revision_checked_and_atomic() -> None:
     assert db.execute("SELECT revision FROM connected_apps WHERE id=?", (app["id"],)).fetchone()[0] == 1
 
 
+def _digest_for(db: sqlite3.Connection, thread_id: str) -> tuple[str, list[dict]]:
+    """What one chat reads from the journal since its first turn."""
+    from infra.passive_digest import build_digest
+    from infra.passive_relevant import relevant_changes
+
+    row = db.execute(
+        "SELECT user_id,project_id FROM threads WHERE id=?", (thread_id,)
+    ).fetchone()
+    through = db.execute(
+        "SELECT COALESCE(MAX(seq),0) FROM context_change_journal"
+    ).fetchone()[0]
+    rows, overflow = relevant_changes(
+        db, thread_id=thread_id, user_id=row["user_id"], project_id=row["project_id"],
+        after=0, through=through,
+    )
+    return build_digest(rows, overflow=overflow, clock=None)
+
+
 def test_reach_change_notifies_only_threads_whose_app_availability_changes() -> None:
     db = _db()
     app = create_app("GitHub", {}, {"mode": "all", "project_ids": [], "outside_projects": False}, db=db)
@@ -119,18 +137,17 @@ def test_reach_change_notifies_only_threads_whose_app_availability_changes() -> 
         expected_revision=1, db=db,
     )
 
-    notices = db.execute(
-        "SELECT object_id,summary,details_json FROM context_change_journal ORDER BY object_id"
-    ).fetchall()
-    assert {row["object_id"] for row in notices} == {"a-thread", "b-child-of-a", "gone", "outside"}
-    assert "b-thread" not in {row["object_id"] for row in notices}
-    assert all(row["summary"] == "GitHub: availability changed" for row in notices)
-    assert all(json.loads(row["details_json"])["path"] == f"connected_apps/{app['id']}" for row in notices)
+    for thread_id in ("a-thread", "b-child-of-a", "gone", "outside"):
+        _content, events = _digest_for(db, thread_id)
+        assert len(events) == 1, thread_id
+        assert events[0]["summary"] == "GitHub: availability changed", thread_id
+        assert events[0]["details"]["path"] == f"connected_apps/{app['id']}", thread_id
+    _content, events = _digest_for(db, "b-thread")
+    assert events == []
 
 
 def test_app_state_notices_collapse_to_the_latest_state_per_delivery() -> None:
     from connections.app_notices import append_app_notice
-    from infra.passive_digest import build_digest
 
     db = _db()
     app = create_app(
@@ -141,14 +158,146 @@ def test_app_state_notices_collapse_to_the_latest_state_per_delivery() -> None:
     append_app_notice(app["id"], "GitHub: working", db=db, state="working")
     append_app_notice(app["id"], "GitHub: failed", db=db, state="failed")
 
-    rows = db.execute(
-        "SELECT * FROM context_change_journal WHERE object_id='a-thread' ORDER BY seq DESC"
-    ).fetchall()
-    _content, events = build_digest(rows, overflow=False, clock=None)
+    _content, events = _digest_for(db, "a-thread")
 
     assert len(events) == 1
     assert events[0]["summary"] == "GitHub: failed"
     assert events[0]["details"]["state"] == "failed"
+
+
+def _announce_with_chat_count(chat_count: int) -> tuple[int, int]:
+    """Announce one state change over ``chat_count`` chats; return (rows written, statements)."""
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    for index in range(chat_count):
+        db.execute(
+            "INSERT INTO threads(id,user_id,project_id,created_at,updated_at) VALUES (?,?,?, 't','t')",
+            (f"busy-{index}", "person", "a"),
+        )
+    db.commit()
+    app = create_app(
+        "GitHub", {}, {"mode": "all", "project_ids": [], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        append_app_notice(app["id"], "GitHub: working", db=db, state="working")
+    finally:
+        db.set_trace_callback(None)
+    rows = db.execute("SELECT COUNT(*) FROM context_change_journal").fetchone()[0]
+    return rows, len(statements)
+
+
+def test_one_state_change_writes_one_row_whatever_the_chat_count() -> None:
+    small_rows, small_statements = _announce_with_chat_count(1)
+    large_rows, large_statements = _announce_with_chat_count(200)
+
+    assert (small_rows, large_rows) == (1, 1)
+    assert small_statements == large_statements
+
+
+def test_a_chat_the_app_does_not_reach_gets_nothing() -> None:
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    app = create_app(
+        "GitHub", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    append_app_notice(app["id"], "GitHub: working", db=db, state="working")
+
+    _content, events = _digest_for(db, "b-thread")
+
+    assert events == []
+
+
+def test_an_older_row_still_concerns_a_chat_when_a_newer_one_does_not() -> None:
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    app = create_app(
+        "GitHub", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    replace_reach(
+        app["id"], {"mode": "selected", "project_ids": ["b"], "outside_projects": False},
+        expected_revision=1, db=db,
+    )
+    append_app_notice(app["id"], "GitHub: working", db=db, state="working")
+
+    _content, events = _digest_for(db, "a-thread")
+
+    assert len(events) == 1
+    assert events[0]["summary"] == "GitHub: availability changed"
+
+
+def test_an_old_per_chat_row_and_a_new_app_row_give_one_note() -> None:
+    from connections.app_notices import append_app_notice
+    from infra.passive_changes import append_thread_context_note
+
+    db = _db()
+    app = create_app(
+        "GitHub", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    append_thread_context_note(
+        db, thread_id="a-thread", summary="GitHub: working",
+        details={"path": f"connected_apps/{app['id']}", "app_id": app["id"], "state": "working"},
+    )
+    append_app_notice(app["id"], "GitHub: failed", db=db, state="failed")
+
+    _content, events = _digest_for(db, "a-thread")
+
+    assert len(events) == 1
+    assert events[0]["summary"] == "GitHub: failed"
+    assert events[0]["details"]["state"] == "failed"
+
+
+def test_a_handed_off_app_note_carries_the_per_chat_shape() -> None:
+    from connections.app_notices import append_app_notice
+
+    db = _db()
+    app = create_app(
+        "GitHub", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    append_app_notice(app["id"], "GitHub: working", db=db, state="working")
+
+    _content, events = _digest_for(db, "a-thread")
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["object_kind"] == "thread_context"
+    assert event["object_id"] == "a-thread"
+    assert event["summary"] == "GitHub: working"
+    assert event["details"] == {
+        "path": f"connected_apps/{app['id']}", "app_id": app["id"], "state": "working",
+    }
+
+
+def test_chats_that_had_a_deleted_app_still_read_removed() -> None:
+    from connections.app_lifecycle import delete_app
+
+    db = _db()
+    app = create_app(
+        "GitHub", {}, {"mode": "selected", "project_ids": ["a"], "outside_projects": False}, db=db,
+    )
+    db.execute("DELETE FROM context_change_journal")
+    db.commit()
+    delete_app(app["id"], remove_keys=False, db=db)
+
+    _content, events = _digest_for(db, "a-thread")
+    assert len(events) == 1
+    assert events[0]["summary"] == "GitHub: removed"
+    _content, events = _digest_for(db, "b-thread")
+    assert events == []
 
 
 def test_expired_proposals_are_read_as_expired_and_lazily_declined() -> None:
