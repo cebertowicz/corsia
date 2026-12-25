@@ -210,6 +210,26 @@ def test_install_writes_the_description_that_was_shown(home):
     assert meta["description"] == shown == ("word " * 200).strip()
 
 
+def test_a_one_line_command_shows_an_excerpt_and_installs_its_whole_prompt(home):
+    roots, workspace = home
+    prompt = ("word " * 3000).strip()
+    (roots.claude / "commands" / "one-line.md").write_text(prompt + "\n")
+    shown = _offers(home)["one-line"]["description"]
+    assert len(shown) <= skills.COMMAND_EXCERPT_CHARS and shown.endswith("word…")
+
+    assert _install(home, _ids(_offers(home), "one-line"))[0]["outcome"] == "installed"
+    _, front, body = (workspace / "skills" / "one-line" / "SKILL.md").read_text().split("---\n", 2)
+    assert yaml.safe_load(front)["description"] == shown
+    assert body.strip() == prompt
+
+
+def test_a_command_with_its_own_long_description_keeps_it_whole(home):
+    roots, _workspace = home
+    said = ("word " * 200).strip()
+    (roots.claude / "commands" / "said.md").write_text(f"---\ndescription: {said}\n---\nSteps.\n")
+    assert _offers(home)["said"]["description"] == said
+
+
 def test_import_keeps_workflow_but_drops_upstream_handler(home):
     roots, workspace = home
     folder = _skill(roots.codex / "skills" / "with-handler", "with-handler", "carries a handler")

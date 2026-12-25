@@ -249,11 +249,12 @@ def _inside(path: str, root: str) -> bool:
 
 
 def discover(roots: Roots, *, excluded: Iterable[str | Path]) -> list[dict]:
-    """Every folder a session started in: newest first, deduped.
+    """The folders sessions started in, however many or old: newest first, deduped.
 
-    Each row is exactly ``{path, name, last_used, sources, is_git}``. A folder
-    that no longer exists, or that is one of ``excluded`` (CORSIA's own
-    workspace, state, install and config folders) or inside one, is left out.
+    Each row is exactly ``{path, name, last_used, sources, is_git}``. Left out: a
+    folder that no longer exists; one of ``excluded`` (CORSIA's own workspace,
+    state, install and config folders) or inside one; and one not named in the
+    first ``HEAD_BYTES`` of the session file read for it.
     """
     excluded_roots = tuple(os.path.realpath(str(root)) for root in excluded)
     seen: dict[str, dict] = {}

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-#: Git can print thousands of lines; its cause is at the end, so the end is kept.
+#: Git can print thousands of lines, and its cause is at the end, so the end is kept.
+#: Size: approved by the project owner as a few thousand characters. Six failures of the
+#: update check's git calls measured 46 to 246, so an ordinary one is far below it.
 GIT_FAILURE_CHARS = 4000
 CUT_MARK = "[earlier output cut] "
 
