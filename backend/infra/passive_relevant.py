@@ -29,6 +29,34 @@ def corsia_agent_contact_scope_id(user_id: str) -> str:
 # and agents on the thread, and nobody else is told.
 REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
 
+# Two ways to reach the same rows, for the one read in ``relevant_changes`` that covers
+# several kinds. It runs under the write lock each input is admitted in, so it takes
+# whichever is shorter: every row the thread missed, or the missed rows of each object the
+# thread can be owed news of. The first alone walks millions of rows for a thread that was
+# quiet for weeks; the second alone looks up every document a busy thread ever registered
+# to find the few rows it missed.
+_MISSED_ROWS = "context_change_journal AS change WHERE "
+_OWN_OBJECT_ROWS = (
+    "("
+    " SELECT 'artifact' AS kind, artifact_id AS id FROM artifact_registrations WHERE parent_thread_id=:thread"
+    " UNION SELECT 'artifact', json_extract(watch.value,'$.id') FROM json_each(:watched) AS watch"
+    " UNION SELECT 'plan', id FROM plans WHERE owner_kind='thread' AND owner_id=:thread"
+    " UNION SELECT object_kind, object_id FROM context_change_journal"
+    "  WHERE object_kind IN ('workspace_context','global_context') AND seq>:after"
+    " UNION VALUES ('project_context',:project), ('agent_roster',:roster), ('agent_roster',:contact)"
+    ") AS object CROSS JOIN context_change_journal AS change "
+    "WHERE change.object_kind=object.kind AND change.object_id=object.id AND "
+)
+
+
+def _own_objects_are_fewer(db: sqlite3.Connection, thread_id: str, missed: int) -> bool:
+    """Whether the thread has registered fewer documents than the ``missed`` rows it has to catch up on."""
+    counted = db.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM artifact_registrations WHERE parent_thread_id=? LIMIT ?)",
+        (thread_id, max(missed, 0)),
+    ).fetchone()[0]
+    return counted < missed
+
 # One journal row per connected-app state change, however many chats it reaches.
 # ``app`` steps through the distinct app ids in the journal, one index seek each
 # (a removed app has no other record), and each app's missed rows are then a range
@@ -192,53 +220,48 @@ def relevant_changes(
 
     notes = _addressed_notes(db, thread_id=thread_id, after=after, through=through)
     kept = notes[:DETAIL_LIMIT]
-    kinds = ",".join("?" for _ in REVIEWER_CHANGE_KINDS)
-    # ``+object_kind`` keeps this read on the seq range the thread missed. Production never runs
-    # ANALYZE, and without it the planner walks every artifact and plan row the journal ever had,
-    # under the write lock each input is admitted in.
+    source = _OWN_OBJECT_ROWS if _own_objects_are_fewer(db, thread_id, through - after) else _MISSED_ROWS
+    # ``+object_kind`` keeps the missed-rows read on the seq range. Production never runs
+    # ANALYZE, and without it the planner walks every artifact and plan row the journal ever had.
     others = db.execute(
         "SELECT change.*, change.object_kind='artifact' AND NOT EXISTS ("
         " SELECT 1 FROM artifact_registrations AS owner "
-        " WHERE owner.artifact_id=change.object_id AND owner.parent_thread_id=?"
-        ") AS review_row FROM context_change_journal AS change "
-        "WHERE change.seq>? AND change.seq<=? "
-        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
+        " WHERE owner.artifact_id=change.object_id AND owner.parent_thread_id=:thread"
+        f") AS review_row FROM {source}"
+        "change.seq>:after AND change.seq<=:through "
+        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>:thread) "
         "AND ("
         " (+change.object_kind='artifact' "
-        f" AND change.change_kind NOT IN ({kinds}) AND EXISTS ("
+        "  AND change.change_kind NOT IN (:reviewer_kind_1,:reviewer_kind_2) AND EXISTS ("
         "  SELECT 1 FROM artifact_registrations AS registration "
         "  WHERE registration.artifact_id=change.object_id "
-        "  AND registration.parent_thread_id=?))"
+        "  AND registration.parent_thread_id=:thread))"
         " OR (+change.object_kind='artifact' "
-        f"  AND change.change_kind IN ({kinds}) AND EXISTS ("
-        "  SELECT 1 FROM json_each(?) AS watch "
+        "  AND change.change_kind IN (:reviewer_kind_1,:reviewer_kind_2) AND EXISTS ("
+        "  SELECT 1 FROM json_each(:watched) AS watch "
         "  WHERE json_extract(watch.value,'$.id')=change.object_id "
         "  AND julianday(change.created_at)>=julianday(json_extract(watch.value,'$.since'))))"
         " OR (+change.object_kind='plan' AND EXISTS ("
         "  SELECT 1 FROM plans WHERE plans.id=change.object_id "
-        "  AND plans.owner_kind='thread' AND plans.owner_id=?))"
-        " OR (+change.object_kind='project_context' AND change.object_id=?)"
+        "  AND plans.owner_kind='thread' AND plans.owner_id=:thread))"
+        " OR (+change.object_kind='project_context' AND change.object_id=:project)"
         " OR +change.object_kind IN ('workspace_context', 'global_context')"
         " OR (+change.object_kind='agent_roster' AND ("
-        "  change.object_id=? OR (change.object_id=? AND ? IS NOT NULL)"
+        "  change.object_id=:roster OR (change.object_id=:contact AND :project IS NOT NULL)"
         " ))"
-        ") ORDER BY change.seq DESC LIMIT ?",
-        (
-            thread_id,
-            after,
-            through,
-            thread_id,
-            *REVIEWER_CHANGE_KINDS,
-            thread_id,
-            *REVIEWER_CHANGE_KINDS,
-            watch_json(watched or {}),
-            thread_id,
-            project_id,
-            agent_roster_scope_id(user_id, project_id),
-            corsia_agent_contact_scope_id(user_id),
-            project_id,
-            DETAIL_LIMIT + 1,
-        ),
+        ") ORDER BY change.seq DESC LIMIT :rows",
+        {
+            "thread": thread_id,
+            "after": after,
+            "through": through,
+            "reviewer_kind_1": REVIEWER_CHANGE_KINDS[0],
+            "reviewer_kind_2": REVIEWER_CHANGE_KINDS[1],
+            "watched": watch_json(watched or {}),
+            "project": project_id,
+            "roster": agent_roster_scope_id(user_id, project_id),
+            "contact": corsia_agent_contact_scope_id(user_id),
+            "rows": DETAIL_LIMIT + 1,
+        },
     ).fetchall()
     room = DETAIL_LIMIT - len(kept)
     overflow = len(notes) > DETAIL_LIMIT or len(others) > room

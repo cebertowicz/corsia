@@ -38,12 +38,13 @@ def _journal(db: sqlite3.Connection, count: int, kinds=_KINDS) -> None:
     )
 
 
-def _digest_steps(db: sqlite3.Connection) -> int:
-    """SQLite VM steps one digest takes, for a thread that has missed exactly one change."""
+def _digest_steps(db: sqlite3.Connection, unowed: int = 0) -> int:
+    """SQLite VM steps one digest takes, for a thread that missed one change it is owed and ``unowed`` others."""
     from infra.passive_changes import append_change, materialize_pending_digest
 
     head = db.execute("SELECT COALESCE(MAX(seq),0) FROM context_change_journal").fetchone()[0]
     db.execute("UPDATE threads SET last_context_change_seq=? WHERE id='thread'", (head,))
+    _journal(db, unowed, _KINDS[:4])  # app rows have their own read, tested below
     append_change(
         db, object_kind="artifact", object_id="artifact", change_kind="updated", summary="missed",
     )
@@ -73,6 +74,76 @@ def test_a_digest_costs_the_same_however_long_the_journal_is(db, monkeypatch):
     short = _digest_steps(db)
     _journal(db, 4000)
     assert _digest_steps(db) < short + 500
+
+
+def test_a_digest_costs_the_same_however_much_a_quiet_thread_missed(db, monkeypatch):
+    monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+    _digest_steps(db)  # the first digest also creates rows the later ones reuse
+    few = _digest_steps(db, unowed=20)
+    assert _digest_steps(db, unowed=4000) < few + 500
+
+
+def test_a_caught_up_thread_does_not_look_up_every_document_it_registered(db, monkeypatch):
+    monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+    _digest_steps(db)
+    few = _digest_steps(db)
+    for index in range(1000):
+        db.execute(
+            "INSERT INTO artifact_identities(id,integration,type,external_id,created_at,updated_at) "
+            "VALUES (?,'github','pr',?,'t0','t0')", (f"document-{index}", f"document-{index}"),
+        )
+        db.execute(
+            "INSERT INTO artifact_registrations(id,artifact_id,parent_thread_id,created_at,updated_at) "
+            "VALUES (?,?,'thread','t0','t0')", (f"registration-{index}", f"document-{index}"),
+        )
+    assert _digest_steps(db) < few + 500
+
+
+@pytest.mark.parametrize("own_objects", (False, True))
+def test_both_reads_return_the_same_rows(db, monkeypatch, own_objects):
+    from infra.passive_relevant import agent_roster_scope_id, corsia_agent_contact_scope_id, relevant_changes
+
+    monkeypatch.setattr("infra.passive_relevant._own_objects_are_fewer", lambda *_args: own_objects)
+    db.execute(
+        "INSERT INTO plans (id,owner_kind,owner_id,created_at,updated_at) "
+        "VALUES ('my-plan','thread','thread','t0','t0')"
+    )
+    # (kind, id, change, actor, created, owed)
+    rows = (
+        ("artifact", "artifact", "updated", "other", "2026-12-24", True),
+        ("artifact", "artifact", "updated", "thread", "2026-12-24", False),  # its own change
+        ("artifact", "artifact", "content_edited", "other", "2026-12-24", False),  # registered, not reviewing
+        ("artifact", "reviewed", "content_edited", "other", "2026-12-24", True),
+        ("artifact", "reviewed", "content_edited", "other", "2026-12-20", False),  # before the request
+        ("artifact", "reviewed", "updated", "other", "2026-12-24", False),  # reviewing, not registered
+        ("artifact", "unrelated", "updated", "other", "2026-12-24", False),
+        ("plan", "my-plan", "updated", None, "2026-12-24", True),
+        ("plan", "someone-elses-plan", "updated", None, "2026-12-24", False),
+        ("project_context", "project", "updated", None, "2026-12-24", True),
+        ("project_context", "another-project", "updated", None, "2026-12-24", False),
+        ("workspace_context", "workspace", "updated", None, "2026-12-24", True),
+        ("global_context", "global", "updated", None, "2026-12-24", True),
+        ("agent_roster", agent_roster_scope_id("user", "project"), "updated", None, "2026-12-24", True),
+        ("agent_roster", corsia_agent_contact_scope_id("user"), "updated", None, "2026-12-24", True),
+        ("agent_roster", "user:other:workspace", "updated", None, "2026-12-24", False),
+    )
+    after = db.execute("SELECT COALESCE(MAX(seq),0) FROM context_change_journal").fetchone()[0]
+    db.executemany(
+        "INSERT INTO context_change_journal"
+        "(object_kind,object_id,change_kind,summary,actor_thread_id,created_at) VALUES (?,?,?,?,?,?)",
+        [(kind, object_id, change, str(owed), actor, f"{day}T00:00:00+00:00")
+         for kind, object_id, change, actor, day, owed in rows],
+    )
+
+    found, overflow = relevant_changes(
+        db, thread_id="thread", user_id="user", project_id="project", after=after, through=after + len(rows),
+        watched={"reviewed": "2026-12-23T00:00:00+00:00"},
+    )
+
+    expected = [after + index for index, row in enumerate(rows, 1) if row[-1]]
+    assert [row["seq"] for row in found] == expected[::-1]
+    assert [row["object_id"] for row in found if row["review_row"]] == ["reviewed"]
+    assert overflow is False
 
 
 def test_the_app_note_read_visits_only_the_app_rows_a_thread_missed(db):
