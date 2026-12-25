@@ -1,0 +1,103 @@
+"""A history search ranks from the text index, then reads message rows in short reads.
+
+A common word matches a large share of all messages. One statement over their full rows kept a
+single database read open for as long as that took, and the write log can't be reused past an
+open read.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from infra.thread_confinement import Reader
+from tools.query_helpers import _MATCHES_PER_READ, search_messages_fts
+
+MATCHES = 3 * _MATCHES_PER_READ
+THREADS = ("t-one", "t-two")
+
+
+@pytest.fixture
+def search_db(isolated_db):  # noqa: ARG001 - isolated_db builds the schema
+    """Three reads' worth of matching messages, mostly the assistant's, over two threads."""
+    from infra import database
+    from infra.db_connection import register_message_sql_functions
+    from infra.db_fts import _init_comment_fts, _init_messages_fts
+
+    db = database.get_db()
+    for thread_id in THREADS:
+        db.execute(
+            "INSERT INTO threads(id,user_id,model,title,created_at,updated_at) VALUES (?,'u','m','T','t','t')",
+            (thread_id,),
+        )
+    _init_messages_fts(db)
+    _init_comment_fts(db)
+    # Lengths differ, so scores do; every 40th message is a person's.
+    db.executemany(
+        "INSERT INTO messages(id,thread_id,role,content,created_at,delivery_state,seq) VALUES (?,?,?,?,'t','delivered',?)",
+        [
+            (f"m{index}", THREADS[index % 2], "user" if index % 40 == 0 else "assistant",
+             "heron " + "filler " * (index * 7 % MATCHES), index)
+            for index in range(MATCHES)
+        ],
+    )
+    db.commit()
+    db.close()
+    connection = sqlite3.connect(database.DB_PATH)
+    connection.row_factory = sqlite3.Row
+    register_message_sql_functions(connection)
+    yield connection
+    connection.close()
+
+
+@pytest.mark.parametrize("where, filters, limit", (
+    ("1", {}, 20),
+    ("m.role='user'", {"sender": "human"}, 14),
+    ("m.role='user'", {"sender": "human"}, 50),  # more than there are
+    ("m.thread_id='t-two'", {"thread_id": "t-two"}, 50),
+    ("m.thread_id='t-one' AND m.role='user'", {"thread_id": "t-one", "sender": "human"}, 3),
+))
+def test_the_best_ranked_messages_that_pass_the_filters_are_returned_in_rank_order(search_db, where, filters, limit):
+    expected = search_db.execute(
+        "SELECT m.id, bm25(messages_fts) AS score FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid "
+        f"WHERE messages_fts MATCH 'heron' AND {where} ORDER BY score LIMIT ?", (limit,),
+    ).fetchall()
+
+    found = search_messages_fts(search_db, "heron", reader=Reader.person(), limit=limit, **filters)
+
+    assert [row["id"] for row in found] == [row["id"] for row in expected]
+    assert [row["bm25_score"] for row in found] == pytest.approx([row["score"] for row in expected])
+
+
+def test_a_search_stops_reading_messages_once_it_has_enough(search_db):
+    statements: list[str] = []
+    search_db.set_trace_callback(statements.append)
+
+    assert len(search_messages_fts(search_db, "heron", reader=Reader.person(), limit=20)) == 20
+
+    assert len([sql for sql in statements if "json_each" in sql and "m.content" in sql]) == 1
+
+
+def test_the_write_log_can_be_emptied_between_a_searchs_reads(search_db):
+    from infra import database
+
+    other = sqlite3.connect(database.DB_PATH, timeout=0)
+    emptied: list[bool] = []
+
+    def write_and_checkpoint(sql: str) -> None:
+        """Runs as each of the search's statements starts, before it reads anything."""
+        if "m.content" in sql:
+            other.execute("UPDATE threads SET title=title || '.' WHERE id='t-one'")
+            other.commit()
+            emptied.append(other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0)
+
+    search_db.set_trace_callback(write_and_checkpoint)
+    try:
+        found = search_messages_fts(search_db, "heron", reader=Reader.person(), sender="human", limit=50)
+    finally:
+        search_db.set_trace_callback(None)
+        other.close()
+
+    assert len(found) == MATCHES // 40
+    assert emptied == [True] * 3
