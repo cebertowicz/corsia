@@ -312,14 +312,14 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 			await recovered('Show this list');
 			await pressAndFail('Show this list', '[data-list="sorted"]');
 		});
-		it('Show latest', async () => {
+		it('Show updates', async () => {
 			await shown({ waiting: 1 });
 			await leave();
 			failCounts = true;
 			await shownAgain({ waiting: 2 }, {}, {});
 			await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
-			await recovered('Show latest');
-			await pressAndFail('Show latest', '.old');
+			await recovered('Show updates');
+			await pressAndFail('Show updates', '.old');
 		});
 		it('Show your corrections', async () => {
 			failCounts = true;
@@ -397,10 +397,10 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		const before = words(host.querySelector('.loaded'));
 		failCounts = false;
 		connectionState.set('connected');
-		await vi.waitFor(() => { flushSync(); expect(button('Show latest')).toBeDefined(); });
+		await vi.waitFor(() => { flushSync(); expect(button('Show updates')).toBeDefined(); });
 		expect(words(host.querySelector('.loaded'))).toBe(before);
-		expect(document.activeElement).toBe(button('Show latest'));
-		button('Show latest')!.click();
+		expect(document.activeElement).toBe(button('Show updates'));
+		button('Show updates')!.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
 		await vi.waitFor(() => { flushSync(); expect(host.querySelector('.read-failed')).toBeNull(); });
 		expect(document.activeElement?.id).toBe('corrected-title');

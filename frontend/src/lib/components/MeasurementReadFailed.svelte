@@ -8,7 +8,7 @@
 	import ErrorReference from './ui/ErrorReference.svelte';
 	import Spinner from './ui/Spinner.svelte';
 
-	/** `show`: what the button that takes its place says once it can be read, and `of`: what that is, where two could say the same. `again`: a press is being read. `brief`: one short line, ending where it stands. */
+	/** `show`: what the button that takes its place says once it can be read, and `of`: what that is, for a screen reader. `again`: a press is being read. `brief`: one short line, ending where it stands. */
 	let { problem, what, show, of, again, brief = false, onpress }: { problem: Failed; what: string; show: string; of?: string; again: boolean; brief?: boolean; onpress: () => void } = $props();
 	const press = () => { if (!again) onpress(); };
 </script>

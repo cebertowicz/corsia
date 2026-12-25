@@ -387,22 +387,22 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.unroute(/\/corrected-mistakes\?/);
 			const body = countsBody('ideal');
 			await page.route(/\/corrected-mistakes\?/, (route) => route.fulfill({ json: { ...body, set_aside: body.set_aside + 1 } }));
-			const latest = section(page).getByRole('button', { name: 'Show latest' });
+			const latest = section(page).getByRole('button', { name: 'Show updates' });
 			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await settle(page);
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await toSection(page);
-			await shot(page, 'latest-ready');
+			await shot(page, 'updates-ready');
 			await takesTap(page, latest, seen);
 			await failsAgain(page, latest, /\/corrected-mistakes\?/, section(page).locator('.old'));
 			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await latest.click();
 			await expect(countButton(page, 'set_aside')).toContainText(String(body.set_aside + 1));
 			await expect(latest).toHaveCount(0);
-			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show latest');
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show updates');
 			await expect(section(page).locator('[data-list="waiting"] .problem')).toHaveCount(1);
 			await expect(listItems(page, 'waiting')).toHaveCount(0);
-			seen.push('"Show latest" took the line\'s place and nothing moved; pressed, the new count showed, and the failed list kept its own line');
+			seen.push('"Show updates" took the line\'s place and nothing moved; pressed, the new count showed, and the failed list kept its own line');
 		});
 		for (const width of size.width === 393 ? [393, 320] : [size.width]) await step(`4i. A first load that failed offers the corrections with no press, and nothing moves, at ${width}`, 'error', async (page, seen) => {
 			await page.setViewportSize({ width, height: page.viewportSize()!.height });

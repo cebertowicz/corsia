@@ -327,7 +327,7 @@
   <h3 id="corrected-title" tabindex="-1">Mistakes you corrected</h3>
   <p class="refreshing" class:on={refreshing} aria-hidden="true">Refreshing…</p>
   <p class="sr-only" role="status">{refreshing ? 'Refreshing…' : ''}</p>
-  <div class="old" class:on={shown && failed}>{#if shown && failed}<MeasurementReadFailed problem={failed} what="Couldn’t refresh." show="Show latest" brief again={retrying} onpress={() => void retry()} />{/if}</div>
+  <div class="old" class:on={shown && failed}>{#if shown && failed}<MeasurementReadFailed problem={failed} what="Couldn’t refresh." show="Show updates" of="Mistakes you corrected" brief again={retrying} onpress={() => void retry()} />{/if}</div>
  </div>
  <div class="swap">
   {#if !shown && !failed}<div class="skeleton" role="status" aria-label="Loading mistakes you corrected" out:peerFade></div>
