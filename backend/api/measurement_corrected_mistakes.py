@@ -2,23 +2,44 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any, Literal
 
 from fastapi import Depends, Query
 
 from api.measurement_scope import validate_scope
-from api.measurement_workflow_threads import plan_targets
 from core.correction_points import correction_counts, correction_list
+from core.correction_points_private import LocalOnly
 from core.measurement_scope import MeasurementScope
 from infra.auth import require_human_user
 from infra.database import get_db
 from infra.db_async import run_bulk
+from infra.packed_rows import fetch_all
+from plans.public import newest_attachment_sql
 
 # Sizes one reply, never what can be read: ``next_offset`` reaches every row. Each read finds every noted
 # correction first, so a page of 200 takes about as long as one of 6 (37 and 32 ms over 5,000 corrections)
 # and smaller pages would only add requests.
 PAGE_MAX = 200
+
+# From each task's plan up to the plan of a chat that is no subagent. A subagent's plan hangs under the step the plan
+# pane shows it under, finished or not: a correction often comes after its work was accepted. Subagents of subagents
+# are few; the bound ends a malformed loop.
+_SHOWN_IN_SQL = f"""
+    WITH RECURSIVE climb(node_id,plan_id,step_id,height) AS (
+      SELECT n.id,n.plan_id,NULL,0 FROM plan_nodes n WHERE n.id IN (SELECT value FROM json_each(:nodes))
+      UNION ALL
+      SELECT c.node_id,held.plan_id,held.id,c.height+1 FROM climb c
+        CROSS JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'
+        CROSS JOIN threads t ON t.id=p.owner_id AND t.spawned_by IS NOT NULL
+        CROSS JOIN plan_nodes held ON held.id={newest_attachment_sql('p')} AND held.archived_at IS NULL
+      WHERE c.height<8
+    )
+    SELECT c.node_id,p.owner_id AS thread_id,c.step_id FROM climb c
+      JOIN plans p ON p.id=c.plan_id AND p.owner_kind='thread'
+      JOIN threads t ON t.id=p.owner_id AND t.spawned_by IS NULL
+"""
 
 
 async def _scoped(read, project: str, agent: str, user: dict, *args: Any, **page: Any) -> dict[str, Any]:
@@ -38,16 +59,17 @@ def list_with_plan_targets(
     """One page of one list, and where each task it names opens.
 
     ``plan_target`` holds the chat whose plan shows the task, the row to go to (its step, when one is known) and,
-    for work in a subagent's plan, the step that plan hangs under. It is null when nothing can be opened: a
-    deleted task, a subagent's plan nothing holds any more, or a Local only task, whose chat stays unnamed.
+    for work in a subagent's plan, the step that plan hangs under. It is null for a deleted task, for a subagent's
+    plan no step holds, and when the task's chat or the chat it would open is Local only: neither is named.
     """
     page = correction_list(db, user_id, scope, name, limit=limit, offset=offset)
     tasks = [task for item in page["items"] for task in item.get("about") or ()]
     rows = [_plan_row(task) for task in tasks]
-    targets = plan_targets(db, {row for row in rows if row is not None})
+    found = fetch_all(db, _SHOWN_IN_SQL, {"nodes": json.dumps(sorted({row for row in rows if row is not None}))})
+    private = LocalOnly(db)
+    targets = {row["node_id"]: dict(row) for row in found if not private.thread(row["thread_id"])}
     for task, row in zip(tasks, rows, strict=True):
-        target = targets.get(row)
-        task["plan_target"] = {**target, "node_id": row} if target else None
+        task["plan_target"] = targets.get(row)
     return page
 
 

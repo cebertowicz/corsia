@@ -8,7 +8,8 @@ import pytest
 from api.measurement_corrected_mistakes import list_with_plan_targets
 from core.measurement_scope import validate_scope
 from infra.database import get_db
-from plans import service
+from infra.project_fence import record_local_only_cut
+from plans import mutations, service
 from plans.delegation import attach_spawned_thread
 from tests import correction_points_fixtures as seed
 from tests.correction_points_fixtures import PERSON
@@ -44,6 +45,12 @@ def _targets(db, *about: dict[str, str]) -> list:
     return [task["plan_target"] for task in item["about"]]
 
 
+def _listed_again(db) -> list:
+    (item,) = list_with_plan_targets(
+        db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    return [task["plan_target"] for task in item["about"]]
+
+
 def test_a_task_opens_in_its_own_agents_plan(db):
     task = _task(db, "owner")
 
@@ -60,18 +67,64 @@ def test_a_known_step_is_the_row_to_go_to(db):
     ]
 
 
-def test_a_subagents_task_opens_under_the_step_that_holds_its_plan(db):
-    holder = _task(db, "owner", "Delegated work")
-    service.transition_node(holder, "active", db=db)
-    seed.add_thread(db, "worker", project="home")
-    db.execute("UPDATE threads SET spawned_by='owner' WHERE id='worker'")
-    inner = _task(db, "worker")
-    assert _targets(db, {"task_id": inner}) == [None], "a plan nothing holds cannot be reached"
-    attach_spawned_thread(holder, "worker", actor_id="owner", db=db)
+def _worker(db, name: str, parent: str) -> None:
+    seed.add_thread(db, name, project="home")
+    db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent, name))
 
-    (item,) = list_with_plan_targets(
-        db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
-    assert item["about"][0]["plan_target"] == {"thread_id": "owner", "node_id": inner, "step_id": holder}
+
+def _handed(db, parent: str, worker: str) -> str:
+    """A step of the parent's plan that hands its work to this subagent."""
+    step = _task(db, parent, f"Work for {worker}")
+    service.transition_node(step, "active", db=db)
+    attach_spawned_thread(step, worker, actor_id=parent, db=db)
+    return step
+
+
+def _finish(db, step: str) -> None:
+    mutations.request_review(step, evidence="Sent", owner_thread_id="owner", actor_id="owner", db=db)
+    service.transition_node(step, "accepted", actor_id="owner", verification_result="passed", verified_by="owner", db=db)
+
+
+def test_a_subagents_task_opens_under_the_step_that_holds_its_plan(db):
+    _worker(db, "worker", "owner")
+    inner = _task(db, "worker")
+    assert _targets(db, {"task_id": inner}) == [None], "a plan no step holds cannot be reached"
+    step = _handed(db, "owner", "worker")
+
+    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": step}]
+
+
+def test_a_finished_step_still_shows_its_subagents_task_until_a_newer_step_does(db):
+    _worker(db, "worker", "owner")
+    inner = _task(db, "worker")
+    first = _handed(db, "owner", "worker")
+    _finish(db, first)
+    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": first}]
+
+    second = _handed(db, "owner", "worker")
+    assert _listed_again(db) == [{"thread_id": "owner", "node_id": inner, "step_id": second}]
+
+
+def test_a_subagents_subagent_opens_in_the_first_chat_that_is_no_subagent(db):
+    _worker(db, "worker", "owner")
+    _worker(db, "helper", "worker")
+    inner = _task(db, "helper")
+    step = _handed(db, "owner", "worker")
+    _handed(db, "worker", "helper")
+
+    assert _targets(db, {"task_id": inner}) == [{"thread_id": "owner", "node_id": inner, "step_id": step}]
+
+
+def test_a_chat_that_left_a_local_only_project_is_not_named_by_its_subagents_task(db):
+    _worker(db, "worker", "owner")
+    inner = _task(db, "worker")
+    step = _handed(db, "owner", "worker")
+    record_local_only_cut(db, thread_id="owner", from_project_id="sealed")
+
+    reply = _listed(db, {"task_id": inner})
+    assert reply["items"][0]["about"][0]["title"] == "Write the letter", "the task itself is not private"
+    assert reply["items"][0]["about"][0]["plan_target"] is None
+    assert step not in json.dumps(reply) and '"owner"' not in json.dumps(reply)
 
 
 def test_a_deleted_task_opens_nothing(db):
