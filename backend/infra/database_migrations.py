@@ -452,8 +452,8 @@ def require_backup_room(source: Path, from_version: int) -> None:
     and a refusal then names the clone's smaller need. What deleting older backups
     would free is read last, only when neither fits as the disk stands: macOS can
     take minutes to answer it for a large cloned backup, and an update waits on
-    this check. Running work can change the need and the free space meanwhile, so
-    both backups are weighed again after it. A pass is not leave to copy pages:
+    this check. The WAL can shrink during that read, so the clone's need is measured
+    again after it; the free space is not. A pass is not leave to copy pages:
     ``_ensure_backup_room`` checks the copy's own room.
     """
     required, free, _ = _backup_room_state(source)
