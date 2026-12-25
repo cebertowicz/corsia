@@ -197,6 +197,22 @@ def test_invalid_attribute_values_keep_the_row_and_explain_each_drop(tmp_path: P
     assert 'attribute "extra" is not declared' in joined
 
 
+@pytest.mark.parametrize("sent", ["mail.e2x0", "a", "zz"])
+def test_a_refusal_lists_the_nearest_names_and_does_not_grow_with_the_file(tmp_path: Path, sent: str) -> None:
+    db = world(tmp_path)
+    kinds = ", ".join(f"k{n:03}" for n in range(400))
+    events = "".join(f"  mail.e{n:03}:\n    attributes: {{ref: id, kind: {{enum: [{kinds}]}}}}\n    dedupe: [ref]\n" for n in range(400))
+    sync(db, owner_thread_id=OTHER, path=f"/w/.threads/{OTHER}/measures.yaml", text=f"schema: corsia.measures/1\nnamespace: mail\nevents:\n{events}")
+    send = lambda name, attributes: admit(db, source="agent", provenance="agent_recorded", owner_thread_id=OTHER, event_name=name, attributes=attributes, run_id="r")  # noqa: E731
+    send(sent, {})
+    undeclared = status(db, OTHER)["recent_refusals"][-1]
+    assert undeclared.count("mail.e") == 20 + sent.startswith("mail.e") and "and 380 more in your measures.yaml" in undeclared
+    assert sent != "mail.e2x0" or "mail.e299, mail.e300" in undeclared
+    dropped = " ".join(send("mail.e001", {"ref": "m1", "kind": "k2x"}).notes)
+    assert "k299, k300" in dropped and "and 380 more in your measures.yaml; the attribute was dropped" in dropped
+    assert len(undeclared) < 500 and len(dropped) < 500
+
+
 def test_registry_loads_from_the_database_after_a_restart(tmp_path: Path) -> None:
     db = world(tmp_path)
     REGISTRY.reset()

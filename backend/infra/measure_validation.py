@@ -26,8 +26,7 @@ _RESERVED = {
 # the registry adds them to each event's specs, and admission removes them from an emitter's attributes.
 STAMPED_ATTRIBUTES = ("run_id", "workflow_ref", "workflow_version")
 _KINDS = {"id", "login", "count", "num"}
-# ``keep_days`` is accepted because earlier files set it; an event may carry any past time, so it does nothing.
-_EVENT_FIELDS = {"attributes", "dedupe", "corroborate", "keep_days", "use", "since", "default_delivery", "event_class"}
+_EVENT_FIELDS = {"attributes", "dedupe", "corroborate", "use", "since", "default_delivery", "event_class"}
 
 Item = tuple[str, str, dict[str, Any]]
 _BOOL = "tag:yaml.org,2002:bool"
@@ -121,6 +120,8 @@ def _event_items(data: dict[str, Any], namespace: str, lines: Lines) -> list[Ite
         path = ("events", name)
         if not isinstance(name, str) or not name.startswith(namespace + "."):
             raise fail(lines, path, f"event {name} is outside namespace {namespace}; declare only {namespace}.* events.")
+        if isinstance(spec, dict) and "keep_days" in spec:  # earlier files set it, some to keep old events out
+            raise fail(lines, path + ("keep_days",), f"event {name} sets keep_days, which no longer does anything: an event can carry any past date. Remove the line.")
         if not isinstance(spec, dict) or set(spec) - _EVENT_FIELDS:
             raise fail(lines, path, f"event {name} has an unknown field; use attributes, dedupe, corroborate, use, since, default_delivery or event_class.")
         _check_event(name, spec, lines)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from bisect import bisect
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -19,6 +20,9 @@ from infra.outcome_events import RecordResult, count_outcome_event, record_outco
 UNNAMED_LINE = "(measure line)"
 UNDECLARED = "(undeclared)"
 NOT_YOURS = "(not yours)"
+# How many declared names or values one refusal lists. A file can hold any number, and status returns an
+# agent's last refusals whole, so a text that listed them all would bury the others. The file has the rest.
+LISTED = 20
 _KIND_RULES = {
     "id": "1 to 200 characters from letters, digits and _ . : # / @ + -, and not a credential",
     "login": "1 to 200 characters from letters, digits and _ . : # / @ + -, and not a credential",
@@ -52,7 +56,7 @@ def admit(
     entry = state.events.get(event_name)
     if entry is None:
         names = sorted(name for name, declared in state.events.items() if declared.owner == owner_thread_id)
-        return _refuse(db, owner_thread_id, UNDECLARED, "name_undeclared", f'"{_shown(event_name)}" is not declared in your measures.yaml (declared: {", ".join(names) or "none"}); the record was dropped. Declare it and run measure_sync.')
+        return _refuse(db, owner_thread_id, UNDECLARED, "name_undeclared", f'"{_shown(event_name)}" is not declared in your measures.yaml (declared: {_listed(names, _shown(event_name)) or "none"}); the record was dropped. Declare it and run measure_sync.')
     if entry.owner != owner_thread_id:
         refusal = namespace_refusal(event_name.split(".", 1)[0], entry.owner, state.namespaces_of(owner_thread_id))
         return _refuse(db, owner_thread_id, NOT_YOURS, "namespace_not_owned", f"{refusal} The record was dropped.")
@@ -60,9 +64,9 @@ def admit(
     stamps = {key: value for key, value in (("run_id", run_id), ("workflow_ref", workflow_ref), ("workflow_version", workflow_version)) if value}
     stripped = [key for key in attributes if key in STAMPED_ATTRIBUTES]
     merged = {**{k: v for k, v in attributes.items() if k not in STAMPED_ATTRIBUTES}, **stamps}
-    late = _time_problem(event_name, ts)
-    if late:
-        return refuse("record_refused", late)
+    bad_time = _time_problem(event_name, ts)
+    if bad_time:
+        return refuse("record_refused", bad_time)
     event_ts = ts or datetime.now(timezone.utc).isoformat()
     if entry.since is not None and entry.since["as"] not in merged:
         _stamp_since(db, entry, merged, event_ts, project_id, owner_thread_id)
@@ -178,6 +182,15 @@ def _shown(value: Any) -> str:
     return "[credential]" if contains_credential(text) else text[:60]
 
 
+def _listed(names: list[str], sent: str) -> str:
+    """``names`` for a refusal text; of more than ``LISTED``, those nearest ``sent`` in the alphabet."""
+    if len(names) <= LISTED:
+        return ", ".join(names)
+    ordered = sorted(names)
+    first = min(max(bisect(ordered, sent) - LISTED // 2, 0), len(ordered) - LISTED)
+    return f"{', '.join(ordered[first:first + LISTED])} and {len(ordered) - LISTED:,} more in your measures.yaml"
+
+
 def _drop_text(event_name: str, entry: DeclaredEvent, key: str, value: Any) -> str:
     """The §5 text for one attribute the filter dropped."""
     if key in STAMPED_ATTRIBUTES:
@@ -186,6 +199,6 @@ def _drop_text(event_name: str, entry: DeclaredEvent, key: str, value: Any) -> s
     if declared is None:
         return f'{event_name}: attribute "{_shown(key)}" is not declared; the attribute was dropped. Declare it on the event and run measure_sync, or stop sending it.'
     if isinstance(declared, dict):
-        allowed = ", ".join(declared["enum"])
+        allowed = _listed(declared["enum"], _shown(value))
         return f'{event_name}: attribute "{key}" value "{_shown(value)}" is not one of {allowed}; the attribute was dropped. Send one of those values, or add "{_shown(value)}" to the enum and run measure_sync.'
     return f'{event_name}: attribute "{key}" value "{_shown(value)}" is not a valid {declared} ({_KIND_RULES[declared]}); the attribute was dropped. Send a plain {declared}.'

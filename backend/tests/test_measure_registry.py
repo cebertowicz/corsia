@@ -375,11 +375,16 @@ def test_kept_attributes_do_not_depend_on_whether_the_registry_is_loaded() -> No
     assert connection.execute("SELECT attributes FROM outcome_events").fetchone()[0] == '{"message_ref":"m1"}'
 
 
-@pytest.mark.parametrize("value", ["30", "801", "forever"])
-def test_a_file_that_still_sets_keep_days_syncs_and_its_event_loads(value: str) -> None:
+@pytest.mark.parametrize("value", ["30", "2026-01-01"])
+def test_keep_days_is_refused_at_its_line_and_what_was_synced_with_it_still_loads(value: str) -> None:
     connection = db()
+    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES)
+    stored = connection.execute("SELECT spec_json FROM measure_definitions WHERE name='mail.triaged'").fetchone()[0]
+    connection.execute("UPDATE measure_definitions SET spec_json=? WHERE name='mail.triaged'", (json.dumps({**json.loads(stored), "keep_days": 30}),))
     text = MEASURES.replace("    dedupe: [message_ref, run_id]", f"    dedupe: [message_ref, run_id]\n    keep_days: {value}")
-    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=text)
+    line = text.splitlines().index(f"    keep_days: {value}") + 1
+    with pytest.raises(ValueError, match=rf"line {line}\b.*keep_days, which no longer does anything.*Remove the line"):
+        sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=text)
     REGISTRY.reset()
     REGISTRY.rebuild(connection)
     assert set(REGISTRY.events) == {"mail.triaged"}
