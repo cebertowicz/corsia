@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from plans.intent_creation import MAX_INTENT_BYTES
+from plans.intent_creation import MAX_INTENT_CHARS
 from tests.test_workflow_runs import SHIP_BODY, SHIP_STEPS, Run
 from tools import add_needs_workflow
 from tools.add_needs_workflow import DELIVERABLE_REFUSAL, DELIVERABLE_TOO, TASK_REFUSAL
@@ -143,7 +143,7 @@ async def test_an_edit_that_raises_the_size_is_not_asked(run):
 
 
 @pytest.mark.parametrize("field", ["no_workflow_reason", "deliverable"])
-@pytest.mark.parametrize("value", ["   ", "x" * (MAX_INTENT_BYTES + 1)])
+@pytest.mark.parametrize("value", ["   ", "x" * (MAX_INTENT_CHARS + 1)])
 async def test_a_blank_or_oversized_stated_field_is_refused(run, field, value):
     params = {"no_workflow_reason": REASON, "deliverable": DELIVERABLE, field: value}
 

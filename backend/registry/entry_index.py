@@ -1,4 +1,4 @@
-"""Which cleanup entries a path touches: a Keep's, a registration's or a waiting draft's file."""
+"""Which cleanup entries a path touches: a Keep's, a registration's, a waiting draft's or a script's."""
 
 from __future__ import annotations
 
@@ -28,7 +28,9 @@ class EntryIndex:
         self._locations: set[Location] = set()
         self._at: dict[Path, list[Location]] = {}
         self._below: dict[Path, list[Location]] = {}
-        self._known: dict[tuple[str | Path, bool], tuple[Location, ...]] = {}
+        self._in_root: dict[Path, list[Location]] = {}
+        self._roots_below: dict[Path, list[Path]] = {}
+        self._known: dict[tuple[str | Path, bool, bool], tuple[Location, ...]] = {}
 
     def include(self, locations: Iterable[Location]) -> None:
         """Answer for these entries too; a new one makes every remembered answer incomplete."""
@@ -43,17 +45,27 @@ class EntryIndex:
                 self._below.setdefault(ancestor, []).append(location)
                 if ancestor == root:
                     break
+            if root not in self._in_root:
+                for ancestor in root.parents:
+                    self._roots_below.setdefault(ancestor, []).append(root)
+            self._in_root.setdefault(root, []).append(location)
 
-    def touched(self, path: str | Path, *, follow: bool) -> tuple[Location, ...]:
-        """The entries ``path`` touches; with ``follow``, by where it leads."""
-        known = self._known.get((path, follow))
+    def touched(self, path: str | Path, *, follow: bool, beyond: bool = False) -> tuple[Location, ...]:
+        """The entries ``path`` touches; with ``follow``, by where it leads.
+
+        A folder touches the entries below it in their own work area. With ``beyond`` it also
+        touches those of every work area below it.
+        """
+        known = self._known.get((path, follow, beyond))
         if known is None:
             found: dict[Location, None] = {}
             for spelled in self._spellings(path, follow):
                 for folder in (spelled, *spelled.parents):
                     found.update(dict.fromkeys(self._at.get(folder, ())))
                 found.update(dict.fromkeys(self._below.get(spelled, ())))
-            known = self._known[path, follow] = tuple(found)
+                for root in self._roots_below.get(spelled, ()) if beyond else ():
+                    found.update(dict.fromkeys(self._in_root[root]))
+            known = self._known[path, follow, beyond] = tuple(found)
         return known
 
     def _spellings(self, path: str | Path, follow: bool) -> list[Path]:

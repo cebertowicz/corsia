@@ -13,7 +13,7 @@ Two date rules shape the cases:
   under ``_unit_is_stale`` (its cutoff is ``now - 7d`` and the entries' newest time
   is their creation). That is how the reproduction on dev's tree does it.
 - The Keep reader's own dates come off the filesystem, and ``_entry_time`` takes the
-  newest of mtime, ctime and birthtime (``registry/keep_walk.py:16-21``). A file a
+  newest of mtime, ctime and birthtime (``registry/keep_walk.py``). A file a
   test creates therefore cannot look older than its creation, whatever ``os.utime``
   says. Every expected leave date below is computed from that, never assumed.
 """
@@ -709,7 +709,7 @@ async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
     # What happens, and why: the reader counts a ``.corsia-keep`` at an ancestor as a
     # mark dated by that file's own time (``registry/keep_state.py:92-105``), and that
     # time is the newest of mtime, ctime and birthtime
-    # (``registry/keep_walk.py:16-21``). A file this test creates cannot look 181 days
+    # (``registry/keep_walk.py``). A file this test creates cannot look 181 days
     # old, so the mark is dated today and has not lapsed, and the marker is itself an
     # entry the reader keeps on its own time. Both candidates are therefore KEPT:
     # nothing is removed, no error is counted, and the folder stays.
@@ -931,7 +931,7 @@ async def test_p13_an_answer_lands_on_the_spelling_the_deleter_gave(
     loose = _file(workspace, owner, "loose.md")
     link = tmp_path / "workspace-link"
     link.symlink_to(workspace, target_is_directory=True)
-    asked = [link / path.relative_to(workspace) for path in (mine.parent, kept.parent, loose)]
+    asked = [link / path.relative_to(workspace) for path in (mine.parent, kept, loose)]
     assert all(path != path.resolve() for path in asked)
     db.commit()
 
