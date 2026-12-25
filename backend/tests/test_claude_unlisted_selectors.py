@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 
 import pytest
 
-from vendor_account_fixtures import signed_in_default
+from connections.claude_control_turns import ControlTimeout
+from vendor_account_fixtures import (  # noqa: F401
+    _accept,
+    accounts,
+    notification_owner,
+    signed_in_default,
+    vendors,
+)
 
 
 @pytest.fixture
@@ -64,8 +72,12 @@ def _rows(db) -> dict[str, dict]:
     return {row["provider_model_id"]: row for row in project_stored_rows(stored, db=db)}
 
 
-async def _refresh(db, monkeypatch, listing, accepted: dict[str, str], window: int = 1_000_000):
-    """Run one discovery; ``accepted`` maps selector -> model the CLI reports, at ``window``."""
+async def _refresh(db, monkeypatch, listing, accepted: dict[str, str], window: int = 1_000_000,
+                   unanswered: frozenset[str] = frozenset()):
+    """Run one discovery; ``accepted`` maps selector -> model the CLI reports, at ``window``.
+
+    A probe of an ``unanswered`` selector times out, as ``run_claude_control`` reports it.
+    """
     import connections.harness_models as harness_models
 
     probed: list[str] = []
@@ -77,6 +89,8 @@ async def _refresh(db, monkeypatch, listing, accepted: dict[str, str], window: i
 
     async def _probe(_binary, selector, context=None):
         probed.append(selector)
+        if selector in unanswered:
+            raise ControlTimeout(f"Claude Code context discovery for {selector} timed out")
         if selector not in accepted:
             raise RuntimeError(f"Claude Code rejected selector {selector}")
         return {"model": accepted[selector], "maxTokens": window, "rawMaxTokens": window}
@@ -147,6 +161,106 @@ async def test_a_selector_not_kept_says_why(connections_db, monkeypatch, caplog)
     # No reader shows a retired row's probe error; the discovery log keeps it.
     assert "maps it to claude-fable-5-1[1m], not claude-opus-5-5[1m]" in caplog.text
     assert "RuntimeError: Claude Code rejected selector fable[1m]" in caplog.text
+
+
+FULL_NAME = "claude-opus-5-5"
+FULL_NAME_LISTED = [_model(FULL_NAME, FULL_NAME, "Opus 5.5")]
+
+
+def _runs(db, selector: str = FULL_NAME) -> bool:
+    from llm.resolution import resolve_execution_target
+
+    return resolve_execution_target(f"claude-code/{selector}", db=db).available
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_gets_no_answer_keeps_the_selector(connections_db, monkeypatch, caplog):
+    """A timeout says nothing about the model, so a thread pinned to the full name keeps running."""
+    accepted = {FULL_NAME: FULL_NAME, "opus[1m]": "claude-opus-5-5[1m]"}
+    await _refresh(connections_db, monkeypatch, FULL_NAME_LISTED, {})
+    await _refresh(connections_db, monkeypatch, NEW_LIST, accepted)
+    before = _rows(connections_db)
+
+    await _refresh(connections_db, monkeypatch, NEW_LIST, accepted, unanswered=frozenset({FULL_NAME, "opus[1m]"}))
+
+    assert "context discovery for claude-opus-5-5 timed out (kept as it was)" in caplog.text
+    after = _rows(connections_db)
+    for selector in (FULL_NAME, "opus[1m]"):
+        assert _runs(connections_db, selector)
+        assert after[selector]["context_window"] == before[selector]["context_window"] == 1_000_000
+        assert json.loads(after[selector]["metadata_json"])["alias_of"] == "claude-code/opus"
+
+    # The next answer decides: this one is a refusal.
+    probed = await _refresh(connections_db, monkeypatch, NEW_LIST, {})
+    assert {FULL_NAME, "opus[1m]"} <= set(probed)
+    assert not _runs(connections_db) and not _runs(connections_db, "opus[1m]")
+
+
+@pytest.mark.asyncio
+async def test_a_1m_variant_never_measured_is_not_kept_on_silence(connections_db, monkeypatch, caplog):
+    await _refresh(connections_db, monkeypatch, NEW_LIST, {}, unanswered=frozenset({"opus[1m]"}))
+    assert "opus[1m]" not in _rows(connections_db)
+    assert "kept as it was" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_registered_full_name_the_account_lost_comes_back(connections_db, monkeypatch):
+    """The install still has the name on record, so the next refresh asks for it again."""
+    await _refresh(connections_db, monkeypatch, FULL_NAME_LISTED, {})
+    await _refresh(connections_db, monkeypatch, NEW_LIST, {})
+    assert not _runs(connections_db)
+
+    # No answer is not a yes: a name this account does not have stays out until the CLI accepts it.
+    await _refresh(connections_db, monkeypatch, NEW_LIST, {}, unanswered=frozenset({FULL_NAME}))
+    assert not _runs(connections_db)
+
+    await _refresh(connections_db, monkeypatch, NEW_LIST, {FULL_NAME: "claude-fable-5-1"})
+    assert not _runs(connections_db)
+
+    await _refresh(connections_db, monkeypatch, NEW_LIST, {FULL_NAME: FULL_NAME})
+    assert _runs(connections_db)
+    assert json.loads(_rows(connections_db)[FULL_NAME]["metadata_json"])["alias_of"] == "claude-code/opus"
+
+
+@pytest.mark.asyncio
+async def test_a_registered_name_of_a_model_no_longer_listed_is_not_probed(connections_db, monkeypatch):
+    retired = "claude-opus-5-1"
+    await _refresh(connections_db, monkeypatch, [_model(retired, retired, "Opus 5.1")], {})
+    probed = await _refresh(connections_db, monkeypatch, NEW_LIST, {retired: retired})
+    assert retired not in probed
+
+
+@pytest.mark.asyncio
+async def test_a_chat_held_on_a_lost_name_starts_when_the_name_returns(
+    vendors, notification_owner, monkeypatch,  # noqa: F811
+):
+    """Nobody presses anything: the refresh that restores the name releases the queued message."""
+    from connections.account_policy import select_account
+    from infra import unavailable_model_recovery as recovery
+    from infra.thread_execution import drive_idle_thread
+
+    db, bound = vendors
+    await _refresh(db, monkeypatch, FULL_NAME_LISTED, {})
+    db.execute("UPDATE threads SET model=? WHERE id='destination'", (f"claude-code/{FULL_NAME}",))
+    db.commit()
+    select_account("destination", "claude-code", account_id=bound["claude-code"]["id"], db=db)
+    await _refresh(db, monkeypatch, NEW_LIST, {})
+    _accept(db, "m")
+    await drive_idle_thread("destination")
+    assert notification_owner == []
+    hold = db.execute("SELECT reason FROM thread_vendor_account_holds WHERE thread_id='destination'").fetchone()
+    assert hold["reason"] == "account_model_not_discovered"
+
+    await _refresh(db, monkeypatch, NEW_LIST, {FULL_NAME: FULL_NAME})
+    for _ in range(50):
+        if notification_owner:
+            break
+        await asyncio.sleep(0.02)
+
+    assert recovery._TASK is not None
+    [batch] = notification_owner
+    assert [item.message_id for item in batch.items] == ["m"]
+    assert batch.vendor_receipt.account_id == bound["claude-code"]["id"]
 
 
 @pytest.mark.asyncio

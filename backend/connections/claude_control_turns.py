@@ -7,6 +7,10 @@ import json
 from typing import Any
 
 
+class ControlTimeout(RuntimeError):
+    """The CLI did not finish answering in time, which says nothing about what was asked."""
+
+
 async def converse(process: asyncio.subprocess.Process, frames: list[dict[str, Any]]) -> tuple[bytes, bytes]:
     """Write each frame once the one before it was answered; return what the CLI wrote.
 
