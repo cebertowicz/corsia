@@ -96,5 +96,5 @@ async def test_a_failure_before_the_ending_is_handed_over_saves_the_error(lab, m
         db.close()
     assert status == "error"
     assert saved == ["the ending could not be prepared"]
-    assert turn_ends == ["error"]  # plan work resumes, and a waiting parent is told
+    assert turn_ends == ["error"]  # recorded once, as an error; what that then does is stubbed here
     assert [f["type"] for f in frames if f["type"] in ("error", "turn_complete", "turn_cancelled")] == ["error"]
