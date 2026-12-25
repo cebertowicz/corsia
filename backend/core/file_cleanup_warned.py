@@ -132,7 +132,7 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
             folders.setdefault(_agent_folder(owner, Path(path)), []).append(item)
     agents = WarnedAgents(db)
     by_reader: dict[str, list[Leaving]] = {}
-    told: dict[str, str] = {}
+    reader_of: dict[str, str] = {}
     unwarned: Counter[str] = Counter()
     for folder, found in folders.items():
         try:
@@ -146,11 +146,11 @@ def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]
         if reader is None:
             unwarned["there is no agent to warn"] += len(found)
             continue
-        told[str(folder)] = reader
+        reader_of[str(folder)] = reader
         by_reader.setdefault(reader, []).extend(Leaving(*item, str(folder), name) for item in found)
     for reason, count in unwarned.items():
         logger.warning("file cleanup warned no agent about {} entries: {}", count, reason)
-    return Warnings(by_reader, unwarned.total(), told)
+    return Warnings(by_reader, unwarned.total(), reader_of)
 
 
 def _agent_folder(owner: str, entry: Path) -> Path:

@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import threading
 from time import monotonic
+from typing import Any
 
 from fastapi import HTTPException
 import pytest
@@ -26,7 +27,7 @@ from tools.filesystem_edit import EditFileTool, ListDirTool, MultiEditTool
 from tools.filesystem_rw import ReadFileTool
 
 CHANGE = {"old_string": "a", "new_string": "b"}
-AGENT_CALLS = {
+AGENT_CALLS: dict[str, tuple[Any, dict[str, Any], str]] = {
     "read_file": (ReadFileTool, {}, "Error: File not found: {}"),
     "edit_file": (EditFileTool, CHANGE, "Error: File not found: {}"),
     "multi_edit": (MultiEditTool, {"edits": [CHANGE]}, "Error: File not found: {}"),
