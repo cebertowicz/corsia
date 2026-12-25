@@ -98,7 +98,6 @@ MEASURES: dict[str, Measure] = {
         per_agent=False, from_series=False, per_model=True,
         comparability_series="estimated_human_hours_per_active_hour"),
 }
-ACTIONS_BY_MEASURE = {key: measure.action for key, measure in MEASURES.items()}
 SERIES_IDS = tuple(dict.fromkeys(measure.series for measure in MEASURES.values() if measure.from_series))
 
 

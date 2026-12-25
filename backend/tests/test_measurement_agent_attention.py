@@ -88,11 +88,11 @@ def test_period_boundary_intervals_preserve_and_split_time(db, zone, entered_at,
 
 
 def test_presence_start_uses_one_global_source_for_days_and_weeks(db):
-    from api.measurement_presence import first_presence_period
+    from api.measurement_presence import presence_coverage
 
     _visit(db, "root", "2026-09-21T12:00:00Z", "2026-09-21T12:10:00Z")
-    assert first_presence_period(db, "steve", resolve_grain("days", "UTC", now=datetime(2026, 10, 1, tzinfo=timezone.utc))) == "2026-09-21"
-    assert first_presence_period(db, "steve", resolve_grain("weeks", "UTC", now=datetime(2026, 10, 1, tzinfo=timezone.utc))) == "2026-09-21"
+    assert presence_coverage(db, "steve", "UTC").start_period(resolve_grain("days", "UTC", now=datetime(2026, 10, 1, tzinfo=timezone.utc))) == "2026-09-21"
+    assert presence_coverage(db, "steve", "UTC").start_period(resolve_grain("weeks", "UTC", now=datetime(2026, 10, 1, tzinfo=timezone.utc))) == "2026-09-21"
 
 
 def test_idle_exit_stops_accrual_at_the_recorded_exit(db):

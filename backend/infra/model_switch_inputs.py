@@ -1,6 +1,7 @@
 """Unwritten FIFO transfer within the existing model-switch transaction."""
 
 import sqlite3
+from typing import Any
 
 from loguru import logger
 
@@ -180,6 +181,43 @@ def retarget_unwritten_suffix(db: sqlite3.Connection, row: sqlite3.Row) -> tuple
         log_switch_choice(thread_id, "forced")
     return (db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone(),
             tuple(str(item["id"]) for item in suffix))
+
+
+def hold_redirected_sends(
+    db: sqlite3.Connection, thread_id: str, message_ids: tuple[str, ...],
+) -> tuple[dict[str, Any], ...]:
+    """Take back each unstarted agent send its new model means the person must approve.
+
+    The rows were accepted for one model and a switch just moved them to another. One the hold
+    rule covers leaves the queue for ``held_replies``, unless the person already approved it; the
+    rest keep their positions. Only a send carries ``send_ref``: a worker's result never waits.
+    """
+    if not db.in_transaction:
+        raise RuntimeError("holding redirected sends requires its writer transaction")
+    from infra import held_replies
+    from infra.local_only import send_needs_hold
+
+    if not message_ids:
+        return ()
+    recipient = dict(db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone())
+    sends = db.execute(
+        "SELECT m.*,s.id AS sender_id,s.local_only,s.project_id FROM messages m JOIN threads s "
+        "ON s.id=json_extract(m.delivery_options,'$.accepted_effects.send_ref.sender_thread_id') "
+        f"WHERE m.id IN ({','.join('?' * len(message_ids))}) AND NOT {held_replies.APPROVED_MESSAGE_SQL} "
+        "ORDER BY m.input_order", message_ids,
+    ).fetchall()
+    held = []
+    for item in sends:
+        sender = {"id": item["sender_id"], "local_only": item["local_only"], "project_id": item["project_id"]}
+        if not _wholly_unstarted(item) or not send_needs_hold(sender, recipient, db=db):
+            continue
+        row = held_replies.hold(
+            user_id=recipient["user_id"], sender_thread_id=sender["id"], recipient_thread_id=thread_id,
+            text=item["content"], via="tool", idempotency_key=f"{held_replies.TAKEN_BACK_PREFIX}{item['id']}", db=db,
+        )
+        db.execute("DELETE FROM messages WHERE id=?", (item["id"],))
+        held.append({**row, "removed_message_id": item["id"]})
+    return tuple(held)
 
 
 def return_unstarted_suffix_to_source(

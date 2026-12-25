@@ -60,6 +60,22 @@ def inspect(thread_id: str, paths: Any, limit: int | None) -> list[dict[str, Any
     return entries
 
 
+def keep(thread_id: str, entries: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
+    """The files a draft already carries, for a save that does not name any.
+
+    Refused when one is no longer the file that was saved: recording its new
+    contents here would put them in the email with nobody told.
+    """
+    kept = inspect(thread_id, [entry.get("path") for entry in entries], limit)
+    for saved, now in zip(entries, kept, strict=True):
+        if now["sha256"] != saved.get("sha256"):
+            raise DraftRefused(
+                f"Draft not saved: attachment {now['name']} changed since the draft was last saved. To attach it "
+                "as it is now, save again with every file you want in attachments, and show the person."
+            )
+    return kept
+
+
 def add(thread_id: str, message: EmailMessage, entries: list[dict[str, Any]]) -> None:
     root = working_root(thread_id).resolve()
     for entry in entries:

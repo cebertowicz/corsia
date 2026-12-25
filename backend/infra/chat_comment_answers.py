@@ -190,6 +190,10 @@ def focus_mode_on(db: sqlite3.Connection | None = None) -> bool:
     return (get_setting("features", db=db) or {}).get("focus_mode", True) is not False
 
 
+# Private metadata recording whether chat text naming files reached the person.
+LINK_VISIBILITY = "_corsia_file_link_shown"
+
+
 def reaches_the_person(db: sqlite3.Connection | None, metadata: dict | None) -> bool:
     """Whether the person is shown this assistant message's words: sent for them, or Focus is off.
 

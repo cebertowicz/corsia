@@ -179,11 +179,7 @@ async def test_shell_prepares_its_envelope_off_the_loop(isolated_db, tmp_path, m
 
     assert result == "clean", result
     assert spawned and spawned[0][0] == str(fake_safehouse.resolve())
-    # The process owner writes the capped foreground log on the loop, so a
-    # cancellation cannot separate it from the process's terminal bookkeeping.
-    owner_log = [entry for entry in blocking if "_write_foreground_log" in entry]
-    assert len(owner_log) == 1, owner_log
-    assert [entry for entry in blocking if entry not in owner_log] == [], "\n".join(blocking)
+    assert blocking == [], "\n".join(blocking)
 
 
 class _FinishedProcess:

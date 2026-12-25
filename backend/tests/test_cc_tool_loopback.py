@@ -33,6 +33,16 @@ _BRIDGE_PATH = "/api/cc/_tool-bridge/thread-1"
 _HEADER = {"X-CORSIA-Tool-Token": "live-secret"}
 
 
+async def _launch_file_deletes_done() -> None:
+    """Wait for the worker threads that delete launch files; a close does not wait for them."""
+    from subagents import cc_runtime_quiescence
+
+    # Only a hang guard: a delete takes milliseconds unless the disk is stalled.
+    async with asyncio.timeout(20):
+        while cc_runtime_quiescence._DELETING:
+            await asyncio.sleep(0.01)
+
+
 def _bridge_result(identity, *, text: str = "exact result", media=None):
     from core._tool_result_delivery_support import ToolExecutionResult
     from subagents.harness_tool_bridge import ToolBridgeResult
@@ -657,6 +667,7 @@ async def test_failed_cc_start_cleans_early_live_and_config(
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not config.exists()
     assert terminated is True
 
@@ -747,6 +758,8 @@ async def test_resume_rejection_immediately_revokes_tool_authority(
     assert live.tool_config == ""
     assert live.pending_process_exit is None
     assert live.process_exit_resolved is False
+    # A worker deletes the file, so a slow disk cannot hold the revocation above.
+    await _launch_file_deletes_done()
     assert not Path(str(captured["config"])).exists()
     cc_runtime_lifecycle.finalize("main-1", lambda *_args: None, emit_closed=False)
 
@@ -1112,6 +1125,7 @@ async def test_exit_callback_failure_still_finalizes_tool_authority(
         with pytest.raises(RuntimeError, match="surface broke"):
             await live.session.on_exit(1, "unexpected exit")
         assert runtime._LIVE.get("main-1") is None
+        await _launch_file_deletes_done()
         assert not config.exists()
         assert live.tool_token == ""
     finally:
@@ -1396,6 +1410,7 @@ async def test_constructor_failure_cleans_unregistered_seed_and_config(
     from tools.private_runtime_files import SEED_DIR, private_runtime_dir
 
     seed_dir = private_runtime_dir(SEED_DIR)
+    await _launch_file_deletes_done()
     seeds_before = set(seed_dir.glob(seed_glob))
     target = cc_target()
     prepared = await prepared_cc_input("main-1", "hello", target)
@@ -1407,6 +1422,7 @@ async def test_constructor_failure_cleans_unregistered_seed_and_config(
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not Path(created["config"]).exists()
     assert set(seed_dir.glob(seed_glob)) == seeds_before
 
@@ -1442,6 +1458,7 @@ async def test_config_failure_cleans_unregistered_seed(main_db, tmp_path, monkey
         )
 
     assert runtime._LIVE.get("main-1") is None
+    await _launch_file_deletes_done()
     assert not seed.exists()
 
 
@@ -1478,6 +1495,7 @@ async def test_close_failure_revokes_and_finalizes_exact_live(tmp_path):
     assert _LIVE.get("thread-1") is None
     assert live.tool_registry is None
     assert live.tool_token == ""
+    await _launch_file_deletes_done()
     assert not config.exists()
 
 
@@ -1519,6 +1537,7 @@ async def test_start_failure_cleanup_survives_terminate_failure(
                 target=cc_target("sonnet"),
                 broadcast=lambda *_args: None,
             )
+        await _launch_file_deletes_done()
         assert not config.exists()
         child_ids = runtime._LIVE.ids()
         assert len(child_ids) == 1

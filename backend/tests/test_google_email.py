@@ -156,6 +156,21 @@ def _mime(body: dict):
     return message_from_bytes(base64.urlsafe_b64decode(body["raw"]), policy=policy.default)
 
 
+def _tray(mail: Gmail, *names: str) -> Path:
+    """The folder attachments come from, holding each named file."""
+    from tools.reviewed_drafts import working_root
+
+    root = working_root(mail.thread)
+    root.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (root / name).write_bytes(b"%PDF-1.4\n")
+    return root
+
+
+def _recorded_attachments(saved: dict) -> list[str]:
+    return [entry["name"] for entry in json.loads(_row(saved["draft_id"])["target_json"])["attachments"]]
+
+
 # --- email_draft ---------------------------------------------------------------------------
 
 
@@ -334,6 +349,68 @@ async def test_update_needs_an_open_draft_of_this_thread(mail):
     mark_sent(saved["draft_id"], "x")
     out = await EmailDraftTool().execute(_thread_id=mail.thread, account_id=mail.account, draft_id=saved["draft_id"], **args)
     assert out == "Error: There is no open draft with that id in this conversation."
+
+
+async def test_a_resave_that_does_not_name_attachments_keeps_the_drafts_files(mail, approve):
+    """A new wording must not silently strip the files the draft was saved with."""
+    _tray(mail, "map.png", "waiver.pdf")
+    first = await _draft(mail, attachments=["map.png", "waiver.pdf"])
+    second = await _draft(mail, draft_id=first["draft_id"], body="Noon at the usual place?")
+    assert second["draft_id"] == first["draft_id"] and second["path"] == first["path"]
+    assert _recorded_attachments(second) == ["map.png", "waiver.pdf"]
+    assert await _send(mail, second) == {"state": "sent"}
+    message = _mime(mail.sends[0])
+    assert [part.get_filename() for part in message.iter_attachments()] == ["map.png", "waiver.pdf"]
+    assert "usual place" in message.get_body(preferencelist=("plain",)).get_content()
+
+
+async def test_an_empty_attachment_list_on_a_resave_removes_every_file(mail):
+    """Showing the files are really gone is what tells the person the draft changed."""
+    _tray(mail, "map.png")
+    first = await _draft(mail, attachments=["map.png"])
+    second = await _draft(mail, draft_id=first["draft_id"], attachments=[])
+    assert _recorded_attachments(second) == []
+
+
+async def test_a_resave_that_names_files_replaces_the_drafts_list(mail):
+    """A named list still replaces the files rather than adding to them."""
+    _tray(mail, "map.png", "waiver.pdf")
+    first = await _draft(mail, attachments=["map.png", "waiver.pdf"])
+    second = await _draft(mail, draft_id=first["draft_id"], attachments=["waiver.pdf"])
+    assert _recorded_attachments(second) == ["waiver.pdf"]
+
+
+async def test_a_resave_with_a_kept_file_that_is_gone_is_refused_and_changes_nothing(mail):
+    """A kept file the person deleted refuses the save instead of quietly sending less."""
+    root = _tray(mail, "map.png")
+    first = await _draft(mail, attachments=["map.png"])
+    before = _row(first["draft_id"])["target_json"]
+    (root / "map.png").unlink()
+    out = await EmailDraftTool().execute(
+        _thread_id=mail.thread, account_id=mail.account, draft_id=first["draft_id"],
+        to=["sam@example.com"], subject="Lunch", body="Noon works?",
+    )
+    assert out.startswith("Error:") and "map.png" in out
+    assert _row(first["draft_id"])["target_json"] == before
+
+
+async def test_a_resave_with_a_kept_file_that_changed_is_refused_until_the_file_is_named(mail):
+    """New contents reach the draft only when the agent attaches them on purpose, never with a new wording."""
+    root = _tray(mail, "map.png", "waiver.pdf")
+    first = await _draft(mail, attachments=["map.png", "waiver.pdf"])
+    before = _row(first["draft_id"])["target_json"]
+    size = (root / "waiver.pdf").stat().st_size
+    (root / "waiver.pdf").write_bytes(b"x" * size)  # The same size, so the draft's view would look the same.
+    out = await EmailDraftTool().execute(
+        _thread_id=mail.thread, account_id=mail.account, draft_id=first["draft_id"],
+        to=["sam@example.com"], subject="Lunch", body="Noon works?",
+    )
+    assert out.startswith("Error: Draft not saved: attachment waiver.pdf changed")
+    assert _row(first["draft_id"])["target_json"] == before
+
+    second = await _draft(mail, draft_id=first["draft_id"], attachments=["map.png", "waiver.pdf"])
+    assert _recorded_attachments(second) == ["map.png", "waiver.pdf"]
+    assert _row(first["draft_id"])["target_json"] != before
 
 
 async def test_a_caller_outside_the_accounts_reach_is_refused_with_the_exact_text(mail):

@@ -103,16 +103,13 @@ def test_a_worker_deleted_with_its_parent_has_its_corrections_erased(db, instruc
     assert _erased(db, subject)
 
 
-def test_purging_a_chat_erases_what_was_recorded_about_corrections_made_in_it(db, tmp_path, instruction):
+def test_a_chat_archived_for_years_keeps_what_was_recorded_about_its_corrections(db, tmp_path, instruction):
     subject = _sorted_twice(db, seed.message(db, "m1", "worker"), instruction)
-    elsewhere = _sorted_twice(db, seed.message(db, "m2", "neighbour"), instruction)
     db.execute("UPDATE threads SET lifecycle_state='archived',archived_at=?,archived_reason='user' WHERE id='worker'", (seed.AT,))
 
-    report = _sweep(db, tmp_path, days=400)
+    _sweep(db, tmp_path, days=1500)
 
-    assert report.purged == ["worker"]
-    assert _erased(db, subject)
-    assert not _erased(db, elsewhere)
+    assert not _erased(db, subject)
 
 
 def test_a_document_that_stays_gone_is_hidden_at_once_and_erased_after_the_trim_period(db, tmp_path, instruction):

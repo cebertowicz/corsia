@@ -148,15 +148,16 @@ def test_claude_never_updates_itself(monkeypatch):
     # The legacy Default every migrated install has, and a signed-out account, are not use.
     (False, None, [{"id": "a", "state": "legacy"}, {"id": "b", "state": "signed_out"}], False, False),
     # An installed copy only drops older versions; startup discovery already read its catalogs.
-    (True, None, [], True, False),
+    (True, None, [], False, False),
 ])
 def test_startup_installs_only_for_a_vendor_in_use(monkeypatch, had_copy, persons_copy, accounts, installs, rechecks):
     import cli_location
     from connections import pinned_harness, source_state, vendor_accounts
 
-    installed, rechecked = [], []
+    installed, rechecked, cleaned = [], [], []
     monkeypatch.setattr(managed_runtime, "installed_runtime_path",
                         lambda kind, **_k: Path("/pinned/claude") if had_copy and kind == "claude-code" else None)
+    monkeypatch.setattr(managed_runtime, "remove_other_versions", cleaned.append)
     monkeypatch.setattr(cli_location, "service_binary", lambda vendor: persons_copy if vendor == "claude-code" else None)
     monkeypatch.setattr(vendor_accounts, "list_accounts",
                         lambda *, provider=None, db=None, **_k: accounts if provider == "claude-code" else [])
@@ -175,6 +176,7 @@ def test_startup_installs_only_for_a_vendor_in_use(monkeypatch, had_copy, person
 
     assert installed == (["claude-code"] if installs else [])
     assert rechecked == (["claude-code"] if rechecks else [])
+    assert cleaned == (["claude-code"] if had_copy else [])
 
 
 @pytest.mark.parametrize(("test_mode", "scheduled"), [(None, True), ("1", False)])

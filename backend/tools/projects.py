@@ -107,6 +107,7 @@ class CreateProjectTool(Tool):
         from api.project_scaffolding import initialize_project
         from core.project_context import resolve_project_paths
         from infra import config
+        from tools.project_fence import setup_refusal
 
         caller_thread_id = kwargs.pop("_thread_id", None)
 
@@ -122,8 +123,9 @@ class CreateProjectTool(Tool):
         # check project_repo_register does, and it runs here so nothing executes in
         # the repository first. The person's path through initialize_project stays
         # unchecked: those are the person's own repositories.
-        if isinstance(repo_path_str, str) and repo_path_str.strip():
-            if refusal := await asyncio.to_thread(repo_config_refusal, Path(repo_path_str)):
+        folders = [repo_path_str] if isinstance(repo_path_str, str) and repo_path_str.strip() else []
+        for folder in folders:
+            if refusal := await asyncio.to_thread(repo_config_refusal, Path(folder)):
                 return _refused(f"❌ {refusal}")
 
         def _run():
@@ -136,6 +138,8 @@ class CreateProjectTool(Tool):
                 if isinstance(resolved, str):
                     return resolved
                 caller_user_id, conductor_model = resolved
+                if refusal := setup_refusal(caller_thread_id, *folders, project_name=name, db=db):
+                    return _refused(f"❌ {refusal}")
 
                 # Single under-the-hood init shared with POST /api/projects:
                 # row + scaffold + bootloader files + registered doc-roots.

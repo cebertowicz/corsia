@@ -7,6 +7,7 @@ the design puts none.
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import time
@@ -70,8 +71,9 @@ def test_a_step_focus_holds_back_keeps_nothing(db, workspace):
     """Focus on and not sent for the person: the words are held back, so nothing is kept."""
     (workspace / "plan.md").write_text("The plan.", encoding="utf-8")
 
-    _post(db, "The plan is in plan.md.")
+    message_id = _post(db, "The plan is in plan.md.")
 
+    assert _visibility(db, message_id) is False
     assert _keeps(db) == []
 
 
@@ -106,8 +108,9 @@ def test_text_naming_no_file_never_reaches_the_filesystem(db, workspace, monkeyp
     monkeypatch.setattr(path_cards, "lookup_file", lambda *args, **kwargs: looked.append(args))
     monkeypatch.setattr(path_cards, "reference_cards", lambda *args, **kwargs: looked.append(args))
 
-    _post(db, "All set. Nothing to hand over here.", for_user=True)
+    message_id = _post(db, "All set. Nothing to hand over here.", for_user=True)
 
+    assert _visibility(db, message_id) is None
     assert looked == []
     assert _keeps(db) == []
 
@@ -145,20 +148,29 @@ def test_every_file_type_shown_as_a_card_is_kept(db, workspace):
 
 
 def test_no_disk_work_runs_while_the_write_is_open(db, workspace, monkeypatch):
-    """Every stat the keep makes runs after the message's transaction has committed."""
+    """The message transaction neither imports the card module nor looks at its files."""
     plan = workspace / "plan.md"
     plan.write_text("The plan.", encoding="utf-8")
     open_during_lookup: list[bool] = []
+    card_imports_during_write = []
     real = path_cards.lookup_file
+    import_module = builtins.__import__
+
+    def record_import(name, *args, **kwargs):
+        if name == "registry.path_cards" and db.in_transaction:
+            card_imports_during_write.append(name)
+        return import_module(name, *args, **kwargs)
 
     def record(raw_path, *args, **kwargs):
         open_during_lookup.append(db.in_transaction)
         return real(raw_path, *args, **kwargs)
 
     monkeypatch.setattr(path_cards, "lookup_file", record)
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", record_import)
+        _post(db, "The plan is in plan.md.", for_user=True)
 
-    _post(db, "The plan is in plan.md.", for_user=True)
-
+    assert card_imports_during_write == []
     assert open_during_lookup == [False]
     assert _keeps(db) == [(str(plan.resolve()), "shown", "message")]
 
@@ -224,7 +236,48 @@ async def test_the_focus_fallback_flip_keeps_what_it_shows(db, workspace):
     await _end(db, turn="t2")
 
     assert _keeps(db) == [(str(plan.resolve()), "shown", "message")]
-    assert shown  # the row the flip turned into the reply
+    assert _visibility(db, shown) is True
+
+
+def _visibility(db, message_id):
+    from infra.chat_comment_answers import LINK_VISIBILITY
+
+    row = db.execute("SELECT metadata FROM messages WHERE id=?", (message_id,)).fetchone()
+    return json.loads(row[0] or "{}").get(LINK_VISIBILITY)
+
+
+def test_the_visibility_stamp_is_private_on_rest_and_websocket(db, workspace):
+    from api.thread_message_rows import public_delivery_message
+    from api.thread_paging import _parse_message_metadata
+    from infra.message_link_keep import LINK_VISIBILITY_PATH
+    from infra.send_broadcast import project_input_message, read_input_broadcast_row
+
+    message_id = _post(db, "Read notes.md", for_user=True)
+    assert _visibility(db, message_id) is True
+
+    def payloads():
+        row = db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+        paging = [dict(row)]
+        _parse_message_metadata(paging)
+        return public_delivery_message(row), paging, project_input_message(read_input_broadcast_row(message_id, db=db))
+
+    stamped = payloads()
+    db.execute("UPDATE messages SET metadata=json_remove(metadata, ?) WHERE id=?", (LINK_VISIBILITY_PATH, message_id))
+    assert stamped == payloads()
+
+
+def test_a_refused_stamp_does_not_fail_the_message_or_its_keep(db, workspace, caplog):
+    from infra.message_link_keep import LINK_VISIBILITY_PATH
+
+    (workspace / "notes.md").touch()
+    db.execute(f"""CREATE TEMP TRIGGER reject_visibility BEFORE UPDATE OF metadata ON messages
+               WHEN json_type(NEW.metadata, '{LINK_VISIBILITY_PATH}') IS NOT NULL
+               BEGIN SELECT RAISE(ABORT, 'private failure details'); END""")
+    message_id = _post(db, "Read notes.md", for_user=True)
+    assert _visibility(db, message_id) is None
+    assert _keeps(db) == [(str(workspace / "notes.md"), "shown", "message")]
+    assert "a database error" in caplog.text
+    assert "private failure details" not in caplog.text
 
 
 def _say_hidden(db, text: str, turn: str = "t1") -> str:

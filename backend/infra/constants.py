@@ -32,9 +32,8 @@ NIGHTLY_CHECK_INTERVAL = 300
 NIGHTLY_STARTUP_DELAY = 120
 
 # Thread lifecycle & retention (tunable operating config; all in days).
-# active --idle--> dormant --dormant--> archived --archived--> purged(dir-deleted)
+# active --idle--> dormant --dormant--> archived. Age never deletes an archived thread.
 LIFECYCLE_DORMANT_AFTER_DAYS = 14   # active -> dormant (no activity)
 LIFECYCLE_ARCHIVE_AFTER_DAYS = 30   # dormant -> archived (days spent dormant)
-LIFECYCLE_PURGE_AFTER_DAYS = 180    # archived -> dir-deleted (days spent archived)
 LIFECYCLE_TOOL_TRIM_AFTER_DAYS = 30  # prune verbose tool-call payloads
 LIFECYCLE_WORKING_TTL_DAYS = 7      # working/ tmp trim

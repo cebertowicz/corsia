@@ -9,6 +9,7 @@ transactional boundary in ``infra.model_switches``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 #: The reason stored when a switch comes through the person's own route, which
 #: records them as the actor. Stored receipts carry it, and history reads name
@@ -36,6 +37,8 @@ class SwitchRequest:
     waiting_for_source: bool = False
     duplicate: bool = False
     updated_input_ids: tuple[str, ...] = ()
+    # Sends this request took back for the person's approval, to announce once it commits.
+    held_sends: tuple[dict[str, Any], ...] = ()
 
     @property
     def status(self) -> str:
@@ -54,6 +57,8 @@ class SwitchTransition:
     # The cause the database actually holds, which is the first failure's, not
     # necessarily the one this caller passed.
     error: str | None = None
+    # Sends the failure took back for the person's approval, to announce once it commits.
+    held_sends: tuple[dict[str, Any], ...] = ()
 
     @property
     def status(self) -> str:

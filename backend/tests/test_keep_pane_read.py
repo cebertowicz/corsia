@@ -83,8 +83,10 @@ def test_pane_open_never_walks_and_never_stores(integration_client, monkeypatch)
     assert len(count) == 6
     db = get_db()
     try:
-        assert db.execute('SELECT count(*) FROM file_keep_entry_facts').fetchone()[0] == 0
-        assert db.execute('SELECT count(*) FROM file_keep_paths').fetchone()[0] == 0
+        for path in [*entries, entry]:
+            params = (str(path.resolve()),)
+            assert db.execute('SELECT 1 FROM file_keep_entry_facts WHERE path=?', params).fetchone() is None
+            assert db.execute('SELECT 1 FROM file_keep_paths WHERE entry_path=?', params).fetchone() is None
     finally:
         db.close()
 

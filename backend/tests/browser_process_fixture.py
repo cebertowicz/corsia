@@ -184,7 +184,8 @@ def synthetic_browser(monkeypatch):
         fake.chrome_calls.append(argv)
         fake.site_profiles.append(site_profile)
         return SimpleNamespace(cdp_port=39400, endpoint='ws://127.0.0.1:39400/devtools/browser/fixture',
-                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None)
+                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None,
+                               temporary_profile=None if profile else target)
 
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))

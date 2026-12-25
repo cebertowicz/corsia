@@ -78,6 +78,12 @@ async def _send(root, thread_id, **kwargs):
     return await DocFeedbackSendTool(root).execute(_thread_id=thread_id, **kwargs)
 
 
+def _refused(target):
+    """The refusal names what the caller gave, an id or a path, and nothing else about the file."""
+    (named,) = target.values()
+    return f"Error: `{named}` {REFUSED}"
+
+
 def _write(sql, *params):
     db = get_db()
     try:
@@ -178,17 +184,15 @@ async def test_commenting_by_path_on_an_unregistered_file_is_refused_without_its
 async def test_a_registered_file_that_is_not_a_shared_document_is_refused_by_path_and_by_id(two_projects):
     path = _file(two_projects, "beta", "working/notes.md")
     artifact_id = await _owned(two_projects, "beta-agent", path)
-    refusal = f"`{path}` {REFUSED}"
 
     for target in ({"doc_path": str(path)}, {"artifact_id": artifact_id}):
-        assert await _comment(two_projects, "alpha-agent", **target) == f"Error: {refusal}"
-        assert await DocCommentsListTool(two_projects).execute(
-            _thread_id="alpha-agent", **target) == f"Error: {refusal}"
-        assert await DocFeedbackSendTool(two_projects).execute(
-            _thread_id="alpha-agent", **target) == f"Error: {refusal}"
+        assert await _comment(two_projects, "alpha-agent", **target) == _refused(target)
+        assert await _list(two_projects, "alpha-agent", **target) == _refused(target)
+        assert await _send(two_projects, "alpha-agent", **target) == _refused(target)
     for target in ({"path": str(path)}, {"artifact_id": artifact_id}):
         opened = json.loads(await DocumentOpenTool(two_projects).execute(_thread_id="alpha-agent", **target))
-        assert opened == {"outcome": "refused", "reason": "no_access", "message": refusal}
+        assert opened == {
+            "outcome": "refused", "reason": "no_access", "message": _refused(target).removeprefix("Error: ")}
 
 
 @pytest.mark.asyncio
@@ -201,7 +205,7 @@ async def test_an_agent_cannot_ask_for_a_review_of_the_other_projects_file(two_p
     for target in ({"doc_path": str(path)}, {"artifact_id": artifact_id}):
         result = await DocReviewRequestTool(two_projects).execute(
             reviewer="alpha-reviewer", client_id="key", _thread_id="alpha-agent", **target)
-        assert result == f"Error: `{path}` {REFUSED}"
+        assert result == _refused(target)
     assert _review_requests() == 0
 
 
@@ -230,7 +234,7 @@ async def test_a_file_cannot_be_moved_into_or_out_of_the_other_project(two_proje
     result = await ArtifactRelocateTool(two_projects).execute(
         artifact_id=theirs_id, target_path=str(mine.with_name("taken.md")), _thread_id="beta-agent")
 
-    assert result == f"Error: `{theirs}` {REFUSED}"
+    assert result == f"Error: `{theirs_id}` {REFUSED}"
     assert theirs.exists()
 
 
@@ -262,13 +266,17 @@ async def test_a_project_agent_still_comments_on_a_workspace_shared_document(two
 
 
 @pytest.mark.asyncio
-async def test_a_registered_shared_document_still_takes_comments_from_another_project(two_projects):
+async def test_a_registered_shared_document_is_closed_to_another_projects_agent(two_projects):
     path = _file(two_projects, "beta", "shared/doc.md")
     artifact_id = await _owned(two_projects, "beta-agent", path)
+    before = _comments_and_tags()
 
     for target in ({"doc_path": str(path)}, {"artifact_id": artifact_id}):
-        commented = json.loads(await _comment(two_projects, "alpha-agent", **target))
-        assert commented["comment"]["artifact_id"] == artifact_id
+        assert await _comment(two_projects, "alpha-agent", **target) == _refused(target)
+        assert await _list(two_projects, "alpha-agent", **target) == _refused(target)
+    assert _comments_and_tags() == before
+    mk_thread("beta-peer", project_id="beta")
+    assert json.loads(await _comment(two_projects, "beta-peer", artifact_id=artifact_id))
 
 
 @pytest.mark.asyncio
@@ -292,7 +300,7 @@ async def test_the_person_asks_from_any_project_and_the_reviewer_can_comment_unt
     afterwards = await _comment(two_projects, "alpha-agent", artifact_id=artifact_id)
 
     assert commented["comment"]["artifact_id"] == artifact_id
-    assert another_agent == afterwards == f"Error: `{path}` {REFUSED}"
+    assert another_agent == afterwards == f"Error: `{artifact_id}` {REFUSED}"
 
 
 @pytest.mark.asyncio
@@ -308,17 +316,16 @@ async def test_a_reviewer_can_retry_undelivered_feedback_after_its_review_ended(
     _write("UPDATE doc_feedback_batches SET state='undelivered', undelivered_reason='no_owner' WHERE author_id=?",
            "alpha-agent")
     _write("UPDATE doc_review_requests SET state='submitted' WHERE id=?", request["id"])
-    refused = f"Error: `{path}` {REFUSED}"
 
     for target in ({"doc_path": str(path)}, {"artifact_id": artifact_id}):
-        assert await _comment(two_projects, "alpha-agent", **target) == refused
-        assert await _list(two_projects, "alpha-agent", **target) == refused
-        assert await _send(two_projects, "alpha-chat", **target) == refused
+        assert await _comment(two_projects, "alpha-agent", **target) == _refused(target)
+        assert await _list(two_projects, "alpha-agent", **target) == _refused(target)
+        assert await _send(two_projects, "alpha-chat", **target) == _refused(target)
     sent = json.loads(await _send(two_projects, "alpha-agent", artifact_id=artifact_id))
     assert sent["artifact_id"] == artifact_id
 
     _write("UPDATE doc_feedback_batches SET state='delivered' WHERE author_id=?", "alpha-agent")
-    assert await _send(two_projects, "alpha-agent", artifact_id=artifact_id) == refused
+    assert await _send(two_projects, "alpha-agent", artifact_id=artifact_id) == _refused({"id": artifact_id})
 
 
 @pytest.mark.asyncio
@@ -331,7 +338,7 @@ async def test_a_tagged_agent_reads_the_one_thread_it_was_tagged_on(two_projects
     ]
     _write("INSERT INTO doc_comment_tags(comment_id,agent_id,agent_name) VALUES (?,'alpha-agent','Alpha')", tagged)
     mk_thread("alpha-chat", project_id="alpha")
-    refused = f"Error: `{path}` {REFUSED}"
+    refused = f"Error: `{artifact_id}` {REFUSED}"
 
     read = json.loads(await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=tagged))
 
@@ -351,7 +358,7 @@ async def test_a_tagged_agent_reads_the_thread_by_the_id_of_a_later_reply(two_pr
     reply = await _reply(two_projects, "beta-agent", first)
     _write("INSERT INTO doc_comment_tags(comment_id,agent_id,agent_name) VALUES (?,'alpha-agent','Alpha')", first)
     elsewhere = json.loads(await _comment(two_projects, "beta-agent", artifact_id=other_id))["comment"]["id"]
-    refused = f"Error: `{path}` {REFUSED}"
+    refused = f"Error: `{artifact_id}` {REFUSED}"
 
     read = json.loads(await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=reply))
 
@@ -374,7 +381,7 @@ async def test_a_reviewer_still_reads_a_thread_it_started_after_its_review_ended
     answer = await _reply(two_projects, "beta-agent", own)
     await _reply(two_projects, "alpha-agent", owners)
     _write("UPDATE doc_review_requests SET state='submitted' WHERE id=?", request["id"])
-    refused = f"Error: `{path}` {REFUSED}"
+    refused = f"Error: `{artifact_id}` {REFUSED}"
 
     for comment_id in (own, answer):
         read = json.loads(await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=comment_id))
@@ -411,7 +418,7 @@ async def test_a_reply_from_another_project_is_refused_and_tags_nobody(two_proje
         for tags in ([], ["alpha-peer"]):
             result = await DocCommentCreateTool(two_projects).execute(
                 parent_id=parent_id, body="Noted.", tagged_agent_ids=tags, _thread_id="alpha-agent")
-            assert result.startswith(f"Error: `{path}` is in")
+            assert result.startswith(f"Error: `{parent_id}` is in")
 
     assert _comments_and_tags() == before
 
@@ -429,7 +436,7 @@ async def test_an_agent_answers_the_thread_it_was_tagged_in_and_no_other(two_pro
     assert await _reply(two_projects, "alpha-agent", tagged)
     refused = await DocCommentCreateTool(two_projects).execute(
         parent_id=other, body="Noted.", _thread_id="alpha-agent")
-    assert refused == f"Error: `{path}` {REFUSED}"
+    assert refused == f"Error: `{other}` {REFUSED}"
 
 
 @pytest.mark.asyncio
@@ -449,11 +456,11 @@ async def test_an_owner_that_changed_project_still_answers_a_comment_it_was_sent
             parent_id=parent_id, body="Noted.", _thread_id="beta-agent")
 
     # Written but not yet delivered: the agent hasn't been sent it.
-    assert await answer(sent) == f"Error: `{path}` {REFUSED}"
+    assert await answer(sent) == f"Error: `{sent}` {REFUSED}"
     _write("UPDATE doc_feedback_batches SET state='delivered' WHERE recipient_id='beta-agent'")
 
     assert json.loads(await answer(sent))["comment"]["parent_id"] == sent
-    assert await answer(unsent) == f"Error: `{path}` {REFUSED}"
+    assert await answer(unsent) == f"Error: `{unsent}` {REFUSED}"
 
 
 @pytest.mark.asyncio
@@ -470,7 +477,7 @@ async def test_a_local_only_projects_shared_document_is_closed_to_other_projects
             await _list(two_projects, "alpha-agent", **target),
             await _list(two_projects, "alpha-agent", comment_id=comment_id, **target),
         ):
-            assert result.startswith(f"Error: `{path}` is in")
+            assert result.startswith(_refused(target).split(" is in")[0] + " is in")
             assert "Local" in result and "The first line." not in result
 
 

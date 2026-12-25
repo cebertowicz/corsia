@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 
+import psutil
 import pytest
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -211,6 +212,18 @@ def denied_bootstrap(tmp_path):
     folder.chmod(0)
     yield config
     folder.chmod(0o700)
+
+
+@pytest.fixture
+def move_clock(monkeypatch):
+    """Move the clock since psutil was loaded: the boot time, a wall-clock value, moves with it."""
+    boot_time = psutil.boot_time()
+
+    def move(seconds: float) -> None:
+        monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: boot_time + seconds)
+
+    move(0)
+    return move
 
 
 @pytest.fixture

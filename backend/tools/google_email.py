@@ -134,7 +134,8 @@ class EmailDraftTool(Tool):
             "Save an email as a draft document the person can read, from the account named "
             "by account_id. Gmail accounts append their signature. Nothing is sent. Returns "
             "draft_id and revision, which email_send needs. It is sent from the same account. "
-            "Pass draft_id to replace an open draft; send the whole message again. Pass "
+            "Pass draft_id to replace an open draft; send the whole message again, except its attachments, "
+            "which stay unless you pass attachments. Pass "
             "reply_to_message_id, a message id from the same account, to thread the email under "
             "that message. A replaced draft stays a reply to its earlier message unless you pass "
             "another one; for an email that is not a reply, start a new draft without draft_id. "
@@ -155,7 +156,7 @@ class EmailDraftTool(Tool):
                 "subject": {"type": "string", "description": "One line."},
                 "body": {"type": "string", "description": "The message text, without a signature."},
                 "reply_to_message_id": {"type": "string", "description": "The message id (not the thread id), from email_search or email_read on this account, to reply under. On a mail host the recipient defaults to the message's Reply-To, else its sender, and the subject gets Re: when it lacks it."},
-                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root."},
+                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root. With draft_id, leave this out to keep the draft's files; a list replaces them all, and [] removes them."},
                 "account_id": MAIL_ACCOUNT_PARAM,
                 **due_fields(),
             },
@@ -220,10 +221,13 @@ class EmailDraftTool(Tool):
             subject = reply_subject(subject)
         face, size, font_note = await _font(backend, account_id)
         quiet.extend([font_note] if font_note else [])
-        paths = kwargs.get("attachments") or []
-        limit, applies_to_message = await backend.attachment_limit(account_id) if paths else (None, False)
+        # A save that does not name attachments keeps the ones the open draft already carries.
+        files, check = kwargs.get("attachments"), attachments.inspect
+        if files is None:
+            files, check = draft_target(existing).get("attachments") or [], attachments.keep
+        limit, applies_to_message = await backend.attachment_limit(account_id) if files else (None, False)
         try:
-            attached = await asyncio.to_thread(attachments.inspect, thread_id, paths, limit)
+            attached = await asyncio.to_thread(check, thread_id, files, limit)
         except DraftRefused as exc:
             if str(exc).startswith("Not sent: "):
                 raise DraftRefused("Draft not saved: " + str(exc).removeprefix("Not sent: ")) from None

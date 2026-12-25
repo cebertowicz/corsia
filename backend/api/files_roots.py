@@ -78,14 +78,15 @@ def tree_roots(project_id: str | None, db) -> list[dict]:
     return roots
 
 
-def walk(root: Path) -> tuple[list[dict], bool]:
+def walk(root: Path, closed: Callable[[Path], object] = lambda folder: None) -> tuple[list[dict], bool]:
+    """The files under ``root``, without the folders ``closed`` answers for."""
     nodes: list[dict] = []
     capped = False
     for dirpath, dirnames, filenames in os.walk(root):
         directory = Path(dirpath)
         dirnames[:] = sorted(
             name for name in dirnames
-            if not name.startswith(".") and name.lower() not in _PRUNE_DIRS
+            if not name.startswith(".") and name.lower() not in _PRUNE_DIRS and not closed(directory / name)
         )
         if directory == root and root == config.WORKSPACE.resolve() and "projects" in dirnames:
             dirnames.remove("projects")

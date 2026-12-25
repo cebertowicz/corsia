@@ -51,6 +51,7 @@ def scan_scope(
                     trial=trial_from_validation(validation),
                     raw_sha256=validation.raw_sha256,
                     source_data=validation.source_data,
+                    found_at=path,
                 )
             )
         else:
@@ -67,6 +68,7 @@ def scan_scope(
                     errors=validation.errors,
                     role=role,
                     corsia=validation.corsia,
+                    found_at=path,
                 )
             )
     return rows
@@ -121,6 +123,7 @@ def mark_duplicate_scope_errors(rows: list[SkillRow]) -> list[SkillRow]:
                 trial=row.trial,
                 raw_sha256=row.raw_sha256,
                 source_data=row.source_data,
+                found_at=row.found_at,
             )
         )
     return marked
@@ -165,6 +168,7 @@ def omitted_row(row: SkillRow, reason: str, overrides: str | None = None) -> Ski
         trial=row.trial,
         raw_sha256=row.raw_sha256,
         source_data=row.source_data,
+        found_at=row.found_at,
     )
 
 

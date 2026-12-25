@@ -22,6 +22,7 @@ it (:func:`workflow_owner`), whoever asks. Ordinary shared documents are none of
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,21 +114,19 @@ def scope_lead(file: InstructionFile, *, db) -> str | None:
     return get_scope_coordinator(file.scope_id, db=db)
 
 
-def workflow_owner(file: InstructionFile, *, db, workflows: dict | None = None) -> str | None:
+def workflow_owner(file: InstructionFile, *, db, workflows: Callable | None = None) -> str | None:
     """The owner of a standards file's workflow, as the scope's lead resolves its workflows; None when none.
 
     The only read of a workflow's owner for these files: an ownership change, the start pass and
     step-standards delivery all get this answer for the same file. It resolves the lead's skills from
-    disk unless the caller passes the ``workflows`` it read, so none runs it in a write transaction.
+    disk, so none runs it in a write transaction, unless the caller passes ``workflows``: called with
+    the lead and the workflow's name, it answers that ``WorkflowOwner``, or None, from an earlier read.
     """
-    if file.workflow_ref is None:
-        return None
-    lead = scope_lead(file, db=db)
-    if lead is None:
+    if file.workflow_ref is None or (lead := scope_lead(file, db=db)) is None:
         return None
     from tools.workflow_owners import thread_workflow_owners
 
-    entry = (thread_workflow_owners(lead, db) if workflows is None else workflows).get(file.workflow_ref)
+    entry = workflows(lead, file.workflow_ref) if workflows else thread_workflow_owners(lead, db).get(file.workflow_ref)
     return None if entry is None else entry.owner
 
 
@@ -162,7 +161,7 @@ def owner_agents_at(path: str | Path | None, *, workspace: str | Path, db) -> tu
     return check_owner_change(path, None, workspace=workspace, db=db).owners
 
 
-def is_allowed_owner(owner: str | None, file: InstructionFile, *, db, workflows: dict | None = None) -> bool:
+def is_allowed_owner(owner: str | None, file: InstructionFile, *, db, workflows: Callable | None = None) -> bool:
     """Whether ``owner`` (a recorded owner, or None) may own the file; ``workflows`` as :func:`workflow_owner`."""
     if owner is None:
         return False
@@ -337,6 +336,7 @@ def _person_refusal(owners: tuple[str, ...], *, db) -> str:
 
 def check_owner_change(
     path: str | Path | None, new_owner: str | None, *, workspace: str | Path, db, to_person: bool = False,
+    workflows: Callable | None = None,
 ) -> OwnerChangeCheck:
     """Judge giving the file at ``path`` to ``new_owner``; the refusal is None when it is allowed.
 
@@ -344,8 +344,8 @@ def check_owner_change(
     transaction (a standards file's workflow is resolved from disk). The tool and the rehome API
     name a document by its place, so one that moved since is not found there; the owner picker
     names it by id, so it asks the result inside the transaction whether the file moved.
-    ``to_person`` words the refusal for the owner picker. The result also carries the file's allowed
-    agents (``owners``), so a caller that needs both reads them once; ``new_owner`` None judges nothing.
+    ``to_person`` words the owner picker's refusal; ``workflows`` as :func:`workflow_owner`. The result
+    carries the file's allowed agents (``owners``), read once for both; ``new_owner`` None judges nothing.
     """
     from registry.document_supervisor import (
         AGENT_FILE_REFUSAL, INSTRUCTION_FILE_NO_LEAD_REFUSAL, INSTRUCTION_FILE_REFUSAL, STANDARDS_FILE_REFUSAL)
@@ -354,8 +354,7 @@ def check_owner_change(
     file = classify(path, workspace=workspace, db=db) if path else None
     if file is None:
         return OwnerChangeCheck(judged, None)
-    named = workflow_owner(file, db=db)
-    owners = _agent_owners(file, named, db=db)
+    owners = _agent_owners(file, named := workflow_owner(file, db=db, workflows=workflows), db=db)
     if new_owner is None or new_owner == UI_PRINCIPAL or new_owner in owners:
         return OwnerChangeCheck(judged, None, owners)
     if to_person:

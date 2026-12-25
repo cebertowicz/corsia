@@ -125,9 +125,8 @@ class PresenceCoverage:
     A presence-backed measure is measured from the viewer-local day (or that day's
     week) of the user's first recorded presence. Inside a measured period, no presence
     is a true zero -- the user was not there -- so a period with outcomes and no
-    presence still counts, with zero time. A rate that divides by presence time (the
-    size rate) starts at the later of its own instrument start and that day. The series,
-    the Agents table and the index all read these answers from here.
+    presence still counts, with zero time. The series, the Agents table and the index
+    all read these answers from here.
     """
 
     started_at: str | None
@@ -148,11 +147,6 @@ class PresenceCoverage:
             return day
         local = datetime.fromisoformat(day).date()
         return (local - timedelta(days=local.weekday())).isoformat()
-
-    def rate_start(self, instrument_start: str) -> str:
-        """The first day a rate over presence time is measured, given its own instrument start."""
-        day = self.start_day
-        return max(instrument_start, day) if day else instrument_start
 
 
 def presence_coverage(db, user_id: str, zone: str) -> PresenceCoverage:
@@ -175,11 +169,6 @@ def presence_coverage(db, user_id: str, zone: str) -> PresenceCoverage:
         ) WHERE instant IS NOT NULL
     """, {"user_id": user_id}).fetchone()
     return PresenceCoverage(row["instant"] if row and row["instant"] else None, zone)
-
-
-def first_presence_period(db, user_id: str, grain: Grain) -> str | None:
-    """Return the first local day or week a presence-backed measure covers."""
-    return presence_coverage(db, user_id, grain.zone).start_period(grain)
 
 
 def scoped_presence_cte(grain: Grain, scope_threads: str, *, rolled: bool = False) -> str:

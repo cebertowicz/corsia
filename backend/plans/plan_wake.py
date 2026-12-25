@@ -7,14 +7,14 @@ looks like, one identity rule, and one answer to "was this thread told?".
 
 What it will not do:
 
-- **Wake the actor that caused the result.** A thread that closed its own task,
-  or whose own call settled and took its next task, has already seen it. The
-  causing executor is named by the caller, because the write knows it and the
-  audit actor does not (a dispatch settle carries no actor).
-- **Wake a thread that cannot take input.** An archived, purged or still
-  model-less recipient is skipped, because the plan state that gave it work is
-  durable and liveness wakes it once it can take input. Every other rejection
-  is a defect, and is raised rather than hidden.
+- **Wake the actor that caused a result it has seen.** A thread that closed its
+  own task, or whose own call settled and took its next task, has seen it; a
+  question its close withdrew, it has not. The caller names the causing executor,
+  as the write knows it and the audit actor does not (a dispatch settle has none).
+- **Wake a thread that cannot take input.** An archived or purged recipient is
+  skipped. A still model-less one is skipped when the plan state that gave it work
+  is durable and liveness wakes it once it can; news nothing offers again is kept
+  for its first model. Every other rejection is a defect, raised rather than hidden.
 
 The identity of the input is ``plan-wake:{kind}:{subject}:{revision}``, with
 ``:{about}`` when the result concerns a second node the subject alone does not
@@ -54,6 +54,9 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
+#: A question this thread asked was withdrawn when the task it came from closed
+#: (``plans.decision_lifecycle.withdraw_for_closed_source``).
+DECISION_WITHDRAWN = "decision_withdrawn"
 
 def wake_id(kind: str, subject_id: str, revision: int | str, about: str | None = None) -> str:
     """The durable identity of one wake, so a reader can ask whether it was sent."""
@@ -141,6 +144,8 @@ def append(
     about: str | None = None,
     open_node_id: str | None = None,
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
+    chip: str | None = None,
+    keep_for_model: bool = False,
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
@@ -153,7 +158,9 @@ def append(
     naming ``open_node_id`` stays worth one while that task is open.
     The duplicate check before the insert guarantees one input per identity,
     whatever text a repeat carries: an existing identity returns that input.
-    Repeated observations cannot re-send even when their text changes.
+    Repeated observations cannot re-send even when their text changes. ``chip``
+    replaces the kind's fixed transcript line, to name the object it is about.
+    ``keep_for_model`` queues news nothing offers again for a recipient with no model, as an answer is kept.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -170,19 +177,15 @@ def append(
             message_id=message_id,
             content=content,
             metadata={
-                "event_type": f"plan.{kind}",
-                "origin": "plan",
-                "plan_id": plan_id,
-                "node_id": subject_id,
+                "event_type": f"plan.{kind}", "origin": "plan", "plan_id": plan_id, "node_id": subject_id,
                 **({'account_hold_state': account_hold_state} if account_hold_state is not None else {}),
+                **({'summary': chip} if chip else {}),
             },
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,
-                delegated_step_id=delegated_step_id,
-                delegated_worker=delegated_worker,
-                open_node_id=open_node_id,
+                delegated_step_id=delegated_step_id, delegated_worker=delegated_worker, open_node_id=open_node_id,
             ),
-            skip_when_model_less=True,
+            skip_when_model_less=not keep_for_model,
         )
     except StaleContinuation:
         # The wake stopped being worth a Turn between deciding to send it and
@@ -385,7 +388,7 @@ def notify_closed(
         plan_id=plan_id,
         content=with_next(
             db, plan_id, executor,
-            wakes.WAKE_TASK_CLOSED.format(title=str(node["title"])),
+            closure.settled_line(db, node),
             **({"reason": bounded(reason, RETURNED_EVIDENCE_MAX_BYTES)} if reason else {}),
         ),
     )

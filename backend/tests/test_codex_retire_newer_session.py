@@ -346,7 +346,7 @@ async def test_session_whose_stop_failed_is_replaced_and_stopped_again_at_shutdo
     old.terminate.assert_awaited_once()
 
     if survives:
-        with pytest.raises(RuntimeError, match=f"{THREAD}: a replaced app-server survived shutdown"):
+        with pytest.raises(RuntimeError, match=f"{THREAD}: a set-aside app-server survived shutdown"):
             await codex_runtime.shutdown_all()
     else:
         await codex_runtime.shutdown_all()

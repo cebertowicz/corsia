@@ -8,7 +8,9 @@ from typing import Any
 from infra.auth import may_access_artifact
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
+from infra.project_fence import HistoryFence, thread_refusal
 from infra.queries import get_thread_for_user
+from infra.thread_confinement import Reader
 from registry import models, service, view
 from registry.registration_origin import origin_from_tool_context
 from registry.removal_events import broadcast_artifact_removal_event
@@ -16,7 +18,9 @@ from tools.artifact_register_ops import register_for_tool
 from tools.artifact_update import apply_artifact_update
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
+from tools.document_comment_target import document_refusal
 from tools.artifact_tool_helpers import (
+    artifact_file,
     causal_turn_id,
     default_workspace,
     other_project_refusal,
@@ -68,22 +72,28 @@ class ArtifactResolveTool(Tool):
         context = _require_context(kwargs)
         if isinstance(context, str):
             return context
-        _sid, actor = context
+        actor_thread_id, actor = context
 
         def _resolve():
             db = get_db()
             try:
                 art = _resolve_by_args(kwargs, self._workspace, db)
-                if art is None:
-                    return {"found": False, "artifact": None}
-                if not may_access_artifact(art["parent_thread_id"], actor["user_id"], db=db):
-                    return {"found": False, "artifact": None}
-                return {"found": True, "artifact": art}
+                if art is not None and not may_access_artifact(art["parent_thread_id"], actor["user_id"], db=db):
+                    art = None
+                path = None if kwargs.get("artifact_id") else kwargs.get("path")
+                # A path is refused whether or not it is registered, so the answer doesn't say which.
+                file = tool_path(path, self._workspace) if path else artifact_file(art) if art else None
+                named = kwargs.get("artifact_id") or path or kwargs.get("external_id")
+                if refusal := document_refusal(art, file, actor_thread_id, db, named=named):
+                    raise PermissionError(refusal)
+                return {"found": art is not None, "artifact": art}
             finally:
                 db.close()
 
         try:
             return to_json(await run_in_db(_resolve))
+        except PermissionError as e:
+            return f"Error: {e}"
         except Exception as e:
             return f"Error resolving artifact: {e}"
 
@@ -242,11 +252,18 @@ class ArtifactReconcileTool(Tool):
             try:
                 if get_thread_for_user(thread_id, actor["user_id"], db=db) is None:
                     return None
+                # The repairs name the thread's documents, so another project's thread is walled as its history is.
+                fence = HistoryFence.for_reader(Reader.agent(actor_thread_id), db=db)
+                if thread_id != actor_thread_id and (subject := fence.wholly_fenced(db, thread_id)) is not None:
+                    raise PermissionError(thread_refusal(subject, thread_id, caller=actor_thread_id))
                 return view.reconcile_for_thread(thread_id, mode=mode)
             finally:
                 db.close()
 
-        result = await run_in_db(_reconcile)
+        try:
+            result = await run_in_db(_reconcile)
+        except PermissionError as e:
+            return f"Error: {e}"
         if result is None:
             return f"Error: Thread not found: {thread_id}"
         return to_json(result)
@@ -293,7 +310,10 @@ class ArtifactRelocateTool(Tool):
                 ):
                     return "not_found", None
                 target = tool_path(target_path, self._workspace)
-                if refusal := other_project_refusal(actor_thread_id, art["path"], target, db=db):
+                source = artifact_file(art)
+                if refusal := other_project_refusal(
+                    actor_thread_id, source, target, db=db, names={source: artifact_id}
+                ):
                     return "bad_request", refusal
                 try:
                     if not move:

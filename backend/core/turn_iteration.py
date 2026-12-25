@@ -224,7 +224,6 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
             f"I reached the maximum number of tool call iterations ({agent.max_iterations}) "
             "without completing the task. You can try breaking the task into smaller steps.")
         await provider_on_step("text", {"content": state.final_content})
-    state.terminal_effect_emitted = True
     if (cancel_event.is_set() and getattr(cancel_event, "restart_pending", False)
             and not state.restart_resume_registered and turn_identity is not None):
         from automation.restart_wakes import register_hard_recovery
@@ -233,10 +232,13 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
     if cancel_event.is_set():
         # A local cancellation before the first response has no acceptance proof;
         # publishing its terminal must not turn a queued input into delivered.
-        await on_step("turn_cancelled", _terminal_payload(state))
+        kind, payload = "turn_cancelled", _terminal_payload(state)
     else:
-        await on_step("turn_complete", _terminal_payload(
-            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)}))
+        kind, payload = "turn_complete", _terminal_payload(
+            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)})
+    # Only now: a failure above must still end the turn with a saved error.
+    state.terminal_effect_emitted = True
+    await on_step(kind, payload)
 
 
 async def _finish_text_response(state, agent, response, provider_on_step, thread_id: str) -> None:

@@ -98,6 +98,8 @@ async def _refresh(monkeypatch, provider, *, source_home='/synthetic/./source'):
         assert binary == '/synthetic/vendor' and kwargs == {'context': context}
         return StagedDiscovery({'models': []})
     async def db_call(function, *args, **kwargs):
+        if function.__name__ == '_registered_claude_names':  # a read: this install registered none
+            return []
         writes.append((function.__name__, kwargs))
         return kwargs.get('cause', 'committed')
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
