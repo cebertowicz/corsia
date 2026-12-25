@@ -312,7 +312,7 @@ def visible_comment_threads(db, threads: list[dict], recipient_id: str, *, reade
 
 def thread_context(db, item: dict, recipient_id: str) -> str:
     """Render earlier comments as bounded context for a tagged reply, never a Local only agent's text."""
-    from plans.public import WORDS_MAX_BYTES
+    from plans.public import THREAD_CONTEXT_MAX_BYTES
     from prompts.plan_tools import bounded_text
 
     root = root_id(item)
@@ -341,16 +341,16 @@ def thread_context(db, item: dict, recipient_id: str) -> str:
         candidate = [prior[index], *selected]
         dropped = index
         lines = header + ([marker(dropped)] if dropped else []) + candidate
-        if measure("\n".join(lines)) <= WORDS_MAX_BYTES:
+        if measure("\n".join(lines)) <= THREAD_CONTEXT_MAX_BYTES:
             selected = candidate
             continue
         dropped = index + 1
-        while selected and measure("\n".join(header + [marker(dropped)] + selected)) > WORDS_MAX_BYTES:
+        while selected and measure("\n".join(header + [marker(dropped)] + selected)) > THREAD_CONTEXT_MAX_BYTES:
             selected.pop(0)
             dropped += 1
-        return bounded_text("\n".join(header + [marker(dropped)] + selected), WORDS_MAX_BYTES,
+        return bounded_text("\n".join(header + [marker(dropped)] + selected), THREAD_CONTEXT_MAX_BYTES,
                             measure=measure, marker=marker(dropped))
-    return bounded_text("\n".join(header + selected), WORDS_MAX_BYTES,
+    return bounded_text("\n".join(header + selected), THREAD_CONTEXT_MAX_BYTES,
                         measure=measure, marker=marker(len(prior)))
 
 
