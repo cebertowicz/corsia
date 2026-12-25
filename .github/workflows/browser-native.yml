@@ -66,6 +66,7 @@ jobs:
           .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_native.py backend/tests/test_browser_native_recovery.py backend/tests/test_browser_real_socket.py \
             backend/tests/test_browser_restricted_ports.py backend/tests/test_browser_ua_hints_real.py \
+            backend/tests/test_browser_page_reports_real.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60
       - name: Verify the password guard covers cross-origin frames on real Chrome
         run: |
