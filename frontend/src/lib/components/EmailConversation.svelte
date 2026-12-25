@@ -63,7 +63,7 @@
 			{#each messages as message (message.id)}
 				{@const open = expanded.has(message.id)}
 				<li class="email-row" class:open data-email-id={message.id}>
-					<button type="button" class="email-toggle" aria-expanded={open} aria-controls="{uid}-{message.id}" onclick={() => toggle(message.id)}>
+					<button type="button" class="email-toggle press-tint" aria-expanded={open} aria-controls="{uid}-{message.id}" onclick={() => toggle(message.id)}>
 						<span class="email-from" title={message.sender}>{senderName(message.sender)}</span>
 						<span class="email-meta">
 							<span class="email-date">{moment(message.date)}</span>
@@ -100,9 +100,8 @@
 		display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--space-3); row-gap: var(--space-1);
 		padding: var(--space-3) var(--space-2); border-radius: var(--radius-sm); transition: background var(--dur-tight);
 	}
-	/* The press wash is the hover wash, so a touch screen, which has no hover, still answers a press and keeps no stuck hover. */
+	/* Only where there is a real hover, so a touch screen keeps no stuck wash; press-tint answers the press on both. */
 	@media (hover: hover) { .email-toggle:hover { background: var(--bg-hover); } }
-	.email-toggle:active { background: var(--bg-hover); }
 	.email-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.email-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-subhead); font-weight: var(--fw-medium); color: var(--text-primary); }
 	.email-meta { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-tertiary); }
