@@ -21,7 +21,7 @@ from events.connectors.github import (
     github_routing_envelope,
     identity_from_check_pr_metadata,
 )
-from events.github_mapper import pr_terminal_state, reopens_artifact, unruled_reason
+from events.github_mapper import ends_artifact, pr_terminal_state, reopens_artifact, unruled_reason
 from events.connectors.github_route_preparation import (
     prepare_route_ordered, settle_routed_delivery, summary_facts,
 )
@@ -143,6 +143,8 @@ def _self_authored_result(
 ) -> RouteResult | None:
     if not guard.is_bot_or_self_authored(payload):
         return None
+    if ends_artifact(internal_event) and not guard.is_self_authored(payload):
+        return None  # a merge queue's or stale bot's end: the owner is waiting on it
     comment = payload.get("comment", {})
     comment_user = comment.get("user") if isinstance(comment, dict) else None
     author = comment_user if comment_user is not None else payload.get("sender", {})
@@ -155,6 +157,21 @@ def _self_authored_result(
         properties={"internal_event": internal_event, "author": author.get("login")},
     )
     return RouteResult(RouteOutcome.SUPPRESSED)
+
+
+def _park_noise(
+    internal_event: str, payload: dict[str, Any], external_id: str | None,
+    parked_as: str, reason: str,
+) -> RouteResult:
+    """Record an event nobody was waiting on, without the ERROR line a lost event gets."""
+    logger.info("event-routing: parking {} — no registered PR owner", internal_event)
+    emit_product_event(
+        "event_route", RouteOutcome.PARKED.value,
+        properties={"internal_event": internal_event, "external_id": external_id},
+    )
+    dead_letter.park(internal_event, payload, parked_as, external_id,
+                     expected=True, code_named=True)
+    return RouteResult(RouteOutcome.PARKED, external_id=external_id, reason=reason)
 
 
 def _unowned_check_result(
@@ -178,22 +195,8 @@ def _unowned_check_result(
             external_id, conclusion, base_ref or "<unknown>",
         )
         return _dead_letter_result(internal_event, payload, "no_owner", external_id)
-    logger.info(
-        "event-routing: parking check noise {} — no registered PR owner",
-        internal_event,
-    )
-    emit_product_event(
-        "event_route", RouteOutcome.PARKED.value,
-        properties={"internal_event": internal_event, "external_id": external_id},
-    )
-    dead_letter.park(
-        internal_event, payload, "check_suite_noise_parked", external_id, expected=True,
-        code_named=True,
-    )
-    return RouteResult(
-        RouteOutcome.PARKED, external_id=external_id,
-        reason="check_suite_noise_suppressed",
-    )
+    return _park_noise(internal_event, payload, external_id,
+                       "check_suite_noise_parked", "check_suite_noise_suppressed")
 
 
 def _select_route(
@@ -231,6 +234,10 @@ def _select_route(
             and routing_state.get("triage") is None):
         return _unowned_check_result(
             internal_event, payload, external_id, selected_pr), routing_state
+    if (identity is not None and ends_artifact(internal_event)
+            and guard.is_bot_or_self_authored(payload)):
+        return _park_noise(internal_event, payload, external_id,
+                           "bot_end_unowned", "bot_end_unowned"), routing_state
     reason = "no_artifact" if identity is None else (target.reason or "no_owner")
     return _dead_letter_result(internal_event, payload, reason, external_id), routing_state
 

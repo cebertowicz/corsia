@@ -38,6 +38,7 @@ On macOS and Linux the shell sandbox fences each agent out of projects that aren
 | The CORSIA agent | Only projects set to Local models only, and nothing while its own chat is Local only |
 | A local connected app | On macOS, only projects set to Local models only; it serves no single agent. On Linux, local connected apps [don't start](connected-apps.md#local-and-remote-connected-apps) |
 
+- An agent's project is the one its chat is in, and only you and the CORSIA agent can move a chat between projects (`backend/tools/conversation_project.py`). The CORSIA agent can't move one into or out of a project set to Local models only unless its own chat is Local only.
 - A repository registered to two projects stays open to agents of both, unless one of them is set to Local models only and the agent reaches it only through the other.
 - A lease opens an ordinary fenced project to that agent's leased shell commands and to the file-tool calls the lease covers. Another AI agent's command-line tool started under a lease stays fenced from every project but its own. A project set to Local models only stays closed under every lease.
 - If CORSIA can't read a project's or repository's record, it fences more, not less.

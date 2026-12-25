@@ -18,9 +18,9 @@ the union of two rules over the thread it belongs to:
   carries earlier continuity entries and narrative forward whatever message number
   it was written at.
 
-The cut fences everyone but the person, including the thread's own project: moving
-out of a Local only project is something an agent can do to its own thread, so a
-cut that hid only from outsiders would hide nothing. A cut only ever fences more.
+The cut fences everyone but the person, including the thread's own project: a chat
+can leave a Local only project for one whose agents run on cloud models, so a cut
+that hid only from outsiders would not hide it from them. A cut only ever fences more.
 
 A person's own session (no thread) is never fenced. A caller thread that cannot be
 read fences every thread that has a project, never nothing.
