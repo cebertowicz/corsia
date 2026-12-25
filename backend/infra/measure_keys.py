@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from infra.database import write_transaction
+from infra.queries import thread_available_sql
 
 KEY_PREFIX = "mlk_"
 KEY_SHAPE = re.compile(r"mlk_[A-Za-z0-9_-]{43}")
@@ -71,10 +72,11 @@ def revoke(agent_thread_id: str, key_id: str, *, db: sqlite3.Connection | None =
 
 
 def resolve(db: sqlite3.Connection, key: str) -> KeyOwner | None:
-    """The owner of a live key, or None for an unknown or revoked one. Read-only."""
+    """The owner of a live key, or None for an unknown or revoked one, or one whose thread is gone for good. Read-only."""
     wanted = digest(key)
     row = db.execute(
-        "SELECT key_id,agent_thread_id FROM measure_keys WHERE key_hash=? AND revoked_at IS NULL",
+        "SELECT k.key_id,k.agent_thread_id FROM measure_keys k JOIN threads t ON t.id=k.agent_thread_id "
+        f"WHERE k.key_hash=? AND k.revoked_at IS NULL AND {thread_available_sql('t', include_explicit_archives=True)}",
         (wanted,),
     ).fetchone()
     if row is None:
