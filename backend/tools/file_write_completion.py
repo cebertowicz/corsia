@@ -136,7 +136,7 @@ def _count_line(outcome: str, scope: str, thread_id: str) -> None:
             "standards_save", "line", thread_id=thread_id, properties={"outcome": outcome, "scope": scope}
         )
     except Exception:
-        _log.debug("standards line event not recorded", exc_info=True)
+        _log.warning("standards line event not recorded", exc_info=True)
 
 
 def _standards_line(file, *, thread_id: str, db, repaired: bool) -> tuple[str, str]:
