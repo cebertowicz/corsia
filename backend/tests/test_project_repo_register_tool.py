@@ -422,7 +422,7 @@ async def test_register_refuses_a_repo_in_the_callers_fence_and_registers_nothin
     repo = wired["tmp"] / "external" / "app"
     _git_repo(repo)
     fence = project_fence.Fence((project_fence.FencedRoot(repo, "other", False),))
-    monkeypatch.setattr(project_fence, "fence_for_thread", lambda _thread_id: fence)
+    monkeypatch.setattr(project_fence, "fence_for_thread", lambda _thread_id, **_: fence)
 
     result = await ProjectRepoRegisterTool().execute(
         repo_path=str(repo), _thread_id="thread-1", _thread_project_id="p1",

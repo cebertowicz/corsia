@@ -9,13 +9,17 @@ A completed save also says what the file it wrote is (``own_owner`` and
 workflow it is named after, so a standards file that no workflow uses is not mistaken for one
 that is in force. That read resolves skills from disk and may record an owner, so it runs after
 the save, outside the guidance lock: ``managed_write`` adds it when no caller holds the lock, and
-``save_guided_write`` adds it once ``save_with_history`` has released it.
+``save_guided_write`` adds it once ``save_with_history`` has released it. Who may create a shared
+standards file depends on the same skills, so when that check asks for them ``save_guided_write``
+releases the lock, reads them and saves again.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 from infra.guidance_git import digest, save_with_history
@@ -167,7 +171,8 @@ def _standards_line(file, *, thread_id: str, db, repaired: bool) -> tuple[str, s
         names = None if workflows is None else list(workflows)
         if names is not None and file.scope != "agent" and file.workflow_ref not in names:
             names = None  # only the lead's workflows were compared: not enough to say nobody uses it
-        owner_ok = is_allowed_owner(recorded_owner(file.path, db=db), file, db=db, workflows=workflows)
+        owner_ok = is_allowed_owner(
+            recorded_owner(file.path, db=db), file, db=db, workflows=lambda _lead, ref: (workflows or {}).get(ref))
         local_only = is_local_only(db, thread_id)
     except Exception:
         _log.warning("workflows could not be read for saved file %s", file.path, exc_info=True)
@@ -230,7 +235,7 @@ def note_dropped_banner(result: str) -> str:
 def managed_write(
     path: Path, text: str, kwargs: dict, *, reviewed: bool, producer: str, success: str,
     description: str | None = None, owner: str | None = None,
-    update_trigger: str | None = None, handle=None, notify: bool = True,
+    update_trigger: str | None = None, handle=None, notify: bool = True, workflows: Callable | None = None,
 ) -> str:
     """The agent file tools' one write: through the registry when a thread owns it, else in
     place through ``handle`` or a bound descriptor; then the context notice. Returns the result.
@@ -238,7 +243,8 @@ def managed_write(
     Blocking, so a coroutine runs it on a worker, the registry's notice to open tabs included.
     ``notify=False`` is the caller that finishes after its own lock: it leaves that notice to the
     caller's :func:`announce_published_write` and the saved-file line to the caller's
-    :func:`saved_file_line`."""
+    :func:`saved_file_line`, and passes ``workflows`` so that the check of who may create a
+    standards file resolves no skills under that lock."""
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
     from registry.registration_origin import origin_from_tool_context
@@ -249,7 +255,7 @@ def managed_write(
         path, text, thread_id=thread_id, project_id=kwargs.get("_thread_project_id"), workspace=WORKSPACE,
         description=description, owner=owner, update_trigger=update_trigger,
         reviewed=reviewed, origin=origin_from_tool_context(thread_id, kwargs, producer),
-        notify=notify,
+        notify=notify, workflows=workflows,
     ) if thread_id else None
     reported = None
     if isinstance(decision, dict):
@@ -309,6 +315,14 @@ def announce_published_write(result: str) -> None:
             service.notify_changed(artifact)
 
 
+class _WorkflowsUnread(Exception):
+    """The check inside a save needs this lead's workflows, which have to be read with no lock held."""
+
+    def __init__(self, lead: str) -> None:
+        super().__init__(lead)
+        self.lead = lead
+
+
 def save_guided_write(
     path: Path,
     text: str,
@@ -320,18 +334,39 @@ def save_guided_write(
     """Blocking. Save an agent tool's guidance write through the history primitive, then tell open tabs.
 
     ``expected`` is the file's bytes as the caller read them before its text read (``read_regular``);
-    never the text, which loses CRLF and lone CR and so would refuse an unchanged file."""
+    never the text, which loses CRLF and lone CR and so would refuse an unchanged file.
+
+    The check of who may create a standards file asks ``workflows`` for the lead's workflow, and
+    raises before anything is written when that lead's have not been read, or the workflow's owner
+    changed since. The lock is then free, so they are read here and the save starts again. It starts
+    again only for a lead not read yet or a skill edited in between, so it ends."""
     from infra.config import WORKSPACE
+    from infra.database import get_db
+    from tools.workflow_owners import owner_still_named, thread_workflow_owners
 
     results: list[str] = []
-    saved = save_with_history(
-        {path: text.encode()}, workspace=WORKSPACE, target=target,
-        author=saver_author(thread_id=kwargs.get("_thread_id")), reason=kwargs.get("reason"),
-        evidence=kwargs.get("evidence"), expected=None if expected is None else {path: digest(expected)},
-        write=lambda target_path, data: results.append(
-            managed_write(target_path, data.decode(), kwargs, notify=False, **write_args)
-        ),
-    )
+    read: dict[str, dict] = {}
+
+    def workflows(lead: str, ref: str):
+        entry = read[lead].get(ref) if lead in read else None
+        if lead not in read or (entry is not None and not owner_still_named(entry)):
+            raise _WorkflowsUnread(lead)
+        return entry
+
+    while True:
+        try:
+            saved = save_with_history(
+                {path: text.encode()}, workspace=WORKSPACE, target=target,
+                author=saver_author(thread_id=kwargs.get("_thread_id")), reason=kwargs.get("reason"),
+                evidence=kwargs.get("evidence"), expected=None if expected is None else {path: digest(expected)},
+                write=lambda target_path, data: results.append(
+                    managed_write(target_path, data.decode(), kwargs, notify=False, workflows=workflows, **write_args)
+                ),
+            )
+            break
+        except _WorkflowsUnread as unread:
+            with closing(get_db()) as db:
+                read[unread.lead] = thread_workflow_owners(unread.lead, db)
     receipt = results[0] if results else None
     if receipt is not None:  # the bytes landed and the lock is released: say what the file is
         receipt = saved_file_line(path, receipt, thread_id=kwargs.get("_thread_id"), workspace=WORKSPACE)
