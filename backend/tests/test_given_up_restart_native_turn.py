@@ -167,6 +167,22 @@ async def test_a_release_that_ends_no_restart_leaves_the_mark(running_turn):
 
 
 @pytest.mark.asyncio
+async def test_a_rollback_refused_because_the_restart_goes_ahead_leaves_the_mark(running_turn):
+    from automation import restart, self_restart
+
+    handle = await running_turn()
+    operation_id = await _begin_restart()
+    assert self_restart.adopt_for_resume() == operation_id
+
+    assert await restart.abort_restart_control(operation_id, before_resume=True) is False
+    assert self_restart.in_flight_request()["id"] == operation_id
+    assert handle.restart_pending is True
+
+    await _give_up(operation_id, cancelled=False)
+    assert handle.restart_pending is False
+
+
+@pytest.mark.asyncio
 async def test_turns_marked_after_the_restart_was_given_up_are_cleared(running_turn, monkeypatch):
     """The restart ends between the start of steering and the marking of turns."""
     from automation import restart, self_restart
