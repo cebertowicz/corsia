@@ -10,6 +10,8 @@ import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
 	pager: () => PagerState;
+	/** The chat's newest page is being read, or could not be: until it is here, nothing says what the chat holds. */
+	firstPageMissing: () => boolean;
 	runs: () => readonly RunStub[];
 	loads: () => Record<string, RunLoad>;
 	loadOlder: () => Promise<void>;
@@ -58,6 +60,8 @@ export function createChatReplyJumper(port: JumpPort) {
 	const neededRun = (item: Item) => loadedFor(item) ? undefined : stubFor(item);
 	/** A page or Focus run read the jump needs is in flight or failed; its settling resumes the jump. */
 	const waiting = (item: Item) => {
+		// Nothing is on screen to leave, so the jump goes on whoever has the page read again.
+		if (port.firstPageMissing() && !loadedFor(item)) { item.heldOn = null; return true; }
 		const run = neededRun(item);
 		const pager = port.pager(), load = run && port.loads()[run.lastId];
 		const failed = pager.error || !!load?.error;

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, leaveDocument, listBody, listItems, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, listBody, listItems, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -16,7 +16,7 @@ const SIZES = [{ width: 1440, height: 900 }, { width: 393, height: 852 }];
 /** Tall enough that the whole section is drawn at once, so its frame is not cut by the page's scroller. */
 const TALL: Record<number, number> = { 1440: 3200, 393: 5200 };
 /** Seen again among the sections around it, in the window a person has. */
-const AMONG = ['ideal', 'sorted', 'loading', 'error-long', 'empty', 'kinds', 'returned'];
+const AMONG = ['ideal', 'sorted', 'loading', 'error', 'empty', 'kinds', 'stale', 'returned'];
 
 async function newPage(browser: Browser, size: { width: number; height: number }, colorScheme: 'light' | 'dark', reducedMotion: 'reduce' | 'no-preference' = 'no-preference', recorded = false) {
 	const context = await browser.newContext({ ...(recorded ? { recordVideo: { dir: test.info().outputDir, size } } : {}), viewport: size, baseURL: test.info().project.use.baseURL, hasTouch: true, colorScheme, reducedMotion, locale: 'en-US', timezoneId: 'America/Los_Angeles' });
@@ -104,7 +104,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		const report: string[] = [];
 		const only = process.env.CORRECTED_STEPS?.split(',');
 		const failed: string[] = [];
-		const step = async (name: string, state: string, run: (page: Page, seen: string[]) => Promise<void>, reduced = false) => {
+		const step = async (name: string, state: string, run: (page: Page, seen: string[], drop: Awaited<ReturnType<typeof openState>>) => Promise<void>, reduced = false) => {
 			if (only && !only.includes(name.split('.')[0])) return;
 			const seen: string[] = [];
 			const errors: string[] = [];
@@ -113,9 +113,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			page.on('pageerror', (error) => errors.push(String(error)));
 			let problem = '';
 			try {
-				await openState(page, seeded, state, true);
+				const drop = await openState(page, seeded, state, true);
 				await toSection(page);
-				await run(page, seen);
+				await run(page, seen, drop);
 			} catch (error) {
 				problem = String((error as Error).message ?? error).split('\n').slice(0, 6).join(' / ');
 				await shot(page, `failed-${failed.length}`).catch(() => undefined);
@@ -184,6 +184,20 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(countButton(page, 'sorted')).toBeInViewport();
 			seen.push('Show fewer: 5 rows, the count in view with the focus');
 		}, reduced);
+		await step('3c. A "Show all" that fails says so where it was pressed', 'many', async (page, seen) => {
+			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await section(page).locator('[data-list="sorted"] button.all').click();
+			const says = section(page).getByText('Couldn’t load the rest of this list.');
+			await expect(says).toBeInViewport();
+			await expect(listItems(page, 'sorted')).toHaveCount(5);
+			await settle(page);
+			await shot(page, 'rest-not-loaded');
+			await page.unroute('**/corrected-mistakes/list**');
+			await section(page).getByRole('button', { name: 'Retry' }).click();
+			await expect(listItems(page, 'sorted')).toHaveCount(1000, { timeout: 60_000 });
+			await expect(says).toHaveCount(0);
+			seen.push('the line came under the five rows, in view; its Retry showed all 1,000');
+		});
 		await step('4. A list that fails: Retry fails, then works', 'ideal', async (page, seen) => {
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: { reference: 'K7M4QX' } }));
 			const retry = section(page).getByRole('button', { name: 'Retry' });
@@ -201,6 +215,60 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			const afterWorking = await page.evaluate(() => document.activeElement !== document.body);
 			seen.push(`focus kept after the Retry that failed: ${afterFailing}; after the one that worked: ${afterWorking}`);
 			expect([afterFailing, afterWorking], 'a Retry left the focus nowhere').toEqual([true, true]);
+		});
+		await step('4b. Counts that could not be read again say so, and Retry reads them', 'stale', async (page, seen) => {
+			const old = section(page).getByText('These are the last counts loaded.');
+			await expect(listItems(page, 'sorted').first()).toBeVisible();
+			await shot(page, 'stale');
+			const retry = section(page).getByRole('button', { name: 'Retry' });
+			await retry.click();
+			await page.waitForTimeout(350);
+			await holdsFocus(page, retry, 'after a Retry that failed');
+			await page.unroute(/\/corrected-mistakes\?/);
+			await retry.click();
+			await expect(old).toHaveCount(0);
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after a Retry that worked');
+			await expect(listItems(page, 'sorted').first()).toBeVisible();
+			seen.push('the old counts and the open list stayed under the line; the line left when Retry worked, and the heading took the focus');
+		});
+		await step('4c. When the connection comes back, what failed is read again and the row being read does not move', 'stale', async (page, seen, drop) => {
+			const counts = section(page).getByText('These are the last counts loaded.');
+			const list = section(page).getByText('Couldn’t refresh this list.');
+			// Chromium keeps the reading place by itself; the desktop app's engine does not.
+			await page.addStyleTag({ content: '.measurement-scroller, .measurement-scroller * { overflow-anchor: none !important }' });
+			const row = listItems(page, 'sorted').nth(2);
+			await scroller(page).hover();
+			await page.mouse.wheel(0, 1);
+			await row.evaluate((el) => { const box = el.closest('.measurement-scroller')!; box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 60; });
+			await page.waitForTimeout(400);
+			const exact = () => row.evaluate((el) => ({ y: el.getBoundingClientRect().top, scroll: el.closest('.measurement-scroller')!.scrollTop, ratio: devicePixelRatio }));
+			let before = await exact();
+			seen.push(`start: ${JSON.stringify(before)}`);
+			const reconnect = async () => {
+				await drop!();
+				await expect(page.locator('.status-notices .notice.connection')).toBeVisible();
+				drop!.restore();
+			};
+			const stays = async (what: string, changes: number) => {
+				await expect(page.locator('.status-notices .notice.connection')).toHaveCount(0, { timeout: 60_000 });
+				await page.waitForTimeout(600);
+				const now = await exact();
+				seen.push(`${what}: ${JSON.stringify(now)}`);
+				// The browser scrolls by whole pixels and lines are not whole pixels tall, so each change can be half a pixel out.
+				expect(Math.abs(now.y - before.y), `${what}: the row moved`).toBeLessThanOrEqual(changes / 2 + 0.01);
+				before = now;
+			};
+			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await page.unroute(/\/corrected-mistakes\?/);
+			await reconnect();
+			await expect(counts).toHaveCount(0, { timeout: 60_000 });
+			await expect(list).toHaveCount(1);
+			await stays('the counts line left and the list line came', 2);
+			await page.unroute('**/corrected-mistakes/list**');
+			await reconnect();
+			await expect(list).toHaveCount(0, { timeout: 60_000 });
+			await stays('the list line left', 1);
+			seen.push(`no press was needed; the row stayed within half a pixel per change while the lines above it left and came`);
 		});
 		await step('5a. A correction made in chat opens at its message, and coming back keeps the place', 'ideal', async (page, seen) => {
 			await openList(page, 'waiting');
@@ -290,14 +358,31 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		await step('5d. A message that is no longer in its chat is said', 'ideal', async (page, seen) => {
 			const gone = {
 				subject_key: 'gone', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: seeded.threadId, agent_name: 'Research agent', private: false,
-				source: { kind: 'message', thread_id: seeded.threadId, message_id: 'not-there', seq: 1 }, went_wrong: 'I listed six sources without saying when each was published.', about: [], instruction_file: null, ended: 'fixed',
+				source: { kind: 'message', thread_id: seeded.threadId, message_id: 'not-there', seq: 1 }, went_wrong: 'I listed six sources without saying when each was published.', about: [], instruction_file: null, outcome: 'fixed',
 			};
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { items: [gone], next_offset: null } }));
 			await openList(page, 'sorted');
 			await link(page, 0).click();
 			await expect(page.locator('.toast')).toContainText('That message is no longer in this chat, so only the chat was opened.', { timeout: 20_000 });
+			await expect(page.locator('.toast')).toHaveCSS('opacity', '1');
 			await shot(page, 'missing');
 			seen.push('the notice was shown over the chat');
+		});
+		await step('5d2. A chat whose messages cannot be loaded is not said to have lost the message, and its Retry goes to it', 'ideal', async (page, seen) => {
+			await openList(page, 'waiting');
+			await page.route('**/api/threads/*/messages?**', (route) => route.fulfill({ status: 500, json: FAILURE }));
+			await listItems(page, 'waiting').first().locator('button.link').click();
+			const retry = page.getByRole('button', { name: 'Retry loading this chat' });
+			await expect(retry).toBeVisible({ timeout: 20_000 });
+			await page.waitForTimeout(800);
+			await expect(page.locator('.toast').filter({ hasText: 'no longer in this chat' })).toHaveCount(0);
+			await shot(page, 'chat-not-loaded');
+			await page.unroute('**/api/threads/*/messages?**');
+			await retry.click();
+			const landed = page.locator('.chat-message-landed');
+			await expect(landed).toContainText(CORRECTING, { timeout: 20_000 });
+			await expect(landed).toBeInViewport();
+			seen.push('only the chat said it could not load; after its Retry the chat went to the marked message');
 		});
 		await step('5e. After "Show all" under About, coming back keeps the place, with a correction that came in meanwhile', 'ideal', async (page, seen) => {
 			let came = false;
@@ -468,9 +553,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		await step('6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
 			const says = 'Couldn’t open it. Try again.';
 			await openList(page, 'sorted');
-			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 500, json: FAILURE }));
 			await link(page, 1).click();
 			await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toHaveText(says);
+			await expect(listItems(page, 'sorted').nth(1)).toContainText(`Reference: ${FAILURE.reference}`);
 			await holdsFocus(page, link(page, 1), 'after a failed open');
 			await shot(page, 'unreachable');
 			await page.unroute('**/api/delegation/threads/*/status*');

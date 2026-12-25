@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
+import * as productEvents from '$lib/product_events';
+import { user } from '$lib/stores/auth';
+import { connectionState } from '$lib/stores/connection';
 import { measurementScope } from '$lib/stores/measurement';
 import { toasts } from '$lib/stores/toast';
 import { keepReturn } from './correctedMistakesRead';
@@ -12,7 +15,7 @@ const point = (extra: Partial<Point> = {}): Point => ({
 	subject_key: 'c1', point: 1, points: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: false,
 	source: { kind: 'doc_comment', thread_id: 't1', artifact_id: 'a1', path: 'letter.md', title: 'Q3 supplier letter', comment_id: 'm1' },
 	went_wrong: 'I copied the address from last year’s letter.', about: [{ task_id: 'k1', title: 'Q3 supplier letter', step_id: null, step_title: null }],
-	instruction_file: null, ended: 'fixed', ended_reason: null, ...extra,
+	instruction_file: null, outcome: 'fixed', outcome_reason: null, ...extra,
 });
 const many = (count: number) => Array.from({ length: count }, (_, index) => point({ subject_key: `c${index}` }));
 
@@ -20,10 +23,13 @@ let component: Record<string, unknown> | null = null;
 let host: HTMLElement;
 let asked: URL[] = [];
 let failList = false;
+let failCounts = false;
+/** Runs after a page of a list has been cut, so a test can change the list between two reads. */
+let afterPage: (() => void) | null = null;
 let scopes = 0;
 
 // Counts and lists are kept for each project while the app is open, so each test looks at a project of its own.
-beforeEach(() => { asked = []; failList = false; measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
+beforeEach(() => { asked = []; failList = failCounts = false; afterPage = null; connectionState.set('disconnected'); measurementScope.set({ project: `prj-${++scopes}`, agent: null }); });
 afterEach(() => {
 	if (component) unmount(component);
 	component = null;
@@ -38,12 +44,15 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
 		asked.push(url);
+		if (!url.pathname.endsWith('/list') && failCounts) return { ok: false, status: 500, json: async () => ({ reference: 'ref-0' }) };
 		if (!url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ ...COUNTS, ...counts }) };
 		if (failList) return { ok: false, status: 500, json: async () => ({ reference: 'ref-1' }) };
 		const all = lists[url.searchParams.get('list') as ListId] ?? [];
 		const from = Number(url.searchParams.get('offset'));
 		const end = from + Number(url.searchParams.get('limit'));
-		return { ok: true, status: 200, json: async () => ({ items: all.slice(from, end), next_offset: end < all.length ? end : null }) };
+		const body = { items: all.slice(from, end), next_offset: end < all.length ? end : null };
+		afterPage?.();
+		return { ok: true, status: 200, json: async () => body };
 	}));
 	host = document.body.appendChild(document.createElement('div'));
 	if (scroller) host.className = 'measurement-scroller';
@@ -92,6 +101,16 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
 	});
 
+	it('shows each row once when one is added at the top between two reads', async () => {
+		const sorted = many(260);
+		await shown({ sorted_points: 260, sorted_corrections: 260 }, { sorted });
+		await opened('sorted');
+		afterPage = () => { afterPage = null; sorted.unshift(point({ subject_key: 'new' })); };
+		button('Show all 260')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(260); });
+		expect(button('Show fewer')).toBeDefined();
+	});
+
 	it('goes back to five when most of the rows are below the window', async () => {
 		await shown({ sorted_points: 60, sorted_corrections: 60 }, { sorted: many(60) });
 		await opened('sorted');
@@ -127,6 +146,103 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); });
 		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
 		expect(host.textContent).not.toContain('Couldn’t load this list.');
+	});
+});
+
+describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
+	const leave = async () => { await unmount(component!); component = null; host.remove(); };
+	const visitAgain = async (open: Partial<Record<ListId, boolean>> = {}) => {
+		const none = { waiting: false, sorted: false, set_aside: false };
+		keepReturn({ scope: get(measurementScope), opener: 'sorted:c0#1', top: 0, sectionTop: 0, open: { ...none, ...open }, full: none, names: {} });
+		await shown({}, { sorted: many(3) });
+	};
+
+	it('keeps the counts and says they are old, until Retry works', async () => {
+		await shown({});
+		await leave();
+		failCounts = true;
+		await visitAgain();
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('.loaded'))).toMatch(/^Couldn’t refresh\. These are the last counts loaded\. Retry Reference: ref-0/); });
+		expect(count('sorted')).not.toBeNull();
+		failCounts = false;
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t refresh'); });
+		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+	});
+	it('keeps an open list’s rows and says it could not be refreshed', async () => {
+		await shown({}, { sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		failList = true;
+		await visitAgain({ sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('Couldn’t refresh this list.'); });
+		expect(rows()[0].compareDocumentPosition(host.querySelector('[role="alert"]')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+		expect(rows()).toHaveLength(3);
+		failList = false;
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(host.querySelector('[role="alert"]')).toBeNull(); });
+	});
+	it('reads again when the connection comes back, and moves no focus that is somewhere else', async () => {
+		await shown({}, { sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		failCounts = true;
+		await visitAgain({ sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
+		count('sorted').focus();
+		failCounts = false;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).not.toContain('Couldn’t refresh'); });
+		expect(rows()).toHaveLength(3);
+		expect(document.activeElement).toBe(count('sorted'));
+	});
+	it('puts the focus on the heading when it was on a Retry that a reconnect took away', async () => {
+		await shown({});
+		await leave();
+		failCounts = true;
+		await visitAgain();
+		await vi.waitFor(() => { flushSync(); expect(button('Retry')).toBeDefined(); });
+		button('Retry')!.focus();
+		failCounts = false;
+		connectionState.set('connected');
+		await vi.waitFor(() => { flushSync(); expect(document.activeElement?.id).toBe('corrected-title'); });
+	});
+	it('reads nothing on a reconnect when nothing failed', async () => {
+		await shown({});
+		const before = asked.length;
+		connectionState.set('connected');
+		await new Promise((done) => setTimeout(done, 50));
+		expect(asked).toHaveLength(before);
+	});
+	it('says a "Show all" that failed could not load the rest, after the rows', async () => {
+		await shown({ sorted_points: 9 }, { sorted: many(9) });
+		await opened('sorted');
+		failList = true;
+		button('Show all')!.click();
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('Couldn’t load the rest of this list.'); });
+		expect(rows()).toHaveLength(5);
+		expect(rows()[4].compareDocumentPosition(host.querySelector('[role="alert"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		failList = false;
+		button('Retry')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(9); });
+	});
+	it('says so when an open list had no rows to keep', async () => {
+		failList = true;
+		await visitAgain({ sorted: true });
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[data-list="sorted"] .under'))).toContain('Couldn’t load this list. Retry Reference: ref-1'); });
+	});
+	it('keeps nothing for someone else who signs in on the same page', async () => {
+		user.set({ id: 'one', name: 'One' });
+		await shown({}, { sorted: many(3) });
+		await opened('sorted');
+		await leave();
+		user.set(null);
+		user.set({ id: 'two', name: 'Two' });
+		failCounts = true;
+		component = mount(MeasurementCorrectedMistakes, { target: host = document.body.appendChild(document.createElement('div')) });
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load your corrections.'); });
+		expect(host.querySelector('.loaded')).toBeNull();
+		user.set(null);
 	});
 });
 
@@ -195,7 +311,7 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		expect(text).not.toContain('About');
 	});
 	it('says a stated rule had no wrong call', async () => {
-		expect(await said({ went_wrong: null, about: [], ended: 'instruction' })).toContain('You stated a rule. No mistake was recorded.');
+		expect(await said({ went_wrong: null, about: [], outcome: 'instruction' })).toContain('You stated a rule. No mistake was recorded.');
 	});
 	it('names no task or file from Local only work', async () => {
 		const text = await said({ about: [{ task_id: 'k1', title: 'Welcome letters', step_id: 's', step_title: 'Draft' }, { task_id: 'k2', title: null, step_id: null, step_title: null, private: true }], instruction_file: { path: null, name: null, private: true } });
@@ -203,8 +319,8 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		expect(text).toContain('Instruction written ina file in Local only work');
 	});
 	it.each<[Partial<Point>, string]>([
-		[{ ended: 'instruction' }, 'Written into an instruction.'], [{ ended: 'workflow' }, 'Written into a workflow.'], [{ ended: 'lesson' }, 'Saved as a lesson.'],
-		[{ ended: 'watch' }, 'Watched for a repeat.'], [{ ended: 'dropped', ended_reason: 'it was right.' }, 'Dropped: it was right.'], [{ ended: null }, 'No closing answer yet.'],
+		[{ outcome: 'instruction' }, 'Written into an instruction.'], [{ outcome: 'workflow' }, 'Written into a workflow.'], [{ outcome: 'lesson' }, 'Saved as a lesson.'],
+		[{ outcome: 'watch' }, 'Watched for a repeat.'], [{ outcome: 'dropped', outcome_reason: 'it was right.' }, 'Dropped: it was right.'], [{ outcome: null }, 'No closing answer yet.'],
 	])('ended %o', async (extra, sentence) => {
 		expect(await said(extra)).toContain(`How it ended${sentence}`);
 	});
@@ -295,5 +411,21 @@ describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
 		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('That chat was deleted. Its corrections leave this list when it next loads.'); });
 		expect(rows()).toHaveLength(1);
 		expect(told()).toEqual([]);
+	});
+});
+
+describe('MeasurementCorrectedMistakes, opening a row', () => {
+	it('that the server fails shows its reference on the row, and records the list opened and the failure', async () => {
+		const recorded = vi.spyOn(productEvents, 'emitProductEvent').mockImplementation(() => {});
+		await shown({}, { sorted: [point()] });
+		await opened('sorted');
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({ reference: 'ref-2' }) })));
+		rows()[0].querySelector('button')!.click();
+		await vi.waitFor(() => { flushSync(); expect(words(rows()[0])).toContain('Couldn’t open it. Try again.Reference: ref-2'); });
+		expect(recorded.mock.calls).toEqual([
+			['measurement', 'corrected_list_opened', { list: 'sorted' }],
+			['measurement', 'corrected_point_opened', { list: 'sorted', outcome: 'failed', why: 'unreachable' }],
+		]);
+		recorded.mockRestore();
 	});
 });

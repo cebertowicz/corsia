@@ -17,7 +17,7 @@ export function useChatReplyJumper(port: JumpPort) {
 		untrack(() => jumper.jumpToMessage(message));
 	});
 	$effect(() => {
-		activeThread.current; port.pager().loading; port.pager().error; port.loads();
+		activeThread.current; port.pager().loading; port.pager().error; port.loads(); port.firstPageMissing();
 		jumper.resume();
 	});
 	onDestroy(jumper.cancel);

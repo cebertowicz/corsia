@@ -4,17 +4,16 @@
 // so the bar never polls forever against a server that is down.
 const RETRY_DELAYS = [5_000, 15_000, 45_000];
 
-/** Schedule at most three retries after a failed read. `schedule` says whether another is coming. */
+/** Schedule at most three retries after a failed review-bar read. */
 export function createReviewBarRetry(retry: () => void) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let attempts = 0;
 	function cancel() { clearTimeout(timer); timer = undefined; }
 	function reset() { cancel(); attempts = 0; }
-	function schedule(): boolean {
+	function schedule() {
 		cancel();
-		if (attempts >= RETRY_DELAYS.length) return false;
+		if (attempts >= RETRY_DELAYS.length) return;
 		timer = setTimeout(retry, RETRY_DELAYS[attempts++]);
-		return true;
 	}
 	return { cancel, reset, schedule };
 }

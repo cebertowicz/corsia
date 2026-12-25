@@ -38,9 +38,9 @@ export type Point = {
 	about?: About[] | null;
 	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. */
 	instruction_file?: { path: string | null; name: string | null; private?: boolean } | null;
-	ended?: Ended | null;
+	outcome?: Ended | null;
 	/** Why the agent dropped it. */
-	ended_reason?: string | null;
+	outcome_reason?: string | null;
 };
 export type Page = { items: Point[]; next_offset: number | null };
 
@@ -85,9 +85,9 @@ const ENDED: Record<Exclude<Ended, 'dropped'>, string> = {
 	watch: 'Watched for a repeat.',
 };
 function endedText(item: Point): string {
-	if (!item.ended) return 'No closing answer yet.';
-	if (item.ended === 'dropped') return item.ended_reason ? `Dropped: ${item.ended_reason}` : 'Dropped.';
-	return ENDED[item.ended];
+	if (!item.outcome) return 'No closing answer yet.';
+	if (item.outcome === 'dropped') return item.outcome_reason ? `Dropped: ${item.outcome_reason}` : 'Dropped.';
+	return ENDED[item.outcome];
 }
 
 /** The sentence under a sorted point's first line. */

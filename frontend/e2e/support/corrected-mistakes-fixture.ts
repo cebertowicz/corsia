@@ -128,18 +128,18 @@ const day2 = (value: number) => `2026-12-${String(value).padStart(2, '0')}T17:20
 const task = (title: string | null, step: string | null = null, extra: Partial<About> = {}): About => ({ task_id: `task-${title}`, title, step_id: step ? `step-${step}` : null, step_title: step, ...extra });
 
 function made(id: string, date: number, agent: string, extra: Partial<Item> = {}): Item {
-	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, ended: null, ...extra };
+	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, outcome: null, ...extra };
 }
 const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: agent, agent_name: agent, private: true });
 const STANDARD = { path: 'standards/client-letters.md', name: 'client-letters.md' };
 
 const idealSorted = (): Item[] => [
-	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, ended: 'instruction' }),
-	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], ended: 'fixed' }),
-	made('sources', 15, AGENT, { went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], ended: null }),
+	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, outcome: 'instruction' }),
+	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], outcome: 'fixed' }),
+	made('sources', 15, AGENT, { went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], outcome: null }),
 	hidden('clinic', 12, AGENT),
-	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, ended: 'instruction' }),
-	made('early', 5, WRITER, { ended: 'fixed' }),
+	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, outcome: 'instruction' }),
+	made('early', 5, WRITER, { outcome: 'fixed' }),
 ];
 const idealWaiting = (): Item[] => [
 	made('w-greeting', 21, WRITER, { point: null }),
@@ -151,17 +151,17 @@ const idealAside = (): Item[] => [made('blue', 16, WRITER)];
 /** Every way a point can read: each ending, each place, each thing not known. */
 const everyKind = (): Item[] => [
 	...idealSorted(),
-	made('k-lesson', 4, AGENT, { went_wrong: 'I gave prices without the delivery charge.', about: [task('Quote comparison', 'Compare')], ended: 'lesson', instruction_file: { path: 'skills/price-comparison/SKILL.md', name: 'SKILL.md' } }),
-	made('k-workflow', 4, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which venue for the spring event?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [], ended: 'workflow' }),
-	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], ended: 'watch' }),
-	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, ended: 'instruction' }),
-	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], ended: 'dropped', ended_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
+	made('k-lesson', 4, AGENT, { went_wrong: 'I gave prices without the delivery charge.', about: [task('Quote comparison', 'Compare')], outcome: 'lesson', instruction_file: { path: 'skills/price-comparison/SKILL.md', name: 'SKILL.md' } }),
+	made('k-workflow', 4, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which venue for the spring event?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [], outcome: 'workflow' }),
+	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], outcome: 'watch' }),
+	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, outcome: 'instruction' }),
+	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], outcome: 'dropped', outcome_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
 ];
 const LONG = 'When you asked for the change to the agreed schedule I wrote back with the new dates but did not say which other visits moved because of it or by how much, and I left out that two of them now fall on a public holiday, so the letter that went to you for checking could not have been sent as it stood without someone ringing every venue first.';
 const longRows = (): Item[] => [
-	made('long', 18, WRITER, { doc: 'letter', point: 12, points: 12, went_wrong: LONG, about: Array.from({ length: 9 }, (_, index) => task(`Community events venue booking and holiday closure checks, part ${index + 1}`, index % 2 ? 'Confirm with each venue' : null)), instruction_file: { path: 'standards/venues.md', name: 'Venue booking and holiday closure checks for community events standard' }, ended: 'instruction' }),
-	made('address', 17, 'Community events and neighborhood partnerships agent', { went_wrong: 'I took the hours from https://www.cityofexample.gov/departments/parks-and-recreation/facilities/community-centers/north-side/hours-and-holiday-closures-current-season without checking the date.', about: [task('Venue list')], instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null }, ended: 'instruction' }),
-	made('decision', 16, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which of the four community centers should host the spring volunteer evening this year?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [task('Venue list')], ended: 'fixed' }),
+	made('long', 18, WRITER, { doc: 'letter', point: 12, points: 12, went_wrong: LONG, about: Array.from({ length: 9 }, (_, index) => task(`Community events venue booking and holiday closure checks, part ${index + 1}`, index % 2 ? 'Confirm with each venue' : null)), instruction_file: { path: 'standards/venues.md', name: 'Venue booking and holiday closure checks for community events standard' }, outcome: 'instruction' }),
+	made('address', 17, 'Community events and neighborhood partnerships agent', { went_wrong: 'I took the hours from https://www.cityofexample.gov/departments/parks-and-recreation/facilities/community-centers/north-side/hours-and-holiday-closures-current-season without checking the date.', about: [task('Venue list')], instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null }, outcome: 'instruction' }),
+	made('decision', 16, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which of the four community centers should host the spring volunteer evening this year?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [task('Venue list')], outcome: 'fixed' }),
 ];
 const STORES = ['Northgate', 'Riverside', 'Hillcrest', 'Lakeview', 'Old Town', 'Westfield', 'Meadowbrook', 'Harbor', 'Cedar Park', 'Fairview'];
 const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, index) => {
@@ -169,7 +169,7 @@ const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, 
 	if (index % 11 === 4) return hidden(`m-${index}`, 21 - Math.floor((index * 18) / count), AGENT);
 	return made(`m-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, {
 		doc: index % 4 === 1 ? 'letter' : undefined, went_wrong: `I left the returns out of the stock report for the ${store} store.`,
-		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STANDARD : null, ended: (['instruction', 'fixed', null] as const)[index % 3],
+		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STANDARD : null, outcome: (['instruction', 'fixed', null] as const)[index % 3],
 	});
 });
 const manyWaiting = (count: number): Item[] => Array.from({ length: count }, (_, index) => made(`mw-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, { point: null, doc: index % 4 === 1 ? 'quotes' : undefined }));
@@ -258,9 +258,7 @@ function kpi(url: URL) {
 
 /** What the server sends with a failed read. */
 export const REFERENCE = 'K7M4QX';
-const FAILURE = { detail: 'Something went wrong in CORSIA. Try again.', reference: REFERENCE };
-/** The section's own reads after a failure run 5, 15 and 45 seconds apart, then stop. */
-export const GIVES_UP = 90_000;
+export const FAILURE = { detail: 'Something went wrong in CORSIA. Try again.', reference: REFERENCE };
 
 /**
  * Serves the section's read for `state`. With `around` (and unless the whole page is meant to be empty) it also serves
@@ -277,7 +275,7 @@ export async function serveMeasurement(page: Page, seeded: Seeded, state: string
 		const path = url.pathname;
 		if (path.endsWith('/corrected-mistakes')) {
 			if (state === 'loading') return new Promise<void>(() => {});
-			if (state === 'error' || state === 'error-long') return route.fulfill({ status: 500, json: FAILURE });
+			if (state === 'error') return route.fulfill({ status: 500, json: FAILURE });
 			if (held) { const answer = await held(); if (answer) return route.fulfill({ status: answer.status, json: FAILURE }); }
 			return route.fulfill({ json: countsBody(state) });
 		}
@@ -348,11 +346,10 @@ export async function enterMeasurement(page: Page, state: string) {
 		await page.getByRole('option', { name: new RegExp(`^${AGENT}`) }).first().click();
 	}
 	const says: Record<string, string> = {
-		error: 'Couldn’t load your corrections. Trying again.', empty: 'No corrections recorded.', 'empty-page': 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
+		error: 'Couldn’t load your corrections. Retry', empty: 'No corrections recorded.', 'empty-page': 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
 		'empty-agent': `No corrections recorded for ${AGENT}.`, unasked: 'No agent has been asked to sort a correction.',
 	};
 	if (state === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();
-	else if (state === 'error-long') await expect(section(page).getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: GIVES_UP });
 	else await expect(section(page)).toContainText(says[state] ?? 'This counts the corrections CORSIA recognized.');
 	// A change of project or agent reads again; the frame is of the settled screen.
 	await expect(section(page).locator('.refreshing.on')).toHaveCount(0);
