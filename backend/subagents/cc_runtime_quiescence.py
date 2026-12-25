@@ -19,13 +19,39 @@ from subagents.cc_runtime_state import (
 log = logging.getLogger("subagents.cc_runtime")
 
 
-def _unlink_ephemeral(path: str | None) -> None:
-    if not path:
-        return
+#: Launch files whose delete was asked for and has not finished.
+_DELETING: set[str] = set()
+
+
+def launch_file_present(path: str | None) -> bool:
+    """Whether a launch's private file exists and no close has asked for its delete."""
+    return path is not None and path not in _DELETING and os.path.isfile(path)
+
+
+def _unlink(path: str) -> None:
     try:
         os.unlink(path)
     except OSError as exc:
         log.debug("cc_runtime: ephemeral-file unlink failed: %s", exc)
+    finally:
+        _DELETING.discard(path)
+
+
+def _unlink_ephemeral(path: str | None) -> None:
+    """Delete one launch's private file without holding the loop or adding a wait to the close it is part of.
+
+    ``launch_file_present`` calls it gone from here on. Its name is never used again, and the
+    startup sweep removes what a dying backend leaves.
+    """
+    if not path:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _unlink(path)
+    else:
+        _DELETING.add(path)
+        loop.run_in_executor(None, _unlink, path)
 
 
 def revoke_tool_access(live: _Live, *, thread_id: str | None = None) -> None:

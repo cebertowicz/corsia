@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from api.measurement_where_to_look import ACTIONS_BY_MEASURE, MEASURES, SERIES_IDS, build_where_to_look
+from api.measurement_where_to_look import MEASURES, SERIES_IDS, build_where_to_look
 from core.measurement_scope import resolve_grain
 from test_measurement_agents import (
     POST_BREAK, _freeze, _seed_agent, _seed_project, _seed_period, _seeded,
@@ -76,7 +76,7 @@ def test_the_largest_worse_move_leads_and_improvements_are_listed_apart():
     first = result["worse"][1]
     assert (first["previous"], first["latest"], first["n"], first["overall"]) == (0.90, 0.60, 30, 0.75)
     assert round(first["change"], 4) == -0.3333
-    assert first["action"] == ACTIONS_BY_MEASURE["first_try_acceptance"]
+    assert first["action"] == MEASURES["first_try_acceptance"].action
     assert (result["period"], result["minimum_n"]) == (GRAIN.describe(), 20)
 
 
@@ -169,7 +169,7 @@ def test_a_model_row_is_its_biggest_size_class_priced_in_both_windows_against_th
     assert (worse["subject"], worse["measure"], worse["label"], worse["format"]) == (
         {"id": "opus", "name": "Opus", "kind": "model"}, "cost_per_task", "M $ per task", "dollars")
     assert (worse["previous"], worse["latest"], worse["n"], worse["overall"]) == (8.0, 12.0, 40, 8.0)
-    assert worse["action"] == ACTIONS_BY_MEASURE["cost_per_task"]
+    assert worse["action"] == MEASURES["cost_per_task"].action
     # Mid got cheaper, and a model's better move is not listed: Improved is the page's own measures.
     assert result["improved"] == []
     # A model's failed turns are not a Biggest changes measure.
@@ -219,7 +219,7 @@ def test_all_work_cost_per_hour_is_a_page_measure_worse_when_it_rises():
     (worse,) = result["worse"]
     assert _ids([worse]) == [("Project One", "cost_per_hour")]
     assert (worse["previous"], worse["latest"], worse["n"]) == (1.0, 1.5, 30)
-    assert worse["action"] == ACTIONS_BY_MEASURE["cost_per_hour"]
+    assert worse["action"] == MEASURES["cost_per_hour"].action
     assert _build(cost=_cost(1.5, 1.0))["improved"][0]["measure"] == "cost_per_hour"
     # It reads the served Cost value, so it is not a /series id and no agent or model is ranked on it.
     assert "cost_per_hour" not in SERIES_IDS and MEASURES["cost_per_hour"].per_agent is False
@@ -256,8 +256,7 @@ def test_improved_lists_only_the_page_measures_of_the_scope():
 
 
 def test_every_measure_has_one_fixed_action_and_no_internal_reference():
-    assert set(ACTIONS_BY_MEASURE) == set(MEASURES)
-    for action in ACTIONS_BY_MEASURE.values():
+    for action in (measure.action for measure in MEASURES.values()):
         assert action.endswith(".") and "#" not in action and not any(ch.isdigit() for ch in action)
 
 
@@ -355,7 +354,7 @@ async def test_the_daily_all_work_read_an_agent_consumes_keeps_its_fields(isolat
     for row in result["worse"]:
         assert {"subject", "label", "format", "previous", "latest", "n", "action", "worse"} <= set(row)
         assert set(row["subject"]) == {"kind", "id", "name"} and row["subject"]["kind"] in {"agent", "model", "scope"}
-        assert row["worse"] is True and row["action"] in ACTIONS_BY_MEASURE.values()
+        assert row["worse"] is True and row["action"] in {measure.action for measure in MEASURES.values()}
         assert row["format"] in {"hours", "minutes", "ratio", "percent", "dollars"}
     first = next(row for row in agents if row["subject"]["id"] == "one")
     # ``percent`` is a fraction: 27 of 30 then 18 of 30 first try.

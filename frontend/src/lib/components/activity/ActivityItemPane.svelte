@@ -14,19 +14,21 @@
 	import ActivityApprovalPanel from './ActivityApprovalPanel.svelte';
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
-	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
 	import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
 	import { connectionState } from '$lib/stores/connection';
 	import { unreadReplyCount } from '$lib/docUnread';
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
-	import { emitProductEvent } from '$lib/product_events';
 	import {
-		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
-		type DecisionDraft, type DocumentLookup,
+		agentsLabel, answerBody, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, replyLines,
+		replyPosition, reviewOf, taskOf, taskSteps, answerIsReady, type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import { answerPressed, decideHeldPress, keepingFocus, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
+	import {
+		answerPressed, decideHeldPress, emitActed, keepingFocus, markDocumentsReadPress, markTaskDonePress,
+		wontDoTaskPress, SUCCEEDED, type PressAction, type Pressed,
+	} from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -77,6 +79,7 @@
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
+	let acting = $state<PressAction | null>(null); // the press now running: only its own button shows pending
 	const offline = $derived($connectionState !== 'connected');
 	let failure = $state<{ text: string; reference?: string; retry: PressAction | null; final: boolean } | null>(null);
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
@@ -87,9 +90,7 @@
 	let picked = $state<string[]>(untrack(() => [...(draft?.picked ?? [])]));
 	let other = $state(untrack(() => draft?.other ?? ''));
 	let fieldFocused = $state(false);
-	const rationaleOptionId = $derived(decision?.options.find((option) =>
-		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
-	)?.id ?? null);
+	const rationaleOptionId = $derived(recommendedOptionId(decision));
 	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
@@ -112,31 +113,31 @@
 
 	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
-	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on.
+	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on. The last
+	 * press's line stays while the next runs (Try again included), so the band never shrinks and grows under the buttons.
 	 */
 	const press = keepingFocus(async (action: PressAction, verb: string, run: () => Promise<Pressed>) => {
 		if (sending) return;
 		sending = true;
-		failure = null;
+		acting = action;
 		let pressed: Pressed;
 		try {
 			pressed = await run();
 		} catch {
 			pressed = { outcome: 'failed', text: `Couldn’t ${verb}. Try again.` };
 		}
-		emitProductEvent('activity', 'acted', {
-			surface, kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
-		});
+		emitActed(surface, item.kind, action, pressed.outcome, pressed.outcome === 'refused' ? pressed.reason : undefined);
 		try {
 			if (pressed.outcome === 'failed') {
 				failure = { text: pressed.text, reference: pressed.reference, retry: action, final: false };
 				return;
 			}
 			if (pressed.outcome === 'refused') {
-				if (pressed.text) failure = { text: pressed.text, retry: null, final: pressed.final ?? false };
+				failure = pressed.text ? { text: pressed.text, retry: null, final: pressed.final ?? false } : null;
 				if (pressed.final) onKeep();
 			}
 			await onActed();
+			if (pressed.outcome === 'succeeded') failure = null;
 		} finally {
 			sending = false;
 		}
@@ -147,11 +148,7 @@
 	function answer(d: DecisionDetail) {
 		return press('answer', 'save your answer', async () => {
 			answerMutation ??= newMutationId();
-			const outcome = await sendAnswer(d, {
-				selected: isPickAny(d) ? null : selected,
-				picked: isPickAny(d) ? [...picked] : null,
-				other,
-			}, answerMutation);
+			const outcome = await sendAnswer(d, answerBody(d, selected, picked, other), answerMutation);
 			if (outcome.status === 'ok') onClearDraft(ownKey);
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
@@ -166,14 +163,13 @@
 	const decide = (verb: HeldVerb) => verb === 'approve'
 		? press('send', 'send this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED))
 		: press('dont_send', 'decline this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED));
+	// A task's two closes. Each names its own action, so a failure reads against the button that was pressed.
 	const markTaskDone = () => press('done', 'mark this task done', async () => (task ? markTaskDonePress(task) : SUCCEEDED));
+	const wontDo = () => press('wont_do', 'close this task', async () => (task ? wontDoTaskPress(task) : SUCCEEDED));
 	/** Done marks the document read up to the latest reply its row showed; one that lands after stays unread. */
 	function markDocumentRead() {
 		if (!document) return;
-		return press('done', 'mark these replies read', async () => {
-			await markDocumentsRead([{ artifact_id: document.artifact_id, through_reply_id: document.latest_reply_id }]);
-			return SUCCEEDED;
-		});
+		return press('done', 'mark these replies read', async () => markDocumentsReadPress(document));
 	}
 
 	/**
@@ -194,15 +190,12 @@
 	const liveUnread = $derived(docArtifactId && commentsReady ? unreadReplyCount($docComments[docArtifactId] ?? []) : null);
 	const position = $derived(replyPosition(total, liveUnread ?? total));
 	const repliesRead = $derived(allRead || liveUnread === 0);
-	const positionLabel = $derived(position.of === 1 ? '1 reply' : `${position.at} of ${position.of} replies`);
-	const barLabel = $derived(
-		repliesRead ? 'All replies read.' : position.of === 1 ? '1 reply to your comment' : `${positionLabel} to your comments`,
-	);
+	const bar = $derived(replyLines(position.at, position.of, repliesRead));
 	// A review with unread replies says where the person is in them beside its ask.
-	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? positionLabel : ''));
+	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
-	const labelFor = (action: PressAction, label: string) => (failure?.retry === action ? 'Try again' : label);
+	const RETRY = 'Try again', labelFor = (action: PressAction, label: string) => (failure?.retry === action ? RETRY : label);
 	/** An item the server has let go can't be acted on again. */
 	const settled = $derived(failure?.final ?? false);
 	const lookupFailed = $derived(lookup?.status === 'missing' || lookup?.status === 'failed');
@@ -216,17 +209,17 @@
 {#snippet documentNotice()}
 	{@render itemNotice()}
 	{#if document}
-		<ActivityDocumentBar who={agentsLabel(document.agents)} label={barLabel} busy={sending}>
+		<ActivityDocumentBar who={agentsLabel(document.agents)} label={bar.bar} busy={sending}>
 			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
-			{#snippet problem()}{#if failure}<p class="act-failure" role="alert">{failure.text}</p>{/if}{/snippet}
+			{#snippet problem()}{#if failure}{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}{/if}{/snippet}
 		</ActivityDocumentBar>
 	{/if}
 {/snippet}
 
 {#snippet failureLine()}
-	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. -->
-	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
-	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div>{/if}
+	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry, its line greyed while the retry runs; each new outcome's line is a new alert, so a second failure is announced and seen too. The reference's room is kept whether or not this outcome has one, so a retry that ends another way leaves the band's height, and the buttons, where they were. -->
+	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}<ErrorReference reference={failure.reference} space /></div></div>
+	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><div class="act-failure-in"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div></div>{/if}
 {/snippet}
 
 <!-- The task's instructions and its Done: one set, whether the task shows alone or beside its browser. -->
@@ -240,8 +233,9 @@
 {#snippet taskBand(browser: boolean)}
 	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
-			<div class="rb-actions">
-				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+			{#if offline}<p class="act-failure-row above offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}<div class="rb-actions closes">
+				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
+				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}><span class="close-label" data-widest={RETRY}><span>{labelFor('done', 'Done')}</span></span></Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -273,7 +267,7 @@
 {:else if decision}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Decision">
 		{#snippet body()}
-			<h1 class="dh">{decision.title}</h1>
+			<h1 class="dh" tabindex="-1">{decision.title}</h1>
 			{#if !decision.source.parent_reviewed}<p class="dctx">Raised directly — no parent review.</p>{/if}
 			{#if decision.context}<p class="dctx">{decision.context}</p>{/if}
 			{#if decision.tradeoff}<p class="dctx">{decision.tradeoff}</p>{/if}
@@ -320,7 +314,7 @@
 {:else if task}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Task">
 		{#snippet body()}
-			<h1 class="dh">{item.title}</h1>
+			<h1 class="dh" tabindex="-1">{item.title}</h1>
 			{#if task.description}{@render taskInstructions(task.description)}{/if}
 		{/snippet}
 		{#snippet band()}
@@ -328,11 +322,11 @@
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}
-	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
+	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={sending ? undefined : failure?.text} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}
-			<h1 class="dh">{item.title}</h1>
+			<h1 class="dh" tabindex="-1">{item.title}</h1>
 			<p class="dctx">To: {held.provider ? `${held.recipient} on ${held.provider}` : held.recipient}</p>
 			<blockquote class="pre">{held.text}</blockquote>
 		{/snippet}
@@ -363,7 +357,7 @@
 	/* The document bar is in the leaf's notice slot, just below its tab strip. */
 	/* The document's bar: who replied, then where the person is in the replies with Done on the same line. Done's
 	   place keeps its height once the replies are read, so the document does not jump. */
-	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
+	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); } .dh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 	/* Every kind's body reads at the document body's size and spacing (cm/theme.ts: 15px = --text-body; --text-input on a phone). */
 	.dctx, .body, blockquote, .opt { font-size: var(--text-body); line-height: var(--lh-relaxed); }
 	:global(.activity.phone) :is(.dctx, .body, blockquote, .opt) { font-size: var(--text-input); }
@@ -389,12 +383,18 @@
 	.decision-reason dt { margin-bottom: var(--space-1); color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-semibold); }
 	.decision-reason dd { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: var(--lh-normal); }
 	.other {
-		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2);
-		border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-primary);
-		color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
+		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2); border: 1px solid var(--border-subtle);
+		border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
 	}
-	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; }
-	.offline-notice { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
-	.act-failure { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
+	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; } /* Above the closes: the band hangs from its bottom edge, so a line below them would drop both as it leaves, and stacked, Won't do would land where Done was. */ .act-failure-row.above { order: 0; }
+	/* The line's height grows from nothing (through the grid row, clipped only while it moves); its margin cancels the band's row gap until it has height. */
+	div.act-failure-row { display: grid; grid-template-rows: 1fr; animation: act-grow var(--dur-standard) var(--ease-entrance) backwards; } .act-failure-in { min-height: 0; animation: act-clip var(--dur-standard) step-end; }
+	@keyframes act-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
+	@keyframes act-clip { from, to { overflow: hidden; } }
+	/* A task's two closes have different outcomes, so with any pointer they sit two targets apart: further than either close is wide, whichever label each shows (Won’t do, Done, Try again). Where the pane has no room for that they stack. On touch each is 44px tall and wider than that, so its tap area is its own box. Each close is as wide as the wider of its own name and Try again, at rest too, so a failed press renames it in place: neither close moves, and the row wraps at the same pane width in every state. */
+	:global(.rb-dock) .rb-actions.closes { column-gap: calc(2 * var(--touch-target)); } .close-label { display: inline-grid; justify-items: center; } .close-label > span, .close-label::after { grid-area: 1 / 1; } .close-label::after { content: attr(data-widest); visibility: hidden; }
+	@media (any-pointer: coarse), (max-width: 48rem) { :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; } }
+	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre, at once (the button's own fade would show the label through it). */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; transition: none; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
+	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice, .act-failure.past { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
