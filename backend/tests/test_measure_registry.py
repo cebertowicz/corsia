@@ -569,3 +569,24 @@ def test_cost_of_stays_refused_on_a_level_kpi(tmp_path: Path) -> None:
     with_sum = refused(tmp_path, level_file("{event: qa.snapshot, sum: installed_total, cost_of: note}"))
     assert "cost_of needs formula ratio or count; change the formula or remove cost_of" in with_sum
 
+
+EMPTY_DEN_KPI = "rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  den:\n  min_n: 1"
+
+
+def test_an_empty_den_is_refused_with_its_line_in_files_with_and_without_a_workflow(tmp_path: Path) -> None:
+    with_workflow = small(EMPTY_DEN_KPI)
+    line = with_workflow.splitlines().index("  rate:") + 1
+    assert refused(tmp_path, with_workflow) == (
+        f"measures.yaml line {line}: kpi rate den is empty or not a mapping; give it an event or a builtin, or remove it.")
+    without = small(EMPTY_DEN_KPI, workflow=False, corroborate=False)
+    line = without.splitlines().index("  rate:") + 1
+    with pytest.raises(ValueError) as caught:
+        sync(db(), owner_thread_id="agent-x", path=own("agent-x"), text=without)
+    assert str(caught.value) == (
+        f"measures.yaml line {line}: kpi rate den is empty or not a mapping; give it an event or a builtin, or remove it.")
+
+
+def test_a_ratio_with_an_empty_den_keeps_the_needs_den_text(tmp_path: Path) -> None:
+    ratio = small("half:\n  title: Half\n  unit: ratio\n  better: higher\n  formula: ratio\n  num: {event: qa.done}\n  den:\n  min_n: 1")
+    assert "kpi half formula ratio needs den; add it." in refused(tmp_path, ratio)
+

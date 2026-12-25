@@ -343,13 +343,6 @@ def sync(
         _check_workflow_file(path, workflow, owner_thread_id, workflows or {})
     else:
         _check_agent_file(path, owner_thread_id)
-        for kind, name, spec in items:
-            if kind == 'kpi':
-                if spec['formula'] == 'rate_per_run':
-                    raise ValueError(f'kpi {name}: rate_per_run requires a workflow')
-                for side in ('num', 'den'):
-                    if 'builtin' in spec.get(side, {}):
-                        raise ValueError(f'kpi {name}: {side}.builtin requires a workflow')
     sha = hashlib.sha256(text.encode()).hexdigest()
     normalized = [(kind, name, json.dumps(spec, sort_keys=True, separators=(",", ":"))) for kind, name, spec in items]
     for attempt in (1, 2):
