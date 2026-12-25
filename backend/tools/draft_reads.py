@@ -64,15 +64,6 @@ def revision_of(thread_id: str | None, path: Path) -> str | None:
     return read.revision if read and not read.unseen else None
 
 
-def how_to_read(path: str, data: bytes) -> str:
-    """The words that send an agent to a draft's file, by whether one read can show all of it."""
-    lines = data.decode("utf-8", "replace").splitlines()
-    if _estimate_tokens("\n".join(f"{number:>6}\t{line}" for number, line in enumerate(lines, 1))) <= _UNCUT_TOKENS:
-        return f"Read it with read_file ({path})"
-    return (f"It is too long for one read: read all of it with read_file ({path}), using offset and limit, "
-            "in parts small enough to come back uncut")
-
-
 def clear(thread_id: str | None, path: Path) -> None:
     """Forget what the agent read of ``path``; a successful save has just served its bytes."""
     if not thread_id:
