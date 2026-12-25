@@ -1,0 +1,214 @@
+"""Start the nightly file cleanup on an install, once.
+
+FK9: nothing that exists at the start leaves for 14 days, and what a shared document,
+a skill or an agent's instructions points to is marked Keep that day. Documents are
+read and folders listed before the write lock is taken. The Keeps, the start date and
+the health record then commit together, so a stop at any point leaves all of it or
+none, and the next check tries again.
+
+An inventory that can't be read, or a place where documents or work areas can't be
+listed, puts the start off: starting without it could let something pointed to leave.
+One document that can't be read does not; it is counted. A mention written into a
+document after it was read is missed; the 14 days are there for that.
+
+Approved file keep and cleanup design, project owner's decisions 2026-12-01 and 2026-12-21.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import io
+from itertools import chain
+import os
+from pathlib import Path
+import stat
+from time import monotonic
+
+from loguru import logger
+
+from core.file_cleanup_judge import Standing, WorkFolder, list_entries, spelled_index, work_folders
+from core.file_cleanup_pointers import REACH, Pointers, comparable
+from core.file_cleanup_state import INVENTORY, CleanupReport, activate, failure_category, is_activated, parse_instant
+from infra.darwin_resource_policy import background_disk_io
+from infra.database import write_transaction
+from infra.outcome_events import record_outcome_event
+from registry.file_types import extension_type
+from registry.keep_areas import WorkAreas
+from registry.keep_store import write_entry_keeps, write_resolved_keep
+from tools.host_path_resolution import containment_key
+from tools.search_scope import SKIPPED_NAMES
+
+_STARTED = "document.file_cleanup.started"
+#: Where a workspace's or a project's documents and instructions are.
+_SCOPE_DOCUMENTS = ("shared", "context")
+_CHUNK = 1 << 20
+
+
+class CannotStart(Exception):
+    """The start is put off until the next check; the text is the category to log."""
+
+
+@dataclass
+class _Reading:
+    """What reading the documents found."""
+
+    pointed: set[Path] = field(default_factory=set)
+    documents: int = 0
+    unread: int = 0
+
+
+def start(db, now: datetime | None = None) -> bool:
+    """Mark what is pointed to and start the cleanup; say whether this call started it. Removes nothing."""
+    if is_activated(db):
+        return False
+    began = monotonic()
+    areas, report = WorkAreas(db), CleanupReport()
+    if not areas.valid:
+        return _put_off(INVENTORY)
+    with background_disk_io():
+        folders = list(work_folders(areas, report))
+        entries = list_entries(areas, report)
+        standing = Standing(db, areas, entries, spelled_index(entries))
+        if not areas.valid:
+            return _put_off(INVENTORY)
+        if report.unread:
+            return _put_off("a work area could not be listed")
+        entries = [entry for entry in entries if standing.allows(entry)]
+        try:
+            reading = _read_documents(areas, folders, Pointers(areas.workspace, areas.scopes, entries))
+        except CannotStart as error:
+            return _put_off(str(error))
+    now = now or datetime.now(timezone.utc)
+    at = now.astimezone(timezone.utc).isoformat()
+    with write_transaction(db, scope="file_cleanup_start") as connection:
+        if is_activated(connection):
+            return False
+        # Read before the new Keeps are written: one on the same path replaces the date needed here.
+        promised = _scratch_promises(connection, folders)
+        write_entry_keeps(sorted(map(str, reading.pointed)), at=at, db=connection)
+        for folder, (kept_at, by_id) in promised.items():
+            write_resolved_keep(str(folder), kind="agent", by_id=by_id, source="manual", db=connection, at=kept_at)
+        activate(connection, now)
+        record_outcome_event(
+            connection, dedupe_key=_STARTED, event_name=_STARTED, source="corsia", provenance="instrumented", ts=at,
+            attributes={"entries": len(entries), "pointed_to": len(reading.pointed), "documents": reading.documents,
+                        "unread": reading.unread, "seconds": round(monotonic() - began, 3)})
+    return True
+
+
+def _put_off(why: str) -> bool:
+    logger.warning("file cleanup did not start, the next check tries again: {}", why)
+    return False
+
+
+def _scratch_promises(db, folders: list[WorkFolder]) -> dict[Path, tuple[str, str | None]]:
+    """The scratch folders an agent was told it kept whole, each with its newest such Keep's date and maker.
+
+    A Keep on anything inside ``scratch`` used to say it kept the whole folder. It
+    still does for those already made, until they would have ended.
+    """
+    scratch = {containment_key(folder.path): folder.path for folder in folders if folder.parts[2:] == ("scratch",)}
+    newest: dict[Path, tuple[str, str | None]] = {}
+    for path, kept_at, by_id in db.execute(
+            "SELECT path,kept_at,kept_by_id FROM file_keeps WHERE kept_by_kind='agent' AND source='manual'"):
+        for parent in Path(path).parents:
+            folder = scratch.get(containment_key(parent))
+            if folder is not None:
+                known = newest.get(folder)
+                if known is None or parse_instant(known[0]) < parse_instant(kept_at):
+                    newest[folder] = (kept_at, by_id)
+    return newest
+
+
+def _read_documents(areas: WorkAreas, folders: list[WorkFolder], pointers: Pointers) -> _Reading:
+    """Follow the paths in every scope's documents and in each agent's own instructions and skills."""
+    reading = _Reading()
+    for scope in dict.fromkeys(areas.scopes):
+        documents = (path for name in _SCOPE_DOCUMENTS for path in _files(scope / name, reading) if _is_document(path))
+        # A skill is its whole folder: its scripts are instructions as much as its text.
+        for path in chain(documents, _files(scope / "skills", reading)):
+            _read(path, reading, pointers, scope)
+    for folder in folders:
+        if len(folder.parts) != 2:
+            continue
+        # Only ``context/*.md`` is delivered to the agent; below it are captures it is never given.
+        instructions = [path for path in _files(folder.path / "context", reading, deep=False) if path.suffix == ".md"]
+        for path in (*instructions, *_files(folder.path / "skills", reading)):
+            _read(path, reading, pointers, folder.scope, folder.owner)
+    return reading
+
+
+def _is_document(path: Path) -> bool:
+    """A document by the type the Files list gives it, not the data, logs and code beside one. A link always counts."""
+    return extension_type(path) == "document" or path.is_symlink()
+
+
+def _is_skipped(name: str) -> bool:
+    """Hidden, or made by a tool: what an agent's own search leaves out."""
+    return name.startswith(".") or name in SKIPPED_NAMES
+
+
+def _files(root: Path, reading: _Reading, *, deep: bool = True) -> Iterator[Path]:
+    """The files under one documents folder, and its links to folders, which are not followed.
+
+    What an agent's own search leaves out is left out here.
+    Raises ``CannotStart`` when ``root`` itself can't be listed; a folder inside it is counted.
+    """
+    def unlisted(error: OSError) -> None:
+        if error.filename is None or Path(error.filename) == root:
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                raise CannotStart(f"a documents folder: {failure_category(error)}") from error
+        elif not isinstance(error, FileNotFoundError):  # Gone since the listing is nothing unread.
+            _count_unread(reading, error)
+
+    for folder, inside, files in os.walk(root, onerror=unlisted):
+        inside[:] = [name for name in inside if not _is_skipped(name)]
+        for name in files:
+            if not _is_skipped(name):
+                yield Path(folder, name)
+        for name in inside:
+            if os.path.islink(os.path.join(folder, name)):
+                yield Path(folder, name)
+        if not deep:
+            inside.clear()
+
+
+def _count_unread(reading: _Reading, error: OSError) -> None:
+    reading.unread += 1
+    logger.warning("file cleanup start could not read a document: {}", failure_category(error))
+
+
+def _read(path: Path, reading: _Reading, pointers: Pointers, scope: Path, agent: str | None = None) -> None:
+    """Add what one document points to. A link points where it leads, and what it leads to is read."""
+    try:
+        if path.is_symlink():
+            target = comparable(os.path.realpath(path))
+            reading.pointed |= pointers.in_text(target, scope=scope, agent=agent)
+        # Never waits for the other end of a pipe.
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)), "rb") as raw:
+            if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode) or b"\0" in raw.read(8192):
+                return
+            raw.seek(0)
+            for text, until in _windows(raw):
+                reading.pointed |= pointers.in_text(text, scope=scope, agent=agent, until=until)
+    except FileNotFoundError:
+        return  # Gone since the listing, or a link to nothing.
+    except OSError as error:
+        _count_unread(reading, error)
+        return
+    reading.documents += 1
+
+
+def _windows(raw) -> Iterator[tuple[str, int]]:
+    """A file's text in pieces, each with where the next one takes over, so no path is cut in two."""
+    text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="")
+    held = ""
+    while more := text.read(_CHUNK):
+        held += comparable(more)
+        until = max(0, len(held) - REACH)
+        yield held, until
+        # One character more is kept, to tell where a path starts; it is a duplicate, never a gap.
+        held = held[max(0, until - 1):]
+    yield held, len(held)

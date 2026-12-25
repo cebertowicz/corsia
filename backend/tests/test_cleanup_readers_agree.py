@@ -163,6 +163,7 @@ async def test_the_keep_tool(case, on_the_test_connection):  # noqa: F811
 def test_the_sweep_of_working_folders(case):
     db, workspace, agent, file, item, answer = case  # noqa: F811
     db.execute("UPDATE threads SET lifecycle_state='active',archived_at=NULL WHERE id=?", (agent.name,))
+    db.execute("DELETE FROM settings WHERE key='file_cleanup'")  # The sweep ends 14 days after the cleanup starts.
     db.commit()
 
     asked = keep_verdicts(db, workspace, SOON, [item])

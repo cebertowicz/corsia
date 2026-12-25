@@ -65,6 +65,14 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     return report
 
 
+def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, rollout: str) -> bool:
+    """For the night's health record alone, so an entry that can't be read is only left out of the count."""
+    try:
+        return standing.only_a_script_holds(entry, now, rollout)
+    except OSError:
+        return False
+
+
 def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
          report: CleanupReport) -> dict[Entry, EntryFacts]:
     """The entries due by ``now``, each with the facts it was walked with.
@@ -75,6 +83,7 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
     horizon = now + LEAVING_WINDOW
     for entry in entries:
         if not standing.may_leave_by(entry, horizon):
+            report.script_held += _held_by_a_script(entry, standing, now, rollout)
             continue
         report.walked += 1
         try:

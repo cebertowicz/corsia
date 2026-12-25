@@ -93,12 +93,12 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
             except Exception as error:
                 recorded = _after_failure(db, entry, at, error, report)
             if recorded is None:
-                report.held.append(entry.path)
+                report.held.append(held / entry.name)
             elif recorded:
                 report.removed.append(entry.path)
-                _delete(held_fd, entry.name, entry.path, report)
+                _delete(folder_fd, held_fd, entry.path, held, report)
             else:
-                _put_back(folder_fd, held_fd, entry.name, entry.path, report)
+                _put_back(folder_fd, held_fd, entry.path, held, report)
 
 
 def _check(db, registry: Registry, entry: Entry, facts: EntryFacts, now: datetime, rollout: str) -> str:
@@ -160,7 +160,10 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
     """
     where = {entry.path: held}
     protected: set[str] = set()
+    readings = 0
     while True:
+        readings += 1
+        report.record_passes = max(report.record_passes, readings)
         snapshot = registry.current(where)
         due, holds = snapshot.still_due(db, entry, facts, now, rollout, where)
         if not due:
@@ -205,27 +208,33 @@ def _after_failure(db, entry: Entry, at: datetime, error: Exception, report: Cle
     return recorded
 
 
-def _put_back(folder_fd: int, held_fd: int, name: str, path: Path, report: CleanupReport) -> None:
-    """Return a held entry to its place, never over something made there since."""
+def _put_back(folder_fd: int, held_fd: int, path: Path, holding: Path, report: CleanupReport) -> None:
+    """Return a held entry to its place, never over something made there since.
+
+    One that can't return is still wanted, and stays held until its place is free.
+    """
+    name = path.name
     try:
         atomic_rename_noreplace_at(held_fd, name, name, destination_fd=folder_fd)
     except FileNotFoundError:
         return  # Something else removed it from the holding folder.
     except _REFUSED as error:
         _log("could not be put back", error)
-        report.held.append(path)
+        with suppress(ValueError):
+            report.refused.remove(path)  # A failed record put it there; it is not where it was.
+        report.held.append(holding / name)
         return
     report.put_back.append(path)
 
 
-def _delete(held_fd: int, name: str, path: Path, report: CleanupReport) -> bool:
-    """Delete a recorded entry's bytes; what the disk refuses stays held."""
+def _delete(folder_fd: int, held_fd: int, path: Path, holding: Path, report: CleanupReport) -> bool:
+    """Delete a recorded entry's bytes; what the disk refuses stays in the holding folder."""
     try:
         with background_disk_io():
-            remove_at(held_fd, name)
+            remove_at(held_fd, path.name)
     except (OSError, RecursionError) as error:
         _log("could not be deleted", error)
-        report.held.append(path)
+        report.undeleted.append(holding / path.name if _is_there(folder_fd, path.name) else path)
         return False
     return True
 
@@ -265,7 +274,7 @@ def settle_held(db, report: CleanupReport | None = None, *, now: datetime | None
 
     An entry with its Deleted record is deleted; one without goes back to its
     place, to be judged again like any other. A removal in progress is passed over.
-    What only looks like a holding folder is reported as held and not touched.
+    What only looks like a holding folder is counted and not touched.
     """
     if db.in_transaction:
         raise TransactionOwnershipError("settling held entries requires a clean connection")
@@ -296,7 +305,7 @@ def _settle_one(db, folder: WorkFolder, folder_fd: int, holding: str, report: Cl
         return  # Its removal finished meanwhile.
     at = holding_instant(holding)
     if at is None or not stat.S_ISDIR(info.st_mode):
-        report.held.append(folder.path / holding)
+        report.lookalikes.append(folder.path / holding)
         return
     held_fd = open_directory(holding, folder_fd, info)
     try:
@@ -306,7 +315,7 @@ def _settle_one(db, folder: WorkFolder, folder_fd: int, holding: str, report: Cl
             return  # Its removal is still working.
         # Another program can add to the folder, as Finder does. Each item has its own record or none.
         for name in sorted(os.listdir(held_fd)):
-            _settle_entry(db, folder, folder_fd, held_fd, name, at, report)
+            _settle_entry(db, folder_fd, held_fd, folder.path / name, folder.path / holding, at, report)
     finally:
         os.close(held_fd)
     try:
@@ -316,16 +325,15 @@ def _settle_one(db, folder: WorkFolder, folder_fd: int, holding: str, report: Cl
             raise
 
 
-def _settle_entry(db, folder: WorkFolder, folder_fd: int, held_fd: int, name: str, at: datetime,
+def _settle_entry(db, folder_fd: int, held_fd: int, path: Path, holding: Path, at: datetime,
                   report: CleanupReport) -> None:
-    path = folder.path / name
     try:
         recorded = is_recorded(db, path, at)
     except sqlite3.Error as error:
         _log("could not be settled", error)
-        report.held.append(path)
+        report.held.append(holding / path.name)
         return
     if not recorded:
-        _put_back(folder_fd, held_fd, name, path, report)
-    elif _delete(held_fd, name, path, report):
+        _put_back(folder_fd, held_fd, path, holding, report)
+    elif _delete(folder_fd, held_fd, path, holding, report):
         report.finished.append(path)

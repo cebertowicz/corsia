@@ -25,8 +25,9 @@ from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.keep_areas import AGENT_WORK_FOLDERS, PLATFORM_ENTRIES, PURGE_ONLY_ENTRIES, WorkAreas
 from registry.keep_state import collect_marks, keep_state, leave_date
-from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time
+from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time, entry_facts
 from registry.path_spelling import Respelling
+from registry.script_holds import SCRIPT
 from tools.host_path_resolution import containment_key
 
 #: FK1 and FK4 under the same decision: the shortest way an entry can leave.
@@ -207,9 +208,13 @@ class Standing:
         Its own time is never newer than its newest change, and a recorded keep only
         pushes its date later, so either alone can rule it out.
         """
+        return self._out_of_time(entry, self._marks[entry.path], horizon)
+
+    @staticmethod
+    def _out_of_time(entry: Entry, marks: list[tuple[datetime | None, str]], horizon: datetime) -> bool:
         if datetime.fromtimestamp(entry.own_time, timezone.utc) + _UNKEPT_LIFE > horizon:
             return False
-        return all(at is not None and at + _KEPT_LIFE <= horizon for at, _source in self._marks[entry.path])
+        return all(at is not None and at + _KEPT_LIFE <= horizon for at, _source in marks)
 
     def leaves(self, entry: Entry, facts: EntryFacts, now: datetime, rollout: str,
                live: Iterable[tuple[datetime | None, str]] = ()) -> datetime:
@@ -217,6 +222,20 @@ class Standing:
 
         ``live`` adds marks read since this standing was.
         """
+        return self._leaves(entry, [*self._marks[entry.path], *live], facts, now, rollout)
+
+    def only_a_script_holds(self, entry: Entry, now: datetime, rollout: str) -> bool:
+        """Whether an entry ``may_leave_by`` ruled out would leave by ``now`` but for a registered script's folder.
+
+        Walks the entry, and only when nothing recorded about it already says no.
+        """
+        others = [mark for mark in self._marks[entry.path] if mark[1] != SCRIPT]
+        if len(others) == len(self._marks[entry.path]) or not self._out_of_time(entry, others, now):
+            return False
+        return self._leaves(entry, others, entry_facts(entry.path), now, rollout) <= now
+
+    def _leaves(self, entry: Entry, marks: list[tuple[datetime | None, str]], facts: EntryFacts,
+                now: datetime, rollout: str) -> datetime:
         state = keep_state(str(entry.path), self._db, now, areas=self._areas, location=entry.location,
-                           marks={entry.path: [*self._marks[entry.path], *live]}, facts={entry.path: facts})
+                           marks={entry.path: marks}, facts={entry.path: facts})
         return leave_date(state, self._db, now, rollout=rollout)[0]

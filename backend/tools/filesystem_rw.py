@@ -11,6 +11,7 @@ from host_access.source_redaction import sanitize_source
 from infra.constants import READ_FILE_OUTPUT_CHAR_CAP
 from infra.db_async import run_in_db, run_off_db
 from infra.guidance_targets import history_target
+from registry.removal_needed import opened_missing
 from tools.base import Tool
 from tools.filesystem_binary import open_bound_binary
 from tools.file_write_receipt import write_success_result
@@ -169,6 +170,7 @@ class ReadFileTool(Tool):
 
     async def execute(self, path: str, offset: int | None = None, limit: int | None = None,
                       page: int | None = None, **kwargs: Any) -> str:
+        authorized = None
         try:
             authorized = await _resolve_path_for_action(
                 tool=self,
@@ -188,6 +190,8 @@ class ReadFileTool(Tool):
                 limit,
             )
         except FileNotFoundError:
+            if authorized is not None:
+                opened_missing(authorized.resolved, "agent")
             return f"Error: File not found: {path}"
         except PermissionError as e:
             return f"Error: {e}"

@@ -27,9 +27,23 @@ def _stop(*_args, **_kwargs):
 
 
 def _stop_at(point: str) -> None:
-    from core import file_cleanup_remove as remover
+    from core import file_cleanup_remove as remover, file_cleanup_start as starter
 
-    if point == "holding folder made":
+    if point == "one document read":
+        read = starter._read
+
+        def one_read_then_stop(*args):
+            read(*args)
+            _stop()
+
+        starter._read = one_read_then_stop
+    elif point == "documents read":
+        starter.write_entry_keeps = _stop
+    elif point == "keeps written":
+        starter.activate = _stop
+    elif point == "start recorded":
+        starter.record_outcome_event = _stop
+    elif point == "holding folder made":
         remover.atomic_rename_noreplace_at = _stop
     elif point == "moved":
         remover._unchanged = _stop
@@ -64,7 +78,7 @@ def _settle(_request: dict) -> dict:
 
     report = settle_held(get_db())
     return {name: [str(path) for path in getattr(report, name)]
-            for name in ("finished", "put_back", "held", "unread")}
+            for name in ("finished", "put_back", "held", "undeleted", "unread")}
 
 
 def _look(request: dict) -> dict:

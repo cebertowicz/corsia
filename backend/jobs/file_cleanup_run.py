@@ -15,14 +15,18 @@ from core.file_cleanup import run_cleanup, settle_held
 from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_names import counted_only
 from core.file_cleanup_notes import write_night_notes
-from core.file_cleanup_state import CleanupReport, failure_category, load_state
+from core.file_cleanup_start import start
+from core.file_cleanup_state import CleanupReport, failure_category, is_activated, load_state
 from core.workspace_top_entries import undeclared_top_entries
 from infra.database import write_transaction
 from infra.outcome_events import record_outcome_event
 from jobs import file_cleanup_day as day
+from registry.holding import has_holding_prefix
 
 _CUT_SHORT = "the cleanup was cut short"
-_COUNTS = ("removed", "put_back", "kept", "held", "unread", "refused")
+_COUNTS = ("removed", "put_back", "kept", "held", "undeleted", "unread", "refused")
+#: What a second attempt finds again, so the night's figure is the higher of the two.
+_HIGHEST = ("lookalikes", "script_held", "record_passes")
 _TERMINAL = ("ok", "ended")
 _ATTEMPTED = "document.file_cleanup.attempted"
 
@@ -43,7 +47,7 @@ def _run_lock(db):
 def needs_worker(db, now: datetime, *, recovery_only: bool = False) -> bool:
     activated = load_state(db).get("activated_at")
     if not activated:
-        return False
+        return not recovery_only  # The worker starts the cleanup; the check at app start only settles.
     latest = day.latest(db)
     if latest and (latest[1] == "running" or _needs_notes(latest)):
         return True
@@ -53,7 +57,10 @@ def needs_worker(db, now: datetime, *, recovery_only: bool = False) -> bool:
 
 
 def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) -> None:
-    """Recover a stopped predecessor, then run once if the current local day is due."""
+    """Recover a stopped predecessor, then run once if the current local day is due.
+
+    On an install where the cleanup has not started, start it and do nothing else.
+    """
     current = now or datetime.now().astimezone()
     zone = now.tzinfo if now is not None else None
     if not needs_worker(db, current, recovery_only=recovery_only):
@@ -63,6 +70,9 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False) ->
             return
         # Retirement uses the plan API. Load it before a cold child acquires any write lock.
         import_module("plans.public")
+        if not is_activated(db):
+            start(db, now)
+            return
         _recover(db, current)
         _finish_notes(db, current, zone)  # Notes still owed go before a new night.
         if recovery_only:
@@ -119,10 +129,26 @@ def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None
         items = findings.setdefault(owner, {})
         for path, due in entries:
             items[str(path)] = due.isoformat()
-    stuck = set(result.get("stuck", []))
-    stuck.difference_update(str(path) for path in (*report.removed, *report.finished, *report.kept))
-    stuck.update(str(path) for path in (*report.refused, *report.held))
+    # Every attempt settles what is held first, so a path in a holding folder is this attempt's to report again.
+    # An attempt cut short may not have got there: its list stays, less what it did see leave or go back.
+    settled = {_place(path) for path in (*report.removed, *report.finished, *report.kept, *report.put_back,
+                                         *report.undeleted)}
+    stuck = {path for path in result.get("stuck", []) if _place(Path(path)) not in settled
+             and (failure is not None or not _in_holding(Path(path)))}
+    undeleted, held = ({str(path) for path in paths} for paths in (report.undeleted, report.held))
+    stuck.update((*map(str, report.refused), *undeleted, *held))
     result["stuck"] = sorted(stuck)
+    # Those of them still wanted. One leaves this list only when this attempt saw it settled or recorded as left.
+    result["still_wanted"] = sorted((stuck & set(result.get("still_wanted", []))) - undeleted | held)
+
+
+def _in_holding(path: Path) -> bool:
+    return has_holding_prefix(path.parent.name)
+
+
+def _place(path: Path) -> Path:
+    """Where an entry named in a holding folder belongs; any other path as it is."""
+    return path.parent.parent / path.name if _in_holding(path) else path
 
 
 def _collect_workspace(db, result: dict) -> str | None:
@@ -137,6 +163,9 @@ def _collect_workspace(db, result: dict) -> str | None:
 def _counts(result: dict, report: CleanupReport, seconds: float) -> None:
     for field in _COUNTS:
         result[field] = result.get(field, 0) + len(getattr(report, field))
+    found = {"lookalikes": len(report.lookalikes), "script_held": report.script_held,
+             "record_passes": report.record_passes}
+    result.update({field: max(result.get(field, 0), value) for field, value in found.items()})
     result["seconds"] = result.get("seconds", 0.0) + seconds
 
 
@@ -165,7 +194,7 @@ def _record_attempt(connection, key: str, result: dict, now: datetime) -> None:
         source="corsia", provenance="instrumented", ts=now.isoformat(),
         attributes={"result": "failed" if result["failure"] else "ok", "attempt": result["attempt"],
                     "seconds": round(result["seconds"], 3), "stuck": len(result.get("stuck", [])),
-                    **{field: result[field] for field in _COUNTS}},
+                    **{field: result.get(field, 0) for field in (*_COUNTS, *_HIGHEST)}},
     )
 
 

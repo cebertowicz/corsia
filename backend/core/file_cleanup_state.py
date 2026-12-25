@@ -42,10 +42,16 @@ class CleanupReport:
     finished: list[Path] = field(default_factory=list)  # recorded by an earlier run, bytes deleted now
     put_back: list[Path] = field(default_factory=list)  # moved aside, then returned to its place
     kept: list[Path] = field(default_factory=list)  # due when judged, not when checked again; never moved
-    held: list[Path] = field(default_factory=list)  # still in a holding folder, or named like one and not one
+    # Moved aside and not put back, with no record that it left, or nobody can tell: still wanted. Its path there.
+    held: list[Path] = field(default_factory=list)
+    # Recorded as left, its bytes not deleted yet. Its old path, or the one there once something new has that name.
+    undeleted: list[Path] = field(default_factory=list)
+    lookalikes: list[Path] = field(default_factory=list)  # named like a holding folder and not one
     unread: list[Path] = field(default_factory=list)
     refused: list[Path] = field(default_factory=list)
     leaving: dict[str, list[tuple[Path, datetime]]] = field(default_factory=dict)  # by agent, within 2 days
+    script_held: int = 0  # due by age, and staying only because a registered script's folder holds it
+    record_passes: int = 0  # the most readings of the registry one removal's record took
 
 
 def failure_category(error: BaseException) -> str:
