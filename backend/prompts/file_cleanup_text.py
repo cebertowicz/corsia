@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 import json
 from datetime import datetime, tzinfo
 import os
@@ -48,7 +49,7 @@ def _not_named(projects: Counter[str | None]) -> str:
     return f"not named here: held in {where} set to Local models only ({named}{rest})"
 
 
-def leaving_note(night: str, items: list[Leaving], zone: tzinfo | None, hidden: dict[str, str | None],
+def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None, hidden: Mapping[str, str | None],
                  days: int) -> str:
     """One agent's note about all it is warned of. Of the paths in ``hidden``, each with its project, it gives a count."""
     counts = []
@@ -74,7 +75,7 @@ def leaving_note(night: str, items: list[Leaving], zone: tzinfo | None, hidden: 
     return note(0, False)
 
 
-def _leaving(ordered: list[Leaving], named: int, zone: tzinfo | None, folder: bool) -> str:
+def _leaving(ordered: Sequence[Leaving], named: int, zone: tzinfo | None, folder: bool) -> str:
     """What is leaving: the first ``named`` entries by name, grouped by agent, and the rest counted."""
     rest = ordered[named:]
     lead = f"{_whose(ordered)} due to leave unless kept"
@@ -110,7 +111,7 @@ def _from(agent: str | None) -> str:
     return f"From {name}, not active now:"
 
 
-def _rest(items: list[Leaving]) -> str:
+def _rest(items: Sequence[Leaving]) -> str:
     """How many entries, from how many agents."""
     folders = [item.folder for item in items if item.agent is not None]
     own = len(items) - len(folders)
@@ -120,18 +121,18 @@ def _rest(items: list[Leaving]) -> str:
     return " and ".join(parts)
 
 
-def _agents(folders: list[str]) -> str:
+def _agents(folders: Iterable[str]) -> str:
     count = len(set(folders))
     return "1 agent not active now" if count == 1 else f"{count} agents not active now"
 
 
-def _shared_folder(items: list[Leaving]) -> str:
+def _shared_folder(items: Sequence[Leaving]) -> str:
     """Where to find these entries, when one agent's folder or one folder of agents holds them all."""
     folder = os.path.commonpath([os.path.dirname(item.path) for item in items]) if items else ""
     return f", in {quoted(folder)}" if ".threads" in folder.split(os.sep) else ""
 
 
-def _whose(items: list[Leaving]) -> str:
+def _whose(items: Sequence[Leaving]) -> str:
     """How many entries these are and whose, up to the verb."""
     folders = [item.folder for item in items if item.agent is not None]
     if not folders:
@@ -141,7 +142,7 @@ def _whose(items: list[Leaving]) -> str:
     return f"{entries}, {yours}from {_agents(folders)}, {_was(len(items))}"
 
 
-def _next_step(projects: Counter[str | None], own: bool) -> str:
+def _next_step(projects: Mapping[str | None, int], own: bool) -> str:
     """What the reader can do about entries it is only given a count of."""
     if None not in projects:
         return ("You can't open or keep these from here. If you still need one, ask that project's conductor; "

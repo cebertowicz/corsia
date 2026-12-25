@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+from collections.abc import Iterable, Set
 from pathlib import Path
 from typing import NamedTuple
 
@@ -95,7 +96,7 @@ def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     return found
 
 
-def _repository_outside_caches(repositories: list[tuple[str, ...]], caches: set[tuple[str, ...]]) -> bool:
+def _repository_outside_caches(repositories: Iterable[tuple[str, ...]], caches: Set[tuple[str, ...]]) -> bool:
     """Whether a folder in ``repositories`` has no folder of ``caches`` above it; both are parts below the entry.
 
     A tag in the repository's own folder says nothing about it. Only names are read, and nothing in a

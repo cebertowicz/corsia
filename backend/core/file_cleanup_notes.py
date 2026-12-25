@@ -13,6 +13,9 @@ from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
 
 REPORT_KIND = "file_cleanup.report"
+LEAVING_KIND = "file_cleanup.leaving"
+#: In a leaving note's details: whether it covers another agent's entries, named or counted.
+_COVERS_OTHERS = "covers_others"
 _PROBLEMS = "problems"
 _KINDS = ("failures", "stuck", "undeclared")
 
@@ -26,7 +29,8 @@ def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, 
         append_thread_context_note(
             db, thread_id=reader,
             summary=text.leaving_note(night, items, zone, unnamed.leaving.get(reader, {}), LEAVING_WINDOW.days),
-            details={"kind": "file_cleanup.leaving", "night": night, REOFFER_UNWRITTEN: True},
+            details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
+                     _COVERS_OTHERS: any(item.agent is not None for item in items)},
         )
     agent = get_corsia_agent(db=db)
     problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
@@ -150,18 +154,22 @@ def _report_delivery(db, agent: str, cursor: int, first_seq: int, nights: set[st
 
 
 def withdraw_corsia_notes(db, previous: str | None) -> None:
-    """Called in the role change transaction. Already materialized input is left alone."""
+    """Called in the role change transaction. Already materialized input is left alone.
+
+    A leaving note about the previous holder's own files alone stays: they are still its own.
+    """
+    if previous:
+        db.execute(
+            "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
+            "AND (json_extract(details_json,'$.kind')=? "
+            f"OR (json_extract(details_json,'$.kind')=? AND json_extract(details_json,'$.{_COVERS_OTHERS}'))) "
+            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?)",
+            (previous, REPORT_KIND, LEAVING_KIND, previous),
+        )
     state = load_state(db)
     problems = state.get(_PROBLEMS)
     if not problems:
         return
-    if previous:
-        db.execute(
-            "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
-            "AND json_extract(details_json,'$.kind')=? "
-            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?)",
-            (previous, REPORT_KIND, previous),
-        )
     for records in problems.values():
         for record in records.values():
             record.pop("told_to", None)

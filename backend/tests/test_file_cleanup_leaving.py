@@ -6,6 +6,8 @@ import sqlite3
 
 import pytest
 
+from core.file_cleanup_state import load_state, save_state
+from infra.corsia_agent import set_corsia_agent
 from infra.passive_digest import NOTE_LINE_LIMIT
 from jobs import file_cleanup_run as run
 from prompts import file_cleanup_text as text
@@ -14,7 +16,7 @@ from tests.file_cleanup_helpers import (  # noqa: F401
 )
 from tests.test_file_cleanup_names import LEAVING, local_only, projects  # noqa: F401
 from tests.test_file_cleanup_night import local, state, thread
-from tests.test_file_cleanup_notes import OWNER, notes, owner, settle_night  # noqa: F401
+from tests.test_file_cleanup_notes import OWNER, SUCCESSOR, consume, notes, owner, settle_night  # noqa: F401
 from tests.test_keep_file_tool import _keep, on_the_test_connection  # noqa: F401
 
 NIGHT = "2026-12-25"
@@ -107,6 +109,83 @@ def test_a_setting_nobody_can_read_counts_own_and_finished_agents_entries_apart(
     assert "It could not check which agent to warn about 1 entry due to leave." in notes(db)[-1]
     assert not any(word in seen for word in ("Merger", "payroll", "private") for seen in (note, notes(db)[-1]))
     assert state(db, now)[0] == "ok"
+
+
+@pytest.fixture
+def warned_early(db, workspace, owner):
+    """Warn the CORSIA agent on the first of the two nights before the files at these places leave."""
+    thread(db, SUCCESSOR)
+    finished(db, "worker", above=None)
+
+    def warn(*names, problems=True):
+        paths = [make_file(workspace / ".threads" / name / "working" / "report.txt") for name in names]
+        now = local(max(newest(path) for path in paths) + 5 * DAY, time(23, 59))
+        settle_night(db, now)
+        if not problems:
+            save_state(db, {key: value for key, value in load_state(db).items() if key != "problems"})
+            db.commit()
+        [note] = notes(db, OWNER, LEAVING)
+        return paths, note, now
+    return warn
+
+
+@pytest.mark.parametrize("problems", [True, False])
+@pytest.mark.parametrize("names", [("worker",), (OWNER, "worker")])
+def test_a_role_change_withdraws_an_unread_note_about_another_agents_files(db, warned_early, names, problems):
+    paths, note, now = warned_early(*names, problems=problems)
+    assert text.quoted(str(paths[-1])) in note
+    set_corsia_agent(SUCCESSOR, db=db)
+    assert not notes(db, OWNER, LEAVING) and paths[-1].name not in consume(db)
+    settle_night(db, now + DAY)
+    [told] = notes(db, SUCCESSOR, LEAVING)
+    assert text.quoted(str(paths[-1])) in told
+    # What was the previous holder's own is still its own.
+    assert [text.quoted(str(path)) in own for path, own in zip(paths[:-1], notes(db, OWNER, LEAVING), strict=True)] \
+        == [True] * (len(paths) - 1)
+
+
+def test_a_role_change_withdraws_a_note_that_only_counts_another_agents_files(
+        db, warned_early, monkeypatch):
+    from core import file_cleanup_names
+
+    def unreadable(*_args, **_kwargs):
+        raise sqlite3.OperationalError("private")
+
+    monkeypatch.setattr(file_cleanup_names, "_local_only", unreadable)
+    paths, note, _now = warned_early("worker")
+    assert "find it in that agent's folder" in note and str(paths[0]) not in note
+    set_corsia_agent(SUCCESSOR, db=db)
+    assert not notes(db, OWNER, LEAVING)
+
+
+@pytest.mark.parametrize("problems", [True, False])
+def test_a_role_change_leaves_a_note_about_the_previous_holders_own_files(db, warned_early, problems):
+    _paths, note, _now = warned_early(OWNER, problems=problems)
+    set_corsia_agent(SUCCESSOR, db=db)
+    assert notes(db, OWNER, LEAVING) == [note]
+    assert note in consume(db)
+
+
+def test_a_role_change_leaves_a_note_already_delivered(db, warned_early):
+    _paths, note, _now = warned_early("worker")
+    assert note in consume(db)
+    set_corsia_agent(SUCCESSOR, db=db)
+    assert notes(db, OWNER, LEAVING) == [note]
+    assert db.execute("SELECT 1 FROM messages WHERE thread_id=? AND instr(content,?)", (OWNER, note)).fetchone()
+
+
+def test_a_role_change_that_fails_withdraws_nothing(db, warned_early, monkeypatch):
+    from infra import conductor
+
+    _paths, note, _now = warned_early("worker")
+
+    def fail(*_args):
+        raise RuntimeError("the change fails after the withdrawal")
+
+    monkeypatch.setattr(conductor, "bump_context_epochs", fail)
+    with pytest.raises(RuntimeError):
+        set_corsia_agent(SUCCESSOR, db=db)
+    assert notes(db, OWNER, LEAVING) == [note]
 
 
 def item(path, *, agent=None, repository=False, days=0):
