@@ -102,10 +102,9 @@ class ProjectRepoRegisterTool(Tool):
                 "Project settings to add a non-repository folder."
             )
 
-        from tools.project_fence import fence_for_thread
+        from tools.project_fence import setup_refusal
 
-        # A repo inside another project's fence would otherwise turn shared and open once registered here.
-        if refusal := (await run_in_db(lambda: fence_for_thread(thread_id))).refusal(target):
+        if refusal := await run_in_db(lambda: setup_refusal(thread_id, target)):
             return f"Error: {refusal}"
 
         # A repository's own Git config can name a program the backend would then

@@ -96,6 +96,20 @@ def _review_work(row: dict[str, Any], now: str) -> None:
     row["due_work"] = True if True in known_due else None if None in known_due else False
 
 
+def _known_files(candidates: list[dict[str, Any]], retained: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Where a version with no one current file came from: the lesson's files now, and those it was recorded in.
+
+    ``owner_id`` is the chat the file's text names, or the one an installed copy came from.
+    """
+    files: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for fact in (*candidates, *retained):
+        if path := fact.get("path"):
+            scope = fact.get("source_scope")
+            owner = fact.get("owner_id") or (fact.get("recorded_source") or {}).get("owner_id")
+            files.setdefault((path, owner, *(scope or {}).values()), {"path": path, "source_scope": scope, "owner_id": owner})
+    return list(files.values())
+
+
 def build_inventory(
     *, history: list[dict[str, Any]], sources: list[dict[str, Any]],
     retained: list[dict[str, Any]], now: str,
@@ -162,6 +176,8 @@ def build_inventory(
         elif candidates:
             row["source_status"] = "changed"
             row["lifecycle_reason"] = "current source has a different behavioral version"
+        if row["current_source"] is None:
+            row["known_files"] = _known_files(candidates, row["retained"])
         _review_work(row, now)
     return sorted(rows.values(), key=lambda row: (
         row["due_work"] is not True, row["review_after"] or "9999",
