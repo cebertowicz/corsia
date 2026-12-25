@@ -575,9 +575,12 @@ def _review_launch(db, monkeypatch, *, copies: list, refusals: list, cold_source
     async def failed(request_id, error=None, **kwargs):
         handed_back.append(str(error))
 
+    async def run_in_db(fn, *args, **kwargs):  # awaitable, as the real one: a write nobody awaits never lands
+        return fn(*args, **kwargs)
+
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke_fork)
-    monkeypatch.setattr("infra.db_async.run_in_db", lambda fn, *args, **kwargs: fn(*args, **kwargs))
+    monkeypatch.setattr("infra.db_async.run_in_db", run_in_db)
     monkeypatch.setattr(review_runtime, "ARTIFACT_REVIEW_KIND", replace(
         ARTIFACT_REVIEW_KIND, usage_binder=bound, end_handler=submitted, limit_or_failure_handler=failed))
 
