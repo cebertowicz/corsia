@@ -723,7 +723,8 @@ def test_send_hold_uses_pending_model_when_present(monkeypatch) -> None:
 
     assert local_only.send_needs_hold(
         {"local_only": True},
-        {"id": "recipient", "title": "Researcher", "model": "local", "pending_model": "cloud"},
+        {"id": "recipient", "title": "Researcher", "model": "local", "pending_model": "cloud",
+         "switch_status": "preparing"},
         db=db,
     )
     assert not local_only.send_needs_hold(
