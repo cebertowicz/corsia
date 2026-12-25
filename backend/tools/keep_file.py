@@ -7,7 +7,8 @@ route to the same writer, ``registry.keep_store.write_keep``, with no second mar
 table or reader.
 
 It adds no permission of its own. Whose files these are comes from the thread that
-owns the folder and the parent test delegation already uses. Whether the caller may
+owns the folder, the parent test delegation already uses, and the one answer to which
+agent cleanup warns about them (``core.file_cleanup_warned``). Whether the caller may
 reach the path comes from the two checks a file write already passes: the sandbox
 boundary and the scope's shared write policy. The work areas are read from the root
 every scope resolves from, so a project agent's own files are its own, and what
@@ -18,10 +19,10 @@ Checks run in this order, each refusing with nothing written:
 
 1. the work areas are readable, and the path is an entry cleanup can remove
    (``registry.keep_areas.WorkAreas.entry_for``);
-2. it is the caller's own folder, or a direct worker's folder in the caller's own
-   scope — a peer's files are refused;
+2. it is the caller's own folder, a direct worker's folder in the caller's own
+   scope, or a folder cleanup warns the caller about now — a peer's files are refused;
 3. the caller could write it, on both checks a file write passes (skipped only
-   when 2 passed on a worker's folder);
+   when 2 passed on another agent's folder);
 4. the path exists;
 5. the cleanup start date reads, so the leave date can be answered.
 
@@ -38,6 +39,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from loguru import logger
+
 from tools.base import Tool
 
 #: 4. Nothing to keep: the path names no file or folder.
@@ -49,10 +52,11 @@ INVENTORY_UNAVAILABLE = (
 )
 #: 1b. Cleanup never reaches this path, so there is no Keep period to restart.
 NOT_AN_ENTRY = "Error: Keep does not apply to {path}. No mark was added."
-#: 2. Another thread's files, or a worker outside the caller's own scope.
+#: 2. Another thread's files, or a worker's outside the caller's own scope, that cleanup
+#: does not warn the caller about.
 NOT_YOURS = (
-    "Error: You can keep work in your own folder or a direct worker's folder in "
-    "the same scope. Ask the owning agent to keep {path}."
+    "Error: You can keep work in your own folder, a direct worker's folder in "
+    "the same scope, or a folder cleanup warns you about. Ask the owning agent to keep {path}."
 )
 #: 5. The cleanup start date cannot be read, so the leave date cannot be answered.
 #: Read before the mark, so this always means nothing was written.
@@ -62,8 +66,8 @@ NO_ROLLOUT = "Error: Could not read the cleanup start date. No Keep was added."
 READBACK_FAILED = "Kept {entry}. Its leave date could not be read: {error}"
 
 
-def _folder_thread(path: Path) -> str | None:
-    """The thread whose own folder holds this path, read as registry ownership reads it.
+def _agent_folder(path: Path) -> Path | None:
+    """The thread's own folder that holds this path, read as registry ownership reads it.
 
     A path under any ``.threads/<id>`` belongs to that thread's work area, at any
     depth below it.
@@ -71,7 +75,7 @@ def _folder_thread(path: Path) -> str | None:
     parts = path.parts
     for index, part in enumerate(parts):
         if part == ".threads" and index + 1 < len(parts):
-            return parts[index + 1]
+            return Path(*parts[:index + 2])
     return None
 
 
@@ -114,6 +118,24 @@ def _is_direct_worker(db, target: Path, owner: str, caller: str | None) -> bool:
         and worker_folder.parent == caller_folder.parent
         and target.is_relative_to(worker_folder)
     )
+
+
+def _is_warned(db, folder: Path, caller: str | None) -> bool:
+    """Whether cleanup warns ``caller`` about the files in this agent's folder now, and it may name them.
+
+    Asked again at each call: having been sent a note is no permission. What cannot be read is a no.
+    """
+    from core.file_cleanup_state import failure_category
+    from core.file_cleanup_warned import WarnedAgents
+
+    if not caller:
+        return False
+    agents = WarnedAgents(db)
+    try:
+        return agents.agent_for(folder) == caller and not agents.fenced(caller, folder)
+    except Exception as error:
+        logger.warning("keep_file could not check which agent is warned: {}", failure_category(error))
+        return False
 
 
 def _rollout(db) -> str | None:
@@ -182,16 +204,16 @@ def keep_file(
 
         # Whose files these are. The caller's own folder passes to the write
         # boundary; a direct worker's folder in this same scope passes on the
-        # parent test and the layout alone; anything else is another thread's
-        # work, and a peer's files are not the caller's to keep.
-        owner = _folder_thread(target)
-        in_child_folder = False
-        if owner is not None and owner != thread_id:
-            if not _is_direct_worker(db, target, owner, thread_id):
-                return NOT_YOURS.format(path=path)
-            in_child_folder = True
+        # parent test and the layout alone, and a folder cleanup warns the caller
+        # about on that alone (Keep is a mark and changes no file); anything else is
+        # another thread's work, and a peer's files are not the caller's to keep.
+        folder = _agent_folder(target)
+        in_others_folder = folder is not None and folder.name != thread_id
+        if in_others_folder and not (
+                _is_direct_worker(db, target, folder.name, thread_id) or _is_warned(db, folder, thread_id)):
+            return NOT_YOURS.format(path=path)
 
-        if not in_child_folder:
+        if not in_others_folder:
             try:
                 resolve_path(
                     str(target), workspace, allowed_dir, for_write=True, thread_id=thread_id,
@@ -251,9 +273,10 @@ class KeepFileTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Keep a file or folder from cleanup. You can keep your own work and a direct "
-            "worker's work in the same project or workspace. Shared working folders require "
-            "write access. Keeping anything inside a folder keeps the whole top-level entry. "
+            "Keep a file or folder from cleanup. You can keep your own work, a direct "
+            "worker's work in the same project or workspace, and work a cleanup note warns you "
+            "about. Shared working folders require write access. Keeping anything inside a folder "
+            "keeps the whole top-level entry. "
             "For example, working/trip/notes keeps working/trip, and scratch/trip/notes keeps "
             "scratch/trip. Check the returned entry and leave_date. Cleanup can remove the entry "
             "90 days after its last change or Keep, whichever is later."

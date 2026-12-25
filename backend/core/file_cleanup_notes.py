@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 
 from core.file_cleanup_names import CountedOnly
-from core.file_cleanup_state import load_state, save_state
+from core.file_cleanup_state import LEAVING_WINDOW, load_state, save_state
+from core.file_cleanup_warned import Warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
 
@@ -16,33 +17,23 @@ _PROBLEMS = "problems"
 _KINDS = ("failures", "stuck", "undeclared")
 
 
-def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly) -> None:
-    """Write both notes inside the caller's transaction that marks this night noted."""
+def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
+    """Write every note inside the caller's transaction that marks this night noted."""
     from infra.corsia_agent import get_corsia_agent
 
     state = load_state(db)
-    for owner, items in sorted(result.get("leaving", {}).items()):
-        if _active(db, owner):
-            hidden = unnamed.leaving.get(owner, {})
-            named = {path: when for path, when in items.items() if path not in hidden}
-            append_thread_context_note(
-                db, thread_id=owner, summary=text.leaving_note(night, named, zone, Counter(hidden.values())),
-                details={"kind": "file_cleanup.leaving", "night": night, REOFFER_UNWRITTEN: True},
-            )
+    for reader, items in sorted(warned.by_reader.items()):
+        append_thread_context_note(
+            db, thread_id=reader,
+            summary=text.leaving_note(night, items, zone, unnamed.leaving.get(reader, {}), LEAVING_WINDOW.days),
+            details={"kind": "file_cleanup.leaving", "night": night, REOFFER_UNWRITTEN: True},
+        )
     agent = get_corsia_agent(db=db)
     problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
     _observe(problems, night, result)
     if agent:
-        _offer_report(db, agent, problems, night, result, unnamed)
+        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
     save_state(db, state)
-
-
-def _active(db, thread_id: str) -> bool:
-    return db.execute(
-        "SELECT 1 FROM threads WHERE id=? AND COALESCE(lifecycle_state,'active')='active' "
-        "AND COALESCE(agent_status,'active')='active'",
-        (thread_id,),
-    ).fetchone() is not None
 
 
 def _observe(problems: dict, night: str, result: dict) -> None:
@@ -70,7 +61,8 @@ def _record_seen(records: dict, names, night: str) -> None:
         records.setdefault(name, {})["last_verified"] = night
 
 
-def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly) -> None:
+def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly,
+                  unwarned: int) -> None:
     _reconcile_delivery(db, agent, problems, night)
     hidden = {"stuck": unnamed.stuck, "undeclared": unnamed.undeclared}
     counted = dict.fromkeys(_KINDS, 0)
@@ -85,6 +77,7 @@ def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unna
                 untold[kind][name] = record.get("reason")
     unchecked = {
         "unread": len(result.get("unchecked_paths", [])),
+        "unwarned": unwarned,
         "cleanup": result.get("cleanup_unchecked"),
         "workspace": result.get("workspace_unchecked"),
     }

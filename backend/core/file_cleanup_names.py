@@ -7,7 +7,7 @@ the settings or the folders cannot be read, every path is counted.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from loguru import logger
 
 from core.file_cleanup_state import failure_category
 from infra import config
+from prompts.file_cleanup_text import Leaving
 
 
 @dataclass(frozen=True)
@@ -23,34 +24,37 @@ class CountedOnly:
 
     stuck: dict[str, str | None] = field(default_factory=dict)
     undeclared: dict[str, str | None] = field(default_factory=dict)
-    leaving: dict[str, dict[str, str | None]] = field(default_factory=dict)  # by the agent warned
+    leaving: dict[str, dict[str, str | None]] = field(default_factory=dict)  # by the agent told
 
 
-def counted_only(db, result: dict) -> CountedOnly:
-    """Sort out one night's paths. This reads folders, so call it outside any write transaction."""
+def counted_only(db, result: dict, warned: Mapping[str, Sequence[Leaving]] | None = None) -> CountedOnly:
+    """Sort out one night's paths; ``warned`` is what each agent is told is leaving, whoever's it is.
+
+    This reads folders, so call it outside any write transaction.
+    """
     stuck, undeclared = result.get("stuck", ()), result.get("undeclared") or ()
-    leaving = result.get("leaving", {})
+    leaving = {reader: [item.path for item in items] for reader, items in (warned or {}).items()}
     workspace = Path(config.WORKSPACE)
     try:
         inside = _local_only(db, workspace, reader_project=None)
         return CountedOnly(
             _projects(inside, stuck, Path),
             _projects(inside, undeclared, workspace.joinpath),
-            {owner: _outside_reader(db, workspace, owner, found) for owner, items in leaving.items()
-             if (found := _projects(inside, items, Path))},
+            {reader: _outside_reader(db, workspace, reader, found) for reader, paths in leaving.items()
+             if (found := _projects(inside, paths, Path))},
         )
     except Exception as error:
         logger.warning("file cleanup note names: {}", failure_category(error))
         return CountedOnly(dict.fromkeys(stuck), dict.fromkeys(undeclared),
-                           {owner: dict.fromkeys(items) for owner, items in leaving.items()})
+                           {reader: dict.fromkeys(paths) for reader, paths in leaving.items()})
 
 
-def _outside_reader(db, workspace: Path, owner: str, paths: Iterable[str]) -> dict[str, str | None]:
-    """The paths left when the agent warned is no longer in the project that holds them."""
+def _outside_reader(db, workspace: Path, reader: str, paths: Iterable[str]) -> dict[str, str | None]:
+    """The paths left when the agent told is not in the project that holds them."""
     from infra.corsia_agent import get_corsia_agent
 
-    row = db.execute("SELECT project_id FROM threads WHERE id=?", (owner,)).fetchone()
-    project = row[0] if row and owner != get_corsia_agent(db=db) else None
+    row = db.execute("SELECT project_id FROM threads WHERE id=?", (reader,)).fetchone()
+    project = row[0] if row and reader != get_corsia_agent(db=db) else None
     return _projects(_local_only(db, workspace, reader_project=project), paths, Path)
 
 

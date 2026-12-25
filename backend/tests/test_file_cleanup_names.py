@@ -1,7 +1,7 @@
 """What cleanup's notes name, what they only count, and a night whose notes cannot be written."""
 
 from collections import Counter
-from datetime import time
+from datetime import datetime, time, timezone
 import json
 import sqlite3
 
@@ -9,7 +9,7 @@ import pytest
 
 from core.file_cleanup_names import counted_only
 from jobs import file_cleanup_day as day, file_cleanup_run as run
-from prompts.file_cleanup_text import corsia_note, leaving_note, quoted
+from prompts.file_cleanup_text import Leaving, corsia_note, leaving_note, quoted
 from tests.file_cleanup_helpers import AGENT, DAY, WHEN, agent, db, make_file, newest, workspace  # noqa: F401
 from tests.test_file_cleanup_night import local, state, thread
 from tests.test_file_cleanup_notes import OWNER, consume, notes, owner, refuse, settle_night  # noqa: F401
@@ -140,7 +140,8 @@ def test_counts_name_five_projects_and_both_notes_can_mix_names_and_counts():
     assert named == [("stuck", "/x")]
     assert 'It could not remove 13 entries, not named here: held in projects set to Local models only ' \
            '("b\\"": 4, "d": 3, "c": 2, "a": 1, "e": 1, and 2 more).' in note
-    mixed = leaving_note(night, {"/y": "2026-12-26T00:00:00+00:00"}, None, Counter({"a": 2}))
+    items = [Leaving(path, datetime(2026, 12, 26, tzinfo=timezone.utc), False, "/own", None) for path in ("/x", "/y", "/z")]
+    mixed = leaving_note(night, items, None, {"/x": "a", "/z": "a"}, 2)
     assert '"/y" on or after' in mixed and "2 of your files or folders were due to leave within 2 days, not named" in mixed
 
 
