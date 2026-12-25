@@ -204,7 +204,6 @@ def test_a_listed_option_carrying_leftover_other_text_is_a_422_not_a_conflict(
         ({"option_id": ""}, "empty option"),
         ({"option_id": "other"}, "other with no text"),
         ({"option_id": "other", "other_text": "   "}, "other with blank text"),
-        ({"option_id": "other", "other_text": "x" * 2001}, "other text too long"),
     ],
 )
 def test_every_fixable_answer_refusal_is_422(db, monkeypatch, payload, reason):

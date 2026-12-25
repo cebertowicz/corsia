@@ -255,21 +255,25 @@ def _show(texts: dict[str, Any], part: str, whole: str | list, limit: int, unit:
 
 
 def destination_texts(
-    place: ThreadPlace, *, include_bootloader: bool = True,
+    place: ThreadPlace, *, db=None, include_bootloader: bool = True,
 ) -> dict[str, Any]:
     """The candidate destinations' current text, bounded, for the review block.
 
     ``include_bootloader=False`` leaves the bootloader file out, for a review
     whose copy already holds it as delivered (``core.placement_review``).
+    A file its context leaves out as a closed link is left out here too.
     """
+    from core.context_links import closed_links
+
     texts: dict[str, Any] = {}
-    if include_bootloader:
-        context = context_file(place)
-        if context is not None and context.exists():
+    skills: list[dict[str, str]] = []
+    context = context_file(place)
+    if place.tray is not None and context is not None:
+        found = sorted((place.tray / "skills").glob("*/SKILL.md"))
+        closed = closed_links([context, *found], root=place.tray, thread_id=place.thread_id, db=db)
+        if include_bootloader and context not in closed and context.exists():
             _show(texts, "bootloader", context.read_text(), 12_000, "characters")
-    skills = []
-    if place.tray is not None and (place.tray / "skills").is_dir():
-        for skill in sorted((place.tray / "skills").glob("*/SKILL.md")):
+        for skill in [path for path in found if path not in closed]:
             # A folder filed under a null placeholder is no skill name the
             # model can answer with: _optional reads that name as no value.
             if skill.parent.name.lower() in _NULL_PLACEHOLDERS:
