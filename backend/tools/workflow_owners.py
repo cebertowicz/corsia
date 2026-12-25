@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from core.skill_validation import validate_skill_file
 from core.skills_registry import resolve_effective_skills
 from core.workspace_layout import thread_tray_owners
 from infra import config
@@ -43,6 +44,21 @@ def thread_workflow_owners(thread_id: str, db: Any) -> dict[str, WorkflowOwner]:
     """:func:`workflow_owners` for a thread, reading its project from its row."""
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (thread_id,)).fetchone()
     return workflow_owners(thread_id, row[0] if row else None, db)
+
+
+def owner_still_named(entry: WorkflowOwner) -> bool:
+    """Whether the skill ``entry`` was read from still has its name and its ``workflow.owner`` key.
+
+    Reads that one skill's files, so a caller holding a lock can check an entry it read before.
+    """
+    now = validate_skill_file(Path(entry.skill.path))
+    return now.ok and now.name == entry.skill.name and _owner_key(now.corsia) == _owner_key(entry.skill.corsia)
+
+
+def _owner_key(corsia: Any) -> tuple[bool, str]:
+    """Whether a skill's CORSIA data holds a workflow, and the owner key as text."""
+    data = corsia.get("workflow") if isinstance(corsia, dict) else None
+    return (True, str(data.get("owner") or "")) if isinstance(data, dict) else (False, "")
 
 
 def workflow_stamp(

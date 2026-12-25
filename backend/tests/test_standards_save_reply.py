@@ -603,6 +603,88 @@ async def test_a_file_its_creator_may_not_own_is_still_refused(world, probe):
     assert probe["reads"] == [False], probe
 
 
+def _after_first_read(monkeypatch, change) -> list[str]:
+    """Run ``change`` once a save has read a lead's workflows, before it uses them; the leads it read."""
+    from tools import workflow_owners
+
+    real, leads = workflow_owners.thread_workflow_owners, []
+
+    def read(lead, db):
+        found = real(lead, db)
+        leads.append(lead)
+        if len(leads) == 1:
+            change()
+        return found
+
+    monkeypatch.setattr(workflow_owners, "thread_workflow_owners", read)
+    return leads
+
+
+async def test_an_owner_named_after_the_read_decides_who_may_create_the_file(world, probe, monkeypatch):
+    """Another save can give the workflow an owner while this one waits for the lock. The check goes by
+    the new owner, and reads the workflows again with the lock free."""
+    _skill(world, "ship")
+    sidecar = world / "skills" / "ship" / "corsia.yaml"
+    owned = sidecar.read_text().replace("workflow:\n", "workflow:\n  owner: agent-a\n")
+    leads = _after_first_read(monkeypatch, lambda: sidecar.write_text(owned))
+    path = _standards_folder(world) / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert saved.startswith("Error: `shared/standards/ship.md` is an instruction file"), saved
+    assert "Ask Agent A to take it on" in saved
+    assert not path.exists()
+    assert leads == ["lead", "lead"]
+    assert probe["reads"] == [False, False], probe
+
+
+async def test_a_lead_replaced_after_the_read_is_judged_by_its_own_workflows(world, probe, monkeypatch):
+    """The workflows read for the old lead are never used for the new one."""
+    from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
+
+    def replace_lead():
+        db = get_db()
+        try:
+            assert set_scope_coordinator(WORKSPACE_SCOPE, "agent-a", db=db)
+            db.commit()
+        finally:
+            db.close()
+
+    _skill(world, "ship")
+    leads = _after_first_read(monkeypatch, replace_lead)
+    path = _standards_folder(world) / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert saved.startswith("Error: `shared/standards/ship.md` is an instruction file"), saved
+    assert "Ask Agent A to take it on" in saved
+    assert not path.exists()
+    assert leads == ["lead", "agent-a"]
+    assert probe["reads"] == [False, False], probe
+
+
+async def test_a_save_whose_creator_is_not_checked_reads_no_workflows_to_land(world, monkeypatch):
+    """The workspace's lead may write in a project's folder unchecked, so skills that can't be read
+    cost it only the line, never the save."""
+    from tools import workflow_owners
+
+    leads = []
+
+    def unreadable(lead, _db):
+        leads.append(lead)
+        raise RuntimeError("skills could not be read")
+
+    monkeypatch.setattr(workflow_owners, "thread_workflow_owners", unreadable)
+    path = _standards_folder(world / "projects" / "alpha") / "ship.md"
+
+    saved = await _save(world, path, "Be careful.\n", "lead", **SHARED_ARGS)
+
+    assert not saved.startswith("Error"), saved
+    assert path.read_text() == "Be careful.\n"
+    assert 'CORSIA could not check whether a workflow uses the name "ship"' in saved
+    assert leads == ["cond"]  # the line's read, after the save landed
+
+
 async def test_an_own_files_reads_never_hold_the_guidance_lock(own, probe):
     """An agent's own file: the owner is recorded and the workflows read with no lock held.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import re
 
@@ -96,7 +97,7 @@ def _creation_owner(
     project_id: str | None,
     direct_user: bool,
     requested_owner: str | None,
-    workflows: dict | None = None,
+    workflows: Callable | None = None,
     db,
 ) -> str:
     persistent = acting_owner(thread_id, False, db=db)
@@ -239,7 +240,7 @@ def _creation_details(
     direct_user: bool,
     requested_owner: str | None,
     update_trigger: str | None,
-    workflows: dict | None = None,
+    workflows: Callable | None = None,
     db,
 ) -> tuple[str | None, str | None]:
     if existed:
@@ -276,14 +277,14 @@ def resolve_shared_target(
     update_trigger: str | None = None,
     setup: bool = True,
     promoted_hash: str | None = None,
-    workflows: dict | None = None,
+    workflows: Callable | None = None,
 ) -> SharedTarget | None:
     """Validate one path and apply the shared-document owner gate.
 
     Returns None for a path outside ``shared/``; a writer that lands one asks
     ``document_write_authority`` for its ownership decision. A caller that holds a lock passes
-    ``workflows`` (``tools.file_write_completion.creation_workflows``), so creating a standards
-    file reads no skills from disk here.
+    ``workflows`` (as ``registry.instruction_owners.workflow_owner`` takes it), so creating a
+    standards file resolves no skills from disk here.
     """
     resolved = _shared_candidate(
         target, workspace=workspace, thread_id=thread_id,
