@@ -334,7 +334,7 @@
   {:else}
    <div class="loaded" in:peerFade>
     {#if !lines.length}
-     <p>{shown.counts.any_recorded ? 'No agent has been asked to sort a correction' : 'No corrections recorded'}{scopeName ? ` for ${scopeName}` : ''}.</p>
+     <p class="nothing">{shown.counts.any_recorded ? 'No agent has been asked to sort a correction' : 'No corrections recorded'}{scopeName ? ` for ${scopeName}` : ''}.</p>
     {:else}
      {#if shown.counts.since}<p class="note">Since {dayLabel(shown.counts.since)}:</p>{/if}
      {#each lines as line (line.id)}
@@ -375,6 +375,10 @@
  /* Over the heading's row and the gap under it, so it moves nothing when it comes or goes. */
  .old{position:absolute;inset-block:0;inset-inline-end:0;text-align:end;white-space:nowrap;opacity:0} .old.on{opacity:1;transition:opacity var(--dur-tight) var(--ease-snap)}
  .old p{display:flex;align-items:center;height:100%;gap:var(--space-1);font-size:var(--text-footnote)} .old :global(.reference){margin:0;font-size:var(--text-footnote)}
+ /* The ring takes the word's place: a wider button would push the line, which ends at the section's edge, over the heading. */
+ .old :global(.btn:has(.spinner)){-webkit-text-fill-color:transparent} .old :global(.spinner){position:absolute;inset:0;margin:auto}
+ /* No room beside the heading: it goes in the gap below, beside "Since", which is short. An empty section's line is not, so it always sits lower. */
+ @container corrected (max-width:22.5rem){ .old{inset-block:100% -100%} .nothing{margin-top:var(--space-6)} }
  /* As tall as one count with its notes: none is shorter, three are taller, so what is below moves least whichever comes. */
  .swap{position:relative;min-width:0} .none{min-height:calc(5 * var(--touch-target) / 2)} .skeleton{height:calc(5 * var(--touch-target) / 2);border-radius:var(--radius-xs);background:var(--bg-hover)}
  /* Set in change(): out of the layout while it fades. */
