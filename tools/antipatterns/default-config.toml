@@ -84,7 +84,6 @@ allow_calls = [
     ["backend/automation/continuation/recovery.py", "recover_dispatched", "get_db"],
     ["backend/automation/continuation/recovery.py", "startup_recover", "get_db"],
     ["backend/core/attachment_notes.py", "member_notes_async", "member_notes"],
-    ["backend/core/fork_cc.py", "_invoke_fork", "_snapshot"],
     ["backend/core/fork_cc.py", "capture_or_refusal", "_registered_identity"],
     ["backend/host_access/browser_chrome.py", "ChromeProcess.close", "shutil.rmtree"],
     ["backend/host_access/browser_chrome.py", "ChromeProcess.launch", "shutil.rmtree"],
