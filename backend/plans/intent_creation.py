@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from plans import node_states, service
 
+#: Approved project policy. Bounded because a task's intent is sent again with every read of the task and
+#: every wake that carries it; in characters, not bytes, so every language gets the same room.
 MAX_INTENT_CHARS = 600
 
 # Both creation and the operator projection use the same parent choice and chain.
