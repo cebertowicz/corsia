@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page, Request } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { createThread, openAppPastLanding, sidebarThread } from '../support/corsia';
 
@@ -74,8 +74,21 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 
 	const press = (target: Locator) => (phone ? target.tap() : target.click());
 
-	/** Right-click, or press and hold on a phone. */
+	/** The page's own server reads that are still out. */
+	const loading = new Set<Request>();
+	test.beforeEach(({ page }) => {
+		loading.clear();
+		page.on('request', (sent) => { if (sent.url().includes('/api/')) loading.add(sent); });
+		page.on('requestfinished', (sent) => { loading.delete(sent); });
+		page.on('requestfailed', (sent) => { loading.delete(sent); });
+	});
+
+	/**
+	 * Right-click, or press and hold on a phone. On the plan, a menu whose read is slow opens without Back to Today, by
+	 * design, so the page's own loads finish first: beside them, on a busy machine, that read can be slow.
+	 */
 	async function openMenu(page: Page, target: Locator) {
+		await expect.poll(() => [...loading].map((sent) => new URL(sent.url()).pathname), { timeout: 30_000 }).toEqual([]);
 		if (phone) {
 			// A trial tap waits until the row has stopped moving, as Later slides open.
 			await target.tap({ trial: true });
