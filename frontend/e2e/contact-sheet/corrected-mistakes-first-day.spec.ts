@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Browser, Locator, Page } from '@playwright/test';
+import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, listBody, listItems, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
@@ -154,6 +154,17 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.waitForTimeout(350);
 			expect(await target.evaluate((el) => el === document.activeElement), `${what}: focus is elsewhere`).toBe(true);
 		};
+		/** Presses `button`, whose read fails and takes it away: the focus goes to the Retry in `place`. */
+		const failsAgain = async (page: Page, button: Locator, reads: string | RegExp, place: Locator) => {
+			const fail = (route: Route) => route.fulfill({ status: 500, json: FAILURE });
+			await page.route(reads, fail);
+			await button.focus();
+			await page.keyboard.press('Enter');
+			const retry = place.getByRole('button', { name: 'Retry' });
+			await expect(retry).toBeVisible();
+			await holdsFocus(page, retry, 'after a press that failed');
+			await page.unroute(reads, fail);
+		};
 		const top = async (target: Locator) => Math.round((await target.boundingBox())!.y);
 		const link = (page: Page, index: number) => listItems(page, 'sorted').nth(index).locator('button.link');
 		/** A button that took a failed line's place: all of its height takes a tap, and nothing is drawn past the section's edges. */
@@ -219,8 +230,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			seen.push('Show fewer: 5 rows, the count in view with the focus');
 		}, reduced);
 		await step('3c. A "Show all" that fails says so where it was pressed', 'many', async (page, seen) => {
+			const list = section(page).locator('[data-list="sorted"]');
+			await failsAgain(page, list.locator('button.all'), '**/corrected-mistakes/list**', list);
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ status: 500, json: FAILURE }));
-			await section(page).locator('[data-list="sorted"] button.all').click();
 			const says = section(page).getByText('Couldn’t load the rest of this list.');
 			await expect(says).toBeInViewport();
 			await expect(listItems(page, 'sorted')).toHaveCount(5);
@@ -234,6 +246,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await drawn(page), 'its coming back moved something').toEqual(before);
 			await shot(page, 'rest-ready');
 			await takesTap(page, again, seen);
+			await failsAgain(page, again, '**/corrected-mistakes/list**', list);
+			await expect(again).toBeVisible({ timeout: 60_000 });
 			await again.click();
 			await expect(listItems(page, 'sorted')).toHaveCount(1000);
 			await expect(says).toHaveCount(0);
@@ -332,6 +346,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await shot(page, `list-ready-${by}`);
 			await takesTap(page, show, seen);
+			if (by === 'button') {
+				await failsAgain(page, show, '**/corrected-mistakes/list?*list=sorted*', section(page).locator('[data-list="sorted"]'));
+				await expect(show).toBeVisible({ timeout: 60_000 });
+			}
 			await (by === 'button' ? show : countButton(page, 'sorted')).click();
 			await expect(listItems(page, 'sorted').first()).toBeVisible();
 			await expect(show).toHaveCount(0);
@@ -376,6 +394,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await toSection(page);
 			await shot(page, 'latest-ready');
 			await takesTap(page, latest, seen);
+			await failsAgain(page, latest, /\/corrected-mistakes\?/, section(page).locator('.old'));
+			await expect(latest).toBeVisible({ timeout: 60_000 });
 			await latest.click();
 			await expect(countButton(page, 'set_aside')).toContainText(String(body.set_aside + 1));
 			await expect(latest).toHaveCount(0);
@@ -394,6 +414,8 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(await drawn(page), 'the button moved something').toEqual(before);
 			await shot(page, `first-ready-${width}`);
 			await takesTap(page, show, seen);
+			await failsAgain(page, show, /\/corrected-mistakes\?/, section(page).locator('.none'));
+			await expect(show).toBeVisible({ timeout: 60_000 });
 			await show.click();
 			await expect(countButton(page, 'sorted')).toBeVisible();
 			await holdsFocus(page, section(page).locator('#corrected-title'), 'after Show your corrections');

@@ -282,6 +282,73 @@ describe('MeasurementCorrectedMistakes, a later visit whose read fails', () => {
 		expect(button('Show this list')).toBeUndefined();
 		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
 	});
+	describe('a press whose read fails, and whose button goes with it, leaves the focus on the Retry said there', () => {
+		/** Presses `name` with the focus on it while every read fails. */
+		const pressAndFail = async (name: string, place: string) => {
+			failList = failCounts = true;
+			button(name)!.focus();
+			button(name)!.click();
+			await vi.waitFor(() => { flushSync(); expect(button(name)).toBeUndefined(); });
+			await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(`${place} .read-failed button`)));
+			expect(words(document.activeElement)).toBe('Retry');
+		};
+		const recovered = async (name: string) => {
+			failList = failCounts = false;
+			connectionState.set('connected');
+			await vi.waitFor(() => { flushSync(); expect(button(name)).toBeDefined(); });
+		};
+		it('Show all, then the Show all 9 that takes its place', async () => {
+			await shown({ sorted_points: 9 }, { sorted: many(9) });
+			await opened('sorted');
+			await pressAndFail('Show all 9', '[data-list="sorted"]');
+			await recovered('Show all 9');
+			await pressAndFail('Show all 9', '[data-list="sorted"]');
+		});
+		it('Show this list', async () => {
+			await shown({}, { sorted: many(3) });
+			failList = true;
+			count('sorted').click();
+			await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load this list.'); });
+			await recovered('Show this list');
+			await pressAndFail('Show this list', '[data-list="sorted"]');
+		});
+		it('Show latest', async () => {
+			await shown({ waiting: 1 });
+			await leave();
+			failCounts = true;
+			await shownAgain({ waiting: 2 }, {}, {});
+			await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t refresh.'); });
+			await recovered('Show latest');
+			await pressAndFail('Show latest', '.old');
+		});
+		it('Show your corrections', async () => {
+			failCounts = true;
+			await shown({}, {}, false, '.none .read-failed');
+			await recovered('Show your corrections');
+			await pressAndFail('Show your corrections', '.none');
+		});
+	});
+	it('takes no focus back from where the person has gone while a press was failing', async () => {
+		await shown({ waiting: 1, sorted_points: 9 }, { sorted: many(9) });
+		await opened('sorted');
+		failList = true;
+		button('Show all')!.focus();
+		button('Show all')!.click();
+		count('waiting').focus();
+		await vi.waitFor(() => { flushSync(); expect(host.textContent).toContain('Couldn’t load the rest of this list.'); });
+		await new Promise((done) => setTimeout(done, 20));
+		expect(document.activeElement).toBe(count('waiting'));
+	});
+	it('puts the focus on the count when the list a "Show all" reads has shrunk to its first rows', async () => {
+		const sorted = many(9);
+		await shown({ sorted_points: 9 }, { sorted });
+		await opened('sorted');
+		sorted.length = 4;
+		button('Show all')!.focus();
+		button('Show all')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
+	});
 	it('puts no failed list on the page when the heading’s Retry is pressed', async () => {
 		await shown({ waiting: 3 }, { waiting: many(3), sorted: many(3) });
 		await opened('sorted');

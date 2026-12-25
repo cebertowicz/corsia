@@ -134,6 +134,16 @@ export function holdPlace(page: HTMLElement, apply: () => void, done: () => void
 	return stop;
 }
 
+/** Makes a change, and gives the focus to `instead` if what had it in `root` left with the change. */
+export async function keepFocus(root: HTMLElement | null, apply: () => void, instead: () => HTMLElement | null | undefined) {
+	const focused = !!root?.contains(document.activeElement);
+	apply();
+	await tick();
+	if (focused && document.activeElement === document.body) instead()?.focus({ preventScroll: true });
+}
+/** The Retry of a read that has just failed, in `place`. */
+export const retryIn = (place: HTMLElement | null | undefined) => place?.querySelector<HTMLElement>('.read-failed button');
+
 /** Puts a button where `problem` is said, in `place`. Not under a press that has not ended yet: that press is Retry's. */
 export async function offer(problem: Failed, place: Element | null | undefined) {
 	const retry = place?.querySelector('.read-failed button');

@@ -17,7 +17,7 @@
  import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num, type Counts, type ListId, type Page, type Point } from './correctedPoints';
  import { countsKept, keepCounts, keepList, keyFor, listsKept, type Shown } from './correctedMistakesKept';
- import { dropReturn, backToLine, holdPlace, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
+ import { dropReturn, backToLine, holdPlace, keepFocus, keepReturn, lookedAt, offer, readCounts, readRows, referenceOf, retryIn, superseded, takeReturn, untilRead, type Flags } from './correctedMistakesRead';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -85,14 +85,11 @@
   const box = scroller();
   const held = box && root ? lookedAt(root, box, pressed) : null;
   const from = held?.getBoundingClientRect().top ?? 0;
-  const focused = !!root?.contains(document.activeElement);
   // It fades over what replaces it, so it gives up its height now and not once its fade has started.
   root?.querySelector('.skeleton')?.classList.add('leaving');
   still = true;
-  apply();
-  await tick();
+  await keepFocus(root, apply, instead);
   still = false;
-  if (focused && document.activeElement === document.body) instead()?.focus({ preventScroll: true });
   // A return holds its own place.
   if (box && held?.isConnected && !stopHolding) box.scrollTop += held.getBoundingClientRect().top - from;
  }
@@ -131,7 +128,7 @@
    restore();
    const problems = await Promise.all(lines.filter((line) => open[line.id] && !busy[line.id]).map((line) => renew(line.id)));
    if (controller !== next) return;
-   await change(() => { failed = problems.find(Boolean) ?? null; }, by === 'press');
+   await change(() => { failed = problems.find(Boolean) ?? null; }, by === 'press', () => failed ? retryIn(root) : heading());
    if (controller !== next || !returnedTo) return;
    const row = returnedTo; returnedTo = undefined;
    if (document.activeElement === document.body) (rowOf(row) ?? standIn(row.split(':')[0] as ListId))?.focus({ preventScroll: true });
@@ -142,7 +139,7 @@
    await change(() => {
     if (shown?.key !== key) { shown = null; closeLists(); }
     failed = { reference: referenceOf(problem) };
-   }, by === 'press');
+   }, by === 'press', () => retryIn(root));
   } finally {
    if (controller === next) {
     retrying = false;
@@ -218,13 +215,13 @@
    delete busy[id]; delete listFailed[id];
    if (!page.items.length) await load('press'); // It emptied, so its count is old too.
    await tick();
-   if (grows) firstNew(id)?.focus({ preventScroll: true });
+   if (grows) (firstNew(id) ?? standIn(id))?.focus({ preventScroll: true });
    else if (pressedRetry) standIn(id)?.focus({ preventScroll: true });
   } catch (problem) {
    if (superseded(problem)) return;
    console.warn('[corrected-mistakes] list failed', problem);
-   delete busy[id];
-   listFailed[id] = { reference: referenceOf(problem), all };
+   // The button that was pressed can leave with this.
+   await keepFocus(root, () => { delete busy[id]; listFailed[id] = { reference: referenceOf(problem), all }; }, () => retryIn(listOf(id)));
   }
  }
  function toggle(id: ListId) {

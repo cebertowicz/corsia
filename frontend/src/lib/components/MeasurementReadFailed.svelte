@@ -24,6 +24,8 @@
 
 <style>
 	.read-failed{position:relative} .gone{visibility:hidden}
+	/* Not its visibility, which every Button fades: Retry would stay drawn for a moment beside the button that takes its place. */
+	.read-failed p :global(button){transition-property:background-color,border-color,color,opacity,transform}
 	p{margin:0;color:var(--text-primary);font-size:var(--text-subhead);overflow-wrap:anywhere}
 	.read-failed > button.link{position:absolute;inset-block:0;inset-inline-start:0;height:fit-content;margin-block:auto;display:inline-flex;align-items:center;gap:var(--space-2);font-size:var(--text-subhead)}
 	.brief,.brief > div{height:100%} .brief p{display:flex;align-items:center;height:100%;gap:var(--space-1);font-size:var(--text-footnote)} .brief :global(.reference){margin:0;font-size:var(--text-footnote)}
