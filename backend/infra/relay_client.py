@@ -95,10 +95,7 @@ class _BadFrame(Exception):
 
 
 class _connect_here(connect):
-    """``connect`` over whichever of the relay's addresses answers.
-
-    It never follows a redirect: the signature goes to the configured relay only.
-    """
+    """``connect`` to whichever address answers, never to a redirect: the signature goes to the configured relay only."""
 
     path = ""  # IPv4 or IPv6, once a socket is open
 
