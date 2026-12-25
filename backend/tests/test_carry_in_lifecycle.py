@@ -682,6 +682,7 @@ async def test_a_failed_sample_keeps_the_eval_routes_failure_kind_whatever_its_t
 
 
 def _eval_route(monkeypatch, *, admit=None, held=False, batch="batch", execute=None, task=None):
+    import subagents.cc_spawn  # noqa: F401 -- binds the real admit_input before it is replaced
     from infra import thread_driver, thread_execution
     from llm import resolution
 
