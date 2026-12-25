@@ -250,9 +250,9 @@ class ChromeProcess:
     def _forget_open_pages(self) -> None:
         """Delete the saved profile's record of the pages this browser had open, once its whole group has gone.
 
-        Until close() returns, the session holds the profile, so no other browser starts on it. Not moved to a
-        thread: one left running by a cancelled close() could delete the next browser's record. A failure doesn't
-        fail the close, because the next launch on the profile deletes the record before Chrome starts.
+        Run here, not in a thread, so that it is normally over before another browser starts on the profile. If one has
+        started (a launch cancelled twice allows it), all it loses is this record, which every launch deletes before
+        Chrome starts. That is also why a failure here doesn't fail the close.
         """
         if self.saved_profile is None:
             return
