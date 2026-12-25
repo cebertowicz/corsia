@@ -32,7 +32,11 @@ const decision = (title: string, pick: 'one' | 'any') => ({
 });
 
 test.use({ seedPerTest: true });
-test.beforeEach(() => { test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'needs the disposable mock instance'); test.setTimeout(180_000); });
+test.beforeEach(({}, info) => {
+	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'needs the disposable mock instance');
+	test.skip(info.project.name.endsWith('mobile'), 'the phone tests here set their own screen, so the desktop project runs them');
+	test.setTimeout(180_000);
+});
 
 function items(verb: 'raise' | 'reword', thread: string, payload: unknown): Record<string, string> {
 	const { CORSIA_E2E_BACKEND_PYTHON: python, CORSIA_E2E_WORKSPACE: workspace, CORSIA_E2E_STATE_DIR: state } = process.env;
@@ -56,8 +60,8 @@ async function start(page: Page, request: APIRequestContext, decisions: Record<s
 	return { thread, keys };
 }
 async function openActivity(page: Page) {
-	if (phone(page)) await page.getByRole('button', { name: /Activity/ }).first().click();
-	else await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	if (phone(page)) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
 	await expect(row(page, TASK)).toBeVisible();
 }
 async function openItem(page: Page, title: string) {
@@ -278,17 +282,34 @@ test('a decision open beside its own agent’s chat: each selection stays on its
 	await expect(body(page).locator('[data-comment-ids]')).toHaveCount(1);
 });
 
-test.describe('by touch', () => {
-	test.use({ hasTouch: true, isMobile: true });
-	test('a finger held on an option’s words never chooses it; a tap does', async ({ page, request }) => {
+test.describe('on a phone', () => {
+	test.use({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+	test('a comment is written and answered in the sheet, and the row counts the answer', async ({ page, request }) => {
+		const { thread } = await start(page, request);
+		await answerWith(request, thread, '[c2.1] Yours and Sam’s: both names stay on it.');
+		await openActivity(page); await openItem(page, ONE);
+		const state = await chosen(page);
+		await comment(page, 'joint account', 'Whose names are on it?');
+		await expect(mark(page, 'joint account')).toHaveAttribute('data-unread', /.*/, { timeout: 30_000 });
+		await page.getByRole('button', { name: 'Your tasks', exact: true }).click();
+		await expect(row(page, ONE)).toContainText('1 unread reply');
+		await openItem(page, ONE);
+		const { mid } = await place(page, 'joint account'); await page.touchscreen.tap(mid.x, mid.y);
+		await expect(page.getByRole('dialog')).toContainText('both names stay on it');
+		expect(await chosen(page)).toEqual(state);
+	});
+	test('a tap on an option’s words chooses it', async ({ page, request }) => {
+		await start(page, request); await openActivity(page); await openItem(page, ONE);
+		const { mid } = await place(page, 'Nothing changes'); await page.touchscreen.tap(mid.x, mid.y);
+		expect((await chosen(page))[0]).toBe(true);
+	});
+	test('a finger held on an option’s words never chooses it', async ({ page, request, browserName }) => {
+		test.skip(browserName !== 'chromium', 'only Chromium takes a held finger from a test');
 		await start(page, request); await openActivity(page); await openItem(page, ONE);
 		const state = await chosen(page);
 		await hold(page, 'joint account'); await page.waitForTimeout(400);
 		test.skip(await selected(page) === '', 'this browser selects nothing under a held finger, so it can’t stand for a phone');
 		expect(await chosen(page)).toEqual(state);
-		await clearSelection(page); await page.waitForTimeout(600);
-		const { mid } = await place(page, 'Nothing changes'); await page.touchscreen.tap(mid.x, mid.y);
-		expect((await chosen(page))[0]).toBe(true);
 	});
 });
 
@@ -310,7 +331,7 @@ test.describe('frames', () => {
 			await shot(page, name('2-box'));
 			await sendComment(page);
 			await expect(mark(page, 'joint account')).toHaveAttribute('data-unread', /.*/, { timeout: 30_000 });
-			if (device === 'phone') await page.getByRole('button', { name: /Back|Activity/ }).first().click();
+			if (device === 'phone') await page.getByRole('button', { name: 'Your tasks', exact: true }).click();
 			await expect(row(page, ONE)).toContainText('1 unread reply');
 			await shot(page, name('3-row'));
 			if (device === 'phone') await openItem(page, ONE);
