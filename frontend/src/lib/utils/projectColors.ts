@@ -36,7 +36,7 @@ export function projectAccent(id: string | null | undefined, accentColor?: strin
  * copied from `app-tokens.css` and pinned to it by `projectColors.test.ts`. The limiting one is the darkest in light
  * (stepped text darkens) and the lightest in dark (stepped text lightens), so text that passes all of them passes on
  * every pane. `--bg-active` is a pane because `app.css` paints it behind anything pressed (`.press-tint:active`,
- * `.pressable-row:active`), including the rows and buttons that carry accent text.
+ * `.pressable-row`), including the rows and buttons that carry accent text.
  */
 export const ACCENT_TEXT_SURFACES: Record<'light' | 'dark', string[]> = {
 	light: ['#ffffff', '#f0f0f2', '#e8e8ec', '#e0e0e5'],

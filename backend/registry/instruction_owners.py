@@ -113,12 +113,12 @@ def scope_lead(file: InstructionFile, *, db) -> str | None:
     return get_scope_coordinator(file.scope_id, db=db)
 
 
-def workflow_owner(file: InstructionFile, *, db) -> str | None:
+def workflow_owner(file: InstructionFile, *, db, workflows: dict | None = None) -> str | None:
     """The owner of a standards file's workflow, as the scope's lead resolves its workflows; None when none.
 
     The only read of a workflow's owner for these files: an ownership change, the start pass and
-    step-standards delivery all get this answer for the same file. It resolves the lead's skills
-    from disk, so no caller runs it inside a write transaction.
+    step-standards delivery all get this answer for the same file. It resolves the lead's skills from
+    disk unless the caller passes the ``workflows`` it read, so none runs it in a write transaction.
     """
     if file.workflow_ref is None:
         return None
@@ -127,7 +127,7 @@ def workflow_owner(file: InstructionFile, *, db) -> str | None:
         return None
     from tools.workflow_owners import thread_workflow_owners
 
-    entry = thread_workflow_owners(lead, db).get(file.workflow_ref)
+    entry = (thread_workflow_owners(lead, db) if workflows is None else workflows).get(file.workflow_ref)
     return None if entry is None else entry.owner
 
 
@@ -162,11 +162,11 @@ def owner_agents_at(path: str | Path | None, *, workspace: str | Path, db) -> tu
     return check_owner_change(path, None, workspace=workspace, db=db).owners
 
 
-def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
-    """Whether ``owner`` (a recorded owner, or None for none) may own the file."""
+def is_allowed_owner(owner: str | None, file: InstructionFile, *, db, workflows: dict | None = None) -> bool:
+    """Whether ``owner`` (a recorded owner, or None) may own the file; ``workflows`` as :func:`workflow_owner`."""
     if owner is None:
         return False
-    return owner == UI_PRINCIPAL or owner in agent_owners(file, db=db)
+    return owner == UI_PRINCIPAL or owner in _agent_owners(file, workflow_owner(file, db=db, workflows=workflows), db=db)
 
 
 def default_owner(file: InstructionFile, *, db) -> str | None:
