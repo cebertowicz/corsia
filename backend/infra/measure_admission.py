@@ -22,6 +22,8 @@ UNDECLARED = "(undeclared)"
 NOT_YOURS = "(not yours)"
 # How many declared names or values one refusal lists. A file can hold any number, and status returns an
 # agent's last refusals whole, so a text that listed them all would bury the others. The file has the rest.
+# 20 is the most values an attribute could declare while that was counted, so the text that lists an
+# attribute's values stays as short as it was then. It bounds the text only: nothing is refused by it.
 LISTED = 20
 _KIND_RULES = {
     "id": "1 to 200 characters from letters, digits and _ . : # / @ + -, and not a credential",
