@@ -5,7 +5,8 @@ import asyncio
 import logging
 from typing import Any, Sequence
 
-from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records, browser_site_clear
+from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records
+from host_access import browser_launch, browser_site_clear
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra.product_events import emit_product_event
@@ -39,10 +40,14 @@ async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> Non
     await asyncio.to_thread(emit_product_event, "browser_signout", "site_clear", properties=properties)
 
 
-async def _clear_site(endpoint: str, sites: list[str], origins: tuple[str, ...], keys: tuple[str, ...]) -> None:
+async def _clear_site(runtime: Any, endpoint: str, sites: list[str], origins: tuple[str, ...],
+                      keys: tuple[str, ...]) -> None:
     """One clear for all the recorded addresses of one domain, so each recorded key is deleted by once."""
     recorded = {"recorded_origins": (*sites[1:], *origins), "recorded_keys": keys}
     await browser_site_clear.clear(endpoint, sites[0], **{name: value for name, value in recorded.items() if value})
+    if runtime.chrome is not None:  # CORSIA started it, with the store of this file off
+        folder = runtime.record.profile or runtime.chrome.temporary_profile
+        await asyncio.to_thread(browser_launch.delete_page_reports, folder)
 
 
 def _log_frames(domain: str, watched: bool) -> None:
@@ -60,7 +65,7 @@ async def recover_launch(runtime: Any) -> None:
             await asyncio.to_thread(browser_grant_copy.drop, profile, domain)
             known = tuple(await asyncio.to_thread(records.origins, profile, domain))
             keys, watched = await asyncio.to_thread(records.frames, profile, domain)
-            await _clear_site(runtime.chrome.endpoint, sites, known, keys)
+            await _clear_site(runtime, runtime.chrome.endpoint, sites, known, keys)
             if not await asyncio.to_thread(records.complete, profile, domain, generation):
                 raise _Superseded("site clear superseded")
             _log_frames(domain, watched)
@@ -116,7 +121,7 @@ async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tu
                 from host_access.browser_session_launch import drop_copy
                 drop_copy(runtime.record)
                 return False
-            await _clear_site(endpoint, sites, origins, keys)
+            await _clear_site(runtime, endpoint, sites, origins, keys)
             return True
         finally:
             runtime.command_lock.release()

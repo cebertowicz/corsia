@@ -3,46 +3,70 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 import json
 from pathlib import Path
 
+from loguru import logger
+
 from core.file_cleanup_names import CountedOnly
-from core.file_cleanup_state import load_state, save_state
+from core.file_cleanup_state import LEAVING_WINDOW, failure_category, load_state, save_state
+from core.file_cleanup_warned import Warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
 
 REPORT_KIND = "file_cleanup.report"
+LEAVING_KIND = "file_cleanup.leaving"
+#: In a leaving note's details: whether it covers another agent's entries, named or counted.
+_COVERS_OTHERS = "covers_others"
 _PROBLEMS = "problems"
 _KINDS = ("failures", "stuck", "undeclared")
 
 
-def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly) -> None:
-    """Write both notes inside the caller's transaction that marks this night noted."""
-    from infra.corsia_agent import get_corsia_agent
+def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
+    """Write every note inside the caller's transaction that marks this night noted."""
+    from infra.corsia_agent import corsia_agent_name, get_corsia_agent
 
     state = load_state(db)
-    for owner, items in sorted(result.get("leaving", {}).items()):
-        if _active(db, owner):
-            hidden = unnamed.leaving.get(owner, {})
-            named = {path: when for path, when in items.items() if path not in hidden}
-            append_thread_context_note(
-                db, thread_id=owner, summary=text.leaving_note(night, named, zone, Counter(hidden.values())),
-                details={"kind": "file_cleanup.leaving", "night": night, REOFFER_UNWRITTEN: True},
-            )
-    agent = get_corsia_agent(db=db)
+    agent, name = get_corsia_agent(db=db), corsia_agent_name(db=db)
+    for reader, items in sorted(warned.by_reader.items()):
+        hidden = unnamed.leaving.get(reader, {})
+        unopened = text.ask_about_unopened(reader, _within_reach(db, reader, agent, hidden), name)
+        append_thread_context_note(
+            db, thread_id=reader,
+            summary=text.leaving_note(night, items, zone, hidden, LEAVING_WINDOW.days, unopened),
+            details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
+                     _COVERS_OTHERS: any(item.agent is not None for item in items)},
+        )
     problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
     _observe(problems, night, result)
     if agent:
-        _offer_report(db, agent, problems, night, result, unnamed)
+        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
     save_state(db, state)
 
 
-def _active(db, thread_id: str) -> bool:
-    return db.execute(
-        "SELECT 1 FROM threads WHERE id=? AND COALESCE(lifecycle_state,'active')='active' "
-        "AND COALESCE(agent_status,'active')='active'",
-        (thread_id,),
-    ).fetchone() is not None
+def _within_reach(db, reader: str, agent: str | None, hidden: Mapping[str, str | None]) -> str | None:
+    """The CORSIA agent, or None when a message to it from this reader would be refused or nobody can tell.
+
+    Checked only for a note that would send the reader to it: one that counts files of a project it can name.
+    """
+    if agent is None or reader == agent or all(project is None for project in hidden.values()):
+        return agent
+    from tools.delegation_send_context import fetch_send_target, native_send_scope_error
+
+    try:
+        sender = dict(db.execute("SELECT * FROM threads WHERE id=?", (reader,)).fetchone())
+        target = fetch_send_target(agent, sender["user_id"], sender["project_id"], db=db)
+        # The workspace's authority is None while the CORSIA agent can't be sent anything, from any scope.
+        if target is None or target["workspace_authority"]["authority_thread_id"] != agent:
+            return None
+        refused = native_send_scope_error(
+            current=sender, target_payload=target, from_thread_id=reader, target_thread_id=agent,
+            requested_scope_id=None, backend_bound=True)
+    except Exception as error:
+        logger.warning("file cleanup note contact: {}", failure_category(error))
+        return None
+    return None if refused else agent
 
 
 def _observe(problems: dict, night: str, result: dict) -> None:
@@ -70,7 +94,8 @@ def _record_seen(records: dict, names, night: str) -> None:
         records.setdefault(name, {})["last_verified"] = night
 
 
-def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly) -> None:
+def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unnamed: CountedOnly,
+                  unwarned: int) -> None:
     _reconcile_delivery(db, agent, problems, night)
     hidden = {"stuck": unnamed.stuck, "undeclared": unnamed.undeclared}
     counted = dict.fromkeys(_KINDS, 0)
@@ -85,6 +110,7 @@ def _offer_report(db, agent: str, problems: dict, night: str, result: dict, unna
                 untold[kind][name] = record.get("reason")
     unchecked = {
         "unread": len(result.get("unchecked_paths", [])),
+        "unwarned": unwarned,
         "cleanup": result.get("cleanup_unchecked"),
         "workspace": result.get("workspace_unchecked"),
     }
@@ -157,18 +183,22 @@ def _report_delivery(db, agent: str, cursor: int, first_seq: int, nights: set[st
 
 
 def withdraw_corsia_notes(db, previous: str | None) -> None:
-    """Called in the role change transaction. Already materialized input is left alone."""
+    """Called in the role change transaction. Already materialized input is left alone.
+
+    A leaving note about the previous holder's own files alone stays: they are still its own.
+    """
+    if previous:
+        db.execute(
+            "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
+            "AND (json_extract(details_json,'$.kind')=? "
+            f"OR (json_extract(details_json,'$.kind')=? AND json_extract(details_json,'$.{_COVERS_OTHERS}'))) "
+            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?)",
+            (previous, REPORT_KIND, LEAVING_KIND, previous),
+        )
     state = load_state(db)
     problems = state.get(_PROBLEMS)
     if not problems:
         return
-    if previous:
-        db.execute(
-            "DELETE FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
-            "AND json_extract(details_json,'$.kind')=? "
-            "AND seq>(SELECT last_context_change_seq FROM threads WHERE id=?)",
-            (previous, REPORT_KIND, previous),
-        )
     for records in problems.values():
         for record in records.values():
             record.pop("told_to", None)

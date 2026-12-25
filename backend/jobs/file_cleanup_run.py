@@ -17,6 +17,7 @@ from core.file_cleanup_names import counted_only
 from core.file_cleanup_notes import write_night_notes
 from core.file_cleanup_start import start
 from core.file_cleanup_state import CleanupReport, failure_category, is_activated, load_state
+from core.file_cleanup_warned import find_warnings
 from core.workspace_top_entries import undeclared_top_entries
 from infra.database import write_transaction
 from infra.outcome_events import record_outcome_event
@@ -127,8 +128,8 @@ def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None
     findings = result.setdefault("leaving", {})
     for owner, entries in report.leaving.items():
         items = findings.setdefault(owner, {})
-        for path, due in entries:
-            items[str(path)] = due.isoformat()
+        for path, due, repository in entries:
+            items[str(path)] = (due.isoformat(), repository)
     # Every attempt settles what is held first, so a path in a holding folder is this attempt's to report again.
     # An attempt cut short may not have got there: its list stays, less what it did see leave or go back.
     settled = {_place(path) for path in (*report.removed, *report.finished, *report.kept, *report.put_back,
@@ -209,10 +210,11 @@ def _finish_notes(db, now: datetime, zone) -> None:
     if latest is None or not _needs_notes(latest):
         return
     key, status, result = latest
-    unnamed = counted_only(db, result)
     try:
+        warned = find_warnings(db, result.get("leaving", {}))
+        unnamed = counted_only(db, result, warned.by_reader)
         with write_transaction(db, scope="file_cleanup_night_notes") as connection:
-            write_night_notes(connection, day.night_label(key), result, zone, unnamed)
+            write_night_notes(connection, day.night_label(key), result, zone, unnamed, warned)
             day.save(connection, key, status, {**result, "notes_written": True}, now)
             _record_attempt(connection, key, result, now)
     except Exception as error:

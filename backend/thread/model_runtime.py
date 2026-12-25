@@ -73,11 +73,13 @@ def broadcast_pending_switch(request, *, error: str | None = None) -> None:
 
 
 async def broadcast_switch_inputs(request) -> None:
-    """Publish changed delivery revisions through the canonical input projection."""
+    """Publish what a switch did to queued inputs: new delivery revisions, and sends that now wait."""
+    from infra.held_reply_messages import announce_taken_back
     from infra.send_broadcast import broadcast_message_rows
 
     if request is not None and request.updated_input_ids:
         await broadcast_message_rows(request.thread_id, request.updated_input_ids)
+        await announce_taken_back(request.held_sends)
 
 
 async def _transition_claude_runtime(

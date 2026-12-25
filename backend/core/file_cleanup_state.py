@@ -11,7 +11,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import errno
 import json
 from pathlib import Path
@@ -21,6 +21,9 @@ from traceback import extract_tb
 from infra.database import write_transaction
 
 STATE_KEY = "file_cleanup"
+
+#: FK6: approved design, project owner's decision 2026-12-01.
+LEAVING_WINDOW = timedelta(days=2)
 
 NOT_ACTIVATED = "the cleanup is not activated"
 INVENTORY = "the work-area inventory failed"
@@ -49,7 +52,9 @@ class CleanupReport:
     lookalikes: list[Path] = field(default_factory=list)  # named like a holding folder and not one
     unread: list[Path] = field(default_factory=list)
     refused: list[Path] = field(default_factory=list)
-    leaving: dict[str, list[tuple[Path, datetime]]] = field(default_factory=dict)  # by agent, within 2 days
+    # By the agent whose folder it is, what leaves within ``LEAVING_WINDOW``: the entry, when, and whether
+    # it holds a Git repository.
+    leaving: dict[str, list[tuple[Path, datetime, bool]]] = field(default_factory=dict)
     script_held: int = 0  # due by age, and staying only because a registered script's folder holds it
     record_passes: int = 0  # the most readings of the registry one removal's record took
 

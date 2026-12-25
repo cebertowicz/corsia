@@ -14,22 +14,21 @@ never activates it.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from loguru import logger
 
 from core.file_cleanup_judge import Entry, Standing, list_entries, spelled_index
 from core.file_cleanup_registry import Registry
 from core.file_cleanup_remove import remove_entry, settle_held
-from core.file_cleanup_state import INVENTORY, NOT_ACTIVATED, CleanupReport, failure_category, is_activated
+from core.file_cleanup_state import (
+    INVENTORY, LEAVING_WINDOW, NOT_ACTIVATED, CleanupReport, failure_category, is_activated,
+)
 from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
 from registry.keep_areas import WorkAreas
 from registry.keep_state import rollout_date
 from registry.keep_walk import EntryFacts, entry_facts
-
-#: FK6: approved design, project owner's decision 2026-12-01.
-LEAVING_WINDOW = timedelta(days=2)
 
 
 def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None = None) -> CleanupReport:
@@ -98,5 +97,6 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
         if leaves <= now:
             due[entry] = facts
         elif leaves <= horizon and entry.folder.owner is not None:
-            report.leaving.setdefault(entry.folder.owner, []).append((entry.path, leaves))
+            report.leaving.setdefault(entry.folder.owner, []).append(
+                (entry.path, leaves, bool(facts.repository)))
     return due
