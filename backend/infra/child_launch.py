@@ -7,17 +7,42 @@ is on a disk that is not answering) freezes the whole server, database workers i
 ``install`` gives the application loop a ``subprocess_exec`` that launches on a thread with
 ``subprocess.Popen``, which stops no other thread. ``asyncio.create_subprocess_exec`` asks the running
 loop to launch, so every caller is covered and gets the same ``asyncio.subprocess.Process`` as before.
+
+One thing differs from uvloop's launch, as it does for any ``subprocess.Popen``: a signal the server
+ignores, such as SIGHUP under ``nohup``, starts out ignored in the child too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import subprocess
 import threading
 from asyncio.base_subprocess import BaseSubprocessTransport
 from collections.abc import Callable
 from typing import Any
+
+
+def _launch(argv: list, options: dict[str, Any]) -> subprocess.Popen:
+    """Start the program. Its pipes are socket pairs, as uvloop makes them.
+
+    uvloop closes the descriptor it was given, then lets go of a socket but closes any other file object
+    again, by which time another thread may have opened something else under that number.
+    """
+    pairs = {name: socket.socketpair() for name in ("stdin", "stdout", "stderr") if options[name] == subprocess.PIPE}
+    try:
+        popen = subprocess.Popen(argv, **{**options, **{name: theirs for name, (_ours, theirs) in pairs.items()}})
+    except BaseException:
+        for ours, _theirs in pairs.values():
+            ours.close()
+        raise
+    finally:
+        for _ours, theirs in pairs.values():
+            theirs.close()
+    for name, (ours, _theirs) in pairs.items():
+        setattr(popen, name, ours)
+    return popen
 
 
 class _Child:
@@ -27,12 +52,13 @@ class _Child:
         self.loop = loop
         self.launched: asyncio.Future[subprocess.Popen] = loop.create_future()
         self.exited: asyncio.Future[int] = loop.create_future()
+        self.transport: _LaunchedTransport | None = None
         # A daemon, so a child that outlives the server does not hold up the server's exit.
         threading.Thread(target=self._run, args=(argv, options), name="child-process", daemon=True).start()
 
     def _run(self, argv: list, options: dict[str, Any]) -> None:
         try:
-            popen = subprocess.Popen(argv, **options)
+            popen = _launch(argv, options)
         except BaseException as error:  # handed to the caller, whatever it is
             self._on_loop(self.launched.set_exception, error)
             return
@@ -49,8 +75,15 @@ class _Child:
         return True
 
     def _reap(self, popen: subprocess.Popen) -> None:
-        """Collect the exit status on the loop, so a signal sent from the loop never meets a reused pid."""
-        self.exited.set_result(popen.wait())
+        """Collect the exit status and record it in one step on the loop.
+
+        A caller on the loop that sees no return code can then signal the pid: it is still this child's.
+        (macOS before Python 3.13 can only collect on the child's thread, a moment earlier.)
+        """
+        code = popen.wait()
+        self.exited.set_result(code)
+        if self.transport is not None:
+            self.transport._process_exited(code)
 
     async def wait_launched(self) -> subprocess.Popen:
         """The started process. A cancelled caller still waits for the launch, then the child is killed.
@@ -94,20 +127,21 @@ class _LaunchedTransport(BaseSubprocessTransport):
     def __init__(self, loop, protocol, argv, stdin, stdout, stderr, *, waiter, child: _Child, popen) -> None:
         self._child = child
         super().__init__(loop, protocol, argv, False, stdin, stdout, stderr, 0, waiter=waiter, popen=popen)
-        child.exited.add_done_callback(lambda _exited: self._record_exit())
+        child.transport = self
+        if child.exited.done():  # it finished before this transport existed
+            self._process_exited(child.exited.result())
 
     def _start(self, *_args: Any, **options: Any) -> None:
         self._proc = options["popen"]
 
-    def _record_exit(self) -> None:
-        if self._returncode is None:
-            self._process_exited(self._child.exited.result())
+    def _check_proc(self) -> None:
+        super()._check_proc()
+        if self._returncode is not None:  # asyncio's own says nothing; uvloop's raised, and callers catch it
+            raise ProcessLookupError()
 
     async def _wait(self) -> int:
         # Python 3.11 answers only once the pipes are closed too, which a grandchild can delay.
-        code = await asyncio.shield(self._child.exited)
-        self._record_exit()  # a caller can wake before the callback above has run
-        return code
+        return await asyncio.shield(self._child.exited)
 
 
 async def _subprocess_exec(

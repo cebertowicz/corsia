@@ -72,8 +72,8 @@ async def _begin_startup(app: FastAPI, logger) -> None:
     """Start log capture, run startup init off the loop, then bind loop services.
 
     Capture starts first, so startup's own phase timings and errors reach the conductor log
-    store. It never raises: a failure leaves capture off. This runs before ``lifespan``'s ``try``,
-    so a failure here stops capture itself, draining the writer so its own records reach the store.
+    store. It never raises: a failure leaves capture off. This runs before ``lifespan``'s ``try``, so a
+    failure here stops capture itself, draining the writer so the failure's own records reach the store.
     """
     await asyncio.to_thread(start_corsia_logs)
     try:

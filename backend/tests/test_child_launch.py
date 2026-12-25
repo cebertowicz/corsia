@@ -6,6 +6,8 @@ import asyncio
 import os
 import select
 import signal
+import socket
+import sys
 from asyncio.subprocess import PIPE
 
 import pytest
@@ -107,12 +109,27 @@ def test_a_child_talks_and_reports_its_exit_as_before():
     _on_server_loop(main)
 
 
+def test_each_pipe_is_a_socket_on_both_ends():
+    """uvloop closes any other kind of file twice, and the second close can hit another thread's file."""
+
+    async def main() -> None:
+        kinds = "import os, stat; print([stat.S_ISSOCK(os.fstat(fd).st_mode) for fd in (0, 1, 2)])"
+        child = await asyncio.create_subprocess_exec(sys.executable, "-c", kinds, stdin=PIPE, stdout=PIPE, stderr=PIPE)
+        ours = [child._transport.get_pipe_transport(fd).get_extra_info("pipe") for fd in (0, 1, 2)]
+        assert all(isinstance(end, socket.socket) for end in ours)
+        assert await child.communicate() == (b"[True, True, True]\n", b"")
+
+    _on_server_loop(main)
+
+
 def test_the_exit_code_is_there_as_soon_as_wait_answers(monkeypatch):
     async def main() -> None:
-        exiting, reap = asyncio.Event(), child_launch._Child._reap
+        exiting, reap, seen = asyncio.Event(), child_launch._Child._reap, []
 
         def reap_with_a_caller_already_waking(self, popen):
-            exiting.set()  # queues the caller below ahead of whatever the exit itself queues
+            # Both run ahead of whatever the exit itself queues.
+            asyncio.get_running_loop().call_soon(lambda: seen.append(child.returncode))
+            exiting.set()
             reap(self, popen)
 
         monkeypatch.setattr(child_launch._Child, "_reap", reap_with_a_caller_already_waking)
@@ -122,6 +139,7 @@ def test_the_exit_code_is_there_as_soon_as_wait_answers(monkeypatch):
         await exiting.wait()
         assert await child.wait() == 7
         assert child.returncode == 7
+        assert seen == [7]  # never a pid that is collected but still looks alive
 
     _on_server_loop(main)
 
@@ -147,6 +165,8 @@ def test_an_exit_is_reported_while_a_grandchild_still_holds_the_pipe():
         try:
             assert await child.wait() == 7
             assert not child.stdout.at_eof()
+            with pytest.raises(ProcessLookupError):
+                child.kill()
         finally:
             os.kill(grandchild, signal.SIGKILL)
 
