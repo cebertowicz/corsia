@@ -1,7 +1,9 @@
 import { tick, untrack } from 'svelte';
+import { fromStore } from 'svelte/store';
 import { restoreVersion, type DocVersion } from '$lib/docHistory';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
+import { docSaveDrafts } from '$lib/stores/docSaveDrafts';
 import { contentWidth, widenForHistory } from '$lib/imageViewerPane';
 import { emitProductEvent } from '$lib/product_events';
 import { RequestRefused } from '$lib/api/docs';
@@ -40,6 +42,12 @@ export function createViewerHistory(source: {
 		if (!canvas) return;
 		const { width, inset } = untrack(() => contentWidth(canvas));
 		return widenForHistory(width, inset);
+	});
+
+	const drafts = fromStore(docSaveDrafts);
+	$effect(() => {
+		// A held close needs its reason seen (`docSaveGone`), and an open version stands where the text and that reason are.
+		if (open && drafts.current[source.target()?.instanceId ?? '']?.failure?.bringIntoView) untrack(close);
 	});
 
 	function close(): void {
