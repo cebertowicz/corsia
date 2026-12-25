@@ -140,13 +140,20 @@ def _latest_per_workflow(runs: list[dict]) -> list[dict]:
     """A rerun keeps its run; a superseding run of the same workflow and trigger
     is newer. Runs of one workflow from different triggers (``push`` and
     ``pull_request`` on one head) run side by side, so neither hides the other.
+    When a duplicate trigger starts two runs and the newer one is cancelled, the
+    older one, passed or still going, is the head's result.
     """
     latest: dict[Any, dict] = {}
-    for run in runs:
+    for run in sorted(runs, key=lambda run: run.get("id") or 0):
         key = (run.get("workflow_id"), run.get("event"))
-        if key not in latest or (run.get("id") or 0) > (latest[key].get("id") or 0):
-            latest[key] = run
+        if run.get("conclusion") == _CANCELLED and _passed_or_going(latest.get(key)):
+            continue
+        latest[key] = run
     return list(latest.values())
+
+
+def _passed_or_going(run: dict | None) -> bool:
+    return run is not None and (run.get("status") != "completed" or run.get("conclusion") == "success")
 
 
 def ci_state(body: Any) -> CiState:
