@@ -28,6 +28,7 @@ from api.source_entry_ownership import (
 )
 from infra import config
 from infra.database import TransactionOwnershipError, write_transaction
+from infra.project_folder import project_folder
 from infra.project_repo_policy import (
     branch_pin_support_error,
     current_repo_branch,
@@ -66,23 +67,6 @@ def validate_bootloader_files(workspace_dir: Path, files: list) -> str | None:
     return None
 
 
-def _slugify(name: str) -> str:
-    """Convert a project name to its workspace directory slug."""
-    slug = name.lower().replace(" ", "-")
-    if (
-        not slug
-        or slug in {".", ".."}
-        or Path(slug).name != slug
-        or "/" in slug
-        or "\\" in slug
-        or "\x00" in slug
-    ):
-        raise ValueError(
-            "Project name must produce a single directory name inside projects/"
-        )
-    return slug
-
-
 def _scaffold_project_workspace(
     name: str,
     description: str,
@@ -90,7 +74,7 @@ def _scaffold_project_workspace(
     with_ownership: bool = False,
 ) -> Path | tuple[Path, ScaffoldOwnership]:
     """Create ``<workspace>/projects/<slug>/`` with the canonical layout."""
-    workspace_dir = config.WORKSPACE / "projects" / _slugify(name)
+    workspace_dir = project_folder(name)
     return scaffold_project(
         workspace_dir,
         name=name,

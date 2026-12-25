@@ -175,12 +175,14 @@ def test_the_attaching_walk_climbs_every_level_and_stops_at_a_cycle(isolated_db)
     assert hierarchy.with_attaching_plans([grand.id], db=db) == (grand.id, child.id, parent.id)
 
 
-def test_the_attaching_walk_is_depth_bounded(isolated_db, monkeypatch):
+def test_the_attaching_walk_reaches_the_top_of_a_deep_chain(isolated_db):
     db = get_db()
-    parent, _child_owner, child = _parent_and_child(db)
-    monkeypatch.setattr(hierarchy, "_MAX_ANCESTOR_DEPTH", 0)
+    chain = [service.ensure_plan("thread", make_thread(db), db=db).id for _ in range(12)]
+    for plan_id, above in zip(chain, chain[1:]):
+        db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (above, plan_id))
+    db.commit()
 
-    assert hierarchy.with_attaching_plans([child.id], db=db) == (child.id,)
+    assert hierarchy.with_attaching_plans([chain[0]], db=db) == tuple(chain)
 
 
 @pytest.mark.parametrize("outcome", ["completed", "error", "cancelled"])
