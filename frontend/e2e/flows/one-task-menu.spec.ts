@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import type { APIRequestContext, Locator, Page, Request } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { createThread, openAppPastLanding, sidebarThread } from '../support/corsia';
 
@@ -74,21 +74,8 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 
 	const press = (target: Locator) => (phone ? target.tap() : target.click());
 
-	/** The page's own server reads that are still out. */
-	const loading = new Set<Request>();
-	test.beforeEach(({ page }) => {
-		loading.clear();
-		page.on('request', (sent) => { if (sent.url().includes('/api/')) loading.add(sent); });
-		page.on('requestfinished', (sent) => { loading.delete(sent); });
-		page.on('requestfailed', (sent) => { loading.delete(sent); });
-	});
-
-	/**
-	 * Right-click, or press and hold on a phone. On the plan, a menu whose read is slow opens without Back to Today, by
-	 * design, so the page's own loads finish first: beside them, on a busy machine, that read can be slow.
-	 */
+	/** Right-click, or press and hold on a phone. */
 	async function openMenu(page: Page, target: Locator) {
-		await expect.poll(() => [...loading].map((sent) => new URL(sent.url()).pathname), { timeout: 30_000 }).toEqual([]);
 		if (phone) {
 			// A trial tap waits until the row has stopped moving, as Later slides open.
 			await target.tap({ trial: true });
@@ -105,6 +92,19 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		if (phone) await page.touchscreen.tap(4, 848);
 		else await page.keyboard.press('Escape');
 		await expect(page.getByRole('menu')).toHaveCount(0);
+	}
+	/**
+	 * The plan menu of the person's own task, once its read came back in time to be used. A menu whose read takes over
+	 * 400 ms opens without Back to Today, by design, and a busy machine can hold one up for seconds: open it again then.
+	 */
+	async function openMineOnPlan(page: Page) {
+		await expect(async () => {
+			if (await page.getByRole('menu').count()) await closeMenu(page);
+			const read = page.waitForResponse((got) => got.url().includes('/api/attention/places/nodes/'), { timeout: 15_000 });
+			const [answer] = await Promise.all([read, openMenu(page, onPlan(page, MINE))]);
+			await answer.finished();
+			expect(answer.request().timing().responseEnd).toBeLessThan(300);
+		}).toPass({ timeout: 90_000 });
 	}
 	const choose = (page: Page, name: string) => press(page.getByRole('menuitem', { name, exact: true }));
 
@@ -149,7 +149,7 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 
 		// On the plan: the same two groups, with the plan's own between them.
 		await toPlan(page);
-		await openMenu(page, onPlan(page, MINE));
+		await openMineOnPlan(page);
 		expect(await groups(page)).toEqual([ASIDE, MOVES, ['mark_done', 'close_node']]);
 		await shot('plan-task');
 		await closeMenu(page);
@@ -159,11 +159,11 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		await closeMenu(page);
 
 		// Set aside from the plan: Activity shows it in Later, and both menus offer the way back.
-		await openMenu(page, onPlan(page, MINE));
+		await openMineOnPlan(page);
 		await choose(page, 'Later');
 		await expect(page.getByText('Set aside', { exact: true }).last()).toBeVisible();
 		await shot('plan-set-aside');
-		await openMenu(page, onPlan(page, MINE));
+		await openMineOnPlan(page);
 		expect(await groups(page)).toEqual([['today', ...ASIDE], MOVES, ['mark_done', 'close_node']]);
 		await closeMenu(page);
 		await toActivity(page);
@@ -177,7 +177,7 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		await choose(page, 'Back to Today');
 		await expect(page.getByRole('button', { name: 'Show 1 later items' })).toHaveCount(0);
 		await toPlan(page);
-		await openMenu(page, onPlan(page, MINE));
+		await openMineOnPlan(page);
 		expect((await groups(page))[0]).toEqual(ASIDE);
 		await closeMenu(page);
 
@@ -204,7 +204,7 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
 		const openOnPlan = async () => {
 			await toPlan(page);
 			await press(page.getByRole('button', { name: 'Show 1 later tasks' }));
-			await openMenu(page, onPlan(page, MINE));
+			await openMineOnPlan(page);
 			return groups(page);
 		};
 
