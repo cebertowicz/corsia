@@ -171,6 +171,20 @@ def test_a_file_the_agents_chat_may_not_show_is_marked_as_the_document_viewer_wo
     assert refused is outside
 
 
+@pytest.mark.parametrize("path", ["projects/home/letters.md", "standards/letters.md"])
+def test_a_file_replaced_by_a_link_that_loops_does_not_fail_the_list(db, tmp_path, path):
+    file = tmp_path / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.symlink_to(file)
+    subject = seed.message(db, "m1", "agent")
+    seed.sort(db, subject)
+    seed.close(db, subject, outcome="instruction", instruction_file=path)
+    db.execute("DELETE FROM project_inference_policies")  # with a Local only project, its own check reads the file first
+
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    assert item["instruction_file"] == {"path": path, "name": "letters.md", "private": False, "outside_project": False}
+
+
 def test_rows_that_name_no_task_are_left_as_they_were(db):
     seed.sort(db, seed.message(db, "aside", "agent"), tier="not_correction")
     seed.sort_before_points(db, seed.message(db, "older", "agent"))

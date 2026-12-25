@@ -24,7 +24,7 @@ from registry.path_access import path_allowed
 
 # Sizes one reply, never what can be read: ``next_offset`` reaches every row. Each read finds every noted
 # correction first, so a page of 200 takes about as long as one of 6 (37 and 32 ms over 5,000 corrections)
-# and smaller pages would only add requests.
+# and smaller pages would only add requests. Checking 200 different files outside the project adds about 0.1 s.
 PAGE_MAX = 200
 
 # From each task's plan up to the plan of a chat that is no subagent. A subagent's plan hangs under the step the plan
@@ -98,8 +98,11 @@ def _mark_files_outside(db: sqlite3.Connection, items: list[dict[str, Any]]) -> 
     for agent, file in written:
         asked = (projects[agent], file["path"])
         if asked not in outside:
-            path = (config.WORKSPACE / file["path"]).resolve()
-            outside[asked] = not path_allowed(path, bases[projects[agent]], db=db)
+            try:
+                path = (config.WORKSPACE / file["path"]).resolve()
+                outside[asked] = not path_allowed(path, bases[projects[agent]], db=db)
+            except (OSError, RuntimeError):  # a link that loops leads nowhere known, and says so when pressed
+                outside[asked] = False
         file["outside_project"] = outside[asked]
 
 
