@@ -183,6 +183,17 @@ def _repair(repo: Path, shown: set[str] | None = None, git_dir: Path | None = No
         return [], ["Guidance index repair could not run; the server log has the error."]
 
 
+def _still_unsynced(repo: Path, sha: str, rels: list[str]) -> list[str]:
+    """The ``rels`` whose real-index entry still differs from commit ``sha`` once the repair has run."""
+    try:
+        behind = _git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z", sha, "--",
+                      *(f":(literal){rel}" for rel in rels)).split("\0")
+    except GitFault as exc:  # the commit already landed; report every path rather than hide one
+        logger.warning("guidance index check after commit {} failed: {}", sha, exc)
+        return rels
+    return [rel for rel in rels if rel in behind]
+
+
 def _commit(
     repo: Path, files: dict[str, bytes | None], message: str, author: str, *, repair_unchanged: bool = True,
     known: KnownHead | None = None,
@@ -244,6 +255,8 @@ def _commit(
     if unsynced:
         logger.warning("guidance commit {} landed; index sync failed for {}: {}", sha, unsynced, fault)
     repaired, notes = _repair(repo, set(files), git_dir)
+    if unsynced and repaired:
+        unsynced = _still_unsynced(repo, sha, unsynced)
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
 
 
