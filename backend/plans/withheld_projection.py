@@ -14,6 +14,8 @@ from infra.project_fence import (
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
+from prompts.plan_local_only_chat import LOCAL_ONLY_CHAT_WAITS
+from prompts.plan_tools import condition_text
 
 logger = logging.getLogger(__name__)
 
@@ -108,28 +110,31 @@ def fences_thread(
     return project_id in withheld
 
 
-def notice_words(db, *, recipient: str, owner: str | None) -> str | None:
-    """The words standing in for ``owner``'s own in a plan notice sent to ``recipient``, or None to send them.
+def notice_words(db, *, recipient: str, owners: Iterable[str | None]) -> dict[str, str]:
+    """Each of these owners whose own words a plan notice to ``recipient`` leaves out, and what stands in for them.
 
     A notice is a message nobody typed, so a chat marked Local only is held to the rule of one it
     sends (``send_needs_hold``): its words don't go to an agent whose next input runs on a cloud
     model. A rule that can't be read withholds them. Plan reads don't ask this.
     """
-    if fences_thread(db, recipient, owner):
-        return WITHHELD_LOCAL_ONLY
-    if owner is None or owner == recipient:
-        return None
-    try:
-        found = {str(row["id"]): dict(row) for row in db.execute(
-            "SELECT id,project_id,local_only,model,pending_model,switch_status FROM threads WHERE id IN (?,?)",
-            (owner, recipient))}
-        # A chat Local only through its project alone has the project's rule, asked above.
-        if not found[owner]["local_only"] or not send_needs_hold(
-                found[owner], found[recipient], db=db, emit_hold_event=False):
-            return None
-    except Exception:
-        logger.exception("The Local only rule for a plan notice could not be read; its words were withheld")
-    return WITHHELD_LOCAL_ONLY_CHAT
+    asked = sorted({owner for owner in owners if owner and owner != recipient})
+    if not asked:
+        return {}
+    withheld = withheld_projects(recipient, db=db)
+    found = {str(row["id"]): dict(row) for row in db.execute(
+        f"""SELECT id,project_id,local_only,model,pending_model,switch_status FROM threads
+            WHERE id IN ({",".join("?" for _ in asked)},?)""", (*asked, recipient))}
+    words = {owner: WITHHELD_LOCAL_ONLY for owner in asked if found.get(owner, {}).get("project_id") in withheld}
+    # A chat Local only through its project alone has the project's rule, asked above.
+    marked = [owner for owner in asked if owner not in words and found.get(owner, {"local_only": 1})["local_only"]]
+    if marked:
+        try:  # One answer holds for them all: once a chat is marked, only the reader's model decides.
+            if not send_needs_hold(found[marked[0]], found[recipient], db=db, emit_hold_event=False):
+                return words
+        except Exception:
+            logger.exception("The Local only rule for a plan notice from %s to %s could not be read;"
+                             " its words were withheld", ", ".join(marked), recipient)
+    return words | dict.fromkeys(marked, WITHHELD_LOCAL_ONLY_CHAT)
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -329,23 +334,25 @@ def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = Fal
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
         return block  # The wake writer projects the entire source plan.
+    waits = []
     for item in block.get("open_tasks", []):
-        node_id = item.get("id")
-        if not node_id or not item.get("wait"):
+        if not item.get("id") or not item.get("wait"):
             continue
-        execution = admission.project(node_id, db=db)
-        for cause in execution.get("causes", []):
-            if (cause.get("reason_key") not in {"dependency", "dependency_failed"}
-                    or cause.get("reason") != execution.get("primary_reason")):
-                continue
-            owner = cause.get("owner_id")
-            if sent:
-                words = notice_words(db, recipient=recipient, owner=owner)
-            else:
-                words = WITHHELD_LOCAL_ONLY if fences_thread(db, recipient, owner) else None
-            if words:
-                item["wait"] = words
-                break
+        execution = admission.project(item["id"], db=db)
+        waits += [(item, execution["condition"], cause) for cause in execution.get("causes", [])
+                  if cause.get("reason_key") in {"dependency", "dependency_failed"}
+                  and cause.get("reason") == execution.get("primary_reason")]
+    owners = {cause.get("owner_id") for _item, _condition, cause in waits}
+    if sent:
+        words = notice_words(db, recipient=recipient, owners=owners)
+    else:
+        words = {owner: WITHHELD_LOCAL_ONLY for owner in owners if fences_thread(db, recipient, owner)}
+    for item, condition, cause in waits:
+        stand_in = words.get(cause.get("owner_id"))
+        if stand_in == WITHHELD_LOCAL_ONLY_CHAT:
+            stand_in = condition_text(condition, LOCAL_ONLY_CHAT_WAITS[cause["reason_key"]])
+        if stand_in:
+            item["wait"] = stand_in
     return block
 
 

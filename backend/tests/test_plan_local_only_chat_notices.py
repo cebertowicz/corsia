@@ -65,6 +65,9 @@ def _end(db, plan_id: str, node_id: str, how: str) -> None:
         return
     if db.execute("SELECT state FROM plan_nodes WHERE id=?", (node_id,)).fetchone()["state"] != "active":
         write("start")
+    if how == "failed":
+        write("fail")
+        return
     write("mark_done", evidence=REASON, verification_result="passed")
 
 
@@ -104,24 +107,36 @@ def test_who_added_the_task_hears_which_ended_and_how_without_its_words(db, acto
     node_id = _added(db, actor, how)
 
     line, facts = _notice(db, actor.thread_id, "conductor_task_settled")
-    assert line == WITHHELD_LOCAL_ONLY_CHAT
+    ended = {"done": "is done", "closed": "was closed"}[how]
+    assert line == (
+        f"[CORSIA plan] The task you added in a Local only chat's plan {ended}. Its words are withheld."
+        " Check that the outcome is what you needed; add a new task if it is not.")
     assert facts["task"] == {"node_id": node_id, "outcome": how}
     stored = _stored(db, actor.thread_id)
     assert ADDED not in stored and REASON not in stored
 
 
 @pytest.mark.parametrize("actor", [PLAIN_AGENT, WORKSPACE_CONDUCTOR], ids=["agent", "corsia-agent"])
-@ENDINGS
-def test_who_waited_on_the_task_hears_which_ended_and_how_without_its_title(db, actor, how):
-    task = _task(db, "lane", TITLE)
-    _wait_on(db, actor, _task(db, actor.thread_id, "Pay the baker"), task)
+@pytest.mark.parametrize("how,meaning", [
+    ("done", "is done; Pay the baker can go."),
+    ("failed", "failed; Pay the baker cannot go until you remove that dependency or close it."),
+    ("closed", "was closed before it was done; Pay the baker no longer waits on it."
+               " Check whether it still needs that work."),
+])
+def test_who_waited_on_the_task_hears_what_it_means_for_their_own_without_its_title(db, actor, how, meaning):
+    task, held = _task(db, "lane", TITLE), _task(db, actor.thread_id, "Pay the baker")
+    _wait_on(db, actor, held, task)
     _mark(db)
     _end(db, task.plan_id, task.id, how)
 
     line, facts = _notice(db, actor.thread_id, "prerequisite_settled")
-    assert line == WITHHELD_LOCAL_ONLY_CHAT
+    assert line == f"[CORSIA plan] A task in a Local only chat's plan {meaning}"
     assert facts["prerequisite"] == {"node_id": task.id, "outcome": how}
-    assert TITLE not in _stored(db, actor.thread_id)
+    if how == "failed":  # its own task is still stuck, and the list says on what
+        assert {row["id"]: row["wait"] for row in facts["next"]["open_tasks"]}[held.id] == (
+            "blocked: A task in a Local only chat's plan failed")
+    stored = _stored(db, actor.thread_id)
+    assert TITLE not in stored and "lane's plan" not in stored
 
 
 def test_what_comes_next_in_a_notice_names_a_wait_on_the_chat_without_its_title(db):
@@ -131,8 +146,26 @@ def test_what_comes_next_in_a_notice_names_a_wait_on_the_chat_without_its_title(
     _added(db, PROJECT_CONDUCTOR, "closed")
 
     _line, facts = _notice(db, "project-conductor", "conductor_task_settled")
-    assert {row["id"]: row["wait"] for row in facts["next"]["open_tasks"]}[held.id] == WITHHELD_LOCAL_ONLY_CHAT
+    assert {row["id"]: row["wait"] for row in facts["next"]["open_tasks"]}[held.id] == (
+        "blocked: Waiting for a task in a Local only chat's plan")
     assert TITLE not in _stored(db, "project-conductor")
+
+
+def test_a_block_with_several_waits_asks_the_readers_model_once(db, monkeypatch):
+    for title in ("Pay the baker", "Order flour", "Mend the oven"):
+        _wait_on(db, PROJECT_CONDUCTOR, _task(db, "project-conductor", title), _task(db, "lane", f"{TITLE} {title}"))
+    asked = []
+    rule = withheld_projection.send_needs_hold
+    monkeypatch.setattr(withheld_projection, "send_needs_hold", lambda *a, **k: asked.append(a) or rule(*a, **k))
+    plan_id = service.ensure_plan("thread", "project-conductor", db=db).id
+    _mark(db)
+
+    block = withheld_projection.wake_next(
+        close_next.executor_next(db, plan_id, "project-conductor"),
+        recipient="project-conductor", plan_id=plan_id, db=db, sent=True)
+    waits = [row["wait"] for row in block["open_tasks"]]
+    assert waits == ["blocked: Waiting for a task in a Local only chat's plan"] * 3
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("model,pending", [(None, None), (LOCAL, "cloud/model")], ids=["none yet", "moving to cloud"])
@@ -141,7 +174,8 @@ def test_the_model_the_notice_will_run_on_decides(db, model, pending):
                (model, pending, pending and "preparing"))
     _mark(db)
 
-    assert withheld_projection.notice_words(db, recipient="plain-agent", owner="lane") == WITHHELD_LOCAL_ONLY_CHAT
+    assert withheld_projection.notice_words(db, recipient="plain-agent", owners=["lane"]) == {
+        "lane": WITHHELD_LOCAL_ONLY_CHAT}
 
 
 def test_a_rule_that_cannot_be_read_withholds_them_and_the_notice_still_arrives(db, monkeypatch, caplog):
@@ -152,9 +186,10 @@ def test_a_rule_that_cannot_be_read_withholds_them_and_the_notice_still_arrives(
     node_id = _added(db, PROJECT_CONDUCTOR, "closed")
 
     line, facts = _notice(db, "project-conductor", "conductor_task_settled")
-    assert (line, facts["task"]["node_id"]) == (WITHHELD_LOCAL_ONLY_CHAT, node_id)
+    assert "Its words are withheld." in line and facts["task"]["node_id"] == node_id
     logged = [record.getMessage() for record in caplog.records if record.name == "plans.withheld_projection"]
-    assert logged and not any(word in message for message in logged for word in (ADDED, REASON))
+    assert logged and all("from lane to project-conductor" in message for message in logged)
+    assert not any(word in message for message in logged for word in (ADDED, REASON))
 
 
 # --- as before ---

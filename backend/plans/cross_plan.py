@@ -31,6 +31,7 @@ from __future__ import annotations
 from infra.project_fence import WITHHELD_LOCAL_ONLY_CHAT
 from plans import plan_wake
 from plans.node_states import _ACCEPTED_STATES, _TERMINAL_STATES, CLOSED, in_work_sql
+from prompts.plan_local_only_chat import LOCAL_ONLY_CHAT_TASK, WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED
 
 
 def prerequisite_settled(connection, node_id: str, *, actor_id: str | None, provenance: str) -> None:
@@ -91,11 +92,13 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         detail=bounded(detail, 480),
     )
     facts = {}
-    if words := _withheld(connection, node, recipient):
+    words = _withheld(connection, node, recipient)
+    if words == WITHHELD_LOCAL_ONLY_CHAT:
+        line = WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED.format(outcome=text.CONDUCTOR_TASK_OUTCOMES.get(outcome, outcome))
+        # Nothing else in this notice says which task ended.
+        facts["task"] = {"node_id": str(node_id), "outcome": "done" if outcome in _ACCEPTED_STATES else outcome}
+    elif words:
         line = words
-        if words == WITHHELD_LOCAL_ONLY_CHAT:  # nothing else in this notice says which task ended, or how
-            ended = "done" if outcome in _ACCEPTED_STATES else outcome
-            facts["task"] = {"node_id": str(node_id), "outcome": ended}
     plan_wake.append(
         connection,
         recipient=recipient,
@@ -113,7 +116,7 @@ def _withheld(connection, ended, recipient: str) -> str | None:
     from plans.withheld_projection import notice_words
 
     owner = str(ended["owner_id"]) if ended["owner_kind"] == "thread" else None
-    return notice_words(connection, recipient=recipient, owner=owner)
+    return notice_words(connection, recipient=recipient, owners=[owner]).get(owner)
 
 
 def dependents_of(connection, node_id: str) -> list:
@@ -268,12 +271,14 @@ def _notify(
     from prompts import plan_wakes as text
 
     meaning = text.PREREQUISITE_OUTCOMES.get(outcome, text.PREREQUISITE_OUTCOMES["removed"])
+    words = _withheld(db, prerequisite, recipient)
+    chat = words == WITHHELD_LOCAL_ONLY_CHAT
+    named = LOCAL_ONLY_CHAT_TASK if chat else {"prerequisite": str(prerequisite["title"]), "owner": owner}
     line = text.WAKE_PREREQUISITE_SETTLED.format(
-        prerequisite=str(prerequisite["title"]),
-        owner=owner,
-        outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
+        **named, outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
     )
-    line = _withheld(db, prerequisite, recipient) or line
+    if words and not chat:
+        line = words
     return plan_wake.append(
         db,
         recipient=recipient,
