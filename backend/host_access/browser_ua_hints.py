@@ -21,6 +21,9 @@ everything this connection attaches to and reads. If a connection FrameWatch use
 keeper connects again and attaches to every open page anew. It stops when it can't connect, as when the browser has
 gone, or when a connection drops before Chrome has answered all it was asked about what is still open: what ended that
 one could end each one after it too.
+
+Chrome attaches this connection to the page a site clear reads in Chrome's settings as well, because its filter goes by
+kind and not by address. The keeper lets go of that page at once, sends it nothing and keeps nothing about it.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ from typing import TYPE_CHECKING
 import websockets
 
 from host_access.browser_cdp import BROWSER_CALL_TIMEOUT, PAGE_PROBE_MAX_MESSAGE, CdpClient
+from host_access.browser_cdp_targets import is_settings_page
 
 if TYPE_CHECKING:
     from host_access.browser_frame_watch import FrameWatch
@@ -94,6 +98,7 @@ class PageKeeper:
         self._cdp, self._user_agent, self._details, self._frames = cdp, user_agent, details, frames
         self._reader: asyncio.Task[None] | None = None
         self._releases: dict[int, str] = {}  # each unanswered frame release: the session that frame attached under
+        self._let_go: set[str] = set()  # the sessions on Chrome's settings page, whose messages are dropped
         self._caught_up = False  # Chrome has answered all this connection had asked of what is open, at least once
 
     @classmethod
@@ -170,6 +175,10 @@ class PageKeeper:
         """
         if not isinstance(target, dict) or not isinstance(session := target.get("sessionId"), str):
             return
+        if is_settings_page(target.get("targetInfo") or {}):
+            self._let_go.add(session)
+            await self._cdp.send("Target.detachFromTarget", sessionId=session)
+            return
         try:
             if self._user_agent:
                 await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
@@ -200,12 +209,14 @@ class PageKeeper:
         try:
             async for frame in self._cdp.socket:
                 message = json.loads(frame)
+                if message.get("sessionId") in self._let_go:
+                    continue
                 if message.get("method") == "Target.attachedToTarget":
                     await self._fill(message.get("params"), message.get("sessionId"))
                 elif (request := message.get("id")) is not None:
                     self._cdp.unanswered.pop(request, None)
                     await self._answered(request, message.get("error"))
-                if self._frames is not None:
+                if self._frames is not None and (message.get("params") or {}).get("sessionId") not in self._let_go:
                     await self._frames.message(message)
                     if message.get("method") == "Target.detachedFromTarget":
                         # What the page or frame, and each frame in it, was still asked won't be answered any more.

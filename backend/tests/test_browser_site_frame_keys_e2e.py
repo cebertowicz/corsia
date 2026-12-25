@@ -49,7 +49,9 @@ class Watched:
 
     async def clear(self):
         runtime = SimpleNamespace(
-            record=SimpleNamespace(profile=self.profile, site_profile=self.profile, copy_of=None, thread_id="thread", binding=None),
+            # In a shown window the clear doesn't ask Chrome what it holds, so what the watch recorded is all it knows.
+            record=SimpleNamespace(profile=self.profile, site_profile=self.profile, copy_of=None, thread_id="thread", binding=None,
+                                   show_window=True),
             action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
             chrome=SimpleNamespace(endpoint=self.endpoint, closed=False, frames=self.watch))
         owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})

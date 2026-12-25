@@ -197,10 +197,10 @@ jobs:
           PATH="$RUNNER_TEMP/browser-bin:$PATH" env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_site_clear_e2e.py backend/tests/test_browser_site_clear_rounds_e2e.py \
             backend/tests/test_browser_grant_end_clear_e2e.py backend/tests/test_browser_site_clear_frames_e2e.py \
-            backend/tests/test_browser_site_frame_keys_e2e.py \
+            backend/tests/test_browser_site_frame_keys_e2e.py backend/tests/test_browser_stored_sites_real.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/site-clear.log"
           # A grant's end clears its site from every running agent browser, throwaway profiles included.
-          grep -q " 40 passed" "$RUNNER_TEMP/site-clear.log"
+          grep -q " 48 passed" "$RUNNER_TEMP/site-clear.log"
       - name: Measure pane speed on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

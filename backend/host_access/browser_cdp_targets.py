@@ -8,10 +8,16 @@ from urllib.request import urlopen
 from host_access.browser_session_state import BrowserSessionError
 
 PAGES_UNREADABLE = "This page couldn't be checked"
+# Chrome's own page that a site clear opens for a moment and reads (browser_stored_sites). It is nobody's tab.
+SETTINGS_PAGE = "chrome://settings/content/all"
+
+
+def is_settings_page(target: dict) -> bool:
+    return str(target.get("url", "")).startswith(SETTINGS_PAGE)
 
 
 def page_targets(endpoint: str, timeout: float = 3) -> list[dict]:
-    """Every page target in the agent's browser, read from /json/list on the CDP port ``endpoint`` is on.
+    """Every page target in the agent's browser but SETTINGS_PAGE, read from /json/list on the CDP port ``endpoint`` is on.
 
     Refused with :data:`PAGES_UNREADABLE` when the list can't be read or isn't a list, so no caller mistakes an
     unreadable browser for one with no pages.
@@ -24,4 +30,5 @@ def page_targets(endpoint: str, timeout: float = 3) -> list[dict]:
         raise BrowserSessionError(PAGES_UNREADABLE) from exc
     if not isinstance(targets, list):
         raise BrowserSessionError(PAGES_UNREADABLE)
-    return [target for target in targets if isinstance(target, dict) and target.get("type") == "page"]
+    return [target for target in targets
+            if isinstance(target, dict) and target.get("type") == "page" and not is_settings_page(target)]

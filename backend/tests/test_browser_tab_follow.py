@@ -134,6 +134,18 @@ def _page(method, target):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replayed', [False, True])
+async def test_the_page_a_site_clear_reads_in_chromes_settings_is_no_tab(monkeypatch, replayed):
+    opened = {'method': 'Target.targetCreated', 'params': {'targetInfo': {
+        'type': 'page', 'targetId': 'settings', 'url': 'chrome://settings/content/all'}}}
+    pages, answered = [{'first'}], {'id': 1, 'result': {}}
+    assert await _watch(monkeypatch, [
+        _page('Target.targetCreated', 'first'), *([opened, answered] if replayed else [answered, opened]),
+        _page('Target.targetDestroyed', 'settings')], pages) == 0
+    assert pages == [{'first'}]
+
+
+@pytest.mark.asyncio
 async def test_target_discovery_notifies_only_on_page_create_and_destroy(monkeypatch):
     assert await _watch(monkeypatch, [
         # Discovery replays the tab already open before it answers; that replay is no change.

@@ -151,6 +151,6 @@ async def test_a_browser_corsia_did_not_start_keeps_its_file(tmp_path, monkeypat
     item = runtime(profile)
     item.chrome = None
     monkeypatch.setattr(cleanup, "_endpoint", AsyncMock(return_value="ws://daemon"))
-    assert await cleanup._clear_runtime(None, item, [SITE], ())
+    assert await cleanup._clear_runtime(None, item, [SITE], ()) == (True, None)
     clear.assert_awaited_once_with("ws://daemon", SITE)
     assert set(NAMES) <= _left(folder)

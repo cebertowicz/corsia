@@ -17,6 +17,8 @@ LISTING = [
     {"id": "frame-1", "type": "iframe", "url": "https://frame.test/", "webSocketDebuggerUrl": "ws://127.0.0.1/f"},
     {"id": "worker-1", "type": "service_worker", "webSocketDebuggerUrl": "ws://127.0.0.1/w"},
     "not a target",
+    {"id": "settings", "type": "page", "url": browser_cdp_targets.SETTINGS_PAGE, "title": "Settings",
+     "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/settings"},  # the page a site clear reads is nobody's tab
     {"id": "tab-2", "type": "page", "url": "https://two.test/", "title": "Two",
      "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/tab-2"},
 ]
