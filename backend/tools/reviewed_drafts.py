@@ -14,9 +14,11 @@ from typing import Any
 from loguru import logger
 
 from core.workspace_layout import resolve_project_root, resolve_thread_working_root, resolve_workspace_root
+from doceditor.document_scope import revision as document_revision
 from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
+from tools import draft_reads
 from tools.action_drafts import create_draft, record_draft
 from tools.action_gate import _read_bytes
 from tools.filesystem import WriteFileTool
@@ -30,6 +32,7 @@ OTHER_ACCOUNT = (
     "(omit draft_id) with that account_id and show the person."
 )
 CHANGED_WHILE_SAVING = "The draft changed while it was being saved, so it is not recorded. Save it again."
+FILE_UNREADABLE = "Not saved: the draft's file could not be read, so nothing was written."
 
 
 class DraftStorageRefused(ValueError):
@@ -44,7 +47,8 @@ def draft_lock(draft_id: str) -> asyncio.Lock:
     """One draft's lock: an agent's save and the person's Send now of that draft never interleave.
 
     Send now holds it from comparing the file to the screen until the send settles, and a save holds it from its open
-    check until it records, so the bytes that go out are the bytes the draft's record names.
+    check until it records, so the bytes the send claims -- and records as the row's ``recorded_revision`` -- are the
+    bytes the person saw and the record names.
     """
     return _draft_locks.setdefault(draft_id, asyncio.Lock())
 
@@ -100,7 +104,7 @@ def open_draft(thread_id: str, draft_id: str, kind: str, *, db: sqlite3.Connecti
     conn = db if db is not None else get_db()
     try:
         row = conn.execute(
-            "SELECT id,path,state,target_json FROM action_drafts WHERE id=? AND thread_id=? AND kind=?",
+            "SELECT id,path,state,target_json,recorded_revision FROM action_drafts WHERE id=? AND thread_id=? AND kind=?",
             (draft_id, thread_id, kind),
         ).fetchone()
         return dict(row) if row else None
@@ -176,6 +180,40 @@ def checked_open_draft(thread_id: str, draft_id: object, kind: str, account_id: 
     return row
 
 
+def _unread_change_refusal(path: str, data: bytes) -> str:
+    return (
+        f"Not saved: this draft changed since you last read it, maybe by the person. "
+        f"{draft_reads.how_to_read(path, data)}, keep what they changed, then save again with this draft_id."
+    )
+
+
+def _changed_while_saving(path: str, data: bytes) -> str:
+    """An open draft's words: what is there now is a version the agent never read, so its next save needs a read."""
+    return (
+        f"The draft changed while it was being saved, so it is not recorded. "
+        f"{draft_reads.how_to_read(path, data)}, keep what changed, then save again with this draft_id."
+    )
+
+
+def _refuse_unread_change(thread_id: str, existing: dict[str, Any], path: Path, relative: str) -> None:
+    """Refuse a save that would write over a change the agent never read. Blocking; runs inside the draft
+    lock and before anything is written.
+
+    The comparison names the one version the agent knows: the bytes it last READ of the file in this
+    process (``tools.draft_reads``), else the draft's recorded revision. The document's current text is
+    the live editor's settled text when the draft is open there, else the file. A missing file holds no
+    edit and is written back; a file that exists but can't be read is refused with its own plain words.
+    """
+    current = _read_bytes(relative)
+    if current is None:
+        if path.exists():
+            raise DraftStorageRefused(FILE_UNREADABLE)
+        return
+    known = draft_reads.revision_of(thread_id, path) or str(existing["recorded_revision"])
+    if document_revision(current) != known:
+        raise DraftStorageRefused(_unread_change_refusal(str(existing["path"]), current))
+
+
 def due_fields() -> dict[str, Any]:
     """An email draft tool's ``due``/``clear_due`` parameters, in the raise tools' shared words."""
     from plans.public import ask_due
@@ -240,6 +278,9 @@ async def _save_draft(
     async with draft_lock(str(draft_id)) if draft_id is not None else contextlib.nullcontext():
         existing = await run_in_db(checked_open_draft, thread_id, draft_id, kind, account_id)
         path, relative = await run_in_db(_draft_path, thread_id, existing, prefix, kind, extension)
+        if existing is not None:
+            # Before anything is written: an agent never saves over a change it never read.
+            await run_in_db(_refuse_unread_change, thread_id, existing, path, relative)
         written = await WriteFileTool(workspace=config.WORKSPACE, allowed_dir=_workspace_root()).execute(
             path=str(path), content=text, description=description,
             **{key: value for key, value in context.items() if key.startswith("_")},
@@ -252,7 +293,10 @@ async def _save_draft(
                             ("path", "description"), written, name="write_file", is_cc_builtin=False, origin=None, db=None)
         data = await run_in_db(_read_bytes, relative)
         if data != text.encode("utf-8"):
-            raise DraftStorageRefused(CHANGED_WHILE_SAVING)
+            raise DraftStorageRefused(_changed_while_saving(relative, data or b"") if existing else CHANGED_WHILE_SAVING)
         if existing:
-            return await run_in_db(record_draft, str(existing["id"]), data, target)
+            saved = await run_in_db(record_draft, str(existing["id"]), data, target)
+            # This save just served the file's bytes; what the agent read of it is no longer apart.
+            draft_reads.clear(thread_id, path)
+            return saved
         return await run_in_db(create_draft, thread_id, kind, relative, data, target)

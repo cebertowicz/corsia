@@ -14,7 +14,12 @@ lets it go. So with another connection attached, a frame's first script can run 
 
 A tab opened straight to an address is not held by Chrome (measured on 152 and 159): its first page is filled because
 the override goes out on attach, before the page's response arrives. The override lasts only while this connection stays
-attached, so the keeper stays open until the browser closes. Workers aren't covered.
+attached, so the keeper stays open until the browser closes.
+
+Under a page or frame the hold isn't limited to what the filter takes: Chrome also stops each dedicated worker and
+worklet the page starts, and one the filter leaves out never runs (measured on 152, 158 and 159). So the filter takes
+those too and the keeper lets them go at once, with no details set: workers aren't covered. Shared and service workers
+run without being attached.
 
 A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
 everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
@@ -44,7 +49,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 _PAGES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "page"}]}
-_FRAMES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "iframe"}]}
+# All that Chrome holds under a page or frame, so that each can be released: a kind left out here is held for good. The
+# kinds excluded run when left out, so there is no need to attach to them.
+_INSIDE = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [
+    *({"type": kind, "exclude": True} for kind in ("browser", "tab", "page", "shared_worker", "service_worker")), {}]}
 _SESSION_GONE = -32001  # Chrome's code for a request to a session it has ended
 _BRANDS = "JSON.stringify(navigator.userAgentData ? navigator.userAgentData.brands : null)"
 _PLATFORMS = {"Darwin": "macOS", "Linux": "Linux"}
@@ -171,7 +179,8 @@ class PageKeeper:
     async def _fill(self, target: object, parent: str | None = None) -> None:
         """Set the details on an attached page or frame and watch its frames; always resume it if it was held.
 
-        ``parent`` is the session a frame attached under; a page has none.
+        ``parent`` is the session a frame, worker or worklet attached under; a page has none. A worker or worklet is
+        only resumed.
         """
         if not isinstance(target, dict) or not isinstance(session := target.get("sessionId"), str):
             return
@@ -179,11 +188,15 @@ class PageKeeper:
             self._let_go.add(session)
             await self._cdp.send("Target.detachFromTarget", sessionId=session)
             return
+        if parent is not None and (target.get("targetInfo") or {}).get("type") != "iframe":
+            if target.get("waitingForDebugger"):  # refused only when it has ended, so there is nothing to follow up
+                await self._cdp.send("Runtime.runIfWaitingForDebugger", session_id=session)
+            return
         try:
             if self._user_agent:
                 await self._cdp.send("Emulation.setUserAgentOverride", session_id=session,
                                      userAgent=self._user_agent, userAgentMetadata=self._details)
-            await self._cdp.send("Target.setAutoAttach", session_id=session, **_FRAMES)
+            await self._cdp.send("Target.setAutoAttach", session_id=session, **_INSIDE)
             if self._frames is not None:
                 await self._frames.attached(target, parent)
         finally:
@@ -203,7 +216,7 @@ class PageKeeper:
             # Off lets go of every frame held under the parent; on attaches them again, not held, to be filled again.
             await self._cdp.send("Target.setAutoAttach", session_id=parent, autoAttach=False,
                                  waitForDebuggerOnStart=False, flatten=True)
-            await self._cdp.send("Target.setAutoAttach", session_id=parent, **_FRAMES)
+            await self._cdp.send("Target.setAutoAttach", session_id=parent, **_INSIDE)
 
     async def _read(self) -> None:
         try:

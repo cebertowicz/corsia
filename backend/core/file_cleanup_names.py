@@ -32,7 +32,9 @@ def counted_only(db, result: dict) -> CountedOnly:
     leaving = result.get("leaving", {})
     workspace = Path(config.WORKSPACE)
     try:
-        inside = _local_only(db, workspace, reader_project=None)
+        from tools.project_fence import fence_for_project
+
+        inside = fence_for_project(workspace, db, None)
         return CountedOnly(
             _projects(inside, stuck, Path),
             _projects(inside, undeclared, workspace.joinpath),
@@ -48,18 +50,11 @@ def counted_only(db, result: dict) -> CountedOnly:
 def _outside_reader(db, workspace: Path, owner: str, paths: Iterable[str]) -> dict[str, str | None]:
     """The paths left when the agent warned is no longer in the project that holds them."""
     from infra.corsia_agent import get_corsia_agent
+    from tools.project_fence import fence_for_project
 
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (owner,)).fetchone()
     project = row[0] if row and owner != get_corsia_agent(db=db) else None
-    return _projects(_local_only(db, workspace, reader_project=project), paths, Path)
-
-
-def _local_only(db, workspace: Path, *, reader_project: str | None):
-    from tools.project_fence import Fence, _project_roots
-
-    # A folder no project claims has no id. It counts as Local only while such a project's folder is lost.
-    return Fence(tuple(_project_roots(
-        workspace, db, lambda project, local_only: local_only and (project is None or project != reader_project))))
+    return _projects(fence_for_project(workspace, db, project), paths, Path)
 
 
 def _projects(fence, names: Iterable[str], path_of: Callable[[str], Path]) -> dict[str, str | None]:

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from plans import node_states, service
 
-MAX_INTENT_BYTES = 600
+#: Approved project policy. Bounded because a task's intent is sent again with every read of the task and
+#: every wake that carries it; in characters, not bytes, so every language gets the same room.
+MAX_INTENT_CHARS = 600
 
 # Both creation and the operator projection use the same parent choice and chain.
 def delegated_parent_sql(owner_id: str) -> str:
@@ -25,8 +27,8 @@ CANONICAL_CHAIN_SQL = """chain(opened_id, source_id) AS (
 def validate_intent(value: object) -> str:
     if not isinstance(value, str) or not (text := value.strip()):
         raise service.PlanInputError("intent is required")
-    if len(text.encode()) > MAX_INTENT_BYTES:
-        raise service.PlanInputError(f"intent exceeds the {MAX_INTENT_BYTES}-byte limit")
+    if len(text) > MAX_INTENT_CHARS:
+        raise service.PlanInputError(f"intent exceeds the {MAX_INTENT_CHARS}-character limit")
     return text
 
 

@@ -364,6 +364,8 @@ def project_db(monkeypatch):
     conn.commit()
     monkeypatch.setattr(infra.database, "get_db", lambda: _Kept(conn))
     monkeypatch.setattr("llm.delegation_model.eligible_delegation_model", lambda selector: (selector, None))
+    # This hand-built schema has no project records; test_project_setup_fence covers the check on a real one.
+    monkeypatch.setattr("tools.project_fence.setup_refusal", lambda *_args, **_kwargs: None)
     return conn
 
 

@@ -123,11 +123,8 @@ async def test_every_new_page_is_filled_then_released(chrome):
     assert socket.to("throwaway") == ["Page.navigate", "Runtime.evaluate"]
     socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "popup", "waitingForDebugger": True}})
     socket.push({"method": "Target.attachedToTarget", "sessionId": "popup",
-                 "params": {"sessionId": "frame", "waitingForDebugger": True}})
-    for _ in range(50):
-        if socket.to("frame"):
-            break
-        await asyncio.sleep(0.01)
+                 "params": {"sessionId": "frame", "waitingForDebugger": True, "targetInfo": {"type": "iframe"}}})
+    await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("frame"))
     await keeper.stop()
     held = ["Emulation.setUserAgentOverride", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]
     assert socket.to("popup") == held and socket.to("frame") == held
@@ -180,8 +177,41 @@ async def test_the_settings_page_a_clear_opens_is_let_go_at_once_and_kept_nowher
     assert "chrome:" not in str(frames.told) and "chromes" not in str(frames.told) and "chrome:" not in caplog.text
 
 
+@pytest.mark.parametrize("kind", ["worker", "worklet"])
+@pytest.mark.parametrize("under", ["open-tab", "frame"])
+async def test_a_held_worker_is_released_and_nothing_else(chrome, kind, under):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    socket.push({"method": "Target.attachedToTarget", "sessionId": under,
+                 "params": {"sessionId": "held", "waitingForDebugger": True, "targetInfo": {"type": kind}}})
+    await _drained(socket, lambda: bool(socket.to("held")))
+    assert socket.to("held") == ["Runtime.runIfWaitingForDebugger"]
+    # Refused because it has ended: the page or frame it was in is left as it is.
+    before = len(socket.sent)
+    socket.push({"id": socket.sent[-1]["id"], "error": {"code": GONE}})
+    await _drained(socket)
+    assert len(socket.sent) == before and keeper._releases == {}
+    await keeper.stop()
+
+
+async def test_every_kind_chrome_holds_inside_a_page_is_taken(chrome):
+    """A kind the filter leaves out is held with nothing to release it. The first entry that matches a kind decides."""
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    await keeper.stop()
+    [inside] = [m["params"] for m in socket.sent if m["method"] == "Target.setAutoAttach" and m.get("sessionId") == "open-tab"]
+    assert inside["waitForDebuggerOnStart"] is True
+
+    def taken(kind: str) -> bool:
+        return next(not row.get("exclude") for row in inside["filter"] if row.get("type", kind) == kind)
+    assert all(taken(kind) for kind in ("iframe", "worker", "worklet", "a kind Chrome adds later"))
+    assert not any(taken(kind) for kind in ("shared_worker", "service_worker"))
+
+
 GONE = -32001
-LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True}, browser_ua_hints._FRAMES]
+LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True}, browser_ua_hints._INSIDE]
 
 
 @pytest.mark.parametrize(("under", "answer", "expected"), [
@@ -195,7 +225,7 @@ async def test_only_a_frame_release_refused_as_too_late_goes_through_its_parent(
     keeper = await PageKeeper.start("ws://browser", "UA")
     assert keeper is not None
     socket.push({"method": "Target.attachedToTarget", **({"sessionId": under} if under else {}),
-                 "params": {"sessionId": "held", "waitingForDebugger": True}})
+                 "params": {"sessionId": "held", "waitingForDebugger": True, "targetInfo": {"type": "iframe"}}})
     await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("held"))
     release = next(m["id"] for m in socket.sent if m["method"] == "Runtime.runIfWaitingForDebugger")
     before = len(socket.sent)

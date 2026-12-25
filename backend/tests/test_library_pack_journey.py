@@ -102,7 +102,7 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
 
     catalog["skills"] = [{**row, "version": "2.0.0", "digest": "a" * 64}, skill, connector]
     assert skill_library._execute("search", owner, thread, "demo", None, False)["results"][0]["state"] == "update_available"
-    assert producer.produce_once() == 1
+    assert producer.produce_once(index.load_index()) == 1
     db = get_db()
     try:
         notes = db.execute("SELECT summary FROM context_change_journal WHERE object_kind='thread_context' AND object_id=?", (owner,)).fetchall()
@@ -114,7 +114,7 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
     assert {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()} == files
 
     skill.update(withdrawn=True, withdrawn_reason="unsafe")
-    assert producer.produce_once() == 1
+    assert producer.produce_once(index.load_index()) == 1
     db = get_db()
     try:
         messages = db.execute("SELECT content FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", (owner,)).fetchall()
