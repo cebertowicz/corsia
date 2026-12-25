@@ -16,7 +16,6 @@ from onboarding.agent_import import (
     tool_roots,
 )
 from onboarding.agent_import_synced import dirs as _dirs, real_folder as _real_folder, synced_skills
-from onboarding.agent_import_synced import synced_personal_count as synced_personal_count
 from onboarding.project_discovery import Roots
 
 MAX_FILES = 100
