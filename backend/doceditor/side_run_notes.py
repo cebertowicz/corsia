@@ -74,7 +74,7 @@ def start_review_note(request_id: str) -> None:
             thread_id = str(row["reviewer_thread_id"])
             artifact_id = str(row["artifact_id"])
             if start_note_exists(connection, thread_id, str(row["fork_id"]), str(row["state_changed_at"])):
-                return  # a warm retry can fire the launch point twice; the run's one note stays one
+                return  # a retry, warm or cold, can fire the launch point again; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=str(row["fork_id"]), path=artifact_id,
                 page=public.artifact_name(connection, artifact_id),

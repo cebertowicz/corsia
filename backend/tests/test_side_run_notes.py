@@ -542,6 +542,84 @@ def test_the_review_start_note_is_written_off_the_loop(db, monkeypatch):
     assert ("start_review_note", ("review-1",)) in writers
 
 
+def _review_launch(db, monkeypatch, *, copies: list, refusals: list, cold_source: object):
+    """Drive ``_review`` through the real ``fork_last_send.invoke``: only the copy lookup and the fork launch
+    stand in. A launch raises the next of ``refusals``; the review that runs is submitted at its end. Returns
+    the artifact, the start notes in the journal at each launch, and the reasons it was handed back for."""
+    from dataclasses import replace
+
+    from core import artifact_review_runtime as review_runtime
+    from core import fork_last_send, fork_runtime
+    from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page)
+    at_launch: list[int] = []
+    handed_back: list[str] = []
+
+    async def last_send(thread_id, *, target, binary):
+        return copies.pop(0)
+
+    async def invoke_fork(request, cancel_event, *, kind):
+        at_launch.append(_started_notes(db, artifact_id))
+        if refusals:
+            raise refusals.pop(0)
+        return SimpleNamespace(raw_body="done")
+
+    async def bound(request):
+        return request
+
+    async def submitted(request_id, result=None):
+        _submit_review(db, artifact_id)
+
+    async def failed(request_id, error=None, **kwargs):
+        handed_back.append(str(error))
+
+    monkeypatch.setattr(fork_last_send, "last_send", last_send)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke_fork)
+    monkeypatch.setattr("infra.db_async.run_in_db", lambda fn, *args, **kwargs: fn(*args, **kwargs))
+    monkeypatch.setattr(review_runtime, "ARTIFACT_REVIEW_KIND", replace(
+        ARTIFACT_REVIEW_KIND, usage_binder=bound, end_handler=submitted, limit_or_failure_handler=failed))
+
+    request = _WarmRequest(fork_id, "owner", _target("claude-code"), "Review the page.", cold_source)
+    asyncio.run(review_runtime._review("review-1", request, asyncio.Event(), "no_cold"))
+    return artifact_id, at_launch, handed_back
+
+
+def _started_notes(db, artifact_id: str) -> int:
+    return db.execute(
+        "SELECT COUNT(*) FROM context_change_journal WHERE object_kind='thread_context' AND object_id='owner' "
+        "AND summary=?", (text.SIDE_RUN_STARTED.format(
+            page=public.artifact_name(db, artifact_id), who="steve", why="asked you for a review"),)).fetchone()[0]
+
+
+@pytest.mark.parametrize("launch", ["cold", "cold_after_warm"])
+def test_a_review_that_starts_cold_leaves_one_start_note_and_one_end_note(db, monkeypatch, launch):
+    """Main hears of a review copy however it launched. The start note is in the journal before the cold launch,
+    and a refused copy's note is the run's one note, not a second."""
+    from core.fork_last_send import ANOTHER_ACCOUNT
+    from core.fork_types import WarmForkUnusable
+
+    copies, refusals, launches = ["nothing_sent"], [], [1]
+    if launch == "cold_after_warm":
+        copies, launches = [SimpleNamespace(name="copy")], [1, 1]
+        refusals = [WarmForkUnusable(ANOTHER_ACCOUNT, reason=ANOTHER_ACCOUNT)]
+    artifact_id, at_launch, handed_back = _review_launch(
+        db, monkeypatch, copies=copies, refusals=refusals, cold_source=object())
+
+    assert (at_launch, handed_back) == (launches, [])
+    assert (_started_notes(db, artifact_id), _ended_notes(db, artifact_id)) == (1, 1)
+
+
+def test_a_review_with_no_copy_and_no_cold_source_leaves_no_note(db, monkeypatch):
+    """It never launched, so main has nothing to hear."""
+    artifact_id, at_launch, handed_back = _review_launch(
+        db, monkeypatch, copies=["nothing_sent"], refusals=[], cold_source=None)
+
+    assert (at_launch, len(handed_back)) == ([], 1)
+    assert (_started_notes(db, artifact_id), _ended_notes(db, artifact_id)) == (0, 0)
+
+
 # --- the one rule's lookup, its author, and its index ------------------------------------------------------
 
 
