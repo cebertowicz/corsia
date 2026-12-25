@@ -33,7 +33,9 @@ async def past_limit(kept: Mapping[str, Any], worker: str) -> int | None:
     from infra.database import get_db
 
     limit = (kept.get("settings") or {}).get("time_limit_minutes")
-    began = await run_in_db(lambda: _first_turn_began(get_db(), worker)) if limit else None
+    if not limit:
+        return None
+    began = await run_in_db(lambda: _first_turn_began(get_db(), worker))
     if began is None or datetime.now(UTC) - utc_storage_datetime(began) < timedelta(minutes=limit):
         return None
     return int(limit)
