@@ -84,7 +84,8 @@ def locality_disposition(
     """
     from infra.local_only import send_held_text, send_needs_hold
 
-    recipient = db.execute("SELECT id,model,pending_model,title FROM threads WHERE id=?", (recipient_id,)).fetchone()
+    recipient = db.execute("SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?",
+                           (recipient_id,)).fetchone()
     name = (recipient["title"] if recipient else None) or recipient_id
     if sender is None:
         # The writing agent's row is gone, so its locality can't be read: fail closed.
