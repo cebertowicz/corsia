@@ -129,6 +129,48 @@ async def test_a_scripts_client_is_installed_and_removed_off_the_loop(tmp_path, 
     assert blocking == [], "\n".join(blocking)
 
 
+async def test_a_run_cancelled_while_its_client_is_written_leaves_nothing_behind(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from automation import script_clients
+
+    channel: list[str] = []
+
+    @asynccontextmanager
+    async def github_channel(*_args, **_kwargs):
+        channel.append("open")
+        try:
+            yield tmp_path / "socket"
+        finally:
+            channel.append("closed")
+
+    loop, writing, finish = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+    write_client = script_clients._write_client
+
+    def slow_write(*args):
+        folder = write_client(*args)
+        loop.call_soon_threadsafe(writing.set)
+        assert finish.wait(10)
+        return folder
+
+    async def run():
+        async with script_clients._legacy_github_client("owner", "run", None, "owner/repo"):
+            raise AssertionError("the run started")
+
+    monkeypatch.setattr(script_clients, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
+    monkeypatch.setattr(script_clients, "github_channel", github_channel)
+    monkeypatch.setattr(script_clients, "_write_client", slow_write)
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(writing.wait(), 10)
+    task.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert channel == ["open", "closed"]
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.fixture
 def claude_target(isolated_db, signed_in_defaults) -> ExecutionTarget:
     target = ExecutionTarget(

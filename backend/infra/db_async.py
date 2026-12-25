@@ -128,10 +128,8 @@ def bulk_worker_count() -> int:
 
 
 @asynccontextmanager
-async def use_db_context(context, /, *, run=run_in_db):
+async def use_db_context(context, /):
     """Enter and exit one sync context manager on the DB pool, off the event loop.
-
-    ``run=run_off_db`` for a manager that only touches files, so a slow disk holds no DB worker.
 
     A ``with`` body whose manager opens or closes a SQLite write transaction cannot
     stay on the loop, and lifting the whole body into a worker function is not
@@ -150,18 +148,18 @@ async def use_db_context(context, /, *, run=run_in_db):
         return value
 
     try:
-        value = await run(enter)
+        value = await run_in_db(enter)
     except asyncio.CancelledError:
         if entered:
-            await run(context.__exit__, *sys.exc_info())
+            await run_in_db(context.__exit__, *sys.exc_info())
         raise
     try:
         yield value
     except BaseException:
-        if not await run(context.__exit__, *sys.exc_info()):
+        if not await run_in_db(context.__exit__, *sys.exc_info()):
             raise
     else:
-        await run(context.__exit__, None, None, None)
+        await run_in_db(context.__exit__, None, None, None)
 
 
 async def run_in_db_unless_owned(owned_db, fn, /, *args, **kwargs):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from pathlib import Path
 
 from automation.script_github_channel import github_channel
@@ -23,7 +23,7 @@ from connections import github_agent
 from connections.github_agent import AgentAccountView
 from connections.github_person import person_forwarder_credential
 from host_access.socket_peer import in_script_run
-from infra.db_async import run_off_db, use_db_context
+from infra.db_async import run_off_db
 from tools.unix_socket_policy import corsia_temp_root, corsia_temp_root_for_bind
 
 
@@ -34,19 +34,17 @@ class ScriptSandboxError(RuntimeError):
 _CLIENT = Path(__file__).resolve().parents[1] / "cli_github.py"
 
 
-@contextmanager
-def _client_folder(thread_id: str, prefix: str):
-    """Blocking. See :func:`install_client`."""
-    with ExitStack() as stack:
-        try:
-            directory = Path(stack.enter_context(tempfile.TemporaryDirectory(
-                prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
-            client = directory / "corsia"
-            client.write_bytes(_CLIENT.read_bytes())
-            client.chmod(0o700)
-        except OSError as exc:
-            raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
-        yield directory
+def _write_client(made: ExitStack, thread_id: str, prefix: str) -> Path:
+    """Blocking. See :func:`install_client`; closing ``made`` removes the folder."""
+    try:
+        directory = Path(made.enter_context(tempfile.TemporaryDirectory(
+            prefix=prefix, dir=corsia_temp_root_for_bind(thread_id))))
+        client = directory / "corsia"
+        client.write_bytes(_CLIENT.read_bytes())
+        client.chmod(0o700)
+    except OSError as exc:
+        raise ScriptSandboxError(f"the corsia client couldn't be installed: {type(exc).__name__}: {exc}") from exc
+    return directory
 
 
 async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> Path:
@@ -54,7 +52,9 @@ async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> 
 
     :class:`ScriptSandboxError` when it can't be made.
     """
-    return await stack.enter_async_context(use_db_context(_client_folder(thread_id, prefix), run=run_off_db))
+    made = ExitStack()
+    stack.push_async_callback(run_off_db, made.close)
+    return await run_off_db(_write_client, made, thread_id, prefix)
 
 
 @asynccontextmanager
@@ -65,17 +65,12 @@ async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None
     name and ``cli_github``'s legacy branch in one change once the scripts that read through
     it (the GitHub screen's) run as authenticated scripts.
     """
-    stack = AsyncExitStack()
-    try:
-        socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
-        directory = await install_client(stack, thread_id, "github-client-")
-    except OSError as exc:
-        await stack.aclose()
-        raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
-    except ScriptSandboxError:
-        await stack.aclose()
-        raise
-    async with stack:
+    async with AsyncExitStack() as stack:
+        try:
+            socket = await stack.enter_async_context(github_channel(thread_id, run_id, rule_id, repo=repo))
+            directory = await install_client(stack, thread_id, "github-client-")
+        except OSError as exc:
+            raise ScriptSandboxError(f"script GitHub channel unavailable: {type(exc).__name__}: {exc}") from exc
         yield socket, directory
 
 
