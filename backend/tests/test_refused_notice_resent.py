@@ -1,0 +1,187 @@
+"""A notice whose first delivery failed is sent again once its agent can run (#4528).
+
+The refused input keeps its id for good, so a retry under that id is answered
+with the old refusal. These drive the real send path: only the model's readiness
+and the Turn's execution stand in.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+import infra.send_service as send_service
+from core.turn_core import settle_turn_terminal
+from events import delivery
+from infra import bulletin_live, bulletins
+from infra.database import get_db
+from tests.cc_runtime_fixtures import cc_target
+from tests.event_routing_helpers import mk_thread
+from tests.test_bulletins import _clear_ledger
+
+AGENT = "notice-agent"
+
+
+@pytest.fixture
+def model(isolated_db, monkeypatch):
+    """The agent's model, which ``model["ready"]`` turns on; a Turn that runs is recorded and completes."""
+    state = {"ready": False, "ran": []}
+
+    async def target(*_args):
+        ready = cc_target("opus")
+        return ready if state["ready"] else replace(
+            ready, available=False, availability_reason="connection_unavailable",
+        )
+
+    async def execute(batch, **_kwargs):
+        db = get_db()
+        try:
+            db.execute(
+                "UPDATE messages SET delivery_state='delivered',write_outcome='accepted' WHERE active_turn_id=?",
+                (batch.turn_id,),
+            )
+            db.commit()
+        finally:
+            db.close()
+        state["ran"].extend(item.message_id for item in batch.items)
+        await settle_turn_terminal(batch.turn_id, "completed")
+
+    monkeypatch.setattr(send_service, "_target_for", target)
+    monkeypatch.setattr(send_service, "execute_claimed_batch", execute)
+    monkeypatch.setattr("connections.pinned_harness.install_running", lambda *_args: False)
+    mk_thread(AGENT)
+    return state
+
+
+def _rows(event: str) -> list[tuple[str, str]]:
+    db = get_db()
+    try:
+        return [(row["id"], row["delivery_state"]) for row in db.execute(
+            "SELECT id,delivery_state FROM messages WHERE thread_id=? AND content LIKE ? ORDER BY input_order",
+            (AGENT, f"[EVENT: {event}]%"),
+        )]
+    finally:
+        db.close()
+
+
+async def _another_turn_completes(model) -> None:
+    """The agent runs an unrelated Turn, as it does once its model is back."""
+    model["ready"] = True
+    assert await delivery.deliver_to_thread(AGENT, "test.other", "Something else.", delivery_id="other")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_system_change_notice_arrives_once_when_the_agent_runs_again(monkeypatch, model) -> None:
+    _clear_ledger()
+    identity = bulletins.SystemIdentity("1", "first", (("a", "1"),))
+    monkeypatch.setattr(bulletins, "system_identity", lambda: identity)
+    monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: AGENT)
+    assert await bulletin_live.check_live_bulletins() is False
+    identity = bulletins.SystemIdentity("2", "second", (("a", "2"),))
+
+    assert await bulletin_live.check_live_bulletins() is False
+    assert [state for _id, state in _rows("system.bulletin")] == ["failed"]
+
+    await _another_turn_completes(model)
+    assert await bulletin_live.check_live_bulletins() is True
+    assert [state for _id, state in _rows("system.bulletin")] == ["failed", "delivered"]
+
+    assert await bulletin_live.check_live_bulletins() is False
+    assert len(_rows("system.bulletin")) == 2
+
+
+async def _send() -> bool:
+    return await delivery.deliver_to_thread(
+        AGENT, "test.notice", "Read this.", delivery_id="notice", resend_failed=True,
+    )
+
+
+def _states() -> list[str]:
+    return [state for _id, state in _rows("test.notice")]
+
+
+@pytest.mark.asyncio
+async def test_retries_add_no_input_until_the_agent_has_run(model) -> None:
+    for _attempt in range(3):
+        assert await _send() is False
+    assert _states() == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_from_before_the_failure_does_not_count_as_the_agent_running_again(model) -> None:
+    await _another_turn_completes(model)
+    model["ready"] = False
+    assert await _send() is False
+    model["ready"] = True
+    assert await _send() is False
+    assert _states() == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_refusal_waits_for_the_agent_again_and_then_arrives_once(model) -> None:
+    assert await _send() is False
+    await _another_turn_completes(model)
+    model["ready"] = False
+    assert await _send() is False
+    assert await _send() is False
+    assert _states() == ["failed", "failed"]
+
+    model["ready"] = True
+    assert await delivery.deliver_to_thread(AGENT, "test.other", "One more.", delivery_id="other-2")
+    assert await _send() is True
+    assert await _send() is True
+    assert _states() == ["failed", "failed", "delivered"]
+
+
+@pytest.mark.asyncio
+async def test_a_notice_someone_cancelled_stays_cancelled(model) -> None:
+    assert await _send() is False
+    db = get_db()
+    try:
+        db.execute("UPDATE messages SET delivery_state='cancelled' WHERE id=?", (_rows("test.notice")[0][0],))
+        db.commit()
+    finally:
+        db.close()
+    await _another_turn_completes(model)
+    assert await _send() is False
+    assert _states() == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_local_download_notice_arrives_and_is_marked_told(monkeypatch, tmp_path, model) -> None:
+    from llm import local_setup_operation as records
+    from llm.local_model import LocalModel
+    from onboarding import local_download_wake
+
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: AGENT)
+    monkeypatch.setattr(local_download_wake, "_first_run_rendered", lambda _thread_id: True)
+    records.write(replace(
+        records.Operation.for_model(LocalModel("test/qwen", 1024, 32768), "setup", onboarding=True),
+        flight_id="flight", result={"ok": False, "cause": "disk_full"},
+    ))
+
+    assert await local_download_wake.flush_pending_local_download() is False
+    await _another_turn_completes(model)
+    assert await local_download_wake.flush_pending_local_download() is True
+    assert [state for _id, state in _rows(local_download_wake.EVENT)] == ["failed", "delivered"]
+    assert records.read().notified is True
+
+
+@pytest.mark.asyncio
+async def test_a_refused_corrections_notice_arrives_once(monkeypatch, model) -> None:
+    from jobs import corrections_activation
+    from tests.test_corrections_activation import _version
+
+    monkeypatch.setattr("core.agent_roster_queries.corsia_agent_contact", lambda _owner, _db: ({"id": AGENT}, None))
+    version = _version()
+    assert corrections_activation.complete_backfill(
+        version, owner_user_id="owner", weeks=13, before_count=1.0, after_count=2.0,
+    )
+
+    await corrections_activation.tell_conductor_about_activation(version)
+    await _another_turn_completes(model)
+    for _attempt in range(2):
+        await corrections_activation.tell_conductor_about_activation(version)
+    assert [state for _id, state in _rows("system.corrections_classifier_activated")] == ["failed", "delivered"]
