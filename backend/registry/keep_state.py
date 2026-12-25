@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -92,7 +93,7 @@ def collect_live_marks(holds: LiveHolds, locations: list[tuple[Path, Path]], *, 
     return _marks_by_entry(list(dict.fromkeys(locations)), _live_records(holds, areas, index), areas, index)
 
 
-def _marks_by_entry(unique: list[tuple[Path, Path]], marks: list[tuple[str | Path, str | None, str]],
+def _marks_by_entry(unique: list[tuple[Path, Path]], marks: Sequence[tuple[str | Path, str | None, str]],
                     areas: WorkAreas, index: EntryIndex) -> dict[Path, list[tuple[datetime | None, str]]]:
     """The marks that hold each entry: at it, under it, or on a folder above it in its work area.
 
