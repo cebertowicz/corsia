@@ -100,7 +100,7 @@ async def measurement_lessons(
 
 
 def _row(metric: str, period: str, source: dict[str, Any] | None, scoped_agent: bool, partial: bool = False,
-         grain: Grain | None = None, first_presence_period: str | None = None, source_start: str | None = None,
+         first_presence_period: str | None = None, source_start: str | None = None,
          breaks: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Apply registry-owned thresholds and presentation flags to one aggregate row.
 
@@ -222,7 +222,7 @@ async def series_payload(requested: list[str], project: str, agent: str, page_gr
         by_period = {row["period"]: row for row in family_rows[family]}
         sources = by_period if family != "tokens" else {}
         source_start = first_availability_period(breaks[metric])
-        eligible_periods = metric_spine(metric, spine, first_limit_period, first_presence, source_start, page_grain)
+        eligible_periods = metric_spine(metric, spine, first_limit_period, first_presence, source_start)
         drawn = [period for period in eligible_periods if period in page_grain.served]
         eligible_periods = recorded_periods(family, eligible_periods, by_period)
         eligible, first_row = set(eligible_periods), len(rows)
@@ -246,15 +246,15 @@ async def series_payload(requested: list[str], project: str, agent: str, page_gr
                 # The total starts at its first recorded period; no leading gap or uncounted mark precedes it.
                 recorded = [period for period in periods if measured(metric, period) and (by_period.get(period) or {}).get("usage_rows")]
                 periods = [period for period in periods if recorded and period >= recorded[0]]
-            rows.extend(_row(metric, period, by_period.get(period), selected_scope["agent"] is not None, period == current_period and metric == "fresh_tokens", page_grain, first_presence, source_start, breaks[metric]) for period in periods)
+            rows.extend(_row(metric, period, by_period.get(period), selected_scope["agent"] is not None, period == current_period and metric == "fresh_tokens", first_presence, source_start, breaks[metric]) for period in periods)
         else:
-            rows.extend(_row(metric, period, sources.get(period), selected_scope["agent"] is not None, grain=page_grain, first_presence_period=first_presence, source_start=source_start, breaks=breaks[metric]) for period in drawn)
+            rows.extend(_row(metric, period, sources.get(period), selected_scope["agent"] is not None, first_presence_period=first_presence, source_start=source_start, breaks=breaks[metric]) for period in drawn)
             if metric in COVERAGE_METRICS and measured(metric, current_period):
-                rows.append(_row(metric, current_period, sources.get(current_period), selected_scope["agent"] is not None, True, page_grain, first_presence, source_start, breaks[metric]))
+                rows.append(_row(metric, current_period, sources.get(current_period), selected_scope["agent"] is not None, True, first_presence, source_start, breaks[metric]))
             if metric == "outcomes" and outcomes_so_far is not None:
-                rows.append(_row(metric, current_period, {"outcomes": outcomes_so_far}, False, True, page_grain, first_presence, source_start, breaks[metric]))
+                rows.append(_row(metric, current_period, {"outcomes": outcomes_so_far}, False, True, first_presence, source_start, breaks[metric]))
         pooling = {"measured": rate_measured, "size_minimum_n": REGISTRY[metric].minimum_n if family == "size" else None,
-                   "row": lambda name, period, source: _row(name, period, source, selected_scope["agent"] is not None, grain=page_grain, first_presence_period=first_presence, source_start=first_availability_period(breaks[name]), breaks=breaks[name])}
+                   "row": lambda name, period, source: _row(name, period, source, selected_scope["agent"] is not None, first_presence_period=first_presence, source_start=first_availability_period(breaks[name]), breaks=breaks[name])}
         # Every series pools the window its card names; a size series' comparability marks its rows, never its window.
         windows[metric] = series_windows(metric, page_grain, by_period, periods=set(eligible_periods), **pooling)
         add_averages(rows[first_row:], metric, page_grain, eligible, by_period, **pooling)

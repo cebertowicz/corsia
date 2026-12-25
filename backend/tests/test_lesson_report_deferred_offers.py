@@ -118,7 +118,7 @@ def test_a_review_less_report_equals_origin_dev_byte_for_byte(db, monkeypatch):
     assert new_report["snapshot"] == _report(db, lesson_id="subject", **options)["snapshot"]
 
     # Reconstruct the historical fingerprint, including the snapshot embedded in cursors: no
-    # deliveries, and the offers' own canonical text, listed by the row-by-row reference scan.
+    # deliveries or known files, and the offers' own canonical text, listed by the row-by-row reference scan.
     # The current fingerprint's sensitivity to deliveries and to offers is tested separately.
     from tests.test_lesson_report_scan_equivalence import old_read_offer_evidence
 
@@ -127,14 +127,17 @@ def test_a_review_less_report_equals_origin_dev_byte_for_byte(db, monkeypatch):
     def historical_fingerprint(snapshot, canonical):
         assert snapshot["deliveries"] == []
         old = {key: value for key, value in snapshot.items() if key != "deliveries"}
+        old["rows"] = [{key: value for key, value in row.items() if key != "known_files"} for row in old["rows"]]
         return hashlib.sha256(canonical({**old, "period": {**old["period"], "offers": eager}})).hexdigest()
     monkeypatch.setattr(module, "snapshot_fingerprint", historical_fingerprint)
 
     def historical(page):
         for row in page.get("rows", []):
             assert row.pop("delivered") == 0
+            row.pop("known_files", None)
         if page.get("detail"):
             assert page["detail"].pop("delivered") == 0
+            page["detail"].pop("known_files", None)
         return page
 
     old_report = historical(_report(db, **options))

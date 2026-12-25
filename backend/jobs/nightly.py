@@ -190,6 +190,12 @@ async def _run_job_safely() -> None:
                 await run_in_db(_record_maintenance_terminal, run_date, status, error=error)
             except Exception as rec_err:
                 logger.warning("nightly_job: terminal record failed for status={}: {}", status, rec_err)
+    # The reaper pass starts before the follow-up jobs, not after them: the
+    # follow-ups can be slow or a restart can cut the night short, and neither
+    # should keep the removal pass from starting at all. The day is already
+    # claimed, so a pass that never starts waits until the next night. It stays
+    # a detached task and no second pass starts beside a running one.
+    _start_worktree_reaper()
     # Follow-up jobs run after the terminal record: their failures cannot change
     # the maintenance disposition already written. The model-free verdict batch shares
     # the same once-per-day claim.
@@ -198,7 +204,6 @@ async def _run_job_safely() -> None:
     await _run_machinery_cost_safely()
     await _run_kpi_thresholds_safely(run_date)
     await update_history_graph()
-    _start_worktree_reaper()
 
 
 async def _run_scheduled_update_if_due(now: datetime | None = None) -> str | None:

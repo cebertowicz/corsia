@@ -66,5 +66,6 @@ opentelemetry-sdk==1.42.1
 # Product analytics uses a local DuckDB store behind the thin emit wrapper in
 # backend/infra/product_events.py.
 duckdb==1.5.3
-# scipy.stats.ttest_ind drives analytics.before_after / distribution_compare.
+# scipy.stats drives analytics.before_after (through infra/analytics_stats.py)
+# and core/workflow_verdicts.py.
 scipy==1.17.1
