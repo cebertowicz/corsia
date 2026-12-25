@@ -244,16 +244,16 @@ export async function putTimeZone(timeZone: string): Promise<void> {
 	if (!res.ok) throw new ActivityQueueError(res.status);
 }
 
-/** One closed or open item, read by its key: its row, and how it closed. It carries nothing to act on it with. */
-export type ClosedActivityItem = ActivityQueueItem & { closed_as: string | null };
-
-/** Reads one task or decision by its Activity key; null when it is gone or not the person's. Throws on any other failure. */
-export async function fetchActivityItem(key: string): Promise<ClosedActivityItem | null> {
+/**
+ * Reads one task or decision by its Activity key, open or closed, with nothing to act on it with; null when it is gone or
+ * not the person's. Throws on any other failure.
+ */
+export async function fetchActivityItem(key: string): Promise<ActivityQueueItem | null> {
 	const res = await apiFetch(`/api/attention/items/${encodeURIComponent(key)}`);
 	if (res.status === 404) return null;
 	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
 	if (!isRow(data)) throw new ActivityQueueError(res.status);
-	return data as ClosedActivityItem;
+	return data as ActivityQueueItem;
 }
 
 export type DocumentRead = { artifact_id: string; through_reply_id: string };

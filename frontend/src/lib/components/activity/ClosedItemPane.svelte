@@ -2,7 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { on } from '$lib/ws/events';
 	import { Button } from '$lib/components/ui';
-	import { fetchActivityItem, type ClosedActivityItem } from '$lib/api/activityQueue';
+	import { fetchActivityItem, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityItemPane from './ActivityItemPane.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
 	import { answeredDraft, KIND_LABEL } from './activityItems';
@@ -20,7 +20,7 @@
 
 	const key = untrack(() => item);
 	const kind = key.startsWith('decision:') ? 'decision' : 'task';
-	let found = $state.raw<ClosedActivityItem | 'reading' | 'gone' | 'failed'>('reading');
+	let found = $state.raw<ActivityQueueItem | 'reading' | 'gone' | 'failed'>('reading');
 	async function read() {
 		found = 'reading';
 		try { found = (await fetchActivityItem(key)) ?? 'gone'; } catch { found = 'failed'; }

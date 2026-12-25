@@ -326,7 +326,6 @@ describe('a closed item with an unread answer', () => {
 			detail: { item: TASK, unread: 1, latest_answer_id: 'answer-1', agents: ['Packaging & Onboarding'] },
 		})];
 		closed[TASK] = activityItem({ key: TASK, kind: 'task', title: 'Sign the build', source, detail: { plan_id: 'p', node_id: 'n', description: words } as never });
-		(closed[TASK] as Record<string, unknown>).closed_as = 'done';
 		threads[TASK] = [comment(TASK, quote, `Sign the build ${words}`, { answers: answered() })];
 	});
 
@@ -343,7 +342,7 @@ describe('a closed item with an unread answer', () => {
 	it('a closed decision shows its options, none of which can be chosen, and what was chosen', async () => {
 		const decision = served.find((item) => item.key === DECISION)!;
 		notes = [{ ...notes[0], detail: { ...notes[0].detail, item: DECISION } as ActivityQueueItem['detail'] }];
-		closed[DECISION] = { ...decision, closed_as: 'answered', detail: { ...(decision.detail as DecisionDetail), revision: undefined, answer: { option_id: 'wake', text: null } } };
+		closed[DECISION] = { ...decision, detail: { ...(decision.detail as DecisionDetail), revision: undefined, answer: { option_id: 'wake', text: null } } };
 		await open(key);
 		const inputs = [...pane().querySelectorAll<HTMLInputElement>('input[type="radio"]')];
 		expect(inputs.length).toBe(2);

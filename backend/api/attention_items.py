@@ -24,5 +24,5 @@ def _read_item(key: str, user_id: str) -> dict:
 
 @router.get("/items/{key}")
 async def get_item(key: str, user: dict = Depends(require_user_header_only)):
-    """The item as its row showed it and how it ended, with no revision or action to change it by."""
+    """The item as its row showed it, with no revision or action to change it by."""
     return await run_read(lambda: _read_item(key, user["id"]))
