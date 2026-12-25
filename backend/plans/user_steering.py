@@ -88,6 +88,8 @@ def offered(
     (``ask_open``: it asks them and isn't paused, whether or not it is in Later): the same
     menu sets it aside, which keeps the ask and places no hold on the plan. One that isn't
     waiting on them yet has nothing to set aside, so it keeps Pause; a paused one offers Resume.
+    A person's step with open work under it has no row in Activity, so its menu offers neither
+    Pause nor set aside; each task under it keeps its own menu.
     A question never offers Done: answering it, in the attention queue, is what finishes it.
     """
     if node["state"] not in _OPEN_STATES:
