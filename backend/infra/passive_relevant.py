@@ -85,9 +85,10 @@ _OWED_READ_SQL = (
     + ") ORDER BY change.seq DESC LIMIT :rows"
 )
 
-# The newest missed rows are always walked, whoever they concern. That fills a digest by itself
-# when one row in twenty is owed, and a thread that is caught up looks nothing else up. It bounds
-# no digest: the read goes on to the oldest missed row until it has enough.
+# The newest missed rows are always walked, whoever they concern. The read asks for
+# ``DETAIL_LIMIT + 1`` = 101 rows, so 2,000 fill it by themselves when one row in nineteen is owed
+# (one in twenty leaves it a row short), and a thread that is caught up looks nothing else up. It
+# bounds no digest: the read goes on to the oldest missed row until it has enough.
 _ROWS_WALKED = 2_000
 # How much longer each stretch of the journal is than the newer one before it. A looked-up stretch
 # seeks each of the thread's objects once, so ten reaches back 22 million rows in four of them.
