@@ -30,7 +30,7 @@ from loguru import logger
 from infra import presence, state, thread_updates, usage_summary
 from infra.background_tasks import track_background_task
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.time import utc_now
 from infra.ws_session import session_id
 
@@ -125,7 +125,7 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
                 if artifact is not None:
                     from registry.service import notify_changed
 
-                    notify_changed(artifact)
+                    await run_read(notify_changed, artifact)
             return
         if data.get("state") == "foreground":
             focused = data.get("focused") if isinstance(data.get("focused"), bool) else None

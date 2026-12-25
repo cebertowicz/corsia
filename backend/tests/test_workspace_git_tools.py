@@ -233,7 +233,7 @@ async def test_native_tools_use_live_fence_and_author(tmp_path, isolated_db, mon
             db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?, 't','t')", (name, name))
         db.execute("INSERT INTO threads(id,user_id,title,model,project_id,agent_enabled,created_at,updated_at) VALUES ('agent','user','Agent name','m','own',1,'t','t')")
         db.execute("INSERT INTO threads(id,user_id,title,model,agent_enabled,created_at,updated_at) VALUES ('corsia','user','CORSIA','m',1,'t','t')")
-        db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?, 't')", (json.dumps({"session_id": "corsia"}),))
+        db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?, 't')", (json.dumps({"thread_id": "corsia"}),))
         db.commit()
     commit = workspace_git.WorkspaceCommitTool()
     history = workspace_git.WorkspaceHistoryTool()
