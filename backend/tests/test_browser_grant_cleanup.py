@@ -464,7 +464,7 @@ def _copy_and_holder(tmp_path, monkeypatch, calls, cleared=None):
     copy = runtime(profile)
     copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None, temporary_profile=tmp_path / "copy")
     parent = owner(holder)
     parent._sessions["copy"] = copy
 
@@ -554,7 +554,7 @@ async def test_a_copy_sign_in_never_replaces_one_the_holder_made_after_the_copy_
     copy = runtime(profile)
     copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None, temporary_profile=tmp_path / "copy")
     parent = owner(holder)
     parent._sessions["copy"] = copy
     started = tmp_path / "copy.json"
