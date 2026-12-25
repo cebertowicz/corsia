@@ -77,7 +77,7 @@
 	const pillLabel = $derived(labelEditable ? (model.state === 'loaded' ? 'Shown' : 'Hidden') : undefined);
 </script>
 
-<Modal size="sm" onClose={onClose}>
+<Modal size="sm" ariaLabel={model.name} onClose={onClose}>
 	{#snippet head()}
 		<header class="head">
 			<div class="title">
