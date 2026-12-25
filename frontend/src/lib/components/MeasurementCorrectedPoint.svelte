@@ -17,7 +17,7 @@
 </script>
 
 <li class="point" tabindex="-1" out:goes>
- <p class="made">{day} · {item.agent_name} · <button class="link press-tint" type="button" data-opener={opener} aria-label={`${place}, ${item.agent_name}, ${day}`} aria-disabled={opening !== null} onclick={onopen}>{place}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)}{/if}{#if opening === 'this'}<span role="status">{' '}· Opening…</span>{/if}</p>
+ <p class="made">{day}{item.agent_name ? ` · ${item.agent_name}` : ''} · <button class="link press-tint" type="button" data-opener={opener} aria-label={[place, item.agent_name, day].filter(Boolean).join(', ')} aria-disabled={opening !== null} onclick={onopen}>{place}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)}{/if}{#if opening === 'this'}<span role="status">{' '}· Opening…</span>{/if}</p>
  {#if failed}<div transition:clipFade><p class="error-text" role="alert">{failed.why}</p>{#if failed.reference}<ErrorReference reference={failed.reference} />{/if}</div>{/if}
  {#if item.private}<p class="muted">Open it to read it.</p>
  {:else if list === 'sorted'}

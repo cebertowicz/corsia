@@ -155,6 +155,7 @@ const everyKind = (): Item[] => [
 	made('k-workflow', 4, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which venue for the spring event?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [], outcome: 'workflow' }),
 	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], outcome: 'watch' }),
 	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, outcome: 'instruction' }),
+	{ ...hidden('k-unnamed', 3, WRITER), agent_name: null },
 	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], outcome: 'dropped', outcome_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
 ];
 const LONG = 'When you asked for the change to the agreed schedule I wrote back with the new dates but did not say which other visits moved because of it or by how much, and I left out that two of them now fall on a public holiday, so the letter that went to you for checking could not have been sent as it stood without someone ringing every venue first.';

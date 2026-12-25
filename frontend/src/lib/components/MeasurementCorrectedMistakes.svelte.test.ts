@@ -429,6 +429,13 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		await opened('sorted');
 		expect(words(rows()[0])).toBe('Dec 9 · Research agent · in Local only work Open it to read it.');
 	});
+
+	it('made in an ordinary Local only chat leaves out the name, which may repeat what was said there', async () => {
+		await shown({}, { sorted: [{ subject_key: 'c1', point: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: null, private: true, source: { kind: 'message', thread_id: 't1', message_id: 'm1', seq: 4 } }] });
+		await opened('sorted');
+		expect(words(rows()[0])).toBe('Dec 9 · in Local only work Open it to read it.');
+		expect(rows()[0].querySelector('button')!.getAttribute('aria-label')).toBe('in Local only work, Dec 9');
+	});
 });
 
 describe('MeasurementCorrectedMistakes, coming back to a row that is not drawn any more', () => {

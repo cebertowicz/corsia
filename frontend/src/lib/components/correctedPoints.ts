@@ -29,7 +29,9 @@ export type Point = {
 	point: number | null;
 	/** How many points its correction has, set-aside ones included. Null while it waits. */
 	points?: number | null;
-	made_at: string; agent_id: string; agent_name: string; private: boolean;
+	made_at: string; agent_id: string; private: boolean;
+	/** Null on a private one made in an ordinary chat, whose name its model may have written from what was said there. */
+	agent_name: string | null;
 	/** A private one's has the kind and the ids that open it, and no path or title. */
 	source?: Source;
 	/** Null when it was sorted before CORSIA recorded it, or when the person stated a rule and its agent recorded no mistake. */
