@@ -136,13 +136,14 @@ def agent_later(db, rows: list[dict]) -> dict[str, rules.AgentLater]:
     owner = "LEFT JOIN threads t ON t.id=p.owner_id AND p.owner_kind='thread'"
     out: dict[str, rules.AgentLater] = {}
     for keys, sql in (
-        (by_node, "SELECT n.id, t.title AS agent FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
+        (by_node, "SELECT n.id, t.id AS thread_id, t.title AS agent FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
                   f" {owner} WHERE n.later=1 AND n.id IN (SELECT value FROM json_each(?))"),
-        (by_document, user_ask.open_asks_sql("l.artifact_id AS id, t.title AS agent", joins=owner, by="all")
+        (by_document, user_ask.open_asks_sql("l.artifact_id AS id, t.id AS thread_id, t.title AS agent", joins=owner, by="all")
                       + " AND n.later=1 AND l.artifact_id IN (SELECT value FROM json_each(?))"),
     ):
         if not keys:
             continue
         for hit in db.execute(sql, (json.dumps(list(keys)),)).fetchall():
-            out[keys[str(hit["id"])]] = rules.AgentLater(agent=str(hit["agent"] or "its agent"))
+            out[keys[str(hit["id"])]] = rules.AgentLater(
+                agent=str(hit["agent"] or "its agent"), thread_id=hit["thread_id"])
     return out

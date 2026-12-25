@@ -15,7 +15,9 @@ from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
 from plans import ask_review, service
 from prompts import ask_review as text
 from tests.test_agent_later_asks import ASKS, _park, _task_ask
-from tests.test_ask_review import _at, sweep  # noqa: F401
+from tests.test_ask_review import sweep  # noqa: F401
+from tests.test_conductor_api_words import scene  # noqa: F401
+from tests.test_instruction_owners import workspace  # noqa: F401
 from tests.test_later_pile_lead import WHY, _day, _due, _his, rank  # noqa: F401
 from tests.test_later_pile_places import _add_user_task, db, person  # noqa: F401
 
@@ -212,3 +214,52 @@ def test_a_finished_review_covers_what_it_listed(db, sweep, rank):  # noqa: F811
             rank("place", key=key, place="later", reason=WHY)
     assert {one.split("@")[0] for one in ask_review.json.loads(_state(db).review_basis)} == set(keys)
     assert sweep(minutes=1) == sweep(minutes=2) == []
+
+
+@pytest.mark.parametrize("sealed_by", ["project", "chat"])
+def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypatch):  # noqa: F811
+    """A sealed chat's asks, an open chat's ask on a sealed document, and a sealed owner's older request."""
+    from registry.ownership import rehome_artifact
+    from tests.test_conductor_api_words import USER, _actor, _ask_review, _cloud_off, _document
+    from tools import attention_review
+
+    db = scene["db"]
+    db.execute("UPDATE projects SET conductor_thread_id=NULL")  # so the workspace agent places every ask
+    db.commit()
+
+    def ask(chat, project, document, reason):
+        node = service.add_node(scene[chat], kind="task", title="Read step", acceptance_criteria="Read", db=db).id
+        db.commit()
+        _ask_review(db, scene[chat], node, document, _actor(chat, project), reason)
+        db.commit()
+
+    def page() -> str:
+        rows = attention_review._rows(db, "agent", USER, None)
+        asks = attention_review.read_asks(db, USER, [row["key"] for row in rows])
+        return "\n".join(f"{one.head} {one.body}"
+                         for one in attention_review.ask_blocks(db, "agent", USER, rows, asks))
+
+    handed = _document(db, scene["root"], "sealed", "alpha", "handed.md", "PLAIN handed over")
+    ask("sealed", "beta", handed, "SEALED older request")
+    [row] = db.execute("SELECT integration,type,external_id FROM artifact_identities WHERE id=?", (handed,)).fetchall()
+    rehome_artifact(**dict(row), new_owner_thread_id="plain", actor_thread_id="sealed", authority="test",
+                    reason="handed over", source_path="tests", db=db)
+    db.commit()
+    with monkeypatch.context() as before_the_rule:  # two open requests on one document: older data only
+        before_the_rule.setattr("plans.one_open_ask.already_open", lambda *_args, **_kwargs: False)
+        ask("plain", "alpha", handed, "PLAIN newer request")
+    kept_there = _document(db, scene["root"], "plain", "beta", "kept.md", "Kept in the sealed project")
+    ask("plain", "alpha", kept_there, "Words about a sealed document")
+
+    before = page()
+    assert "SEALED errand" in before and "PLAIN newer request / SEALED older request" in before
+    assert "Words about a sealed document" in before
+    if sealed_by == "project":
+        _cloud_off(db)
+    else:
+        db.execute("UPDATE threads SET local_only=1 WHERE id IN ('sealed','worker','alpha-lead')")
+        db.commit()
+    after = page()
+    assert "SEALED" not in after and "PLAIN errand" in after
+    assert "PLAIN newer request / " in after  # the older request says why its words are missing
+    assert ("Words about a sealed document" in after) is (sealed_by == "chat")

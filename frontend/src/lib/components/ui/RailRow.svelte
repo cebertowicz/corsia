@@ -107,9 +107,9 @@
 {/snippet}
 
 {#if pick}
-	<button type="button" role={pick === 'one' ? 'radio' : 'checkbox'} aria-checked={checked} class="row pick {shown}" in:railMotion out:railMotion {onclick}>{@render inner()}</button>
+	<button type="button" role={pick === 'one' ? 'radio' : 'checkbox'} aria-checked={checked} class="row pick press-tint {shown}" in:railMotion out:railMotion {onclick}>{@render inner()}</button>
 {:else if interactive}
-	<button type="button" class="row {shown}" in:railMotion out:railMotion {onclick}>{@render inner()}</button>
+	<button type="button" class="row press-tint {shown}" in:railMotion out:railMotion {onclick}>{@render inner()}</button>
 {:else}
 	<div class="row {shown}" class:has-action={!!action} in:railMotion out:railMotion aria-current={shown === 'current' ? 'step' : undefined}>{@render inner()}</div>
 {/if}
@@ -123,7 +123,6 @@
 	}
 	button.row { cursor: pointer; }
 	button.row:hover { background: var(--bg-hover); color: var(--text-primary); }
-	button.row:active { background: var(--accent-wash); }
 	/* A checked pick keeps its wash under the pointer; the plain hover tint would otherwise win and grey it out. */
 	.row.pick.current:hover { background: var(--accent-wash); }
 	@media (prefers-reduced-motion: reduce) {

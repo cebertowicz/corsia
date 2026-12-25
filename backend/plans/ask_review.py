@@ -29,6 +29,7 @@ from infra.database import write_transaction
 from plans import plan_wake, service, withheld_projection
 from plans.ask_place_rules import LATER, TODAY
 from plans.ask_place_sources import read_asks
+from plans.withheld_projection import DocumentWords
 from prompts import ask_review as text
 
 #: The gap between reviews of one list, as for a plan's own Later (``plans.later_review``).
@@ -63,19 +64,22 @@ def basis(db, user_id: str, keys: Collection[str]) -> list[str]:
     return sorted(f"{key}@{ask.version}" for key, ask in read_asks(db, user_id, keys).items())
 
 
-def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The rows this lead places: their own project's lead is this one, and it may read their words."""
+def placed_by(db, user_id: str, lead_id: str, rows: list[dict[str, Any]], *,
+              documents: DocumentWords) -> list[dict[str, Any]]:
+    """The rows this lead places, as it may read them: their own project's lead is this one, and
+    neither the chat that asked nor the document asked about is withheld from it.
+    """
     leads: dict[str | None, bool] = {}
     for project_id in {row["source"].get("project_id") for row in rows}:
         ranker = ranker_for(db, user_id, project_id)[1]
         leads[project_id] = ranker is not None and ranker["thread_id"] == lead_id
-    shown = withheld_projection.for_activity(rows, recipient=lead_id, db=db)
-    return [row for row, read in zip(rows, shown, strict=True)
+    shown = withheld_projection.for_activity(rows, recipient=lead_id, db=db, documents=documents)
+    return [read for row, read in zip(rows, shown, strict=True)
             if leads[row["source"].get("project_id")] and read["title"] == row["title"]]
 
 
 def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, placed: Callable[[], list[dict[str, Any]]],
-          now: str) -> str | None:
+          documents: DocumentWords, now: str) -> str | None:
     """Open the scope's review if one is due; the lead's id when it was woken.
 
     This runs every minute for every list, so what costs least is asked first. ``placed`` returns the
@@ -88,7 +92,7 @@ def sweep(read_db, db, *, user_id: str, scope: str, lead_id: str, placed: Callab
     if not _judges(read_db, lead_id):
         return None
     rows = placed()
-    mine = placed_by(read_db, user_id, lead_id, rows)
+    mine = placed_by(read_db, user_id, lead_id, rows, documents=documents)
     today_empty = int(not any(row["place"] == TODAY for row in rows))
     why = _why(read_db, review, user_id=user_id, lead_id=lead_id, mine=mine,
                emptied=bool(today_empty and review.today_empty == 0), now=now)

@@ -162,7 +162,7 @@ _PINNED_BODIES = {
         if "dead_letter_events" in tables:
             db.execute(CREATE_INDEX)
     ''',
-    232: '''
+    233: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "activity_rank_nudges" not in tables:
@@ -186,7 +186,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION, 232})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -410,7 +410,7 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "ON dead_letter_events(internal_event, external_id)"
     )
 
-    from infra.migration_232_to_233_activity_reviews import COLUMNS as REVIEW_COLUMNS
+    from infra.migration_233_to_234_activity_reviews import COLUMNS as REVIEW_COLUMNS
     assert REVIEW_COLUMNS == (
         ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
         ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),

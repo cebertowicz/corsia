@@ -19,7 +19,7 @@ from tests.test_later_pile_places import AGENT, _activity, _add_user_task, _clie
 from tests.test_plan_decisions import _draft_kwargs
 
 PERSON = PlanActor(None, "user", None, kind="user")
-SET_ASIDE = {"by": "agent", "reason": "agent_later", "note": "Owner"}
+SET_ASIDE = {"by": "agent", "reason": "agent_later", "note": "Owner", "written_by": "owner"}
 
 
 def _id() -> str:

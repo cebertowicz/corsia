@@ -84,7 +84,7 @@ def _his(db, key: str, place: str, until: str | None = None) -> None:  # noqa: F
 def test_a_lead_sets_aside_every_kind_of_ask_the_same_in_both_lists(db, rank, ask):  # noqa: F811
     key = ask["key"]
     assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
-    reason = {"by": "lead", "reason": "set_aside", "note": WHY, "name": "Project lead"}
+    reason = {"by": "lead", "reason": "set_aside", "note": WHY, "written_by": "lead", "name": "Project lead"}
     assert _views(rank, key) == [("later", reason)] * 2
     assert rank.sent == [("user", "project")]
     ask["answer"]()

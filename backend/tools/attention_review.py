@@ -18,9 +18,12 @@ from core.token_estimation import _estimate_tokens
 from infra import config
 from infra.activity_queue_base import flat
 from infra.database import write_transaction
-from plans.public import annotate_places, ask_pages, ask_place, ask_review, asker_dates, open_asks_sql, read_asks
+from plans.public import (
+    Withheld, annotate_places, ask_pages, ask_place, ask_review, asker_dates, open_asks_sql, read_asks,
+)
 from prompts import ask_review as text
 from registry.priorities_ownership import agent_priorities_files
+from tools.withheld_documents import document_words
 
 #: Calls made together race for the next page; each loser reads the list again and takes the one after.
 _TRIES = 8
@@ -97,7 +100,7 @@ def ask_blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], ask
     """Each ask as its page shows it, oldest first: when it was raised never changes with a move."""
     now = datetime.now(timezone.utc)
     dates = asker_dates(db, user_id, asks)
-    reasons = _review_reasons(db, rows)
+    reasons = _review_reasons(db, thread_id, rows)
     reader = db.execute('SELECT title FROM threads WHERE id=?', (thread_id,)).fetchone()['title']
     blocks = []
     for row in rows:
@@ -118,7 +121,7 @@ def _rows(db, thread_id: str, user_id: str, project_id: str | None) -> list[dict
 
     rows = activity_lists(db, user_id, project_id=project_id, view='activity')[0]
     annotate_places(db, user_id, rows)
-    return ask_review.placed_by(db, user_id, thread_id, rows)
+    return ask_review.placed_by(db, user_id, thread_id, rows, documents=document_words(thread_id, db=db))
 
 
 def _record(db, user_id: str, scope: str, review: ask_review.Review, thread_id: str,
@@ -190,19 +193,25 @@ def _decision_text(detail: dict[str, Any]) -> str:
     return ' '.join([*said, *([f'Options: {options}'] if options else [])])
 
 
-def _review_reasons(db, rows: list[dict[str, Any]]) -> dict[str, str]:
-    """What each document's open review requests ask, newest first, whole: a row's title is cut."""
+def _review_reasons(db, thread_id: str, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """What each document's open review requests ask, newest first, whole: a row's title is cut.
+
+    A row is judged by the chat that asked last, so an older request this lead may not read is
+    judged here, and says why its words are missing.
+    """
+    withheld = Withheld(thread_id, db=db)
     documents = [row['detail']['artifact_id'] for row in rows if row['kind'] == 'review']
     said: dict[str, list[str]] = {}
     if documents:
         for hold in db.execute(
-            open_asks_sql('l.artifact_id, h.reason', by='all')
+            open_asks_sql('l.artifact_id, h.reason, p.owner_kind, p.owner_id', by='all')
             + ' AND l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY h.created_at DESC, h.id DESC',
             (json.dumps(documents),),
         ):
             asked = said.setdefault(str(hold['artifact_id']), [])
-            if hold['reason'] and hold['reason'] not in asked:
-                asked.append(hold['reason'])
+            reason = withheld.owner(hold['owner_kind'], hold['owner_id']) or hold['reason']
+            if reason and reason not in asked:
+                asked.append(reason)
     return {document: ' / '.join(asked) for document, asked in said.items()}
 
 

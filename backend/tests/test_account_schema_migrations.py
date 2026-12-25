@@ -399,8 +399,13 @@ def test_an_upgrade_runs_once_keeps_the_bulletin_ledger_and_leaves_one_private_b
         assert (result.migrated, result.from_version, result.to_version) == (True, V041_VERSION, SCHEMA_VERSION)
         assert (_ledger(db), _ddl(db, _BULLETIN_TABLES)) == (ledger, ddl)
         assert db.execute("SELECT * FROM system_bulletin_identity").fetchall() == identity
-        # A step may add a setting of its own; the stored ones stay as they were.
-        assert set(settings) <= set(db.execute("SELECT * FROM settings").fetchall())
+        # A step may add a setting of its own; the stored ones stay as they were, except that
+        # 232 -> 233 renames the key inside the CORSIA agent's.
+        old = ("corsia_agent_thread_id", '{"session_id": "thread-1"}', "2026-01-02T00:00:00+00:00")
+        renamed = (old[0], '{"thread_id": "thread-1"}', old[2])
+        assert old in settings
+        expected = {renamed if row == old else row for row in settings}
+        assert expected <= set(db.execute("SELECT * FROM settings").fetchall())
         assert db.execute("SELECT id,config FROM connections ORDER BY id").fetchall() == configs
         assert db.execute("SELECT id,model,vendor_account_id FROM llm_usage").fetchall() == usage
         assert db.execute("SELECT thread_id,provider,account_id FROM thread_vendor_accounts").fetchall() == [
@@ -498,7 +503,7 @@ def test_the_sign_in_step_starts_from_v041_and_its_changes_roll_back_with_its_ca
 
 
 def test_the_ladder_has_every_step_up_to_current_each_under_its_own_number() -> None:
-    assert SCHEMA_VERSION == 233
+    assert SCHEMA_VERSION == 234
     steps = range(V041_VERSION, SCHEMA_VERSION)
     assert sorted(MIGRATIONS) == list(steps)
     # A step's name says which version it starts from. One was named for what it does instead.

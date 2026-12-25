@@ -65,6 +65,7 @@ def _last_nudge(db, user_id, scope) -> tuple[str | None, frozenset[str]]:
 def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: str, now: str) -> str | None:
     """Note one list's new items and open its review if due; the lead's id when a review woke it."""
     from api.attention import activity_queue
+    from tools.withheld_documents import document_words
 
     if _instant(now) is None:
         raise ValueError('invalid activity sweep timestamp')
@@ -82,7 +83,8 @@ def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: s
         return rows
 
     return ask_review.sweep(read_db, db, user_id=user_id, scope=project_id or WORKSPACE_SCOPE,
-                            lead_id=thread_id, placed=placed, now=now)
+                            lead_id=thread_id, placed=placed,
+                            documents=document_words(thread_id, db=read_db), now=now)
 
 
 # Compare queue keys before writing so the note and its deduplication stamp commit together.

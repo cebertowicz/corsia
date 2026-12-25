@@ -16,5 +16,5 @@ def _indexes(db) -> set[str]:
 def test_fresh_schema_has_checkpoint_listing_index():
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
-        assert SCHEMA_VERSION == 233
+        assert SCHEMA_VERSION == 234
         assert "checkpoints_listing" in _indexes(db)

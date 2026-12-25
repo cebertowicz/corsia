@@ -135,6 +135,46 @@ async def test_every_new_page_is_filled_then_released(chrome):
     assert socket.closed
 
 
+GONE = -32001
+LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True}, browser_ua_hints._FRAMES]
+
+
+@pytest.mark.parametrize(("under", "answer", "expected"), [
+    ("page", {"error": {"code": GONE}}, LET_GO),  # refused as too late: the parent lets go, then attaches again
+    ("page", {"error": {"code": -32000}}, []),
+    ("page", {"result": {}}, []),
+    (None, {"error": {"code": GONE}}, []),  # a page has no parent to let it go
+])
+async def test_only_a_frame_release_refused_as_too_late_goes_through_its_parent(chrome, under, answer, expected):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await HintKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    socket.push({"method": "Target.attachedToTarget", **({"sessionId": under} if under else {}),
+                 "params": {"sessionId": "held", "waitingForDebugger": True}})
+    await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("held"))
+    release = next(m["id"] for m in socket.sent if m["method"] == "Runtime.runIfWaitingForDebugger")
+    before = len(socket.sent)
+    socket.push({"id": release, **answer})
+    await _drained(socket)
+    sent = socket.sent[before:]
+    assert [(m["method"], m["sessionId"], m["params"]) for m in sent] == [("Target.setAutoAttach", "page", p) for p in expected]
+    # The same answer again, and a parent that refuses both messages, lead to nothing further.
+    for request in [release, *(m["id"] for m in sent)]:
+        socket.push({"id": request, "error": {"code": GONE}})
+    await _drained(socket)
+    assert len(socket.sent) == before + len(expected) and keeper._releases == {}
+    await keeper.stop()
+
+
+async def _drained(socket: _Chrome, done=lambda: True) -> None:
+    """Wait until the keeper has read everything pushed so far and done() holds."""
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if socket.inbox.empty() and done():
+            return
+    raise AssertionError("the keeper did not get there")
+
+
 async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
     socket = chrome["socket"] = _Chrome(fail_on="Emulation.setUserAgentOverride")
     keeper = HintKeeper(browser_ua_hints.CdpClient("ws://browser"), "UA", {})

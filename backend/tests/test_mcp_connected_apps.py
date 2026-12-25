@@ -373,7 +373,7 @@ def test_workspace_corsia_proposes_an_app_for_all_projects(connected_apps_client
     actor["thread_id"] = "workspace"
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 
@@ -397,7 +397,7 @@ def test_agent_added_apps_and_accounts_have_the_same_reach(connected_apps_client
     client, db, actor = connected_apps_client
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
     actor["thread_id"] = thread_id
@@ -417,7 +417,7 @@ def test_workspace_agent_asked_by_provenance_is_server_resolved(connected_apps_c
     db.execute("UPDATE threads SET title='Asked agent' WHERE id='thread-a'")
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 

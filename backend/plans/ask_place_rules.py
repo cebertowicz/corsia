@@ -49,6 +49,7 @@ class AgentLater:
 
     agent: str
     reason: str | None = None
+    thread_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class Placement:
     reason: str | None = None
     date: str | None = None
     note: str | None = None  # the lead's or the agent's own words
+    written_by: str | None = None  # the chat whose words ``note`` holds
     overdue_days: int | None = None  # asker's date only: 0 on the day, n once past
     name: str | None = None  # the lead's name, on a lead's placement
 
@@ -72,6 +74,7 @@ class Placement:
             out["date"] = self.date
         if self.note:
             out["note"] = self.note
+            out["written_by"] = self.written_by
         if self.name:
             out["name"] = self.name
         return out
@@ -211,7 +214,8 @@ def _set_aside(sides: _Sides, overdue: int | None) -> Placement | None:
     if sides.person_later:
         return Placement(LATER, "person", "set_aside", overdue_days=overdue)
     if sides.agent is not None:
-        return Placement(LATER, "agent", "agent_later", note=_agent_note(sides.agent), overdue_days=overdue)
+        return Placement(LATER, "agent", "agent_later", note=_agent_note(sides.agent),
+                         written_by=sides.agent.thread_id, overdue_days=overdue)
     return None
 
 
@@ -226,13 +230,15 @@ def _lead_rules(
     if sides.lead_place == TODAY:
         if _later_instant(row.get("asker_set_at"), row.get("lead_set_at")):
             return None  # the asker re-dated after the pull-up: rule 8 decides
-        return Placement(TODAY, "lead", "pulled_up", note=row.get("lead_reason"), overdue_days=overdue)
+        return Placement(TODAY, "lead", "pulled_up", note=row.get("lead_reason"),
+                         written_by=row.get("lead_id"), overdue_days=overdue)
     if sides.lead_place != LATER or not sides.lead_counts:
         return None
     until = row.get("lead_until")
     if until and date.fromisoformat(until) <= today:
         return None  # its day has come: rules 8 and 9 decide
-    return Placement(LATER, "lead", "set_aside", until, note=row.get("lead_reason"), overdue_days=overdue)
+    return Placement(LATER, "lead", "set_aside", until, note=row.get("lead_reason"),
+                     written_by=row.get("lead_id"), overdue_days=overdue)
 
 
 def _asker_ahead(sides: _Sides, today: date) -> Placement | None:

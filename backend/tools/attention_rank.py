@@ -17,6 +17,7 @@ from tools.attention_place import PLACES, place, split_version
 from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
 from tools.delegation import _require_context
+from tools.withheld_documents import document_words
 
 
 def _age_seconds(raised_at: str | None, now: datetime) -> int | None:
@@ -106,7 +107,8 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, option
             return set_refusal(pages)
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         if operation == 'read':
-            return _read(db, user_id, scope, withhold_for_activity(rows, recipient=thread_id, db=db))
+            return _read(db, user_id, scope, withhold_for_activity(
+                rows, recipient=thread_id, db=db, documents=document_words(thread_id, db=db)))
         return _set(db, thread_id, user_id, project_id, scope, rows, items)
     finally:
         db.close()
