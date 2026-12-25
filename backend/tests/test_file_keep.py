@@ -48,7 +48,7 @@ def test_child_keep_applies_to_whole_entry_and_can_be_renewed(db, tmp_path):
     file = root / "result.txt"
     file.write_text("a")
     areas = WorkAreas(db, workspace=tmp_path)
-    assert areas.entry_for(file)[1] == root.parent
+    assert areas.entry_for(file)[1] == root
     write_keep(file, kind="agent", by_id="agent", source="manual", db=db, at=(now - timedelta(days=80)).isoformat())
     state = keep_state(root, db, now, areas=areas)
     assert state["kept"] and state["source"] == "manual"
@@ -87,7 +87,7 @@ def test_unresolved_registration_keeps_entry_and_live_predicate(db, tmp_path):
     workspace.mkdir()
     alias.symlink_to(workspace, target_is_directory=True)
     thread = make_thread(db, prefix='alias-keep')
-    entry = workspace / '.threads' / thread / 'scratch'
+    entry = workspace / '.threads' / thread / 'scratch' / 'notes'
     child = entry / 'result.md'
     entry.mkdir(parents=True)
     child.write_text('x')
@@ -131,7 +131,7 @@ def test_unresolved_person_registration_excludes_entry(db, tmp_path):
     alias = tmp_path / 'alias'
     workspace.mkdir()
     alias.symlink_to(workspace, target_is_directory=True)
-    entry = workspace / '.threads' / 'agent' / 'scratch'
+    entry = workspace / '.threads' / 'agent' / 'scratch' / 'notes'
     entry.mkdir(parents=True)
     child = entry / 'mine.md'
     child.write_text('x')
@@ -162,7 +162,7 @@ def test_inventory_protects_nested_linked_worktree_and_person_file(db, tmp_path,
     repo = tmp_path / "repo"
     admin = repo / ".git" / "worktrees" / "linked"
     admin.mkdir(parents=True)
-    entry = tmp_path / ".threads" / "agent" / "scratch"
+    entry = tmp_path / ".threads" / "agent" / "scratch" / "copies"
     worktree = entry / "nested" / "copy"
     worktree.mkdir(parents=True)
     (admin / "gitdir").write_text(str(worktree / ".git"))
@@ -215,7 +215,7 @@ def test_inventory_failure_fails_closed(db, tmp_path, monkeypatch):
     monkeypatch.setattr(areas_module, "list_registered_repo_policies", fail)
     areas = WorkAreas(db, workspace=tmp_path)
     assert not areas.valid
-    assert areas.entry_for(tmp_path / ".threads" / "agent" / "scratch") is None
+    assert areas.entry_for(tmp_path / ".threads" / "agent" / "scratch" / "notes") is None
 
 
 def test_person_keep_route_auth_and_pane(integration_client):
@@ -645,4 +645,4 @@ def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_pat
         db.set_trace_callback(None)
     assert str(paths[-2]) not in locations
     assert marks[paths[-1]][0][1] == 'manual'
-    assert len(statements) == 5
+    assert len(statements) == 6

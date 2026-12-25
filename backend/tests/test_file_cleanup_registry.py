@@ -17,6 +17,7 @@ from registry import path_spelling
 from registry.keep_store import write_keep
 from registry.ownership import rehome_artifact
 from registry.shared_principals import UI_PRINCIPAL
+from tests.cleanup_script_helpers import register_script
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
     AGENT, MOMENTS, SOON, agent, at, db, holding_folders, make_file, make_folder, register, removals, state_of,
     workspace,
@@ -54,7 +55,7 @@ def _add_project(db, home: Path) -> None:  # noqa: F811
 
 
 @pytest.mark.parametrize("moment", MOMENTS)
-@pytest.mark.parametrize("what", ["a registration", "a hand-over", "a repository", "a waiting draft"])
+@pytest.mark.parametrize("what", ["a registration", "a hand-over", "a repository", "a waiting draft", "a script"])
 def test_whatever_is_committed_before_the_record_stops_the_removal(
         db, workspace, agent, at, what, moment):  # noqa: F811
     entry = make_folder(agent / "draft")  # A loose entry, where registrations count.
@@ -70,13 +71,14 @@ def test_whatever_is_committed_before_the_record_stops_the_removal(
             actor_thread_id=AGENT, authority="owner", reason="handed over", source_path="test", db=db), db.commit()),
         "a repository": lambda: _register_repository(db, repo),
         "a waiting draft": lambda: create_draft(thread, "email", str(page.relative_to(workspace)), b"work", db=db),
+        "a script": lambda: register_script(db, thread, page),
     }[what])
 
     report = cleanup.run_cleanup(db, now=SOON)
 
     assert ran and page.read_text() == "work" and (entry / "sub" / "result.txt").exists()
     assert report.removed == report.refused == report.unread == [] and removals(db) == []
-    if what == "a waiting draft" and moment == "as the lock is taken":
+    if what in ("a waiting draft", "a script") and moment == "as the lock is taken":
         assert report.kept == report.put_back == [entry]
     else:
         assert report.kept + report.put_back == [entry]

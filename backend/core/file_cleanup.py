@@ -26,7 +26,7 @@ from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
 from registry.keep_areas import WorkAreas
 from registry.keep_state import rollout_date
-from registry.keep_walk import entry_facts
+from registry.keep_walk import EntryFacts, entry_facts
 
 #: FK6: approved design, project owner's decision 2026-12-01.
 LEAVING_WINDOW = timedelta(days=2)
@@ -66,7 +66,7 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
 
 
 def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
-         report: CleanupReport) -> dict[Entry, tuple[float, float | None]]:
+         report: CleanupReport) -> dict[Entry, EntryFacts]:
     """The entries due by ``now``, each with the facts it was walked with.
 
     An agent's own entries that leave soon after go in ``report.leaving``.
