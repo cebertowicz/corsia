@@ -329,6 +329,65 @@ def test_a_name_synced_from_another_file_is_not_removed_by_this_one(tmp_path: Pa
     assert "mail.triaged" in REGISTRY.events and "mail.other" in REGISTRY.events
 
 
+def moved_skill(tmp_path: Path, name: str, text: str) -> str:
+    """A workflow file at ``tmp_path/<name>/measures.yaml``, beside its SKILL.md."""
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    (folder / "measures.yaml").write_text(text)
+    return str(folder / "measures.yaml")
+
+
+MOVED_TEXT = small("rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1")
+
+
+def test_a_moved_file_syncs_a_new_version_from_its_new_path(tmp_path: Path) -> None:
+    connection = db()
+    old = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
+    assert {item["status"] for item in sync_skill(connection, old, MOVED_TEXT)["items"]} == {"added"}
+    Path(old).parent.rename(tmp_path / "llm-pr-review-v2")  # the folder, file and all, moves
+    new = str(tmp_path / "llm-pr-review-v2" / "measures.yaml")
+    moved = sync_skill(connection, new, MOVED_TEXT)
+    assert {item["status"] for item in moved["items"]} == {"moved v1→v2"}
+    rows = connection.execute(
+        "SELECT version,spec_json,file_path,file_sha256,removed FROM measure_definitions WHERE name='rate' ORDER BY version"
+    ).fetchall()
+    assert [row[0] for row in rows] == [1, 2]
+    assert rows[0][2] == old and rows[0][4] == 0  # the older row keeps its old path, untouched
+    assert (rows[1][1], rows[1][2], rows[1][3], rows[1][4]) == (rows[0][1], new, rows[0][3], 0)
+    again = sync_skill(connection, new, MOVED_TEXT)
+    assert {item["status"] for item in again["items"]} == {"unchanged"}
+    assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 2
+
+
+def test_the_same_content_from_a_second_path_is_unchanged_while_the_first_file_still_exists(tmp_path: Path) -> None:
+    connection = db()
+    first = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
+    sync_skill(connection, first, MOVED_TEXT)
+    copy = moved_skill(tmp_path, "llm-pr-review-copy", MOVED_TEXT)
+    result = sync(connection, owner_thread_id=OWNER, path=copy, text=MOVED_TEXT, workflows=owned(copy))
+    assert {item["status"] for item in result["items"]} == {"unchanged"}
+    assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 1
+
+
+def test_a_moved_workflow_file_is_attributed_again_and_carries_version_attr(tmp_path: Path, monkeypatch) -> None:
+    from core import agent_kpi_read
+
+    connection = db()
+    text = small("rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1",
+                 extra="version_attr: pr\n")
+    old = moved_skill(tmp_path, "llm-pr-review", text)
+    sync_skill(connection, old, text)
+    Path(old).parent.rename(tmp_path / "llm-pr-review-v2")  # the folder, file and all, moves
+    new = str(tmp_path / "llm-pr-review-v2" / "measures.yaml")
+    sync_skill(connection, new, text)
+    monkeypatch.setattr(agent_kpi_read, "thread_workflow_owners",
+                        lambda _owner, _db: {"llm-pr-review": WorkflowOwner(tmp_path / "llm-pr-review-v2", OWNER)})
+    rows = agent_kpi_read.definitions(connection, OWNER)
+    assert len(rows) == 2 and {row["workflow"] for row in rows} == {"llm-pr-review"}
+    assert all(row["version_attr"] == "pr" for row in rows)  # the update after the insert stamps the new row
+
+
 def test_the_removal_row_keeps_the_prior_spec_with_removed_set_and_rebuild_skips_it() -> None:
     wider = MEASURES.replace("kpis:", "  mail.sorted:\n    attributes: {message_ref: id}\n    dedupe: [message_ref]\nkpis:")
     connection = db()

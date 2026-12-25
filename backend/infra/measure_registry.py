@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from collections import deque
@@ -246,6 +247,13 @@ def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str
     for kind, name, normalized in items:
         row = latest.get((kind, name))
         if row and row[1] == normalized and not row[2]:
+            if row[3] != path and not os.path.exists(row[3]):
+                # The stored file is gone: the folder moved, so a new version of the same definition names
+                # the new path. A file still at the stored path is a second copy declaring the same name.
+                version = row[0] + 1
+                inserts.append((owner, kind, name, version, normalized, path, sha, now, 0))
+                changes.append({"name": name, "status": f"moved v{row[0]}→v{version}"})
+                continue
             changes.append({"name": name, "status": "unchanged"})
             continue
         version = 1 if row is None else row[0] + 1
