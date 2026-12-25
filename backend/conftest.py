@@ -238,9 +238,12 @@ def _no_host_pinned_harness(monkeypatch, tmp_path_factory):
     fails as a download failure would. Other pinned runtimes keep their own tests' roots.
     """
     from connections import PINNED_HARNESSES
-    from tools import managed_runtime
+    from tools import managed_runtime, previous_runtime
 
     empty = tmp_path_factory.mktemp("no-host-pinned-harness")
+    usable = previous_runtime.usable_runtime_path
+    monkeypatch.setattr(previous_runtime, "usable_runtime_path", lambda kind, *, root=None: usable(
+        kind, root=empty if root is None and kind in PINNED_HARNESSES else root))
     for name in ("installed_runtime_path", "pinned_executable_path", "remove_other_versions", "ensure_runtime"):
         real = getattr(managed_runtime, name)
 
