@@ -13,10 +13,11 @@ from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
 from infra.database import get_db, write_transaction
 from infra.product_events import emit_product_event
-from plans.public import annotate_places, ask_review, thread_paused_since
+from plans.public import annotate_places, ask_arrivals, ask_review, thread_paused_since
+from prompts.ask_review import ARRIVALS_NOTE
 
-# The note lands in the ranker's context on its next turn, and attention_rank returns every
-# item, so the key list only names what arrived. 500 characters (about a dozen task keys,
+# The note lands in the ranker's context on its next turn, and its details keep every key for
+# the arrivals read, so the key list only names what arrived. 500 characters (about a dozen task keys,
 # a few hundred tokens at most) keeps a burst of arrivals to one short line in that context.
 KEYS_MAX_CHARS = 500
 
@@ -76,7 +77,7 @@ def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: s
     )
     if not ranker or ranker['thread_id'] != thread_id:
         return None
-    _note_new_items(db, user_id, project_id, thread_id, now, rows, last_note)
+    _note_new_items(read_db, db, user_id, project_id, thread_id, now, rows, last_note)
 
     def placed() -> list[dict]:
         annotate_places(read_db, user_id, rows)
@@ -88,7 +89,7 @@ def _sweep_scope(read_db, db, user_id: str, project_id: str | None, thread_id: s
 
 
 # Compare queue keys before writing so the note and its deduplication stamp commit together.
-def _note_new_items(db, user_id: str, project_id: str | None, thread_id: str, now: str,
+def _note_new_items(read_db, db, user_id: str, project_id: str | None, thread_id: str, now: str,
                     rows: list[dict], last_note: tuple[str | None, frozenset[str]]) -> None:
     scope = project_id or WORKSPACE_SCOPE
     seen = last_note[1]
@@ -99,6 +100,7 @@ def _note_new_items(db, user_id: str, project_id: str | None, thread_id: str, no
         return
     # Stamp the whole queue, so a key that leaves and returns is new again.
     keys = json.dumps(sorted(row['key'] for row in rows))
+    judge = f' {ARRIVALS_NOTE}' if ask_review.has_priorities(read_db, thread_id) else ''
     with write_transaction(db, scope='activity_rank_nudge') as tx:
         # Another sweep may have nudged this scope while the queue was read.
         if _last_nudge(tx, user_id, scope) != last_note:
@@ -109,9 +111,9 @@ def _note_new_items(db, user_id: str, project_id: str | None, thread_id: str, no
         items = 'item' if new == 1 else 'items'
         summary = (f'Activity: {new} new {items} waiting on the person, auto-ordered by urgency '
                    f'(keys: {key_list}). Review the order with attention_rank (tools_load names=["attention_rank"]) '
-                   'when you next work through Activity.')
+                   f'when you next work through Activity.{judge}')
         append_thread_context_note(tx, thread_id=thread_id, summary=summary,
-                                   details={'chip': None, 'kind': 'activity_rank', REOFFER_UNWRITTEN: True})
+                                   details={'chip': None, REOFFER_UNWRITTEN: True, **ask_arrivals.note_details(scope, new_keys)})
         tx.execute('INSERT INTO activity_rank_nudges(user_id,scope,last_enqueued_at,seen_keys) VALUES(?,?,?,?) '
                    'ON CONFLICT(user_id,scope) DO UPDATE SET last_enqueued_at=excluded.last_enqueued_at, '
                    'seen_keys=excluded.seen_keys', (user_id, scope, now, keys))

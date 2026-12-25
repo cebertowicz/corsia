@@ -26,32 +26,32 @@ from registry.priorities_ownership import agent_priorities_files
 from tools.withheld_documents import document_words
 
 #: Calls made together race for the next page; each loser reads the list again and takes the one after.
-_TRIES = 8
+TRIES = 8
 
 
 def read_review(db, thread_id: str, user_id: str, project_id: str | None, scope: str, page: Any) -> str:
     """One page of this lead's open review; the next unread one when ``page`` is None."""
     number = page
-    for _ in range(_TRIES):
+    for _ in range(TRIES):
         review = ask_review.stored(db, user_id, scope)
         if review.review_lead != thread_id:
             return text.NO_REVIEW
         marks = _marks(review)
         number = len(marks) + 1 if page is None else page
-        if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= len(marks) + 1:
-            return text.PAGE_AHEAD.format(page=number, next=len(marks) + 1)
+        if refusal := page_ahead(number, marks):
+            return refusal
         try:
             files = priorities(db, thread_id)
         except (OSError, UnicodeError) as error:
             logger.warning('activity review page {} unread scope={} cause={}', number, scope, type(error).__name__)
             return text.PAGE_FAILED.format(page=number, cause='a priorities file could not be opened')
-        rows = _rows(db, thread_id, user_id, project_id)
+        rows = placed(db, thread_id, user_id, listed(db, user_id, project_id))
         asks = read_asks(db, user_id, [row['key'] for row in rows])
         served = None
         if files:
             served = ask_pages.cut([*files, *ask_blocks(db, thread_id, user_id, rows, asks)], marks, number)
             if number <= len(marks):
-                return _page(db, user_id, served, number, len(marks) + 1)
+                return page_text(db, user_id, served, number, len(marks) + 1, text.PAGE_NEXT_REVIEW)
         state = None
         if served is not None and served.after is not None:
             state = json.dumps({'marks': [*marks, served.after], 'of': served.of})
@@ -60,11 +60,18 @@ def read_review(db, thread_id: str, user_id: str, project_id: str | None, scope:
             continue
         if served is None:
             return text.NO_PRIORITIES
-        shown = _page(db, user_id, served, number, number + 1)
+        shown = page_text(db, user_id, served, number, number + 1, text.PAGE_NEXT_REVIEW)
         logger.info('activity review page scope={} page={} of={} asks={} tokens={}',
                     scope, number, served.of, len(rows), _estimate_tokens(shown))
         return shown
     return text.PAGE_FAILED.format(page=number, cause='other reads of it were under way')
+
+
+def page_ahead(number: Any, marks: list[list[Any]]) -> str | None:
+    """Why page ``number`` can't be read yet, or None: a page starts where the one before it ended."""
+    if isinstance(number, int) and not isinstance(number, bool) and 1 <= number <= len(marks) + 1:
+        return None
+    return text.PAGE_AHEAD.format(page=number, next=len(marks) + 1)
 
 
 def unread(db, user_id: str, scope: str, thread_id: str) -> tuple[int, int] | None:
@@ -115,12 +122,17 @@ def ask_blocks(db, thread_id: str, user_id: str, rows: list[dict[str, Any]], ask
     return sorted(blocks, key=lambda block: block.order)
 
 
-def _rows(db, thread_id: str, user_id: str, project_id: str | None) -> list[dict[str, Any]]:
-    """The asks this lead places and may read, one its agent set aside included, each with its place."""
+def listed(db, user_id: str, project_id: str | None) -> list[dict[str, Any]]:
+    """Every ask on the list, one its agent set aside included, each with its place."""
     from api.attention import activity_lists
 
     rows = activity_lists(db, user_id, project_id=project_id, view='activity')[0]
     annotate_places(db, user_id, rows)
+    return rows
+
+
+def placed(db, thread_id: str, user_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Those this lead places and may read."""
     return ask_review.placed_by(db, user_id, thread_id, rows, documents=document_words(thread_id, db=db))
 
 
@@ -140,11 +152,11 @@ def _marks(review: ask_review.Review) -> list[list[Any]]:
     return json.loads(review.review_pages)['marks'] if review.review_pages else []
 
 
-def _page(db, user_id: str, page: ask_pages.Page, number: int, following: int) -> str:
+def page_text(db, user_id: str, page: ask_pages.Page, number: int, following: int, more: str) -> str:
     """The page as the lead reads it; an earlier page read again still names the next unread one."""
     today = [text.PAGE_TODAY.format(today=ask_place.person_today(db, user_id)[0].isoformat())] if number == 1 else []
     title = (text.PAGE_ASKS if page.asks else text.PAGE_PRIORITIES).format(page=number, of=page.of)
-    ends = text.PAGE_LAST if page.after is None else text.PAGE_NEXT_REVIEW.format(page=following)
+    ends = text.PAGE_LAST if page.after is None else more.format(page=following)
     return '\n'.join([*today, title, page.lines, ends])
 
 

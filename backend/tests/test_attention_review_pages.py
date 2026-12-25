@@ -30,7 +30,7 @@ def _review(rank, page=None) -> str:  # noqa: F811
 
 def _read_all(rank, between=lambda page: None) -> list[str]:  # noqa: F811
     """Every page of the open review, each call asking only for the next one."""
-    pages = []
+    pages: list[str] = []
     while not pages or not pages[-1].endswith(text.PAGE_LAST):
         pages.append(_review(rank))
         assert len(pages) < 200
@@ -234,7 +234,7 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
         db.commit()
 
     def page() -> str:
-        rows = attention_review._rows(db, "agent", USER, None)
+        rows = attention_review.placed(db, "agent", USER, attention_review.listed(db, USER, None))
         asks = attention_review.read_asks(db, USER, [row["key"] for row in rows])
         return "\n".join(f"{one.head} {one.body}"
                          for one in attention_review.ask_blocks(db, "agent", USER, rows, asks))

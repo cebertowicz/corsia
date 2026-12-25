@@ -11,8 +11,9 @@ from infra.product_events import emit_product_event
 from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
-from plans.public import ask_place, read_asks, withhold_for_activity
-from prompts.ask_review import CONTINUE_REVIEW
+from plans.public import ask_arrivals, ask_place, read_asks, withhold_for_activity
+from prompts.ask_review import CONTINUE_ARRIVALS, CONTINUE_REVIEW
+from tools.attention_arrivals import read_arrivals
 from tools.attention_place import PLACES, place, split_version
 from tools.attention_review import read_review, set_refusal, unread
 from tools.base import Tool
@@ -95,7 +96,11 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, option
         if operation == 'place':
             answer = place(db, thread_id, user_id, key=options.get('key'), to=options.get('place'),
                            until=options.get('until'), reason=options.get('reason'))
-            return f'{answer} {CONTINUE_REVIEW}' if unread(db, user_id, scope, thread_id) else answer
+            if unread(db, user_id, scope, thread_id):
+                return f'{answer} {CONTINUE_REVIEW}'
+            if ask_arrivals.stored(db, user_id, scope).under_way(thread_id):
+                return f'{answer} {CONTINUE_ARRIVALS}'
+            return answer
         if not ranker or ranker['thread_id'] != thread_id:
             return _refusal(ranker)
         # A project without a conductor reads the workspace order. The workspace
@@ -103,6 +108,8 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None, option
         queue_project = None if scope == 'workspace' else project_id
         if operation == 'read' and options.get('review'):
             return read_review(db, thread_id, user_id, queue_project, scope, options.get('page'))
+        if operation == 'read' and options.get('arrivals'):
+            return read_arrivals(db, thread_id, user_id, queue_project, scope, options.get('page'))
         if operation == 'set' and (pages := unread(db, user_id, scope, thread_id)):
             return set_refusal(pages)
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
@@ -135,8 +142,13 @@ class AttentionRankTool(Tool):
                 'for example `Waits: newsletter and internal events`. State only what the item or '
                 'priorities show; if unsure, say what it waits for. A date or a condition belongs to '
                 'the line it is written on, never to a neighbouring one; copy it with the words that '
-                'say what it is, or leave it out. read returns the current order. Call when a passive '
-                'note lists unranked items, and when your scope priorities change.')
+                'say what it is, or leave it out. read returns the current order. read with arrivals: '
+                'true returns your priorities, then each item that reached Activity since your last '
+                'arrivals read, with its own text; read with review: true returns the open review\'s '
+                'pages: your priorities, then every ask you place. Both come a page at a time: with no '
+                'page, each call returns the next page you haven\'t read, so call again until a page '
+                'says `last page`. Call when a passive note lists new items, and when a review wake '
+                'asks you to.')
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -150,6 +162,7 @@ class AttentionRankTool(Tool):
             'until': {'type': 'string', 'description': 'YYYY-MM-DD'},
             'reason': {'type': 'string', 'maxLength': REASON_MAX_CHARS},
             'page': {'type': 'integer', 'minimum': 1},
+            'arrivals': {'type': 'boolean'},
             'review': {'type': 'boolean'},
         }, 'required': ['operation']}
 

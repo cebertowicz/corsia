@@ -21,7 +21,7 @@ from prompts import ask_review as text
 #: (``core.tool_result_projection``); the difference is room for the reference line added to it.
 PAGE_TOKENS = 4_000
 
-FILES, ASKS = "0", "1"  # a block's section, first in its order
+FILES, ASKS, NOTES = "0", "1", "2"  # a block's section, first in its order
 _FRAME = "\n".join((
     text.PAGE_TODAY.format(today="2026-12-30"), text.PAGE_ASKS.format(page=9999, of=9999),
     max(text.PAGE_NEXT_REVIEW, text.PAGE_NEXT_ARRIVALS, key=len).format(page=9999),
@@ -30,7 +30,7 @@ _FRAME = "\n".join((
 
 @dataclass(frozen=True)
 class Block:
-    """One priorities file or one ask. ``order`` sorts it and stays the same across moves."""
+    """One priorities file, one ask, or one line about asks. ``order`` sorts it and stays the same across moves."""
 
     order: tuple[str, ...]
     version: str
@@ -51,7 +51,7 @@ class Page:
 def cut(blocks: list[Block], marks: list[list[Any]], number: int) -> Page:
     """Page ``number`` of a reading; ``marks`` holds where page 2 and each later page begin."""
     index, start = (0, 0) if number == 1 else _find(blocks, marks[number - 2])
-    asks = index >= len(blocks) or blocks[index].order[0] == ASKS
+    asks = index >= len(blocks) or blocks[index].order[0] != FILES
     pieces, index, start = _fill(blocks, index, start)
     after = _mark(blocks[index], start) if index < len(blocks) else None
     of = number
@@ -76,10 +76,10 @@ def _find(blocks: list[Block], mark: list[Any]) -> tuple[int, int]:
 
 
 def _fill(blocks: list[Block], index: int, start: int) -> tuple[list[str], int, int]:
-    """Whole blocks of one section while they fit; one too long for a page of its own is split."""
+    """Whole blocks while they fit, files never beside asks; one too long for a page of its own is split."""
     pieces: list[str] = []
-    section = blocks[index].order[0] if index < len(blocks) else ASKS
-    while index < len(blocks) and blocks[index].order[0] == section:
+    files = index < len(blocks) and blocks[index].order[0] == FILES
+    while index < len(blocks) and (blocks[index].order[0] == FILES) == files:
         block, row = blocks[index], len(pieces) + 1
         whole = _piece(block, row, start, len(block.body))
         if _fits([*pieces, whole]):
@@ -98,6 +98,8 @@ def _piece(block: Block, row: int, start: int, end: int) -> str:
     part, goes_on = block.body[start:end], end < len(block.body)
     if block.order[0] == FILES:
         return f"{block.head}{text.PAGE_CONTINUED if start else ''}:\n{part.strip(chr(10))}"
+    if block.order[0] == NOTES:
+        return f"{block.head}{text.PAGE_CONTINUED if start else ''}: {part.strip()}"
     if not block.body:
         return f"{row}. {block.head}, {text.PAGE_NO_TEXT}"
     return (f"{row}. {block.head}, text{text.PAGE_CONTINUED if start else ''}: \"{part.strip()}\""

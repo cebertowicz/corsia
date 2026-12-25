@@ -194,11 +194,14 @@ def _write(tx, user_id: str, scope: str, now: str, **values: Any) -> None:
 
 def _judges(db, lead_id: str) -> bool:
     """Whether this lead can take a review: its plan isn't stopped, and a priorities file ranks its work."""
+    plan = db.execute("SELECT state FROM plans WHERE owner_kind='thread' AND owner_id=?", (lead_id,)).fetchone()
+    return (plan is None or plan["state"] == "active") and has_priorities(db, lead_id)
+
+
+def has_priorities(db, lead_id: str) -> bool:
+    """Whether a priorities file ranks this lead's work: without one it has nothing to judge an ask against."""
     from registry.priorities_ownership import agent_priorities_files
 
-    plan = db.execute("SELECT state FROM plans WHERE owner_kind='thread' AND owner_id=?", (lead_id,)).fetchone()
-    if plan is not None and plan["state"] != "active":
-        return False
     return any(path.is_file() for path in agent_priorities_files(lead_id, workspace=Path(config.WORKSPACE), db=db))
 
 

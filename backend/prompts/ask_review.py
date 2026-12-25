@@ -35,6 +35,8 @@ PAGE_EMPTY = "None of the asks left to read is still waiting on the person."
 PAGE_NEXT_REVIEW = "next page: {page} (not done: read it next)"
 PAGE_NEXT_ARRIVALS = "next page: {page} (not done: call attention_rank read with arrivals: true again)"
 PAGE_LAST = "last page"
+PAGE_GONE = "No longer waiting on the person"
+PAGE_NOT_YOURS = "Not yours to place"
 
 NO_REVIEW = "No review is open for this scope. read returns the current order."
 NO_PRIORITIES = (
@@ -46,7 +48,20 @@ PAGE_FAILED = (
     "Error: Page {page} couldn't be read: {cause}. Nothing was changed. "
     "Stop this review; the next trigger runs it again."
 )
+NO_ARRIVALS = "No new items since your last arrivals read."
+ARRIVALS_FAILED = (
+    "Error: Page {page} couldn't be read: {cause}. Nothing was changed. "
+    "Leave the new items in Today; the same call reads this page again later."
+)
 CONTINUE_REVIEW = "Continue with read."
+CONTINUE_ARRIVALS = "Continue with read with arrivals: true."
+
+#: Added to the note on new asks, for a lead with priorities to judge them by.
+ARRIVALS_NOTE = (
+    "To judge them, call attention_rank read with arrivals: true. It returns your priorities, then "
+    "each new item with its own text. For one that can wait under your priorities, use attention_rank "
+    "place to set it in Later, with a reason. Leave the rest in Today."
+)
 SET_UNREAD = (
     "Error: `set` replaces the whole order, and you haven't read {pages} of this review yet. "
     "Read {them} first, or use `place` for one ask."
