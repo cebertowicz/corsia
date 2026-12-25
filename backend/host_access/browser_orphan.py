@@ -72,6 +72,15 @@ def _headless_mode(process: psutil.Process, profile: str) -> str:
     return _HEADLESS if "--headless=new" in argv else _VISIBLE
 
 
+def _birth_holds(process: psutil.Process, birth: float) -> bool:
+    """Whether the recorded birth is this process's. A record an older build saved holds the
+    wall-clock ``create_time()``; only a reused pid could match that by chance, and the rest of
+    the proof still has to hold. The start time a clock change doesn't move is the primary form."""
+    if identity.process_start_time(process) == birth:
+        return True
+    return identity.process_create_time(process) == birth
+
+
 def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
     """The one answer to whether an orphaned Chrome group, found or recorded, is ours to stop.
 
@@ -80,7 +89,7 @@ def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
     """
     try:
         process = identity.process_for_identity(pid)
-        if not (process.is_running() and identity.process_create_time(process) == birth
+        if not (process.is_running() and _birth_holds(process, birth)
                 and process.ppid() == 1 and process.uids().real == os.getuid() and os.getpgid(pid) == pid
                 and _is_chrome_main(process)):
             return None
@@ -142,8 +151,11 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
         return
     try:
         process = identity.process_for_identity(pid)
-        birth = identity.process_create_time(process)
-        if not process.is_running() or _started_after_lock(birth, profile) or not _is_chrome_main(process):
+        # The lock's mtime is a wall-clock time, so the staleness check keeps the wall-clock read;
+        # the stop check below compares the recorded birth on the start-time scale.
+        created = identity.process_create_time(process)
+        birth = identity.process_start_time(process)
+        if not process.is_running() or _started_after_lock(created, profile) or not _is_chrome_main(process):
             return  # a stale lock: its pid is gone or now belongs to another program
         if (pid in owned_pids or process.ppid() != 1 or process.uids().real != os.getuid()
                 or os.getpgid(pid) != pid):
@@ -171,7 +183,7 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
 def _daemon_is_ours(pid: int, birth: float, directory: Path, session: str) -> bool | None:
     try:
         process = identity.process_for_identity(pid)
-        if (not process.is_running() or identity.process_create_time(process) != birth
+        if (not process.is_running() or identity.process_start_time(process) != birth
                 or process.uids().real != os.getuid() or os.getpgid(pid) != pid):
             return None
         executable = process.exe()
@@ -199,7 +211,7 @@ def _stop_daemon(path: Path, directory: Path) -> None:
         raw, _ = identity.read_regular_sidecar(path, 64)
         pid = identity.parse_pid_sidecar(raw)
         process = identity.process_for_identity(pid)
-        birth = identity.process_create_time(process)
+        birth = identity.process_start_time(process)
         _stop_record(pid, partial(_daemon_is_ours, pid, birth, directory, session))
     except identity.BrowserPidAbsent:
         return
@@ -220,6 +232,7 @@ def _stop_chrome(path: Path, directory: Path) -> None:
         if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1
                 or not isinstance(birth, (int, float)) or not isinstance(profile, str) or not profile):
             return
+        # The saved birth may be either value: an older build saved the wall-clock create time.
         _stop_record(pid, partial(_chrome_is_ours, pid, birth, profile))
     except (ValueError, KeyError, TypeError, psutil.Error, OSError, identity.BrowserIdentityError):
         if isinstance(pid, int):

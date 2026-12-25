@@ -41,6 +41,7 @@ from host_access.process_launch import (
     prepare_spawn,
 )
 from host_access.redaction import REDACTED
+from infra.process_start import start_time
 
 
 PROCESS_OWNER_MARKER_ENV = "CORSIA_PROCESS_OWNER_MARKER"
@@ -195,17 +196,16 @@ def fingerprint_executable(process: psutil.Process) -> tuple[str, str]:
     return executable, hashlib.sha256(encoded).hexdigest()
 
 
-def _process_creation_fingerprint(pid: int) -> str:
+def _process_creation_fingerprint(pid: int, read: Callable[[psutil.Process], float] = start_time) -> str:
     try:
-        process = psutil.Process(pid)
-        create_time = process.create_time()
-        if not math.isfinite(create_time):
+        started = read(psutil.Process(pid))
+        if not math.isfinite(started):
             raise ProcessBindingError(
                 "process creation identity is unavailable"
             )
-        # The owner binds PID reuse, not executable replacement. Creation time
+        # The owner binds PID reuse, not executable replacement. The start time
         # remains readable after TERM while macOS can already deny ``exe()``.
-        material = f"{pid}\0{create_time:.6f}"
+        material = f"{pid}\0{started:.6f}"
     except (psutil.Error, OSError) as exc:
         raise ProcessBindingError(
             "process creation identity is unavailable"

@@ -16,6 +16,8 @@ import sys
 
 import psutil
 
+from infra.process_start import start_time
+
 
 NAMESPACE_RE = re.compile(r"^corsia-[a-z0-9_-]+$")
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -51,36 +53,52 @@ class BrowserSidecars:
 
 
 def creation_fingerprint(pid: int) -> str:
-    process = process_for_identity(pid)
-    create_time = process_create_time(process)
-    return creation_fingerprint_material(pid, create_time)
+    return creation_fingerprint_material(pid, process_start_time(process_for_identity(pid)))
 
 
-def creation_fingerprint_material(pid: int, create_time: float) -> str:
-    return hashlib.sha256(f"{pid}\0{create_time:.6f}".encode()).hexdigest()
+def creation_fingerprint_material(pid: int, started: float) -> str:
+    return hashlib.sha256(f"{pid}\0{started:.6f}".encode()).hexdigest()
+
+
+def _read(read, unavailable: str, denied: type[Exception]):
+    try:
+        return read()
+    except psutil.NoSuchProcess as exc:
+        raise BrowserPidAbsent from exc
+    except psutil.AccessDenied as exc:
+        raise denied(unavailable) from exc
+    except OSError as exc:
+        raise BrowserIdentityError(unavailable) from exc
+
+
+def _read_or_exiting(read, unavailable: str):
+    """One read a live daemon always answers; an exiting one refuses it, or gives nothing, before it is a zombie."""
+    value = _read(read, unavailable, BrowserExitTornRead)
+    if not value:
+        raise BrowserExitTornRead(unavailable)
+    return value
 
 
 def process_for_identity(pid: int) -> psutil.Process:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         raise BrowserIdentityError("browser daemon identity is invalid")
-    try:
-        return psutil.Process(pid)
-    except psutil.NoSuchProcess as exc:
-        raise BrowserPidAbsent from exc
-    except (psutil.AccessDenied, OSError) as exc:
-        raise BrowserIdentityError("browser daemon identity is unavailable") from exc
+    return _read(lambda: psutil.Process(pid), "browser daemon identity is unavailable", BrowserIdentityError)
+
+
+def _finite_time(read) -> float:
+    when = _read(read, "browser daemon identity is unavailable", BrowserIdentityError)
+    if not math.isfinite(when):
+        raise BrowserIdentityError("browser daemon identity is unavailable")
+    return when
 
 
 def process_create_time(process: psutil.Process) -> float:
-    try:
-        create_time = process.create_time()
-    except psutil.NoSuchProcess as exc:
-        raise BrowserPidAbsent from exc
-    except (psutil.AccessDenied, OSError) as exc:
-        raise BrowserIdentityError("browser daemon identity is unavailable") from exc
-    if not math.isfinite(create_time):
-        raise BrowserIdentityError("browser daemon identity is unavailable")
-    return create_time
+    return _finite_time(process.create_time)
+
+
+def process_start_time(process: psutil.Process) -> float:
+    """For identities only: a clock change doesn't move it. Compare a wall-clock time with ``process_create_time``."""
+    return _finite_time(lambda: start_time(process))
 
 
 def executable_fingerprint_for_path(path: Path) -> tuple[str, str]:
@@ -97,16 +115,7 @@ def executable_fingerprint_for_path(path: Path) -> tuple[str, str]:
 
 
 def executable_fingerprint_for_process(process: psutil.Process) -> tuple[str, str]:
-    try:
-        executable = process.exe()
-    except psutil.NoSuchProcess as exc:
-        raise BrowserPidAbsent from exc
-    except psutil.AccessDenied as exc:
-        raise BrowserExitTornRead("browser daemon executable identity is unavailable") from exc
-    except OSError as exc:
-        raise BrowserIdentityError("browser daemon executable identity is unavailable") from exc
-    if not executable:
-        raise BrowserExitTornRead("browser daemon executable identity is unavailable")
+    executable = _read_or_exiting(process.exe, "browser daemon executable identity is unavailable")
     return executable_fingerprint_for_path(Path(executable))
 
 
@@ -227,7 +236,7 @@ def browser_process_identity(
     ):
         raise BrowserIdentityError("browser daemon environment identity changed")
     observed_again = creation_fingerprint(pid)
-    fingerprint = creation_fingerprint_material(pid, create_time)
+    fingerprint = creation_fingerprint_material(pid, process_start_time(process))
     if observed_again != fingerprint:
         raise BrowserIdentityChanged("browser daemon identity changed")
     return fingerprint, executable_fingerprint
@@ -306,16 +315,7 @@ def read_sidecars(socket_dir: Path, session: str) -> BrowserSidecars:
 
 
 def daemon_environment_matches(process: psutil.Process, *, session: str, socket_dir: Path) -> bool:
-    try:
-        env = process.environ()
-    except psutil.NoSuchProcess as exc:
-        raise BrowserPidAbsent from exc
-    except psutil.AccessDenied as exc:
-        raise BrowserExitTornRead("browser daemon environment identity is unavailable") from exc
-    except OSError as exc:
-        raise BrowserIdentityError("browser daemon environment identity is unavailable") from exc
-    if not env:  # A live daemon always has an environment; an exiting one serves none before it is a zombie.
-        raise BrowserExitTornRead("browser daemon environment identity is unavailable")
+    env = _read_or_exiting(process.environ, "browser daemon environment identity is unavailable")
     return (
         env.get("AGENT_BROWSER_DAEMON") == "1"
         and env.get("AGENT_BROWSER_SESSION") == session

@@ -32,18 +32,7 @@ def server():
     proc.wait()
 
 
-@pytest.fixture
-def move_clock(monkeypatch):
-    """Move the clock since psutil was loaded: the boot time, a wall-clock value, moves with it."""
-    boot_time = psutil.boot_time()
-
-    def move(seconds: float) -> None:
-        monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: boot_time + seconds)
-
-    move(0)
-    return move
-
-
+# The move_clock fixture lives in conftest.py so every clock-change test shares it.
 # A CORSIA that loaded psutil after the change sees no change, so (2, 0) is a record read after CORSIA restarts.
 @pytest.mark.parametrize(("written", "read"), [(0, 2), (0, -2), (2, 0), (-2, 0)])
 def test_a_clock_change_does_not_lose_the_running_server(tmp_path, server, move_clock, written, read):

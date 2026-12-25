@@ -21,10 +21,18 @@ OrphanResult = Literal["stopped", "already_gone", "unverified"]
 
 
 def _still_ours(row: dict[str, Any], pgid: int) -> bool | None:
+    """Whether the group's recorded leader still holds it. A record an older build saved holds the
+    wall-clock fingerprint, so that form is accepted too. Either one names the pid and an exact
+    start, so a reused pid matches neither."""
+    from psutil import Process
+
     from host_access.processes import ProcessBindingError, _process_creation_fingerprint
 
     try:
-        return _process_creation_fingerprint(pgid) == row["creation_fingerprint"]
+        return (
+            _process_creation_fingerprint(pgid) == row["creation_fingerprint"]
+            or _process_creation_fingerprint(pgid, Process.create_time) == row["creation_fingerprint"]
+        )
     except ProcessBindingError:
         return None
 
