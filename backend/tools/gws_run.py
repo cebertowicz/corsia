@@ -92,12 +92,13 @@ def install_missing_gws() -> None:
     """
     from connections.pinned_harness import install_pinned
     from infra.platform_paths import app_bundle_root
-    from tools.managed_runtime import ManagedRuntimeError, installed_runtime_path
+    from tools.managed_runtime import ManagedRuntimeError, installed_runtime_path, remove_other_versions
 
     if app_bundle_root() is not None or installed_runtime_path("gws") is not None:
         return
     try:
         install_pinned("gws")
+        remove_other_versions("gws")
     except ManagedRuntimeError as exc:
         log.warning("could not set up CORSIA's gws copy: %s", exc)
 
