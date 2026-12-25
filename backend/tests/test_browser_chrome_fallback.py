@@ -184,7 +184,7 @@ async def test_a_grant_ending_clears_the_fallback_browser_and_leaves_the_saved_p
     chromes["failing"] = _timeout()
     await fake.owner.run("a", ["open", "about:blank"])
     saved, runtime = str(browser_launch.profile_dir("a")), fake.owner._sessions["a"]
-    assert runtime.record.site_profile == saved
+    assert runtime.record.site_profile == saved and fake.site_profiles == [saved]
     records.arm(saved, "https://example.com")
     records.end(saved, "https://example.com")
     cleared = []

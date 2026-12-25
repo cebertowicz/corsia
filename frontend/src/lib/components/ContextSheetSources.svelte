@@ -63,7 +63,7 @@
 	{#if onOpenSource && source.actionLabel}
 		<button
 			type="button"
-			class="ctx-source-row actionable"
+			class="ctx-source-row actionable press-tint"
 			aria-label="{source.actionLabel || 'Show details'} for {detail}{source.tags?.length ? `, ${source.tags.join(', ')}` : ''}{source.pendingEdit ? `, ${PENDING_EDIT_LABEL}` : ''}"
 			title={source.actionLabel || detail}
 			onclick={() => onOpenSource?.(source)}

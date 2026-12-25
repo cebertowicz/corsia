@@ -77,7 +77,7 @@ Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 | `model.load.failed` | Load attempt returned an error | backend |
 | `model.unloaded` | Model unloaded | backend |
 | `model.pin` / `model.unpin` | Per-model pin toggled on the daemon | backend |
-| `model.switched` | Active model for a session changed | backend + frontend |
+| `model.switched` | Active model for a thread changed | backend + frontend |
 
 ### Local model server restart
 
@@ -534,7 +534,7 @@ transactional, exact, and survives an analytics store that was never enabled.
 | wake admission (attempts) | `continuation_triggers.attempt` |
 | delivery outcome | `continuation_triggers.state` / `.reason` |
 | wake deferral and failure | `continuation_triggers.state` / `.deferrals` / `.reason` |
-| wake cost | `llm_usage.cost_usd`, joined through `sessions` |
+| wake cost | `llm_usage.cost_usd`, joined through `threads` |
 | dedupe | **not observable** — see below |
 | rollup freshness | `plans.revision`, `plan_nodes.updated_at` |
 

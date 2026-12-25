@@ -36,7 +36,7 @@
     "backend/registry/service.py": 504,
     "backend/subagents/child_thread.py": 560,
     "backend/subagents/codex_app_server.py": 900,
-    "backend/subagents/codex_runtime.py": 1229,
+    "backend/subagents/codex_runtime.py": 877,
     "backend/subagents/codex_runtime_events.py": 651,
     "backend/tools/delegation.py": 411,
     "backend/tools/filesystem_effects.py": 662,

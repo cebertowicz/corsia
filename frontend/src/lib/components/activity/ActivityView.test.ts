@@ -42,7 +42,7 @@ import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 import { activityOpenRequest, openActivity } from '$lib/stores/activityOpen';
 import { activityWorkspaceKey } from '$lib/stores/activityWorkspace';
-import { closeArtifactTab, consumeTabLanding, threadWorkspaces } from '$lib/stores/artifactWorkspace';
+import { closeArtifactTab, consumeTabLanding, openArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
 import { token, user } from '$lib/stores/auth';
 
@@ -425,6 +425,34 @@ describe('Activity browser steps', () => {
 		await settle();
 		expect(get(activityPhoneItem)!.tabsOpen).toBe(false);
 		expect(pane().textContent).toContain('Enter your password.');
+	});
+
+	it('brings a tab the phone’s sheet could not close to the front, so its reason is what the person sees', async () => {
+		mobile.store!.set(true);
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const key = activityWorkspaceKey('project-1');
+		const browser = get(threadWorkspaces)[key]!.activeTabId!;
+		openArtifactTab(key, { artifactId: 'art-held', path: '/held.md', title: 'held.md' });
+		const held = get(threadWorkspaces)[key]!.activeTabId!;
+		setActiveTab(key, browser);
+		await settle();
+		get(activityPhoneItem)!.artifact!.onTabs();
+		await settle();
+		closeTab.mockImplementationOnce(async (_key, _tab, bringIntoView) => { bringIntoView(); });
+		document.querySelector<HTMLButtonElement>('button[aria-label="Close held.md"]')!.click();
+		await settle();
+		expect(closeTab).toHaveBeenLastCalledWith(key, expect.objectContaining({ instanceId: held }), expect.any(Function), true);
+		expect(get(threadWorkspaces)[key]!.activeTabId).toBe(held);
+		expect(document.querySelector('button[aria-label="Close held.md"]')).toBeNull();
 	});
 });
 
