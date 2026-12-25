@@ -183,7 +183,8 @@ def scene(workspace, monkeypatch):  # noqa: F811
     db.execute("UPDATE threads SET project_id='beta' WHERE id IN ('sealed','worker')")
     db.commit()
     yield {"db": db, "sealed": sealed, "plain": plain, "worker": worker, "phase": phase, "task": task, "step": step,
-           "errand": errand, "waits": waits, "linked": linked, "doc": sealed_doc, "root": workspace}
+           "errand": errand, "waits": waits, "linked": linked, "doc": sealed_doc, "root": workspace,
+           "decision": decision["id"]}
     db.close()
 
 
@@ -192,6 +193,8 @@ def _paths(scene, reader="agent") -> dict[str, tuple[str, dict]]:
     return {
         "/api/attention/queue": ("/api/attention/queue", {"view": "activity"}),
         "/api/attention/queue (dock)": ("/api/attention/queue", {}),
+        "/api/attention/items/{key}": (f"/api/attention/items/task:{scene['task']}", {}),
+        "/api/attention/items/{key} (decision)": (f"/api/attention/items/decision:{scene['decision']}", {}),
         "/api/attention/raised": ("/api/attention/raised", {}),
         "/api/attention/rollup": ("/api/attention/rollup", {"parent_thread_id": reader}),
         "/api/plans/activity/scopes/workspace": ("/api/plans/activity/scopes/workspace", {}),

@@ -51,6 +51,10 @@ class _Reader:
             out["ranker"] = project_withheld(ranker, words=words) if words else ranker
         return out
 
+    def item(self, answer: dict) -> dict:
+        """One item, which is shaped as its row."""
+        return self._rows([answer])[0]
+
     def raised(self, answer: dict) -> dict:
         """Generic raised rows, which no Activity row draws."""
         words = self._artifact_words(answer["items"])
@@ -148,6 +152,7 @@ class _Reader:
 #: (``test_conductor_api_words.py`` fails when a new one is missing here).
 READS: dict[str, Callable[[_Reader, dict], dict]] = {
     "/api/attention/queue": _Reader.queue,
+    "/api/attention/items/{key}": _Reader.item,
     "/api/attention/raised": _Reader.raised,
     "/api/attention/rollup": _Reader.raised,
     "/api/attention/{artifact_id}/review": _Reader.review,
