@@ -222,12 +222,12 @@ class EmailDraftTool(Tool):
         face, size, font_note = await _font(backend, account_id)
         quiet.extend([font_note] if font_note else [])
         # A save that does not name attachments keeps the ones the open draft already carries.
-        paths = kwargs.get("attachments")
-        if paths is None:
-            paths = [entry.get("path") for entry in draft_target(existing).get("attachments") or []]
-        limit, applies_to_message = await backend.attachment_limit(account_id) if paths else (None, False)
+        files, check = kwargs.get("attachments"), attachments.inspect
+        if files is None:
+            files, check = draft_target(existing).get("attachments") or [], attachments.keep
+        limit, applies_to_message = await backend.attachment_limit(account_id) if files else (None, False)
         try:
-            attached = await asyncio.to_thread(attachments.inspect, thread_id, paths, limit)
+            attached = await asyncio.to_thread(check, thread_id, files, limit)
         except DraftRefused as exc:
             if str(exc).startswith("Not sent: "):
                 raise DraftRefused("Draft not saved: " + str(exc).removeprefix("Not sent: ")) from None

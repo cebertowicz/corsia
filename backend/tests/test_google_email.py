@@ -394,6 +394,25 @@ async def test_a_resave_with_a_kept_file_that_is_gone_is_refused_and_changes_not
     assert _row(first["draft_id"])["target_json"] == before
 
 
+async def test_a_resave_with_a_kept_file_that_changed_is_refused_until_the_file_is_named(mail):
+    """New contents reach the draft only when the agent attaches them on purpose, never with a new wording."""
+    root = _tray(mail, "map.png", "waiver.pdf")
+    first = await _draft(mail, attachments=["map.png", "waiver.pdf"])
+    before = _row(first["draft_id"])["target_json"]
+    size = (root / "waiver.pdf").stat().st_size
+    (root / "waiver.pdf").write_bytes(b"x" * size)  # The same size, so the draft's view would look the same.
+    out = await EmailDraftTool().execute(
+        _thread_id=mail.thread, account_id=mail.account, draft_id=first["draft_id"],
+        to=["sam@example.com"], subject="Lunch", body="Noon works?",
+    )
+    assert out.startswith("Error: Draft not saved: attachment waiver.pdf changed")
+    assert _row(first["draft_id"])["target_json"] == before
+
+    second = await _draft(mail, draft_id=first["draft_id"], attachments=["map.png", "waiver.pdf"])
+    assert _recorded_attachments(second) == ["map.png", "waiver.pdf"]
+    assert _row(first["draft_id"])["target_json"] != before
+
+
 async def test_a_caller_outside_the_accounts_reach_is_refused_with_the_exact_text(mail):
     from tests.registry_helpers import make_thread
 
