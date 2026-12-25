@@ -31,6 +31,7 @@ import tempfile
 from pathlib import Path
 
 from infra import startup_progress
+from infra.db_hold_spans import span
 from infra.fs_durability import fsync_file
 
 log = logging.getLogger(__name__)
@@ -231,17 +232,22 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
     # Push the written pages down before cloning, whichever process wrote them.
-    fsync_file(source)
-    if has_wal:
-        fsync_file(wal)
-    _clone_file(source, target)
+    with span("backup_sync"):
+        fsync_file(source)
+        if has_wal:
+            fsync_file(wal)
+    with span("backup_clone"):
+        _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:
         if has_wal:
-            _clone_file(wal, target_wal)
+            with span("backup_clone"):
+                _clone_file(wal, target_wal)
         snapshot = sqlite3.connect(target)
         try:
-            version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
+            # The first read has no -shm to use, so SQLite reads the whole cloned WAL to index it.
+            with span("backup_open"):
+                version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
             if version != expected_user_version:
                 raise CloneInconsistent(
                     f"cloned database reads user_version {version}, expected {expected_user_version}"
@@ -249,7 +255,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_io(snapshot):
+                with span("backup_fold"), startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")

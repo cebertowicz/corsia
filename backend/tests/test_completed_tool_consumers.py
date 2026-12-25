@@ -242,6 +242,7 @@ async def test_codex_completed_failure_reaches_exact_terminal_owner(
     from core._tool_result_delivery_support import ToolResultBindingError
     from infra.database import get_db
     from subagents import codex_runtime, harness_tool_bridge
+    from subagents import codex_turn_settlement
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_state import _LIVE, _LiveCodex
     from subagents.codex_tool_requests import ToolRequests
@@ -283,7 +284,7 @@ async def test_codex_completed_failure_reaches_exact_terminal_owner(
         raise ToolResultBindingError("api_key=synthetic-private-binding")
 
     async def exited(code, stderr):
-        await codex_runtime._finish_transport_exit("thread-1", live, session, code, stderr,
+        await codex_turn_settlement._finish_transport_exit("thread-1", live, session, code, stderr,
                                                   lambda _thread, frame: frames.append(frame))
 
     session._on_exit = exited
@@ -322,6 +323,7 @@ async def test_managed_codex_typed_failure_refuses_queued_second_effect(
     from core._tool_result_delivery_support import ToolResultBindingError
     from infra.database import get_db
     from subagents import codex_runtime, harness_tool_bridge
+    from subagents import codex_turn_settlement
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_state import _LIVE, _LiveCodex
     from subagents.codex_tool_requests import ToolRequests
@@ -368,7 +370,7 @@ async def test_managed_codex_typed_failure_refuses_queued_second_effect(
         raise ToolResultBindingError("first canonical persistence failed")
 
     async def exited(code, stderr):
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             "thread-1", live, session, code, stderr,
             lambda _thread, frame: frames.append(frame),
         )
