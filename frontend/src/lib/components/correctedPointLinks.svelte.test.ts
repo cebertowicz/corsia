@@ -92,6 +92,12 @@ describe('a name under a corrected point', () => {
 		link('Welcome letters, under “Check the addresses”').click();
 		await vi.waitFor(() => expect(focusPlanNode).toHaveBeenCalledWith('planner', 'k1', 'nest'));
 	});
+	it('still says which name is the step when both names are long', async () => {
+		await listed([point({ about: [task({ title: 'Compare the delivery times every supplier quoted', step_title: null, plan_target: { thread_id: 'planner', node_id: 'k1', step_id: 'nest', step_title: 'Check the sources the quotes were taken from' } })] })]);
+		const [shown] = links().map((button) => button.textContent!.trim());
+		expect(shown).toMatch(/^Compare.*…\S.*, under “Check.*…\S.*from”$/);
+		expect(shown.length).toBeLessThanOrEqual(60);
+	});
 	it('is no link, and says why, for a file the agent’s chat may not show', async () => {
 		await listed([point({ about: [], instruction_file: { path: 'standards/letters.md', name: 'letters.md', private: false, outside_project: true } })]);
 		expect(links()).toEqual([]);

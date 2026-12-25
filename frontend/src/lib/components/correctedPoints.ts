@@ -106,16 +106,22 @@ export function wentWrongText(item: Point): string {
 	return item.about ? 'You stated a rule. No mistake was recorded.' : 'What went wrong: not recorded';
 }
 
-/** One line for each task, shortened as a whole, so a line never holds two shortened names. */
+const UNDER = 28;
+/** A subagent's task opens as the step it was done under, so its line names the step too, and shortening never takes the words between them. */
+function taskText(task: string, step: string | null | undefined): string {
+	if (!step) return named(task);
+	const under = `, under “${shortenMiddle(step, UNDER)}”`;
+	return shortenMiddle(task, NAME - under.length) + under;
+}
+
+/** One line for each task. */
 function aboutLines(about: About[]): Line[] {
 	if (!about.length) return [{ text: 'not known' }];
 	const shown = about.filter((task) => !task.private).map((task): Line => {
 		const title = task.title ?? 'a task with no name';
 		const at = task.plan_target;
-		// A subagent's task opens as the step it was done under, so the line names the step too.
-		const under = at?.step_title ? `, under “${at.step_title}”` : '';
 		return {
-			text: named(`${task.step_title ? `${title} (${task.step_title})` : title}${under}`),
+			text: taskText(task.step_title ? `${title} (${task.step_title})` : title, at?.step_title),
 			...(at ? { opens: { kind: 'task', thread: at.thread_id, node: at.node_id, step: at.step_id } } : {}),
 		};
 	});
