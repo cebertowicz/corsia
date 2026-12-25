@@ -270,7 +270,6 @@ async def switch_model(
 ) -> ModelSwitchOutcome | SwitchRequest | object:
     """Freeze one FIFO cut, then resolve it now or at its next natural wake."""
     from infra.db_async import run_in_db
-    from infra.held_reply_messages import announce_taken_back
     from infra.model_switches import request_switch
     from thread.model_runtime import broadcast_pending_switch, broadcast_switch_inputs
 
@@ -309,7 +308,6 @@ async def switch_model(
         )
     broadcast_pending_switch(request)
     await broadcast_switch_inputs(request)
-    await announce_taken_back(request.held_sends)
     if request.waiting_for_source:
         from infra.thread_execution import drive_idle_thread
 

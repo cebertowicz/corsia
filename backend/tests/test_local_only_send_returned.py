@@ -1,6 +1,6 @@
-"""A queued message from a Local only agent waits for the person when its switch changes course.
+"""A queued message from a Local only agent waits for the person when a switch moves it to a cloud model.
 
-A message accepted for a switch's local destination runs on another model when that switch fails or
+A message accepted for a local model runs on another one when a switch takes the queue along, fails or
 is replaced. If that model is a cloud one, the message leaves the queue and waits for the person,
 as it would have if it were sent now. The send tool, admission, the switch and the approval run
 unstubbed; both threads have a Turn open, so inputs queue and no model is called.
@@ -247,6 +247,164 @@ async def test_a_message_still_on_the_source_is_checked_when_the_switch_is_repla
     assert _rows(QUEUE) == [("first", destination), ("last", destination)]
     assert _rows(HELD) == [(WORDS, "held")]
     assert [held["removed_message_id"] for held in request.held_sends] == ["send-1"]
+
+
+async def _asked_first(_choose) -> None:
+    """The source can't run its next input, and then the person picks the cloud model."""
+    _source_stops()
+    await _replaced_by(CLOUD)()
+
+
+async def _asked_again(choose) -> None:
+    await choose()
+    _source_stops()
+    await _replaced_by(CLOUD)()
+
+
+async def _turn_ends(choose) -> None:
+    from infra.thread_driver import finish_turn as end_turn
+    from infra.thread_execution import drive_terminal_settlement
+
+    await choose()
+    _refused()
+    db = get_db()
+    try:
+        settlement = end_turn("busy", outcome="completed", ended_at="t3", successor_turn_id="next",
+                              boot_epoch="test", db=db)
+        db.commit()
+    finally:
+        db.close()
+    assert settlement.successor is None
+    await drive_terminal_settlement(settlement)
+
+
+async def _thread_wakes(choose) -> None:
+    from infra.thread_execution import drive_thread
+
+    await choose()
+    _source_stops()
+    await drive_thread("recipient")
+
+
+async def _switch_is_driven(choose) -> None:
+    from thread.model_pending import drive_pending_model_switch
+
+    await choose()
+    _source_stops()
+    await drive_pending_model_switch("recipient")
+
+
+async def _picks_cloud() -> None:
+    await _replaced_by(CLOUD)()
+
+
+async def _picks_local_then_cloud() -> None:
+    await _replaced_by(OTHER_LOCAL)()
+    await _replaced_by(CLOUD)()
+
+
+def _refused() -> None:
+    """The next input on the source was refused before anything was written."""
+    db = get_db()
+    try:
+        db.execute("UPDATE messages SET write_outcome='proved_no_write' WHERE id='first'")
+        db.commit()
+    finally:
+        db.close()
+
+
+def _source_stops() -> None:
+    _refused()
+    db = get_db()
+    try:
+        finish_turn(db, "busy")
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def on_local(switched, monkeypatch):  # noqa: F811
+    """A recipient on a local model with a turn open, and nothing that would start the new model."""
+    from infra import state
+    from thread.model_state import ModelSwitchSuperseded
+
+    events: list[dict] = []
+
+    async def stop(_request):
+        raise ModelSwitchSuperseded("the test ends before the new model starts")
+
+    monkeypatch.setattr(state, "broadcast_to_thread", lambda _thread, event, **_kw: events.append(event))
+    monkeypatch.setattr("thread.model_pending._commit_fitting_switch", stop)
+    switched(LOCAL, None, None)
+    db = get_db()
+    try:
+        db.execute(
+            "INSERT INTO models (id,provider,provider_model_id,litellm_model,display_name,backend,"
+            "context_window,created_at,updated_at) "
+            "VALUES (?,'omlx','test-other',?,'Other','network',200000,'t','t')", (OTHER_LOCAL, OTHER_LOCAL),
+        )
+        db.commit()
+        open_turn(db, "sender", "busy-sender")
+    finally:
+        db.close()
+    return events
+
+
+#: Every moment a switch takes the source's unread inputs along, for a first switch and a replaced one.
+LATER_MOVES = pytest.mark.parametrize("move,choose", [
+    (_asked_first, None),
+    *[(move, choose) for move in (_asked_again, _turn_ends, _thread_wakes, _switch_is_driven)
+      for choose in (_picks_cloud, _picks_local_then_cloud)],
+])
+
+
+@LATER_MOVES
+@pytest.mark.asyncio
+async def test_a_message_is_checked_whenever_the_switch_takes_it_along(on_local, move, choose):
+    """While the source has a turn open its queue stays put, so the move can come after the choice."""
+    _person_says("first")
+    assert (await _by_tool())["status"] == "queued"
+    _person_says("last")
+    assert _rows(QUEUE) == [("first", LOCAL), (WORDS, LOCAL), ("last", LOCAL)]
+
+    await move(choose)
+
+    assert _rows(QUEUE) == [("first", CLOUD), ("last", CLOUD)]
+    assert _rows(HELD) == [(WORDS, "held")]
+    assert _asked() == [("Send T's reply to the T agent on Anthropic?", "Anthropic")]
+    assert len(_rows(TOLD)) == 1
+    [swap] = [event for event in on_local if event["type"] == "messages_replaced"]
+    assert swap["removed_message_ids"] == ["send-1"]
+
+
+@LATER_MOVES
+@pytest.mark.asyncio
+async def test_a_claimed_message_stays_whenever_the_switch_moves(on_local, move, choose):
+    _person_says("first")
+    await _by_tool()
+    db = get_db()
+    try:
+        db.execute("UPDATE messages SET delivery_attempt_id='attempt' WHERE id='send-1'")
+        db.commit()
+    finally:
+        db.close()
+
+    await move(choose)
+
+    assert _rows("SELECT content,target_model FROM messages WHERE id='send-1'") == [(WORDS, LOCAL)]
+    assert _rows(HELD) == []
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_can_run_reads_its_own_queue(on_local):
+    """A first switch leaves these inputs on the local model, so nothing waits for the person."""
+    _person_says("first")
+    await _by_tool()
+
+    await _picks_cloud()
+
+    assert _rows(QUEUE) == [("first", LOCAL), (WORDS, LOCAL)]
+    assert _rows(HELD) == []
 
 
 @pytest.mark.parametrize("column,value", [

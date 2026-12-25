@@ -29,6 +29,18 @@ def _switch_row(db: sqlite3.Connection, operation_id: str) -> sqlite3.Row:
     return row
 
 
+def _move_unread(
+    db: sqlite3.Connection, row: sqlite3.Row,
+) -> tuple[sqlite3.Row, tuple[str, ...], tuple[dict, ...]]:
+    """Move the source's unread inputs to the new model, and hold the sends that now need approval.
+
+    Every transfer off a source goes through here, whenever it happens: a source with a running
+    turn keeps its inputs until that turn ends or the thread next wakes.
+    """
+    row, moved = _retarget_unwritten_suffix(db, row)
+    return row, moved, hold_redirected_sends(db, str(row["id"]), moved)
+
+
 def _log_requested_choice(thread_id: str, row: sqlite3.Row, requested: str) -> None:
     """Log the requested writer unless the transfer just forced the target."""
     if row["switch_checkpoint_choice"] == requested:
@@ -96,9 +108,10 @@ def request_switch(
         if existing is not None:
             same_destination = str(row["pending_model"]) == destination
             if same_destination and row["switch_status"] != "failed":
-                row, changed = _retarget_unwritten_suffix(connection, row)
+                row, changed, held = _move_unread(connection, row)
                 return _request_value(
-                    connection, thread_id, row, source, destination, duplicate=True, updated_input_ids=changed,
+                    connection, thread_id, row, source, destination, duplicate=True,
+                    updated_input_ids=changed, held_sends=held,
                 )
             return _replace_pending_switch(
                 connection,
@@ -131,10 +144,11 @@ def request_switch(
         current = connection.execute(
             "SELECT * FROM threads WHERE id=?", (thread_id,),
         ).fetchone()
-        current, changed = _retarget_unwritten_suffix(connection, current)
+        current, changed, held = _move_unread(connection, current)
         _log_requested_choice(thread_id, current, checkpoint_choice)
         return _request_value(
-            connection, thread_id, current, source, destination, duplicate=False, updated_input_ids=changed,
+            connection, thread_id, current, source, destination, duplicate=False,
+            updated_input_ids=changed, held_sends=held,
         )
 
 
@@ -172,14 +186,14 @@ def _replace_pending_switch(
         (destination, thread_id, destination_epoch),
     ).fetchall()
     current = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
-    current, changed = _retarget_unwritten_suffix(db, current)
-    # Both the inputs already bound for the old destination and those just moved off the source.
-    moved = tuple(str(item[0]) for item in changed_destination) + changed
-    held = hold_redirected_sends(db, thread_id, moved)
+    current, changed, held = _move_unread(db, current)
+    # The inputs already bound for the old destination change model too.
+    redirected = tuple(str(item[0]) for item in changed_destination)
+    held += hold_redirected_sends(db, thread_id, redirected)
     _log_requested_choice(thread_id, current, checkpoint_choice)
     return _request_value(
         db, thread_id, current, str(row["model"]), destination, duplicate=False,
-        updated_input_ids=moved, held_sends=held,
+        updated_input_ids=redirected + changed, held_sends=held,
     )
 
 
@@ -219,12 +233,12 @@ def resolvable_switch(
     row = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
     if row is None or row["switch_status"] != "preparing":
         return None
-    row, changed = _retarget_unwritten_suffix(db, row)
+    row, changed, held = _move_unread(db, row)
     if _source_work_remains(db, row):
-        return None
+        return None  # Nothing moved, so nothing was held: a transfer takes all the source had left.
     return _request_value(
         db, thread_id, row, str(row["model"]), str(row["pending_model"]),
-        duplicate=True, updated_input_ids=changed,
+        duplicate=True, updated_input_ids=changed, held_sends=held,
     )
 
 
@@ -234,9 +248,10 @@ def advance_pending_switch(thread_id: str) -> SwitchRequest | None:
         row = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
         if row is None or row["switch_status"] not in {"preparing", "ready"}:
             return None
-        row, changed = _retarget_unwritten_suffix(db, row)
+        row, changed, held = _move_unread(db, row)
         return _request_value(
-            db, thread_id, row, str(row["model"]), str(row["pending_model"]), duplicate=True, updated_input_ids=changed,
+            db, thread_id, row, str(row["model"]), str(row["pending_model"]), duplicate=True,
+            updated_input_ids=changed, held_sends=held,
         )
 
 
