@@ -54,8 +54,7 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
-#: A question this thread asked was withdrawn when the task it came from closed
-#: (``plans.decision_lifecycle.withdraw_for_closed_source``).
+#: A question this thread asked was withdrawn as its source task closed (``decision_lifecycle.withdraw_for_closed_source``).
 DECISION_WITHDRAWN = "decision_withdrawn"
 #: The review of the person's Activity this thread leads (``plans.ask_review``); its subject is the scope.
 ACTIVITY_REVIEW = "activity_review"
@@ -79,11 +78,10 @@ def append_input(
 
     The single place this domain turns a plan result into an input: one
     admission guard, one digest boundary, one role/intent/delivery shape (a
-    system context-event wake, like every routed event). What
-    genuinely differs between results is passed in -- identity, words,
-    metadata, whether a currency condition travels with it, and whether a
-    model-less recipient is a skip or takes the input to hold for a model --
-    so the kinds cannot drift apart into two writers again.
+    system context-event wake, like every routed event). What genuinely differs
+    between results is passed in -- identity, words, metadata, whether a currency
+    condition travels with it, and whether a model-less recipient is a skip or takes
+    the input to hold for a model -- so the kinds cannot drift into two writers again.
 
     Returns the accepted input, or None when the recipient cannot take input.
     """
