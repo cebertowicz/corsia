@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -60,14 +61,24 @@ def additive_only(decision: Decision) -> None:
 
 
 def target_trials(
-    place: ThreadPlace, decision: Decision,
+    db: sqlite3.Connection, place: ThreadPlace, decision: Decision,
 ) -> tuple[list[tuple[Path, Any]], list[tuple[Path, Any]]]:
-    """Return this owner's open and retired trials for the decision's target."""
+    """Return this owner's open and retired trials for the decision's target.
+
+    A matching trial's file is where the lesson is then saved, so a file behind a link
+    the agent can't open is never read here and never offered as a match.
+    """
+    from core.context_links import closed_links
+
     if place.tray is None:
         return [], []
     open_trials, retired = [], []
     normalized = target(decision)
-    for path in sorted((place.tray / "skills").glob("*/SKILL.md")):
+    listed = sorted((place.tray / "skills").glob("*/SKILL.md"))
+    closed = closed_links(listed, root=place.tray.parent.parent, thread_id=place.thread_id, db=db)
+    for path in listed:
+        if path in closed:
+            continue
         current = lesson_files.read_trial(path.read_text(encoding="utf-8", errors="replace"))
         if (
             current is None

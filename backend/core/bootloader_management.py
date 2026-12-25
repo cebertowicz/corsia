@@ -55,6 +55,16 @@ def _json_list(raw: str | None) -> list[str] | None:
     return [str(item) for item in parsed]
 
 
+def _resolved_entry(raw: str, root: Path, scope: str) -> Path:
+    """Where one entry leads, with links followed."""
+    p = Path(raw)
+    if p.is_absolute():
+        return p.expanduser().resolve(strict=False)
+    if ".." in p.parts:
+        raise ValueError(f"'{raw}' must stay inside the {scope} context root")
+    return (root / p).resolve(strict=False)
+
+
 def normalize_bootloader_entries(
     entries: list[Any],
     target: BootloaderTarget,
@@ -76,14 +86,7 @@ def normalize_bootloader_entries(
         if not isinstance(entry, str) or not entry.strip():
             raise ValueError("Entries must be non-empty paths")
         raw = entry.strip()
-        p = Path(raw)
-        if p.is_absolute():
-            resolved = p.expanduser().resolve(strict=False)
-        else:
-            if ".." in p.parts:
-                raise ValueError(f"'{raw}' must stay inside the {target.scope} context root")
-            resolved = (root / p).resolve(strict=False)
-
+        resolved = _resolved_entry(raw, root, target.scope)
         if not any(_is_relative_to(resolved, allowed) for allowed in allowed_roots):
             raise ValueError(f"'{raw}' is outside the {target.scope} context roots")
         if resolved.suffix not in BOOTLOADER_EXTS:
@@ -91,6 +94,9 @@ def normalize_bootloader_entries(
                 f"'{raw}' — only {' / '.join(BOOTLOADER_EXTS)} files can be bootloaded"
             )
         stored = str(resolved) if target.store_absolute else str(resolved.relative_to(root))
+        if raw in existing and Path(raw).is_absolute():
+            # Saved earlier as the real path: a link put there since doesn't change what was chosen.
+            stored = raw
         if require_exists and not resolved.is_file() and raw not in existing and stored not in existing:
             raise ValueError(f"'{raw}' not found")
         if stored in seen:

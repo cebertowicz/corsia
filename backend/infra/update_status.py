@@ -31,6 +31,7 @@ import semver
 
 import infra.build_info as build_info
 from infra import platform_paths
+from infra.git_failure_text import git_failure_text
 from infra.repo_branch_identity import branch_from_head_ref
 
 # Serving checkout root: backend/infra/update_status.py -> repo root.
@@ -76,7 +77,7 @@ def _git(args: list[str], timeout: int = 30) -> str:
         check=False,
     )
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip()[:200])
+        raise RuntimeError(git_failure_text(result.stderr or result.stdout))
     return result.stdout.strip()
 
 

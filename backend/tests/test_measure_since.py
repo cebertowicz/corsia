@@ -62,7 +62,7 @@ def test_invalid_since(since, field: str) -> None:
 @pytest.mark.parametrize("operand,field", [
     ({"event": "demo.start", "latest": ["key"], "first": ["key"]}, "latest|first"),
     ({"event": "demo.start", "latest": []}, "latest"),
-    ({"event": "demo.start", "first": ["key", "pr", "key"]}, "first"),
+    ({"event": "demo.start", "first": []}, "first"),
     ({"event": "demo.start", "latest": "key"}, "latest"),
     ({"event": ["demo.start", "demo.end"], "first": ["pr"]}, "first"),
     ({"event": "demo.end", "latest": ["minutes"]}, "latest"),

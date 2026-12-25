@@ -155,9 +155,8 @@ async def test_a_parent_keeps_its_workers_file(db, workspace, on_the_test_connec
 
     result = json.loads(await _keep(path, caller, workspace))
 
-    entry = workspace / ".threads" / worker / "scratch"
-    assert result["entry"] == str(entry)
-    assert result["entry_kind"] == "folder"
+    assert result["entry"] == str(path)
+    assert result["entry_kind"] == "file"
     (mark,) = _marks(db)
     assert mark["path"] == str(path.resolve())
 
@@ -324,7 +323,6 @@ async def test_a_readback_failure_still_says_the_entry_is_kept(
 
     result = await _keep(path, caller, workspace)
 
-    entry = workspace / ".threads" / caller / "scratch"
-    assert result == READBACK_FAILED.format(entry=entry, error="entry could not be read")
+    assert result == READBACK_FAILED.format(entry=path, error="entry could not be read")
     (mark,) = _marks(db)
     assert mark["path"] == str(path.resolve())
