@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from api.measurement_agents import AGENTS_SORTS, TABLE_METRICS, build_agents
 from api.measurement_agent_kpis import router as agent_kpis_router
 from api.measurement_average import add_averages
+from api.measurement_corrected_mistakes import register_corrected_mistakes_routes
 from api.measurement_cost import register_cost_route
 from api.measurement_findings import derive_findings_state
 from api.measurement_join import joined_read
@@ -390,3 +391,4 @@ async def measurement_models(
 
 
 register_cost_route(router, require_user=require_user, resolve_grain=resolve_grain)
+register_corrected_mistakes_routes(router, require_user=require_user)

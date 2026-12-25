@@ -27,10 +27,11 @@ from core.corrections_recording import (
 
 NOTE_KIND = "correction_note"
 QUOTE_CHARS = 160
-# Several comment or answer notes can arrive in one digest (a round of review); each of those asks for one triage.
+# Several comment or answer notes can arrive in one digest (a round of review): one look for a shared cause,
+# then a triage for each correction and each of its points.
 TRIAGE_TOGETHER = (
-    "If several correction notes reach you together, triage them as one: look for one general cause "
-    "and re-check the whole artifact, reply or decision, not each comment separately."
+    "If several correction notes reach you together, look for one general cause and re-check the whole "
+    "artifact, reply or decision, then record each correction, and each point, on its own."
 )
 
 
@@ -57,7 +58,9 @@ TRIAGE_STEPS = (
     "Triage it before you fix the work, with skill `memory-placement` section 4: "
     "set the tier, and for a Miss or Serious answer why it was missed, then watch or act. "
     "Record the triage with `continuity_edit` operation `triage`, and how it ended with operation `outcome`. "
-    "The triage is working state, not part of your reply."
+    "The triage is working state, not part of your reply. "
+    "If it makes more than one point, triage each point, with its number. "
+    "A point that is no correction, such as a new request or a change of mind, is triaged as not_correction."
 )
 
 

@@ -4,7 +4,8 @@ import { closeLiveDocument, liveDocumentBindings } from './liveDocuments';
 import type { LiveDocumentSession } from './liveDocumentSession';
 import { flushPositions } from '$lib/stores/docComments';
 import { toasts } from '$lib/stores/toast';
-import { saveErrorCode, saveErrorIsGeneric, saveErrorMessage } from './docSaveError';
+import { saveErrorCode, saveErrorMessage } from './docSaveError';
+import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
 import { createDocSaveActivityProjection } from './docSaveActivity';
@@ -52,6 +53,8 @@ export function setDraftText(target: TargetIdentity, text: string): void {
 		status: matchesSaved ? 'idle' : refused ? 'error' : 'dirty',
 		error: matchesSaved ? '' : cur.error,
 		stale: matchesSaved ? false : cur.stale,
+		// A failure is about the text that failed to save, so new text drops it, unless its error stays up.
+		failure: refused ? cur.failure : undefined,
 	});
 	// A live document re-saves only for its own unacknowledged transactions, read when the flush returns.
 	if (inflight.has(key) && !get(liveDocumentBindings)[key]) needsResave.set(key, true);
@@ -149,7 +152,7 @@ async function runSave(key: string): Promise<boolean> {
 			if (!live && draft.target.artifactId) void flushPositions(draft.target.artifactId, textAtStart);
 		} catch (e) {
 			if (live && live.connection !== 'connected' && live.writable) {
-				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '' });
+				if (getDraft(key)) patchDraft(key, { status: 'dirty', error: '', failure: undefined });
 				waitForLiveReconnect(key, live);
 				return false;
 			}
@@ -159,7 +162,7 @@ async function runSave(key: string): Promise<boolean> {
 			const message = stale ? EDITOR_STALE_STATUS : saveErrorMessage(e);
 			// `stale` is only ever set by the file-changed refusal: a failure for another reason (the network) leaves it as it was,
 			// so a person mid-choice keeps the chooser, and a save or a choice is what ends it.
-			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: { code: saveErrorCode(e), generic: saveErrorIsGeneric(e) }, ...(stale ? { stale: true } : {}) });
+			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e), ...(stale ? { stale: true } : {}) });
 			// The tab's save bar says it when that bar is on screen; a document closed or hidden behind another tab says it here.
 			if (!docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
 			return false;
@@ -257,22 +260,27 @@ export function clearDraft(target: TargetIdentity): void {
 export interface CloseGateCallbacks {
 	onClose: () => void;
 	onBringIntoView: () => void;
+	/** The person pressed close; left out for a close CORSIA makes on its own, which never drops text. */
+	pressed?: boolean;
 }
 
 /**
  * Flushes a target's pending save and only proceeds with `onClose` if the
  * flush succeeds; on failure, calls `onBringIntoView` instead so the failed
  * edit and its error stay visible and recoverable rather than disappearing
- * with the closed tab. Pure orchestration — no DOM/component dependency —
+ * with the closed tab. One refusal lets the tab go: the file is gone, and the
+ * person who pressed close has read that (`docSaveGone`). Pure orchestration — no DOM/component dependency —
  * so it works the same whether the target's tab is currently active or not.
  */
 export async function closeTabWithSaveGate(
 	target: TargetIdentity,
 	callbacks: CloseGateCallbacks,
 ): Promise<{ closed: boolean }> {
+	const key = draftKey(target);
 	const ok = await flushDraft(target);
-	if (!ok) {
+	if (!ok && !(callbacks.pressed && goneWasRead(key))) {
 		callbacks.onBringIntoView();
+		if (callbacks.pressed) bringGoneIntoView(key);
 		return { closed: false };
 	}
 	clearDraft(target);

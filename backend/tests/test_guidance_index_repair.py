@@ -5,7 +5,10 @@ import os
 import signal
 import subprocess
 import time
-from contextlib import contextmanager
+import unicodedata
+from contextlib import ExitStack, contextmanager
+
+import pytest
 
 from infra.guidance_git import _commit, startup_sweep
 from tests.test_guidance_history import history_scope, _fake_lsof, _git, _history, _save
@@ -63,6 +66,122 @@ def test_same_bytes_repairs_and_reports(history_scope, monkeypatch, tmp_path):
     result = _save(workspace, path, path.read_text())
     assert not _git(['diff', '--cached', '--name-only', 'HEAD', '--', rel], cwd=workspace)
     assert rel in result.line and old_blob in result.line and 'repair' in result.line.lower()
+
+
+def _release_before_repair(monkeypatch, holding):
+    """The lock's holder exits after the save's index sync failed and before the save's own repair."""
+    from infra import guidance_git
+
+    repair = guidance_git._repair
+
+    def released(*args, **kwargs):
+        holding.close()
+        return repair(*args, **kwargs)
+
+    monkeypatch.setattr(guidance_git, '_repair', released)
+
+
+def test_a_save_repaired_in_the_same_call_reads_as_saved(history_scope, monkeypatch, tmp_path):
+    workspace, _ = history_scope
+    path, rel = seed(workspace)
+    old_blob = index_blob(workspace, rel).split()[1]
+    with ExitStack() as holding:
+        holding.enter_context(held_index(workspace, monkeypatch, tmp_path))
+        _release_before_repair(monkeypatch, holding)
+        result = _save(workspace, path, 'saved\n')
+    assert not _git(['diff', '--cached', '--name-only', 'HEAD', '--', rel], cwd=workspace)
+    assert not records(workspace)
+    assert (result.outcome, result.reason, result.unsynced) == ('written', '', ())
+    assert result.line.startswith(f'Saved and committed {result.sha[:7]}')
+    assert 'Partly saved' not in result.line and 'git reset' not in result.line and 'Report this' not in result.line
+    assert f'Repaired guidance index: {rel} (old staged blob: {old_blob})' in result.line
+
+
+def test_only_the_path_still_behind_is_reported(history_scope, monkeypatch, tmp_path):
+    workspace, _ = history_scope
+    path, rel = seed(workspace)
+    staged = path.with_name('[staged] by person.md')
+    staged_rel = staged.relative_to(workspace).as_posix()
+    assert _commit(workspace, {staged_rel: b'zero\n'}, 'seed', 'T <t@t>').unsynced == ()
+    staged.write_text('staged by person\n')
+    _git(['add', '--', f':(literal){staged_rel}'], cwd=workspace)
+    with ExitStack() as holding:
+        holding.enter_context(held_index(workspace, monkeypatch, tmp_path))
+        _release_before_repair(monkeypatch, holding)
+        result = _commit(workspace, {rel: b'saved\n', staged_rel: b'saved\n'}, 'both', 'T <t@t>')
+    assert result.unsynced == (staged_rel,)
+    notice = result.unsynced_line()[0]
+    assert notice.startswith('Partly saved') and staged_rel in notice and rel not in notice
+
+
+def test_a_path_someone_else_brought_up_to_date_is_not_reported(history_scope, monkeypatch, tmp_path):
+    """The lock's holder was staging the bytes this save wrote, so nothing is behind and nothing was repaired."""
+    from infra import guidance_git
+
+    workspace, _ = history_scope
+    path, rel = seed(workspace)
+    repair = guidance_git._repair
+    with ExitStack() as holding:
+        holding.enter_context(held_index(workspace, monkeypatch, tmp_path))
+
+        def staged_first(*args, **kwargs):
+            holding.close()
+            _git(['add', '--', rel], cwd=workspace)
+            return repair(*args, **kwargs)
+
+        monkeypatch.setattr(guidance_git, '_repair', staged_first)
+        result = _save(workspace, path, 'saved\n')
+    assert not _git(['diff', '--cached', '--name-only', 'HEAD', '--', rel], cwd=workspace)
+    assert (result.outcome, result.reason, result.unsynced) == ('written', '', ())
+    assert 'Partly saved' not in result.line and 'git reset' not in result.line
+
+
+@pytest.fixture
+def decomposed(history_scope, monkeypatch):
+    """A tracked file whose name on disk is decomposed Unicode while Git keeps the composed name, as Git on
+    macOS does. Composing the arguments gives Git on Linux the same names."""
+    from infra import guidance_git
+
+    git = guidance_git._git
+    monkeypatch.setattr(guidance_git, '_git', lambda repo, *args, **kwargs: git(
+        repo, *(unicodedata.normalize('NFC', arg) for arg in args), **kwargs))
+    workspace, _ = history_scope
+    seed(workspace)
+    rel, stored = (unicodedata.normalize(form, 'Résumé.md') for form in ('NFD', 'NFC'))
+    assert rel != stored
+    assert _commit(workspace, {rel: b'zero\n'}, 'seed', 'T <t@t>').unsynced == ()
+    assert index_blob(workspace, stored)
+    return workspace, rel, stored
+
+
+def test_a_decomposed_name_still_behind_is_reported(decomposed, monkeypatch, tmp_path):
+    workspace, rel, stored = decomposed
+    before = index_blob(workspace, stored)
+    with held_index(workspace, monkeypatch, tmp_path):
+        assert _commit(workspace, {rel: b'saved\n'}, 'save', 'T <t@t>').unsynced == (rel,)
+    assert index_blob(workspace, stored) == before
+
+
+def test_a_decomposed_name_is_repaired_not_dropped_from_the_index(decomposed, monkeypatch, tmp_path):
+    workspace, rel, stored = decomposed
+    with ExitStack() as holding:
+        holding.enter_context(held_index(workspace, monkeypatch, tmp_path))
+        _release_before_repair(monkeypatch, holding)
+        result = _commit(workspace, {rel: b'saved\n'}, 'save', 'T <t@t>')
+    assert index_blob(workspace, stored).split()[1] == _git(['rev-parse', f'HEAD:{stored}'], cwd=workspace).strip()
+    assert result.unsynced == () and not records(workspace)
+
+
+def test_files_under_a_folder_are_not_the_entry_of_its_name(history_scope):
+    from infra.guidance_git import _git as guidance_git
+    from infra.guidance_index_sync import _index_entry, _tree_entry
+
+    workspace, _ = history_scope
+    path, rel = seed(workspace)
+    folder = path.parent.relative_to(workspace).as_posix()
+    assert _index_entry(guidance_git, workspace, rel)[1] == _tree_entry(guidance_git, workspace, 'HEAD', rel) is not None
+    assert _index_entry(guidance_git, workspace, folder) == (True, None)
+    assert _tree_entry(guidance_git, workspace, 'HEAD', folder) is None
 
 
 def test_startup_reports_old_index_blob(history_scope, monkeypatch, tmp_path):
