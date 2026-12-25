@@ -227,7 +227,8 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
         lines.append(f"It could not check {_entries(count)} in the work areas.")
     if count := unchecked.get("unwarned"):
         lines.append(f"It could not check which agent to warn about {_entries(count)} due to leave.")
-    if reason := unchecked.get("cleanup"):
+    # Its cause is already in the note when the failure of this night is.
+    if (reason := unchecked.get("cleanup")) and (night, reason) not in names["failures"]:
         lines.append(f"It could not complete the work-area check: {quoted(reason)}.")
     if reason := unchecked.get("workspace"):
         lines.append(f"It could not check the workspace's top folder: {quoted(reason)}.")

@@ -2,6 +2,7 @@
 
 from datetime import time
 import errno
+import json
 
 import pytest
 
@@ -132,9 +133,30 @@ def test_unchecked_neither_counts_nor_clears_and_independent_checks_still_name(d
         patch.setattr(run, "run_cleanup", cleanup_failure)
         settle_night(db, now + 2 * DAY)
     assert quoted(third.name) in notes(db)[-1]
-    assert "could not complete the work-area check" in notes(db)[-1]
+    cause = json.loads(db.execute("SELECT result_json FROM fact_extraction_runs ORDER BY run_date DESC").fetchone()[0])[
+        "cleanup_unchecked"]
+    assert cause and notes(db)[-1].count(quoted(cause)) == 1  # Given as the night's failure, so not again.
+    assert "It failed and its one retry did not finish." in notes(db)[-1]
+    assert "could not complete the work-area check" not in notes(db)[-1]
     assert quoted(str(another)) not in notes(db)[-1]
     assert old_stuck == load_state(db)["problems"]["stuck"][str(another)]
+
+
+def test_a_failed_night_left_out_for_length_still_gives_what_stopped_the_work_area_check(db, workspace, monkeypatch):
+    """Nights fail for weeks with no CORSIA agent to tell; the first one is then told of the oldest."""
+    def cleanup_failure(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "private")
+
+    monkeypatch.setattr(run, "run_cleanup", cleanup_failure)
+    nights = 30
+    for offset in range(nights):
+        settle_night(db, local(WHEN) + offset * DAY)
+    thread(db, OWNER)
+    set_corsia_agent(OWNER, db=db)
+    settle_night(db, local(WHEN) + nights * DAY)
+    [note] = notes(db)
+    assert "It failed and its one retry" not in note and "more remain to be named" in note
+    assert "It could not complete the work-area check: " in note and len(note) <= NOTE_LINE_LIMIT
 
 
 def test_retry_combines_leaving_entries_and_deduplicates_names(db, workspace, agent, owner, monkeypatch):
