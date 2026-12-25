@@ -20,7 +20,7 @@ const task = (extra: Partial<About> = {}): About => ({
 const point = (extra: Partial<Point> = {}): Point => ({
 	subject_key: 'c1', point: 1, points: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: false,
 	source: { kind: 'message', thread_id: 't1', message_id: 'm', seq: 1 }, went_wrong: 'I used last year’s address.', about: [task()],
-	instruction_file: { path: 'context/letters.md', name: 'letters.md', private: false }, ended: 'instruction', ended_reason: null, ...extra,
+	instruction_file: { path: 'context/letters.md', name: 'letters.md', private: false }, outcome: 'instruction', outcome_reason: null, ...extra,
 });
 const COUNTS = { since: '2026-12-03T17:20:00+00:00', waiting: 0, sorted_points: 1, sorted_corrections: 1, set_aside: 0, any_recorded: true };
 const answer = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
