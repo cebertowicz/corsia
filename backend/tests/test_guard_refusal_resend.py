@@ -81,6 +81,17 @@ def _seat(monkeypatch, readings):
     return seen
 
 
+def _own_clock(monkeypatch):
+    """Only the wait's own sleeps pass time, so a busy machine can't use up its limit."""
+    now = [0.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    loop = SimpleNamespace(time=lambda: now[0])
+    monkeypatch.setattr(carry_in_capacity, "asyncio", SimpleNamespace(get_running_loop=lambda: loop, sleep=sleep))
+
+
 def _status(active=0, waiting=0):
     return {"active_requests": active, "waiting_requests": waiting, "total_requests": 3}
 
@@ -112,6 +123,7 @@ def _rediscovery(monkeypatch, window=41_681):
 ])
 async def test_wait_until_quiet(monkeypatch, readings, timeout, quiet, reads):
     seen = _seat(monkeypatch, readings)
+    _own_clock(monkeypatch)
     read = functools.partial(carry_in_capacity.omlx_state, SID)
     assert await carry_in_capacity.wait_until_quiet(read, timeout=timeout, interval=0.03) is quiet
     assert len(seen) == reads

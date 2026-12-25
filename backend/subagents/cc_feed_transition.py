@@ -57,6 +57,8 @@ class CCFeedTransition:
     refresh_callback: Callable[[], Awaitable[PreparedContextPayload]] | None
     # The transition lock generation this input holds; only it may publish.
     held_lock: asyncio.Lock
+    # The admitted Turn this input belongs to; a launch rebinds it.
+    turn_id: str | None = None
     refreshed: bool = False
 
     async def refresh_once(self) -> PreparedContextPayload | None:
@@ -86,6 +88,7 @@ class CCFeedTransition:
             self.thread_id,
             target=self.target,
             effort=self.effort,
+            turn_id=self.turn_id,
             claude_dir=self.claude_dir,
             binary=self.binary,
             broadcast=self.broadcast,
@@ -331,5 +334,8 @@ async def replace_if_required(
         # Claude refused this session before any input, so this input's own
         # target restarts from CORSIA history, never the missing session.
         await transition.retire_rejected_session(live)
+    if reason == "rejected" or transition.refreshed:
+        # A context already refreshed for this input launched the handle being
+        # replaced, which registered its own session: that context is spent.
         await transition.refresh_current_context()
     return await transition.resume()

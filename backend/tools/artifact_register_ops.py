@@ -13,10 +13,11 @@ from infra.github_pr_identity import (
     validate_github_pr_external_id,
 )
 from infra.queries import get_thread_for_user
+from infra.workspace_paths import resolve_registered_path
 from registry import models, service
 from registry.file_identity import external_identity_for_path
 from registry.registration_writer import RegistrationOrigin
-from tools.artifact_tool_helpers import tool_path
+from tools.artifact_tool_helpers import other_project_refusal, tool_path
 
 
 def _identity_from_path(
@@ -36,6 +37,19 @@ def _identity_from_path(
         ephemeral_default,
         {"zone": zone},
     )
+
+
+def _named_file(kwargs: dict[str, Any], workspace: Path) -> str | None:
+    """The local file a registration names, by its path or by a workspace file's own identity."""
+    if path := kwargs.get("path"):
+        return tool_path(path, workspace)
+    if kwargs.get("integration") != "workspace":
+        return None
+    external_id = kwargs.get("external_id")
+    try:
+        return resolve_registered_path(external_id, external_id)
+    except ValueError:  # malformed, or another workspace's: it names no file here
+        return None
 
 
 def _resolve_tool_identity(kwargs: dict[str, Any], *, workspace: Path, db):
@@ -95,17 +109,21 @@ def register_for_tool(
     user_id: str,
     kwargs: dict[str, Any],
     *,
+    actor_thread_id: str,
     workspace: Path,
     origin: RegistrationOrigin | None,
 ):
     """Register one tool-requested artifact under verified caller ownership.
 
-    A relative ``path`` is read against the calling tool's ``workspace``.
+    A relative ``path`` is read against the calling tool's ``workspace``. The file must be one
+    the calling agent's own file tools could name, whichever thread it registers it to.
     """
     db = get_db()
     try:
         if get_thread_for_user(parent_thread_id, user_id, db=db) is None:
             return "not_found", None
+        if refusal := other_project_refusal(actor_thread_id, _named_file(kwargs, workspace), db=db):
+            return "bad_request", refusal
         identity, error = _resolve_tool_identity(kwargs, workspace=workspace, db=db)
         if error is not None:
             return "bad_request", error

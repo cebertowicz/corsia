@@ -1,3 +1,5 @@
+import type { DocGone } from '$lib/api/docTypes';
+
 export type ArtifactTabStatus = 'ready' | 'loading' | 'error' | 'unavailable' | 'readonly';
 
 /** The one document arrival that opens its waiting reply thread. */
@@ -124,6 +126,7 @@ export interface RevisionCheck {
 	revision: string | null;
 	writable: boolean;
 	artifactId: string | null;
+	gone?: DocGone;
 }
 
 /** The workspace store may defer a merge while either instance owns an active draft. */

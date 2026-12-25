@@ -4,7 +4,7 @@ from sqlite3 import Connection
 from typing import Literal
 
 from infra import saved_login_fills, saved_login_scope, saved_logins
-from infra.database import write_transaction
+from infra.database import get_db, write_transaction
 from infra.key_store_values import KeyStoreError
 from infra.time import utc_now_iso
 
@@ -63,6 +63,16 @@ def fill_failed(thread_id: str, login_id: str) -> str:
 def fill_unknown(thread_id: str, login_id: str) -> None:
     """Record a fill whose outcome is unknown, leaving login state unchanged."""
     _record(thread_id, login_id, "unknown")
+
+
+def fill_attempted(thread_id: str, login_id: str) -> bool:
+    """Whether this thread ever left a fill-history row for this login, whatever its result. Answers only
+    whether a row exists — no site, username or value — so a fill whose outcome went unconfirmed is never
+    sent to the fill again."""
+    row = get_db().execute(
+        "SELECT 1 FROM saved_login_fill_audit WHERE login_id = ? AND thread_id = ? LIMIT 1",
+        (login_id, thread_id)).fetchone()
+    return row is not None
 
 
 def item_fill_recorded(thread_id: str, item: str, site: str, result: Literal["filled", "unknown"]) -> None:

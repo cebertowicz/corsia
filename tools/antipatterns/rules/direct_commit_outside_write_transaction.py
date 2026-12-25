@@ -43,6 +43,12 @@ _READ_SNAPSHOTS = {
     ("backend/thread/model_source.py", "_read_model_switch_candidates"),
     # Read-only deferred snapshot that rolls back; the write follows in write_transaction.
     ("backend/plans/status_drain.py", "_read_owed"),
+    # Same shape for the checkpoint install: the plan status and its stamp are
+    # read in one rolling-back snapshot; the install write follows in
+    # write_transaction and reuses the status only while the stamp is unchanged.
+    ("backend/infra/checkpoint_install_preflight.py", "_plan_status_view"),
+    # Read-only and rolls back; only inspect uses it, every edit keeps write_transaction.
+    ("backend/tools/continuity.py", "_read_snapshot"),
 }
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _TRANSACTION_SQL = re.compile(r"^\s*(BEGIN|COMMIT)\b", re.IGNORECASE)

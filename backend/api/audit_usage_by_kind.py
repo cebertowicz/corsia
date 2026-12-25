@@ -42,7 +42,7 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
     shapes_sql = (
         "WITH user_threads AS (SELECT id FROM threads WHERE user_id=:user_id), "
         f"scoped AS (SELECT {KIND_CASE} AS kind,{shape},{summed} "
-        f"FROM {usage_source('user_threads')} u JOIN threads t ON t.id=u.thread_id "
+        f"FROM {usage_source('user_threads', wide_scope=True)} u JOIN threads t ON t.id=u.thread_id "
         f"GROUP BY 1,{shape}) "
         f"SELECT u.kind AS kind,{identity_columns('u')},u.admission AS admission,"
         f"u.input_tier AS input_tier,u.idle_hours AS idle_hours,{token_sums} "

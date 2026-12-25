@@ -17,12 +17,24 @@ enable_crash_stack_dumps()
 _OPERATOR_COST_MAP = os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP")
 _COST_MAP_OFFLINE = (_OPERATOR_COST_MAP or "").lower() == "true"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
-import litellm  # noqa: E402,F401  (reads the setting once, here)
+# The OpenAI client reads DEFER_PYDANTIC_BUILD once, during this import. Left at its default
+# its response classes and LiteLLM's, which inherit from them, are built on first use instead,
+# and that is not safe from several threads making their first call together. Building them in
+# this import removes that. As above, CORSIA's own value lasts only for the import. The
+# Anthropic client reads the same variable when it is imported later, so its classes still
+# build on first use, all on the event loop's one thread.
+_OPERATOR_DEFER_PYDANTIC_BUILD = os.environ.get("DEFER_PYDANTIC_BUILD")
+os.environ["DEFER_PYDANTIC_BUILD"] = "false"
+import litellm  # noqa: E402,F401  (reads these settings once, here)
 
 if _OPERATOR_COST_MAP is None:
     del os.environ["LITELLM_LOCAL_MODEL_COST_MAP"]
 else:
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = _OPERATOR_COST_MAP
+if _OPERATOR_DEFER_PYDANTIC_BUILD is None:
+    del os.environ["DEFER_PYDANTIC_BUILD"]
+else:
+    os.environ["DEFER_PYDANTIC_BUILD"] = _OPERATOR_DEFER_PYDANTIC_BUILD
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -37,6 +49,7 @@ from infra.access_log import install_access_log_redaction
 from infra.log_format import configure_uvicorn_logging, uvicorn_log_config
 from infra.log_locals import drop_traceback_locals
 from infra.service_log_rotation import startup as service_log_startup_rotation
+from infra.service_log_writer import around as log_writer_around
 from infra.json_gzip import JsonGZipMiddleware
 from infra.config import FRONTEND_DIR
 from infra.failure_reference import ReferencedHTTPException
@@ -122,7 +135,7 @@ drop_traceback_locals()
 # Bound the installed service's service.log before the server begins serving: rotate once if an
 # existing log is already over the cap. A no-op unless fd 1 or 2 is the service log file itself.
 service_log_startup_rotation(config.LOGS_DIR / "service.log")
-app = FastAPI(title="CORSIA UI", lifespan=lifespan)
+app = FastAPI(title="CORSIA UI", lifespan=log_writer_around(lifespan))
 app.state.litellm_cost_map_offline = _COST_MAP_OFFLINE
 
 app.add_middleware(

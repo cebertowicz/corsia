@@ -152,24 +152,29 @@ def _open_order_slot(
     if order_key is not None and order_key < 0:
         raise service.PlanInputError("order key must be non-negative")
     open_siblings = aggregates.open_siblings_sql(connection)
-    key = None
-    if order_key is not None:
-        displaced = connection.execute(
-            "SELECT order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
-            f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
-            (plan_id, parent_id, order_key),
-        ).fetchone()
-        key = None if displaced is None else int(displaced["order_key"])
-    if key is None:
-        key = _next_order(connection, plan_id, parent_id)
+    displaced = None if order_key is None else connection.execute(
+        "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
+        (plan_id, parent_id, order_key),
+    ).fetchone()
+    if displaced is None:
+        return _next_order(connection, plan_id, parent_id)
+    key = int(displaced["order_key"])
+    # Open siblings can share a key, and their ids then order them. One that shares the
+    # displaced key and sorts above it stays above, so the new node takes the next key.
+    tied = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} AND order_key=? AND id<?)",
+        (plan_id, parent_id, key, displaced["id"]),
+    ).fetchone()[0]
     writer_context.execute(
         # An insert shifts its siblings' order, which is not their change:
         # their revisions stay put (see service.touch_node).
-        connection, "UPDATE plan_nodes SET order_key=order_key+1 WHERE plan_id=? AND parent_id IS ? "
-        f"AND order_key>=? AND {open_siblings}",
-        (plan_id, parent_id, key),
+        connection, "UPDATE plan_nodes SET order_key=order_key+1+? WHERE plan_id=? AND parent_id IS ? "
+        f"AND (order_key,id)>=(?,?) AND {open_siblings}",
+        (tied, plan_id, parent_id, key, displaced["id"]),
     )
-    return key
+    return key + tied
 
 
 def _insert_node_row(
@@ -183,56 +188,23 @@ def _insert_node_row(
     intent,
     intent_node_id,
 ) -> None:
-    """Insert against the current node shape or its pre-v51 migration predecessor.
+    """Insert one node row in the current node shape.
 
     The one creation write of a node, so it also runs the aggregate hook: the new
     row joins its parent's counts and every ancestor's, in the same transaction.
     """
-    workflow_columns = {"workflow_ref", "workflow_version", "workflow_step", "difficulty"}
-    present_columns = {row[1] for row in connection.execute("PRAGMA table_info(plan_nodes)")}
-    if not {"intent", "intent_node_id"} <= present_columns and (intent, intent_node_id) != (None, None):
-        raise service.PlanInputError("task intent requires schema version 138")
-    if workflow_columns <= present_columns:
-        if {"intent", "intent_node_id"} <= present_columns:
-            writer_context.execute(
-                connection, "INSERT INTO plan_nodes "
-                "(id,plan_id,parent_id,order_key,kind,title,description,intent,intent_node_id,workflow_ref,"
-                "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
-                "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
-                "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    *base_values[:7], intent, intent_node_id, workflow_ref, workflow_version, workflow_step,
-                    difficulty, size, *base_values[7:],
-                ),
-            )
-        else:
-            writer_context.execute(
-                connection, "INSERT INTO plan_nodes "
-                "(id,plan_id,parent_id,order_key,kind,title,description,workflow_ref,"
-                "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
-                "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
-                "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    *base_values[:7], workflow_ref, workflow_version, workflow_step, difficulty, size,
-                    *base_values[7:],
-                ),
-            )
-    else:
-        if any(value is not None for value in (workflow_ref, workflow_version, workflow_step, difficulty)):
-            raise service.PlanInputError("workflow fields require schema version 51")
-        if size is not None:
-            raise service.PlanInputError("size requires schema version 91")
-        # Mid-ladder migrations use the current plan service before v51 runs.
-        writer_context.execute(
-            connection, "INSERT INTO plan_nodes "
-            "(id,plan_id,parent_id,order_key,kind,title,description,"
-            "acceptance_criteria,checkpoint_exception,assignee,spawn_kind,"
-            "watchdog_budget_seconds,follow_up_of,requirements_revision,"
-            "commitment_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            base_values,
-        )
+    writer_context.execute(
+        connection, "INSERT INTO plan_nodes "
+        "(id,plan_id,parent_id,order_key,kind,title,description,intent,intent_node_id,workflow_ref,"
+        "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
+        "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
+        "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            *base_values[:7], intent, intent_node_id, workflow_ref, workflow_version, workflow_step,
+            difficulty, size, *base_values[7:],
+        ),
+    )
     aggregates.apply(connection, base_values[0], at=base_values[-1])
 
 

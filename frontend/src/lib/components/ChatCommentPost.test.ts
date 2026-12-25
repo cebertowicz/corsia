@@ -13,6 +13,7 @@ import { commentFailure, postChatComment, retryChatComment } from './composerSen
 import { CommentSendRefused, sendCommentReply, type ChatComment, type SendableChatComment } from '$lib/chatCommentAnchors';
 import { toasts } from '$lib/stores/toast';
 import { createMentionSelection } from './comments/mentionSelection';
+import { onReaderPlaced } from './messageListScrollControl';
 import Host from './ChatCommentSelectionPickHost.test.svelte';
 import { emitProductEvent } from '$lib/product_events';
 
@@ -418,7 +419,10 @@ describe('a chat opened with kept comments in it', () => {
 		const posts = chatRoute(() => new Promise(resolve => { answer = () => resolve({ ok: true, json: async () => ({ messages: [] }) }); }));
 		const key = kept(upperAt, 'Pressed before the reload', true);
 		const { clientId } = keptCommentDrafts.get(key)!;
+		const placed = vi.fn();
+		scrolled.mockImplementationOnce(() => { onReaderPlaced(host.querySelector<HTMLElement>('.messages')!, placed); });
 		setup(send); await settle();
+		expect(placed).toHaveBeenCalledTimes(1); // so following the newest message can't take the passage out of view
 		expect(box()?.value).toBe('Pressed before the reload');
 		expect(host.querySelector<HTMLButtonElement>('button.submit')?.textContent).toBe(SENDING);
 		const pending = host.querySelector<HTMLElement>('.cm-comment-pending');

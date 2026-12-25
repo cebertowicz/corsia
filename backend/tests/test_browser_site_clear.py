@@ -1,4 +1,6 @@
 """Site clearing preserves unrelated cookies and refuses incomplete clears."""
+import asyncio
+
 import pytest
 
 from host_access import browser_site_clear
@@ -13,6 +15,7 @@ class FakeCdp:
         ]
         self.calls = []
         self.sessions = []
+        self.attached = []
         self.reappear = False
         self.fail_method = None
         self.close_success = True
@@ -44,6 +47,8 @@ class FakeCdp:
             return {"frameTree": {"frame": {"url": url}}}
         if method == "Storage.getStorageKeyForFrame":  # a blank page no site opened
             raise CdpCallError("This page couldn't be checked", browser_site_clear.NO_STORAGE)
+        if method == "Runtime.evaluate":  # a worker closing itself
+            return {"result": {"description": browser_site_clear.CHROMES_CLOSE}}
         if method == "Target.closeTarget":
             if self.close_success:
                 self.pages = [page for page in self.pages if page["targetId"] != params["targetId"]]
@@ -88,6 +93,25 @@ async def test_recorded_closed_origin_is_cleared(monkeypatch):
                                    recorded_origins=("https://closed.example.com:8443",))
     assert ("Storage.clearDataForOrigin", {"origin": "https://closed.example.com:8443",
                                           "storageTypes": "all"}) in fake.calls
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_storage_key_is_cleared_and_its_failure_fails_the_clear(monkeypatch):
+    fake, key = FakeCdp(), "https://example.com/^0https://outer.org"
+    monkeypatch.setattr(browser_site_clear.browser_cdp, "CdpClient", lambda *_a, **_kw: fake)
+    await browser_site_clear.clear("ws://test", "https://example.com", recorded_keys=(key,))
+    assert ("Storage.clearDataForStorageKey", {"storageKey": key, "storageTypes": "all"}) in fake.calls
+
+    call = browser_site_clear._call
+
+    async def refused(cdp, method, **params):
+        if method == "Storage.clearDataForStorageKey":
+            raise browser_site_clear.CdpCallError(method, "refused")
+        return await call(cdp, method, **params)
+
+    monkeypatch.setattr(browser_site_clear, "_call", refused)
+    with pytest.raises(browser_site_clear.CdpCallError):
+        await browser_site_clear.clear("ws://test", "https://example.com", recorded_keys=(key,))
 
 
 def test_inherited_frame_security_origin_is_included():
@@ -147,3 +171,21 @@ async def test_lost_connection_mid_clear_fails(monkeypatch):
     monkeypatch.setattr(browser_site_clear.browser_cdp, "CdpClient", lambda *_a, **_kw: fake)
     with pytest.raises(ConnectionError):
         await browser_site_clear.clear("ws://test", "https://example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_callers_limit_holds_while_every_answer_is_ready():
+    """A caller's own limit still ends the wait when an answer arrives just as that limit runs out."""
+    waiting = True
+
+    async def ask():
+        while waiting:
+            await browser_site_clear._call(FakeCdp(), "Target.getTargets")
+            await asyncio.sleep(0)
+
+    for _ in range(40):
+        task = asyncio.create_task(asyncio.wait_for(ask(), 0.002))
+        ended, _ = await asyncio.wait({task}, timeout=1)
+        waiting = bool(ended)  # lets a task that lost its limit finish
+        with pytest.raises(asyncio.TimeoutError):
+            await task

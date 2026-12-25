@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate, require_human_user
+from infra.auth import authenticate_async, require_human_user
 from infra.conductor import (
     WORKSPACE_SCOPE,
     get_scope_coordinator,
@@ -105,7 +105,7 @@ async def write_designation(user: dict, scope: str, thread_id: str | None) -> di
 
 @router.get("/conductor")
 async def get_conductor_route(token: str, scope: str):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     reject_workspace_scope(scope)
@@ -114,7 +114,7 @@ async def get_conductor_route(token: str, scope: str):
 
 @router.put("/conductor")
 async def put_conductor_route(token: str, body: dict, scope: str):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     reject_workspace_scope(scope)

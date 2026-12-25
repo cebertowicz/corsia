@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 
+import psutil
 import pytest
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -196,6 +197,36 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
+def denied_bootstrap(tmp_path):
+    """A saved workspace config in a folder this process may not open.
+
+    Really denied, not a fake path that raises: ``Path.exists()`` stopped
+    raising for a denied file in Python 3.14, and a fake hid that.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    folder = tmp_path / "denied-home"
+    folder.mkdir()
+    config = folder / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    folder.chmod(0)
+    yield config
+    folder.chmod(0o700)
+
+
+@pytest.fixture
+def move_clock(monkeypatch):
+    """Move the clock since psutil was loaded: the boot time, a wall-clock value, moves with it."""
+    boot_time = psutil.boot_time()
+
+    def move(seconds: float) -> None:
+        monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: boot_time + seconds)
+
+    move(0)
+    return move
+
+
+@pytest.fixture
 def measurement_clock(monkeypatch):
     """Pin the Measurement page's today to Tuesday 2026-09-29, so seeded September data sits in
     known periods: the last completed week is 2026-09-21 and the last completed day 2026-09-28."""
@@ -215,6 +246,33 @@ def newer_build_available(monkeypatch):
     )
     monkeypatch.setattr(update_status, "update_status", lambda force=False: status)
     return status
+
+
+@pytest.fixture
+def use_database(monkeypatch):
+    """``use_database(path)`` points the real opener at a database file the test has made.
+
+    Never replace ``infra.database.get_db`` instead: a module first imported during the test
+    would keep the replacement after the patch is undone (#4385). The pool is reset before and
+    after because ``get_db`` reopens only when the path changes, and pytest can give the next
+    case of a parametrized test the same path once it has deleted this one's folder.
+    """
+    from infra import config, database
+
+    def use(path) -> None:
+        # See the note in the isolated_db fixture: WAL here, so no pooled connection converts the file.
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+        def reconfigure() -> None:
+            monkeypatch.setattr(config, "DB_PATH", path)
+            monkeypatch.setattr(database, "DB_PATH", path)
+
+        _reset_db_pool(database, reconfigure=reconfigure)
+
+    yield use
+
+    _reset_db_pool(database)
 
 
 @pytest.fixture()
@@ -465,13 +523,20 @@ def _imported_bindings_bound_before_any_patch():
 
     Tests replace these source-module attributes. A lazy first import inside a
     replacement would retain that fake for the rest of the worker after the patch
-    restores, so every such consumer is bound here once against the normal getter.
+    restores, so every such consumer is bound here once against the real function.
     """
+    import api.thread_runtime  # noqa: F401
+    import core.context_preview  # noqa: F401
+    import doceditor.feedback_delivery  # noqa: F401
     import infra.checkpoint_install_preflight  # noqa: F401
     import infra.checkpoint_queries  # noqa: F401
+    import infra.execution_class  # noqa: F401
+    import infra.runtime_truth  # noqa: F401
+    import infra.send_service  # noqa: F401
     import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401
+    import subagents.cc_spawn  # noqa: F401
     yield
 
 

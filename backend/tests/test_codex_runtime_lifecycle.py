@@ -68,8 +68,9 @@ def _applied_terminal_owner(monkeypatch):
     """These adapter-effect units run behind an already-proved terminal CAS."""
     from core.turn_core import TurnTerminalResult
     from subagents import codex_runtime, codex_runtime_events
+    from subagents import codex_turn_spawn
 
-    original = codex_runtime._make_on_event
+    original = codex_turn_spawn._make_on_event
 
     def _owned_event(live, thread_id, bcast, **kwargs):
         from core.turn_core import TurnIdentity
@@ -88,7 +89,7 @@ def _applied_terminal_owner(monkeypatch):
     async def drive_turn_settlement(settlement):
         return settlement.result
 
-    monkeypatch.setattr(codex_runtime, "_make_on_event", _owned_event)
+    monkeypatch.setattr(codex_turn_spawn, "_make_on_event", _owned_event)
     monkeypatch.setattr(
         codex_runtime_events,
         "commit_turn_terminal",
@@ -541,6 +542,7 @@ class TestCauseMap:
         self, thread_id: str, cause: str, reset_at: str | None = None
     ) -> None:
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread_test",
@@ -553,7 +555,7 @@ class TestCauseMap:
         with patch(
             "subagents.codex_runtime_events.insert_message", return_value="msg-id"
         ) as insert:
-            on_event = codex_runtime._make_on_event(live, thread_id, bcast)
+            on_event = codex_turn_spawn._make_on_event(live, thread_id, bcast)
             ev = {"kind": "turn_failed", "cause": cause}
             if reset_at:
                 ev["reset_at"] = reset_at
@@ -607,6 +609,7 @@ class TestCauseMap:
     def test_context_window_failure_leaves_its_rerun_and_no_notice(self, queued):
         from core.stop_causes import ContextOverflowEnd
         from subagents import codex_runtime, codex_runtime_events
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread_test", session=None, parent_thread_id=None, name="test",
@@ -615,7 +618,7 @@ class TestCauseMap:
         with patch("subagents.codex_runtime_events.insert_message", return_value="msg-id") as insert, \
                 patch("subagents.codex_runtime_events.commit_turn_terminal", new=commit), \
                 patch("subagents.codex_runtime_events.rerun_queued", return_value=queued):
-            on_event = codex_runtime._make_on_event(live, "ctx-rerun-sess", MagicMock())
+            on_event = codex_turn_spawn._make_on_event(live, "ctx-rerun-sess", MagicMock())
             _run_terminal_event(on_event, live, {"kind": "turn_failed", "cause": "context_window_exceeded"})
 
         assert isinstance(commit.await_args.args[2], ContextOverflowEnd)
@@ -734,6 +737,7 @@ class TestResultMarkers:
 
     def test_result_marker_preserves_stop_reason(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread_test",
@@ -746,7 +750,7 @@ class TestResultMarkers:
         with patch(
             "subagents.codex_runtime_events.insert_message", return_value="msg-id"
         ) as insert:
-            on_event = codex_runtime._make_on_event(live, "interrupted-sess", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "interrupted-sess", bcast)
             _run_terminal_event(on_event, live, {
                         "kind": "result",
                         "result": "Codex turn interrupted.",
@@ -763,6 +767,7 @@ class TestResultMarkers:
         from infra.context_receipts import context_usage_summary
         from core.token_estimation import _estimate_messages_tokens, _estimate_tokens
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
         from subagents import codex_runtime_events
 
         history = [{"role": "assistant", "content": "historical codex context " * 20}]
@@ -862,7 +867,7 @@ class TestResultMarkers:
             patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db),
             patch("subagents.codex_runtime_terminal.run_in_db", fake_run_in_db),
         ):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run_terminal_event(on_event, live, {"kind": "assistant_text", "text": "Hello"})
             _run_terminal_event(on_event, live, {
                         "kind": "result",
@@ -914,6 +919,7 @@ class TestResultMarkers:
 
     def test_new_turn_binding_clears_partial_prior_turn_reasoning(self, main_db):
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-reused",
@@ -934,7 +940,7 @@ class TestResultMarkers:
             content="new turn",
         )
         _run(
-            codex_runtime._start_live_turn(
+            codex_turn_settlement._start_live_turn(
                 "main-1",
                 live,
                 "new turn",
@@ -957,6 +963,8 @@ class TestResultMarkers:
     ):
         from core.turn_core import commit_turn_terminal, drive_turn_settlement
         from subagents import codex_runtime, codex_runtime_events
+        from subagents import codex_turn_settlement
+        from subagents import codex_turn_spawn
 
         monkeypatch.setattr(
             codex_runtime_events,
@@ -986,7 +994,7 @@ class TestResultMarkers:
             provider_reported_model="gpt-5-codex",
         )
         bcast = MagicMock()
-        on_event = codex_runtime._make_on_event(live, "main-1", bcast)
+        on_event = codex_turn_spawn._make_on_event(live, "main-1", bcast)
 
         def snapshot(snapshot_id: str, text: str) -> dict:
             return {
@@ -1016,7 +1024,7 @@ class TestResultMarkers:
             content="Turn A",
         )
         _run(
-            codex_runtime._start_live_turn(
+            codex_turn_settlement._start_live_turn(
                 "main-1",
                 live,
                 "Turn A",
@@ -1045,7 +1053,7 @@ class TestResultMarkers:
             content="Turn B",
         )
         _run(
-            codex_runtime._start_live_turn(
+            codex_turn_settlement._start_live_turn(
                 "main-1",
                 live,
                 "Turn B",
@@ -1112,6 +1120,7 @@ class TestResultMarkers:
     def test_snapshot_without_provider_usage_is_marked_unmeasured_not_zero(self):
         from infra.context_receipts import context_usage_summary
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         snapshot = {
             "snapshot_id": "ctx-codex-source-truth",
@@ -1171,7 +1180,7 @@ class TestResultMarkers:
             patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db),
             patch("subagents.codex_runtime_terminal.run_in_db", fake_run_in_db),
         ):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run_terminal_event(on_event, live, {"kind": "result"})
 
         payload = next(
@@ -1193,6 +1202,7 @@ class TestResultMarkers:
 
     def test_observed_protocol_window_sets_denominator(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread_ctx",
@@ -1210,7 +1220,7 @@ class TestResultMarkers:
             return "msg-id"
 
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run_terminal_event(on_event, live, {
                         "kind": "result",
                         "usage": {
@@ -1236,6 +1246,7 @@ class TestResultMarkers:
 
     def test_unknown_window_yields_null_utilization_not_zero(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread_ctx",
@@ -1253,7 +1264,7 @@ class TestResultMarkers:
             return "msg-id"
 
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run_terminal_event(on_event, live, {
                         "kind": "result",
                         "usage": {"input_tokens": 10, "cached_input_tokens": 2},
@@ -1336,6 +1347,7 @@ class TestUsagePayload:
     ):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
         from subagents.codex_app_server_events import failed_event, result_event
 
         snapshot = {
@@ -1369,7 +1381,7 @@ class TestUsagePayload:
             else failed_event({"message": "provider failed"}, malformed_usage)
         )
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(
+            on_event = codex_turn_spawn._make_on_event(
                 live,
                 "codex-sid",
                 lambda _sid, payload: casts.append(payload),
@@ -1477,6 +1489,7 @@ class TestReasoningProvenance:
 
     def test_codex_reasoning_summary_reference_reaches_assistant_step(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-reasoning",
@@ -1507,7 +1520,7 @@ class TestReasoningProvenance:
             "native_reference": "rs_123",
         }
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run(
                 on_event(
                     {
@@ -1532,6 +1545,7 @@ class TestReasoningProvenance:
 
     def test_multiple_codex_reasoning_items_keep_every_native_reference(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-reasoning-many",
@@ -1564,7 +1578,7 @@ class TestReasoningProvenance:
             }
 
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run(
                 on_event(
                     {
@@ -1648,6 +1662,7 @@ class TestFailedTurnContextUsage:
 
     def test_failed_terminal_keeps_last_observed_context_occupancy(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-failed-usage",
@@ -1667,7 +1682,7 @@ class TestFailedTurnContextUsage:
             return "failure-message"
 
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
-            on_event = codex_runtime._make_on_event(live, "codex-sid", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "codex-sid", bcast)
             _run_terminal_event(on_event, live, {
                 "kind": "turn_failed",
                 "cause": "process_exited",
@@ -1695,6 +1710,7 @@ class TestFailedTurnContextUsage:
         from core.turn_core import TurnIdentity, TurnTerminalResult
         from infra.thread_driver import TerminalSettlement
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-marker-failure",
@@ -1741,7 +1757,7 @@ class TestFailedTurnContextUsage:
                 fake_claim,
             ),
         ):
-            on_event = codex_runtime._make_on_event(
+            on_event = codex_turn_spawn._make_on_event(
                 live,
                 "codex-sid",
                 lambda _sid, payload: casts.append(payload),
@@ -1815,6 +1831,7 @@ class TestFailedTurnContextUsage:
         from core.turn_core import TurnIdentity, TurnTerminalResult
         from infra.thread_driver import TerminalSettlement
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="thread-marker-announcement-failure",
@@ -1865,7 +1882,7 @@ class TestFailedTurnContextUsage:
                 fake_claim,
             ),
         ):
-            on_event = codex_runtime._make_on_event(
+            on_event = codex_turn_spawn._make_on_event(
                 live,
                 "codex-sid",
                 flaky_bcast,
@@ -1945,7 +1962,7 @@ class TestOutOfBandTerminalContextUsage:
                 )
             elif terminal == "hard_interrupt":
                 _run(
-                    codex_runtime._finish_interrupted_turn(
+                    codex_turn_settlement._finish_interrupted_turn(
                         "codex-sid",
                         live,
                         "hard_preempt",
@@ -2044,7 +2061,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "retire_requested",
@@ -2084,7 +2101,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "hard_preempt",
@@ -2121,7 +2138,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "hard_preempt",
@@ -2164,7 +2181,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "retire_requested",
@@ -2195,6 +2212,7 @@ class TestThreadIdCapture:
 
     def test_thread_started_event_captures_thread_id(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="",
@@ -2217,7 +2235,7 @@ class TestThreadIdCapture:
             ) as register,
             patch("subagents.codex_runtime_events.notify_changed") as notify,
         ):
-            on_event = codex_runtime._make_on_event(live, "sess-capture", bcast)
+            on_event = codex_turn_spawn._make_on_event(live, "sess-capture", bcast)
             _run(
                 on_event({"kind": "thread_started", "thread_id": "thread_captured_001"})
             )
@@ -2234,6 +2252,7 @@ class TestThreadIdCapture:
 
     def test_thread_started_event_registers_reported_rollout_path(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_spawn
 
         live = codex_runtime._LiveCodex(
             codex_thread_id="",
@@ -2249,7 +2268,7 @@ class TestThreadIdCapture:
             ) as register,
             patch("subagents.codex_runtime_events.notify_changed"),
         ):
-            on_event = codex_runtime._make_on_event(live, "sess-rollout", MagicMock())
+            on_event = codex_turn_spawn._make_on_event(live, "sess-rollout", MagicMock())
             _run(
                 on_event(
                     {
@@ -2438,7 +2457,7 @@ class TestSurfaceExitError:
 
         _seed_runtime_threads("sess-fail")
         bcast = MagicMock()
-        with patch("subagents.codex_runtime_broadcast.insert_message", wraps=codex_runtime.insert_message) as ins:
+        with patch("subagents.codex_runtime_broadcast.insert_message", wraps=codex_runtime_broadcast.insert_message) as ins:
             codex_runtime_broadcast._surface_exit_error(
                 "sess-fail",
                 1,

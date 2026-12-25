@@ -31,6 +31,7 @@ import tempfile
 from pathlib import Path
 
 from infra import startup_progress
+from infra.db_hold_spans import span
 from infra.fs_durability import fsync_file
 
 log = logging.getLogger(__name__)
@@ -166,6 +167,61 @@ def bytes_freed_by_deleting(path: Path) -> int:
     return size if _folder_clones(path) is False else 0
 
 
+#: Small enough that a step ends well inside the update's one-minute wait even where freeing a
+#: GiB takes many seconds.
+_DELETE_STEP_BYTES = 1 << 30
+
+
+def delete_backup(path: Path) -> None:
+    """Delete ``path``, reporting startup progress as its blocks are freed.
+
+    Freeing a large backup's blocks can take over a minute, and one ``unlink`` reports nothing while
+    it does. The name goes first, so a stop part way never leaves a shortened file that looks like a
+    backup: the system frees the rest once nothing holds the file open. A file with another name (a
+    hard link) is left whole. A symlink, or a file that cannot be opened, is deleted in one step and
+    logged, so what a link points to is never touched. A refused step is logged, not raised: the
+    backup is already deleted, and closing the file frees the rest.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as error:
+        log.warning("Deleting backup %s in one step: %s", path.name, error)
+        path.unlink()
+        return
+    try:
+        path.unlink()
+        held = os.fstat(fd)
+        if held.st_nlink:
+            return
+        for end in range(held.st_size - _DELETE_STEP_BYTES, 0, -_DELETE_STEP_BYTES):
+            try:
+                os.ftruncate(fd, end)
+            except OSError as error:
+                log.warning("Freeing deleted backup %s in one step: %s", path.name, error)
+                return
+            startup_progress.beat()
+    finally:
+        os.close(fd)
+
+
+def next_to_delete(frees: dict[Path, int], shortfall: int) -> Path:
+    """The oldest file that must go to free ``shortfall`` bytes, more than 0 and at most what all free.
+
+    ``frees`` is what deleting each file would free, oldest first. The oldest that together free
+    enough are taken, then any the rest can do without is left out, smallest first: a clone that
+    frees a few kilobytes is not deleted just before a full copy that frees enough by itself.
+    """
+    needed: dict[Path, int] = {}
+    for path, freed in frees.items():
+        needed[path] = freed
+        if sum(needed.values()) >= shortfall:
+            break
+    for path in sorted(needed, key=needed.__getitem__):
+        if sum(needed.values()) - needed[path] >= shortfall:
+            del needed[path]
+    return next(iter(needed))
+
+
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
     """Snapshot ``source`` (and its WAL) into the new self-contained file ``target``.
 
@@ -176,17 +232,22 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
     # Push the written pages down before cloning, whichever process wrote them.
-    fsync_file(source)
-    if has_wal:
-        fsync_file(wal)
-    _clone_file(source, target)
+    with span("backup_sync"):
+        fsync_file(source)
+        if has_wal:
+            fsync_file(wal)
+    with span("backup_clone"):
+        _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:
         if has_wal:
-            _clone_file(wal, target_wal)
+            with span("backup_clone"):
+                _clone_file(wal, target_wal)
         snapshot = sqlite3.connect(target)
         try:
-            version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
+            # The first read has no -shm to use, so SQLite reads the whole cloned WAL to index it.
+            with span("backup_open"):
+                version = int(snapshot.execute("PRAGMA user_version").fetchone()[0])
             if version != expected_user_version:
                 raise CloneInconsistent(
                     f"cloned database reads user_version {version}, expected {expected_user_version}"
@@ -194,7 +255,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_writes(snapshot):
+                with span("backup_fold"), startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")

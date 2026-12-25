@@ -7,6 +7,7 @@ stale place. Reads only; the move itself is ``POST /api/attention/places``.
 
 Each kind is found by the predicate Activity lists it by, on this one plan, and placed by
 Activity's own ``ask_place_read.annotate``, so the menu and the Activity row can't disagree.
+Like Activity's list, it keeps an ask whose agent set its own task aside (``later_asks``).
 """
 
 from __future__ import annotations
@@ -54,20 +55,19 @@ def _decision(db, plan_id: str, node_id: str) -> dict[str, Any] | None:
     if fact is None:
         return None
     identity = db.execute("SELECT external_id FROM artifact_identities WHERE id=?", (fact["artifact_id"],)).fetchone()
-    return {"kind": "decision", "key": f"decision:{identity['external_id']}"}
+    return {"kind": "decision", "key": f"decision:{identity['external_id']}", "detail": {"node_id": node_id}}
 
 
 def _review(db, node_id: str) -> dict[str, Any] | None:
     """The document this row asks the person to review; the newest, should it ask on several."""
     ask = db.execute(
         user_ask.open_asks_sql("l.artifact_id", by="node")
-        + " AND NOT " + operator_display_state.ask_deferred_sql("n.id", plan_state_sql="p.state")
+        + " AND NOT " + operator_display_state.ask_deferred_sql("n.id", plan_state_sql="p.state", later_asks=True)
         + " ORDER BY h.created_at DESC, h.id DESC LIMIT 1", (node_id,),
     ).fetchone()
     if ask is None:
         return None
-    holds = [hold["hold_id"] for hold in user_ask.open_ask_artifacts(db, ask["artifact_id"])]
-    return {"kind": "review", "key": f"review:{ask['artifact_id']}", "detail": {"hold_ids": holds}}
+    return {"kind": "review", "key": f"review:{ask['artifact_id']}", "detail": {"artifact_id": ask["artifact_id"]}}
 
 
 def _task(db, user_id: str, plan: dict[str, Any], node_id: str) -> dict[str, Any] | None:
@@ -75,6 +75,6 @@ def _task(db, user_id: str, plan: dict[str, Any], node_id: str) -> dict[str, Any
     # which needs Activity's whole reply read, so its plan row offers no set aside.
     if person_comment_task.comment_tasks(db, [node_id]) or not activity_rows.person_task_plans(db, user_id, plan["id"]):
         return None
-    if not any(node["id"] == node_id for node in activity_rows._due_person_tasks(db, {plan["id"]: plan})):
+    if not any(node["id"] == node_id for node in activity_rows._due_person_tasks(db, {plan["id"]: plan}, True)):
         return None
     return {"kind": "task", "key": f"task:{node_id}", "detail": {"node_id": node_id}}

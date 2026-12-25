@@ -76,7 +76,7 @@
 		margin-top: 10px;
 	}
 	.stub.err {
-		color: var(--red);
+		color: var(--red-text);
 		border-color: color-mix(in srgb, var(--red) 30%, transparent);
 		background: var(--red-bg);
 	}

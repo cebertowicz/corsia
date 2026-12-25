@@ -31,6 +31,7 @@
 	class:on={checked}
 	class:touch
 	class:row={!!label}
+	class:press-tint={!!label}
 	class:locked
 	class:held
 	aria-disabled={held || locked || undefined}
@@ -56,6 +57,7 @@
 		transition: all var(--dur-tight) var(--ease-snap);
 	}
 	.tg.row { width: 100%; min-height: calc(2 * var(--space-6)); text-align: left; margin: 0; font: inherit; color: inherit; }
+	.tg.row:active { border-radius: var(--radius-sm); }
 	.row-label { font: inherit; }
 	.tg.row::before { left: auto; right: var(--space-2); transform: translateY(-50%); }
 	.tg.row::after { left: auto; right: calc(var(--space-2) + var(--w) - var(--knob) - (var(--h) - var(--knob)) / 2); }

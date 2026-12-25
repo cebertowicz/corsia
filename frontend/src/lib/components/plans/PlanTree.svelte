@@ -193,7 +193,7 @@
 			     document or a shared browser opens that instead): status, title and subline are one control. A branch's
 			     done/total count and chevron are its separate expand control, a sibling. -->
 			<button
-				class="row-body"
+				class="row-body press-tint"
 				type="button"
 				aria-expanded={step.kind === 'details' ? detailsExpanded(node.id) : undefined}
 				aria-controls={step.kind === 'details' ? rowControls.detailsId(node.id) : undefined}
@@ -267,7 +267,7 @@
 			{/if}
 		{/if}
 		{#if boundaryParents.has(node.id)}
-			<button class="drill-row" style={depthStyle(depthOffset + node.depth + nest + 1)} onclick={() => onDrill(node.id)}>
+			<button class="drill-row press-tint" style={depthStyle(depthOffset + node.depth + nest + 1)} onclick={() => onDrill(node.id)}>
 				View deeper steps →
 			</button>
 		{/if}

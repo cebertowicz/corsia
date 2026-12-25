@@ -10,8 +10,6 @@ import sys
 import psutil
 import pytest
 
-pytestmark = pytest.mark.integration
-
 
 def _seed_threads(db) -> None:
     db.executemany(
@@ -69,7 +67,9 @@ async def test_delete_handler_terminates_family_process_and_retires_row_and_logs
     )
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         assert user_id == "user"
@@ -642,7 +642,9 @@ async def test_persisted_unverified_row_refuses_delete_and_lifts_barrier(
     owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub2(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub2)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         return {}
@@ -690,7 +692,9 @@ async def test_family_race_aborts_process_close_barrier(
     owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub3(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub3)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         return {}

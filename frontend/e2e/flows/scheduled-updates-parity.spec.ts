@@ -41,7 +41,8 @@ async function captureSettings(page: Page, testInfo: TestInfo, theme: 'dark' | '
 
 test.describe('@surface:settings scheduled updates parity', () => {
 	test('captures the approved settings, sheet, retry, and drain-cue matrix', async ({ page }, testInfo) => {
-		test.setTimeout(60_000);
+		// Four passes over four sizes and themes open the app afresh 16 times; on a CI runner the last one passed a minute.
+		test.setTimeout(150_000);
 		let schedule: Schedule = { automatic: false, time: '03:00', tonight_at: null };
 		let rejectScheduleSave = false;
 		await page.route('**/api/system/update-status*', (route) => route.fulfill({ json: updateStatus(schedule) }));
@@ -71,7 +72,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await openSystem(page, cell.theme, cell.width);
 			const card = page.locator('[data-settings-anchor="update"]');
 			await expect(card.getByText('Schedules stay visible')).toBeVisible();
-			await expect(card.getByText('CORSIA restarts for about a minute; 2 working agents pause and pick up where they left off.')).toBeVisible();
+			await expect(card.getByText('The restart usually takes a minute; 2 working agents pause and pick up where they left off.')).toBeVisible();
 			await expect(card.getByRole('button', { name: 'Update now' })).toBeVisible();
 			await expect(card.getByRole('button', { name: 'Tonight at 3:00 AM' })).toBeVisible();
 			await expect(card.getByText('Keep CORSIA up to date automatically')).toBeVisible();

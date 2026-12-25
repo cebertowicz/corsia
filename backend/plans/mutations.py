@@ -6,6 +6,7 @@ from __future__ import annotations
 from plans import aggregates, errors, intent_creation, later_fields, regroup, service, writer_context
 from plans.intent_creation import validate_intent
 from plans.models import PlanNode
+from plans.node_order import open_position
 
 _UNSET = object()
 
@@ -255,7 +256,8 @@ def insert_node(
             sibling = _node_for_plan(connection, plan_id, before_node_id)
             if parent_id is not None and sibling["parent_id"] != parent_id:
                 raise service.PlanError("insert parent does not match target sibling")
-            parent_id, order_key = sibling["parent_id"], sibling["order_key"]
+            parent_id = sibling["parent_id"]
+            order_key = open_position(connection, sibling, after=False)
         return service._create_node(
             connection, plan_id, kind=kind, title=title,
             acceptance_criteria=acceptance_criteria, parent_id=parent_id,
@@ -301,7 +303,7 @@ def split_node(
         sibling = service._create_node(
             connection, source["plan_id"], kind="task", title=title,
             acceptance_criteria=acceptance_criteria, parent_id=source["parent_id"],
-            order_key=source["order_key"] + 1, description=description,
+            order_key=open_position(connection, source, after=True), description=description,
             size=size, **step,
             intent=intent,
             intent_node_id=(None if intent is not None else intent_creation.canonical(connection, source["id"])["id"]),

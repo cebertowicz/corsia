@@ -661,7 +661,8 @@ def test_an_index_sync_fault_keeps_the_commit_and_reports_a_partial_save(history
     real, events = guidance_git._git, []
 
     def failing(repo, *args, env=None, **kwargs):
-        if args[0] == "update-index" and env is None:
+        # The save's own sync, then its repair, which works on a copy of the real index.
+        if args[0] == "update-index" and (env is None or "corsia-index-" in env["GIT_INDEX_FILE"]):
             raise guidance_git.GitFault("git update-index failed: index.lock exists")
         return real(repo, *args, env=env, **kwargs)
 
@@ -857,7 +858,7 @@ def _unborn_workspace(tmp_path, name: str, *bootloader_files: str) -> Path:
 def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     """Every reader of the workspace repository must survive a repo with no commit and invent none."""
     from infra.guidance_git import (
-        GitFault, file_version, find_commit, recorded_blob_reader, startup_sweep, workspace_repository,
+        GitFault, file_version, recorded_blob_reader, startup_sweep, workspace_repository,
     )
     from infra.guidance_history_paths import history_git
 
@@ -866,7 +867,6 @@ def test_an_unborn_repository_reads_as_no_history_yet(isolated_db, tmp_path):
     assert _git(["rev-list", "--all", "--count"], cwd=workspace).strip() == "0"
     assert workspace_repository(workspace) == (workspace.resolve(), None)
     assert history_git(workspace, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)) == b""
-    assert find_commit(workspace, "Reason: unrecorded", _history(workspace)) is None
     reader, reason = recorded_blob_reader(workspace)
     assert reason is None and reader is not None
     try:
@@ -937,7 +937,6 @@ def test_forty_save_burst_reports_lock_wait_p95(history_scope, monkeypatch):
 # --- Document editor (integration) ----------------------------------------
 
 
-@pytest.mark.integration
 def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, integration_workspace):
     """The doc-editor PUT commits one guidance save authored by the user."""
     from auth_fixtures import OWNER_TOKEN
@@ -970,7 +969,6 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     assert _git(["show", "--name-only", "--format=", sha], cwd=workspace).split() == [relative]
 
 
-@pytest.mark.integration
 def test_a_rejected_editor_save_never_reaches_guidance_history(integration_client, integration_workspace, monkeypatch):
     """Every editor rejection occurs before the history/Git path, without depending on shared root state."""
     from auth_fixtures import OWNER_TOKEN

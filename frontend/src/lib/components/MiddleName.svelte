@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** The end a long name keeps; nothing when the name is short enough to show whole. */
+	export const keptEnd = (name: string): string => (name.length > 20 ? name.slice(-4) : '');
+</script>
+
 <script lang="ts">
 	// A long name keeps its last four characters (often the distinguishing suffix) and truncates in the middle, on one line at every width.
 	/**
@@ -6,7 +11,7 @@
 	 * sits against it too. `refit`: changes whenever a neighbour gives room back without resizing anything the name watches.
 	 */
 	let { name, tail: keep, refit }: { name: string; tail?: string; refit?: unknown } = $props();
-	const parts = $derived(name.length > 20 ? { head: name.slice(0, -4), tail: name.slice(-4) } : { head: name, tail: '' });
+	const parts = $derived({ head: name.slice(0, name.length - keptEnd(name).length), tail: keptEnd(name) });
 	const fitted = $derived(!!keep && name.endsWith(keep) && name.length > keep.length);
 	// The same kept ending drives the cut and its minimum-width measurement.
 	const end = $derived(keep && name.length > keep.length + 1 ? name.slice(-(keep.length + 1)) : keep ?? '');

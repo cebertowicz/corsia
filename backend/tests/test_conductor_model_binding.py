@@ -38,43 +38,6 @@ def test_every_caller_must_state_the_model():
         ensure_corsia_agent("newcomer")
 
 
-def test_backfill_deliberately_binds_no_model(monkeypatch, isolated_db):
-    import infra.conductor as conductor
-    from infra import accounts
-    from infra.database import get_db
-
-    accounts.create_user("owner", "long-enough-password")
-    db = get_db()
-    try:
-        db.execute("DELETE FROM settings WHERE key='corsia_agent_thread_id'")
-        db.execute(
-            "INSERT INTO projects (id,name,created_at,updated_at) "
-            "VALUES ('p1','P1','t','t')"
-        )
-        db.commit()
-    finally:
-        db.close()
-    calls = []
-    real = conductor.ensure_project_conductor
-
-    def _spy(scope, user_id, **kwargs):
-        calls.append((scope, kwargs["model"]))
-        return real(scope, user_id, **kwargs)
-
-    real_agent = conductor.ensure_corsia_agent
-
-    def _agent_spy(user_id, **kwargs):
-        calls.append(("workspace", kwargs["model"]))
-        return real_agent(user_id, **kwargs)
-
-    monkeypatch.setattr(conductor, "ensure_project_conductor", _spy)
-    monkeypatch.setattr(conductor, "ensure_corsia_agent", _agent_spy)
-
-    conductor.backfill_coordination_scopes()
-
-    assert calls == [("workspace", None), ("p1", None)]
-
-
 def test_the_first_accounts_workspace_conductor_is_model_less(monkeypatch, isolated_db):
     from infra import accounts
     import infra.corsia_agent as corsia_agent
@@ -269,7 +232,9 @@ async def test_the_human_project_route_binds_the_human_conductor_model(monkeypat
     async def _run_now(callback):
         return callback()
 
-    monkeypatch.setattr(projects, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(projects, "authenticate_async", _auth_stub)
     monkeypatch.setattr(projects, "get_db", _Db)
     monkeypatch.setattr(projects, "run_in_db", _run_now)
     monkeypatch.setattr(projects, "initialize_project", _initialize)

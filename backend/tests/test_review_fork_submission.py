@@ -234,7 +234,7 @@ async def test_registry_strips_forged_review_scope_and_injects_only_trusted_scop
 
 
 @pytest.mark.asyncio
-async def test_registry_uses_only_trusted_review_reader_model(review_env):
+async def test_registry_uses_only_trusted_reader_model(review_env):
     from infra import state
     from test_tool_registry_identity import _CaptureTool
     from tools.registry import ToolRegistry
@@ -248,14 +248,14 @@ async def test_registry_uses_only_trusted_review_reader_model(review_env):
     registry.register(tool)
     token = state._current_thread_id.set('reviewer')
     try:
-        forged = {'value': 'safe', '_review_reader_model': 'local/model'}
+        forged = {'value': 'safe', '_reader_model': 'local/model'}
         assert await registry.execute('doc_comments_list', forged, review_request_id='trusted',
-                                      review_reader_model='cloud/model') == 'ok'
+                                      reader_model='cloud/model') == 'ok'
         assert await registry.execute('doc_comments_list', forged) == 'ok'
     finally:
         state._current_thread_id.reset(token)
-    assert tool.calls[0]['_review_reader_model'] == 'cloud/model'
-    assert '_review_reader_model' not in tool.calls[1]
+    assert tool.calls[0]['_reader_model'] == 'cloud/model'
+    assert '_reader_model' not in tool.calls[1]
 
 
 @pytest.mark.asyncio
@@ -277,5 +277,5 @@ async def test_executor_passes_request_scope_explicitly(review_env):
         SimpleNamespace(execute=execute), asyncio.Event(), "doc_comments_list", {"artifact_id": aid},
     )
     assert result == "ok"
-    assert calls == [{"review_request_id": row["id"], 'review_reader_model': 'cloud/model'}]
+    assert calls == [{"review_request_id": row["id"], 'reader_model': 'cloud/model'}]
     assert CommentInput.__dataclass_fields__["review_request_id"].default is None

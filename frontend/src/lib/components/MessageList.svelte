@@ -19,14 +19,14 @@
 	import { mergeTranscriptUpdates } from './transcriptUpdates';
 	import { endVisit, loadUpdateCards, openAtDivider, threadUpdateCards, visitDividers, watchUpdateCardNudges } from '$lib/stores/threadUpdateCards';
 	import { watchMessageCards } from '$lib/stores/messageCardRefresh';
-	import { InitialLandingIntent, RenderedUpdateCards, scheduleInitialLanding } from './messageListUpdateCards';
+	import { InitialLandingIntent, RenderedUpdateCards, scheduleInitialLanding, settlingKey } from './messageListUpdateCards';
 	import { countVisibleEntries, visibleEntryContinuation } from './transcriptFocusModel';
 	import { planLimitPauseDescriptors } from './planLimitPause';
-	import { hasLandingTarget as hasLandingTargetIn, landOnFirstRunOpening, landOnNewContent, observeLayoutGrowth } from './messageListLayout';
+	import { hasLandingTarget as hasLandingTargetIn, landOnFirstRunOpening, landOnNewContent, observeLayoutHeight } from './messageListLayout';
 	import { runHasMore, type RunLoad, type RunStub } from '$lib/focusRuns';
 	import { needsWakeRetry } from './pendingWakeRetry';
 	import { isHumanMessage } from './transcriptRowKinds';
-	import { MessageListScrollControl } from './messageListScrollControl';
+	import { MessageListScrollControl, onReaderPlaced } from './messageListScrollControl';
 	import { createFocusWorkBlock } from './focusWorkBlock.svelte';
 	import { visibleChatAnswerRows } from '$lib/chatAnswerText';
 	let { messagesEl = $bindable(), layoutRoot = undefined, userIsNearBottom = $bindable(true), ignoreScrollEvents = $bindable(false), hideScrollFab = false, onOpenLightbox, hasMoreMessages = false, loadingOlderMessages = false, olderLoadFailed = false, onLoadOlder, firstLoadPending = false, firstLoadFailed = false, onRetryFirstLoad, threadId = undefined, turnSummaries = {}, historyComplete = undefined, focusRuns = [], runLoads = {}, onLoadRun }: {
@@ -172,7 +172,7 @@
 	$effect(() => {
 		const id = renderedThreadId;
 		const cards = id ? $threadUpdateCards[id]?.cards : undefined;
-		if (!renderedCards.arrived(id, cards, transcriptCheckpoint) || !userIsNearBottom
+		if (!renderedCards.arrived(id, cards, transcriptCheckpoint, settlingKey(messageRows, renderedStreaming)) || !userIsNearBottom
 			|| $openAtDivider === id || (focusMode && landedVisit !== id && hasLandingTarget) || initialLanding.blocksLiveEdge(id)) return;
 		scrollToBottom();
 	});
@@ -258,7 +258,7 @@
 		scrollToBottom();
 	}
 	/** Pin to the live edge right now — for high-frequency reveal ticks. */
-	export function followBottom() {
+	export function followBottom(nextFrame = false) {
 		// Waiting/optimistic input is a normal live row, never an opening-anchor exception.
 		const landingTarget = initialLanding.targetFor(renderedThreadId);
 		if (landingTarget === 'divider') return;
@@ -266,20 +266,20 @@
 			if (pendingEntries.length === 0) return;
 			cancelInitialLanding();
 		}
-		scrollControl.writeBottom();
+		scrollControl.writeBottom(nextFrame);
 	}
-	// Re-pin a live-edge transcript when the composer or attention rail grows; preserve a reader's history position.
+	// Re-pin a live-edge transcript when the composer or attention rail changes height; preserve a reader's history position.
 	let wasPinnedBeforeLayoutChange = $state(true);
 	$effect(() => { wasPinnedBeforeLayoutChange = userIsNearBottom; });
-	$effect(() => observeLayoutGrowth(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, followBottom));
+	$effect(() => observeLayoutHeight(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, () => followBottom(true)));
+	$effect(() => onReaderPlaced(messagesEl, () => scrollControl.noteUserScroll()));
 	export const captureBottomOffset = () => scrollControl.captureBottomOffset();
 	export const restoreBottomOffset = () => scrollControl.restoreBottomOffset();
 </script>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- The transcript is read: a field drawn in it (a margin card's reply) never scrolls it for a change of size, except the on-screen keyboard coming up over that field while it has focus (keepInView). -->
 <div
-	class="messages"
-	data-reading-scroller
+	class="messages" data-reading-scroller
 	bind:this={messagesEl}
 	onscroll={onMessagesScroll}
 	onwheel={onWheel}
@@ -340,7 +340,7 @@
 		display: flex; align-items: center; justify-content: center; gap: 8px;
 		padding: 12px; color: var(--text-muted); font-size: var(--text-footnote);
 	}
-	.first-load-error { color: var(--red); }
+	.first-load-error { color: var(--red-text); }
 	.first-load-state.full-canvas {
 		height: 100%; flex-direction: column; justify-content: center;
 	}
@@ -358,15 +358,15 @@
 	   pins at `--sticky-top`, 8px under it. */
 	.messages {
 		flex: 1; overflow-y: auto; min-width: 0;
-		--sticky-top: calc(var(--header-bottom) + 8px);
-		--messages-lead: calc(var(--header-bottom) + 24px);
+		--sticky-top: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px);
+		--messages-lead: calc(var(--header-bottom) + var(--status-reading-height, 0px) + 24px);
 		padding: 0 16px calc(var(--input-bar-height, 100px) + 16px);
 	}
 	.messages::before { content: ''; display: block; flex: none; height: var(--messages-lead); }
 	@media (max-width: 768px) {
 		.messages {
-			--sticky-top: calc(var(--header-bottom) + 8px);
-			--messages-lead: var(--messages-pad-top, calc(var(--header-bottom) + 24px));
+			--sticky-top: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px);
+			--messages-lead: calc(var(--messages-pad-top, calc(var(--header-bottom) + 24px)) + var(--status-reading-height, 0px)); /* typing keeps a notice's room: the scroll offset moves by it */
 			padding-left: 12px;
 			padding-right: 12px;
 			padding-bottom: calc(var(--input-bar-height, 100px) + var(--kb-toolbar-inset, 0px) + var(--empty-parallax-offset, 0px) + 16px);

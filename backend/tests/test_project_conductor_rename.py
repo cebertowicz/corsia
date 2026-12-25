@@ -15,7 +15,9 @@ async def test_project_rename_respects_conductor_title(isolated_db, monkeypatch,
                ('p', 'Alpha', '/alpha', 'old', 'old', 'owner'))
     db.commit()
     db.close()
-    monkeypatch.setattr(projects, 'authenticate', lambda _: {'id': 'u'})
+    async def _auth_stub(_):
+        return {'id': 'u'}
+    monkeypatch.setattr(projects, "authenticate_async", _auth_stub)
     notifications = []
     events = []
     monkeypatch.setattr(projects, 'notify_projects_changed', notifications.append)

@@ -45,18 +45,6 @@ def _refused_store(path: Path) -> str | None:
     return f"Error: {refused['code']}: {refused['title']} {refused['message']} Nothing was written."
 
 
-def _cancel_event(kwargs: dict):
-    """Capture only the exact Native generation's server-owned cancellation handle."""
-    from infra import state
-    event = state._active_turns.get(kwargs.get("_thread_id"))
-    if event is None:
-        return None
-    identity = kwargs.get("_host_access_turn_identity")
-    if identity is not None and getattr(event, "turn_identity", None) == identity:
-        return event
-    return None
-
-
 def _section_call(producer: str, edit_path: str | None, path: Path, content: str | None,
                   edits: tuple[TextEdit, ...]) -> dict:
     """The call a section wake asks the agent to repeat, as it compares with the repeat."""
@@ -112,6 +100,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     from doceditor.live_preview import previews
     from infra.state.context import _current_provider_call_id
     from registry.registration_origin import origin_from_tool_context
+    from tools.tool_execution_context import native_turn_stop
     origin = origin_from_tool_context(thread_id, kwargs, producer)
     call_id = _current_provider_call_id.get()
     actor = WriteActor(thread_id, kwargs.get("_thread_project_id"), description=description,
@@ -119,7 +108,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     operation = Operation("write" if content is not None else "edit", content=content, edits=edits,
                           base_hash=entry.live.read_bases.get(thread_id), actor=actor,
                           multi_edit=producer == "multi_edit", edit_path=edit_path, reason=kwargs.get("reason"))
-    cancel_event = _cancel_event(kwargs)
+    cancel_event = native_turn_stop(kwargs)
     outcome = "failed"
     try:
         result = await entry.lane.submit(operation, cancel_event=cancel_event)

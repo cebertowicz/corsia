@@ -245,7 +245,7 @@
 	>
 		<button
 			type="button"
-			class="item"
+			class="item press-tint"
 			class:sel={open}
 			class:aside={tab === 'tasks' && !doc}
 			style={swiped(item.key)}

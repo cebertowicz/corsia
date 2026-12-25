@@ -91,42 +91,19 @@ def test_entry_without_a_revision_is_indexed(fresh_db):
     assert [hit["kind"] for hit in hits] == ["continuity_entry"]
 
 
-def test_backfill_runs_the_same_writer_idempotently_and_counts(fresh_db):
-    from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
+def test_an_empty_snapshot_is_skipped_and_indexes_nothing(fresh_db):
+    """A checkpoint the reader accepts with no entries writes no rows and counts as skipped."""
+    from infra.checkpoint_entry_index import index_checkpoint_entries
 
-    _install_checkpoint(
-        fresh_db, thread_id="t1", narrative="One.", continuity=[_entry(1, "Alpha.")],
-        checkpoint_id="cp-a",
-    )
-    _install_checkpoint(
-        fresh_db, thread_id="t1", narrative="Two.", continuity=[_entry(1, "Alpha.")],
-        checkpoint_id="cp-b",
-    )
-    _install_checkpoint(
+    checkpoint_id = _install_checkpoint(
         fresh_db, thread_id="t1", narrative="Empty.", continuity=[],
         checkpoint_id="cp-empty",
     )
-    _install_checkpoint(
-        fresh_db, thread_id="t2", narrative="Bad.", continuity=[],
-        checkpoint_id="cp-bad",
-    )
-    fresh_db.execute(
-        "UPDATE checkpoints SET continuity_snapshot_json=? WHERE id='cp-bad'",
-        (json.dumps({"not": "a list"}),),
-    )
-    before = _index_rows(fresh_db)
 
-    first = backfill_checkpoint_entry_search(fresh_db)
-    second = backfill_checkpoint_entry_search(fresh_db)
+    outcome = index_checkpoint_entries(fresh_db, checkpoint_id)
 
-    assert (first.indexed, first.rejected, first.skipped) == (2, 1, 1)
-    assert (second.indexed, second.rejected, second.skipped) == (2, 1, 1)
-    assert _index_rows(fresh_db) == before == [(1, 1, "Alpha.")]
-    pointers = fresh_db.execute(
-        "SELECT first_generation_order, last_generation_order "
-        "FROM checkpoint_entry_search"
-    ).fetchone()
-    assert tuple(pointers) == (1, 2)
+    assert (outcome.indexed, outcome.rejected, outcome.skipped) == (0, 0, 1)
+    assert _index_rows(fresh_db) == []
 
 
 def test_hits_merge_by_relevance_with_generation_order_as_tiebreak(
@@ -186,6 +163,7 @@ def test_install_is_the_write_seam_and_purge_the_removal_seam(monkeypatch):
     import sqlite3
 
     import infra.checkpoints as checkpoints
+    from infra import checkpoint_install_write
     from infra.checkpoint_entry_index import delete_thread_checkpoints
     from infra.checkpoints import capture, create_running
     from infra.db_fts import _init_checkpoint_entry_search_fts
@@ -198,7 +176,7 @@ def test_install_is_the_write_seam_and_purge_the_removal_seam(monkeypatch):
     _init_checkpoint_entry_search_fts(db)
     _seed_thread(db, "thread-1")
     snapshot = json.dumps([_entry(1, "Installed through the seam.")])
-    monkeypatch.setattr(checkpoints, "merge_staged_edits", lambda *a, **k: snapshot)
+    monkeypatch.setattr(checkpoint_install_write, "merge_staged_edits", lambda *a, **k: snapshot)
     running = create_running(_request("thread-1", "cp-1"), db=db)
     capture("cp-1", raw_result="raw", usage_json="{}", captured_at="t2", db=db)
     assert _index_rows(db) == []

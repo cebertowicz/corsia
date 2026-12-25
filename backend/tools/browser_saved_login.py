@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cdp, browser_item_fill, browser_login_fill, browser_login_page
+from host_access import browser_cdp, browser_item_fill, browser_login_fill, browser_login_page, browser_login_ready
 from host_access.browser_session_state import BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 
@@ -51,7 +51,8 @@ async def fill_item(thread_id: str, saved_item: object, selector: str, minutes: 
     items = await asyncio.to_thread(saved_items.list_items)
     if not isinstance(saved_item, str) or saved_item not in {item.name for item in items}:
         listed = ", ".join(f'{item.name} ("{item.label}")' for item in items)
-        return NO_ITEM.format(items=listed) if listed else NO_ITEMS
+        # The line that lists the items isn't refused() yet; see its docstring.
+        return NO_ITEM.format(items=listed) if listed else browser_login_fill.refused(NO_ITEMS)
     requested = None if minutes is None else minutes * 60
     return await browser_item_fill.fill_saved_item(thread_id, saved_item, selector, requested_seconds=requested)
 
@@ -65,7 +66,7 @@ async def fill(thread_id: str, saved_login: object, minutes: object) -> str:
         return BAD_LOGIN
     login_id = await asyncio.to_thread(browser_login_fill.login_named, thread_id, *named)
     if login_id is None:
-        return NO_MATCH + await _on_page(thread_id)
+        return await _no_match(thread_id)
     requested = None if minutes is None else minutes * 60
     return await browser_login_fill.fill_saved_login(thread_id, login_id, requested_seconds=requested)
 
@@ -79,18 +80,20 @@ def _named(saved_login: object) -> tuple[str, str] | None:
     return site, username
 
 
-async def _on_page(thread_id: str) -> str:
+async def _no_match(thread_id: str) -> str:
     """The list names the site it was chosen by, as a login is matched: a sign-in field in a frame from another
     site lists that frame's logins, and only naming that site reaches them (#3937)."""
     url = await _page_url(thread_id)
-    site = browser_login_fill.saved_site(url) if url else None
+    site = browser_login_ready.saved_site(url) if url else None
     if site is None:
         # A read page with no one https site (fields split across more than one frame, or not https) gives the same
         # answer again; with no browser, a failed read or no web page open, opening the sign-in page can name the site.
         read_no_site = url == READ_NO_SITE or url is not None and urlsplit(url).scheme == "http"
-        return NO_ONE_SITE if read_no_site else NO_PAGE
+        return browser_login_fill.refused(NO_MATCH + (NO_ONE_SITE if read_no_site else NO_PAGE))
     usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site)
-    return ON_PAGE.format(site=site, usernames=", ".join(usernames)) if usernames else NONE_ON_PAGE.format(site=site)
+    if usernames:  # the line that lists them isn't refused() yet; see its docstring
+        return NO_MATCH + ON_PAGE.format(site=site, usernames=", ".join(usernames))
+    return browser_login_fill.refused(NO_MATCH + NONE_ON_PAGE.format(site=site))
 
 
 async def _page_url(thread_id: str) -> str | None:

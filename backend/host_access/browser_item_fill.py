@@ -1,7 +1,7 @@
 """Fill a saved item into the field an agent named, once the person has approved it for that field's site.
 
 A saved item (infra.saved_items) is filled through the saved-login fill's own pieces, not a copy of them: the same
-browser admission and action lock, the same clean-page check (browser_login_fill.clean_page), the same frame and
+browser admission and action lock, the same clean-page check (browser_login_ready.clean_page), the same frame and
 form checks (browser_login_page), the same saved-fill session limits (browser_saved_fills) and the same approval
 store (through infra.saved_item_fills). What differs is what the item lacks: it has no
 site of its own, so the request carries the https origin of the frame holding the field and the fill happens only
@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_dom_write, browser_login_page as page, browser_saved_fills
-from host_access import browser_grant_records, browser_login_fill, browser_session_commands
+from host_access import browser_grant_records, browser_login_fill, browser_login_ready, browser_session_commands
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
@@ -64,22 +64,22 @@ async def fill_saved_item(thread_id: str, name: str, selector: str, *, requested
     try:
         item = await asyncio.to_thread(saved_items.get_item, name)
     except KeyStoreError:
-        return GONE
+        return browser_login_fill.refused(GONE)
     owner = browser_login_fill._owner()
     try:
         await owner._pin_native()
         runtime = await owner._admit(thread_id, lease_id=None, show_window=None, session="existing")
     except BrowserSessionError:
-        return browser_login_fill.NO_BROWSER
+        return browser_login_fill.refused(browser_login_fill.NO_BROWSER)
     async with runtime.action_lock:
         if browser_grant_records.fenced(runtime.record.site_profile):
-            return browser_login_fill.NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
+            return browser_login_fill.refused(browser_login_fill.NO_BROWSER)  # A site clear fences agent commands on browsers holding its site.
         try:
             command = partial(browser_session_commands._command, owner, runtime, None)
             return await _fill(thread_id, item, selector, runtime, command, requested_seconds)
         except Exception as exc:  # noqa: BLE001 - any failure is the fixed page line; nothing filled escapes in it
             log.warning("saved-item fill stopped: %s", type(exc).__name__)
-            return LINES["page"].format(label=item.label, site="")
+            return _line("page", item, "")
 
 
 async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runtime: Any, command: Any,
@@ -107,7 +107,7 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
             if site is None:
                 return await asyncio.to_thread(_ask, thread_id, item, origin, requested_seconds)
             domain = registrable_domain(urlsplit(site).hostname or "")
-            if not await browser_login_fill.clean_page(thread_id, session, loader, domain, browser, endpoint):
+            if not await browser_login_ready.clean_page(thread_id, session, loader, domain, browser, endpoint):
                 return _line("not_clean", item, site)
             field = await page.item_field(found.cdp, found.frame_id, found.node, site, saved_logins.normalized_site)
             if isinstance(field, str):
@@ -124,7 +124,8 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
 
 
 def _line(status: str, item: saved_items.SavedItem, site: str) -> str:
-    return LINES[status].format(label=item.label, site=site)
+    text = LINES[status].format(label=item.label, site=site)
+    return text if status == "typed" else browser_login_fill.refused(text)
 
 
 def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_seconds: int | None) -> str:
@@ -132,7 +133,7 @@ def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_secon
     try:
         saved_item_fills.request_item_fill(thread_id, item.name, site, requested_seconds=requested_seconds)
     except FillApprovalError as refusal:
-        return str(refusal)
+        return browser_login_fill.refused(str(refusal))
     return ASKED.format(label=item.label, site=site)
 
 
