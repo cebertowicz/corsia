@@ -1,6 +1,7 @@
 """Read-only lesson report; the registry supplies the caller identity."""
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 from core.lesson_report_pool import report_for_tool
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+from tools.tool_execution_context import native_turn_stop
 
 
 class LessonReportTool(Tool):
@@ -48,12 +50,23 @@ class LessonReportTool(Tool):
         }
 
     async def execute(self, **kwargs: Any) -> str:
+        from core.fork_native_tools import await_or_cancel
+        from core.turns_steps import USER_INTERRUPTION_TOOL_RESULT
+
+        stop = native_turn_stop(kwargs)
         thread = kwargs.pop("_thread_id", None)
         kwargs.pop("_thread_project_id", None)
         kwargs.pop("_host_access_turn_identity", None)
 
         try:
-            result = await report_for_tool(workspace=self._workspace, caller_thread_id=thread, **kwargs)
+            report = report_for_tool(workspace=self._workspace, caller_thread_id=thread, **kwargs)
+            result = await (report if stop is None else await_or_cancel(report, stop))
+        except asyncio.CancelledError:
+            # A native Stop ends the report, not this task, so the loop still records a result.
+            task = asyncio.current_task()
+            if stop is None or not stop.is_set() or (task is not None and task.cancelling()):
+                raise
+            return USER_INTERRUPTION_TOOL_RESULT
         except (ValueError, PermissionError) as exc:
             if isinstance(exc, PermissionError):
                 next_step = "Caller identity comes from the runtime; restore the caller's existing thread identity."
