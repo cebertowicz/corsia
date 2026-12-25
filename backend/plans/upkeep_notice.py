@@ -138,6 +138,9 @@ def _held_task(db, plan, thread_id: str) -> tuple[str, str] | None:
     projection = admission.project_many([(node, plan)], db=db)[str(node["id"])]
     if projection["condition"] not in _HELD_CONDITIONS:
         return None
+    from plans.withheld_projection import dependencies
+
+    dependencies({"nodes": [{"execution": projection}]}, recipient=thread_id, plan_owner=thread_id, db=db, sent=True)
     wait = text.condition_text(projection["condition"], projection["primary_reason"])
     return str(node["title"]), wait
 
