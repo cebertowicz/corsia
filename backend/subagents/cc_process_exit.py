@@ -60,13 +60,14 @@ async def claim_terminal(
     db=None,
     identity: TurnIdentity | None = None,
     defer_drive: bool = False,
+    failed_start: bool = False,
 ) -> TerminalClaim:
     identity = identity or live.corsia_turn
     if identity is None:
         return TurnTerminalResult.CONFLICTING_TERMINAL
     if defer_drive:
         assert db is None, "deferred CC terminal requires its own transaction"
-    settlement = await commit_cc_terminal(identity.turn_id, outcome, error, db=db)
+    settlement = await commit_cc_terminal(identity.turn_id, outcome, error, db=db, failed_start=failed_start)
     if settlement.result is TurnTerminalResult.APPLIED:
         release_owned_turn(live, identity)
     if db is not None:

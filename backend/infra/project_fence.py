@@ -83,6 +83,7 @@ _LOCAL_ONLY_COPY = (
 #: Row R15: one fixed line on a search the wall narrowed, with no count to leak.
 HISTORY_NOTICE = "History from projects this agent can't read was left out."
 WITHHELD_LOCAL_ONLY = "Withheld: this project is Local only."
+WITHHELD_LOCAL_ONLY_CHAT = "Withheld: this chat is Local only."
 
 
 def refusal_copy(
@@ -257,6 +258,20 @@ class HistoryFence:
             local_only=row["cloud_models_off"] == 1,
             conductor=row["conductor_thread_id"],
         )
+
+    def fenced_project(self, db, project_id: str) -> FencedSubject | None:
+        """What the refusal copy needs when a whole project is fenced from here."""
+        if not self.fences_project(project_id):
+            return None
+        row = db.execute(
+            "SELECT p.name, p.conductor_thread_id, pi.cloud_models_off FROM projects p"
+            " LEFT JOIN project_inference_policies pi ON pi.project_id = p.id WHERE p.id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            return FencedSubject()
+        return FencedSubject(
+            project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
 
     def hidden_below(self, cut: int | None) -> int | None:
         """The message number at and below which a thread's messages are hidden here.

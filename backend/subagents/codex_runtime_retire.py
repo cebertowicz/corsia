@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db, run_in_db_unless_owned
 from infra.database import write_transaction
 from core.turn_core import TurnTerminalResult
+from subagents.codex_process import family_exited
 from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
 from subagents.codex_runtime_state import _APP_SESSIONS, _CODEX_THREADS, _DEAD, _LIVE, _LiveCodex
 from subagents.codex_runtime_support import (
-    async_method as _async_method, terminate_app_session as _terminate_app_session,
+    _SET_ASIDE_SESSIONS, async_method as _async_method, terminate_app_session as _terminate_app_session,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
 from subagents.codex_turn_settlement import (
@@ -19,6 +22,8 @@ from subagents.codex_turn_settlement import (
 from subagents.codex_live_fence import (
     _finish_fenced_live, _quiesce_tool_turn, _terminate_exact_live,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _retire_registered_thread_artifacts(
@@ -295,3 +300,36 @@ async def _shutdown_idle_app_owner(thread_id: str) -> None:
         _CODEX_THREADS.pop(thread_id, None)
         return
     raise RuntimeError(f"{thread_id}: idle app-server session survived shutdown")
+
+
+def stop_abandoned_session(thread_id: str, session) -> None:
+    """Stop, in the background, an app-server that Stop gave up on; it stays tracked until that succeeds."""
+    if family_exited(session):
+        return
+    _SET_ASIDE_SESSIONS[id(session)] = (thread_id, session)
+    track_background_task(asyncio.create_task(_stop_set_aside_session(session)))
+
+
+async def _stop_set_aside_session(session) -> None:
+    await session.terminate()
+    # A session still starting has no process yet: terminate() returns, and start() has yet to kill it.
+    if family_exited(session):
+        _SET_ASIDE_SESSIONS.pop(id(session), None)
+
+
+async def _shutdown_set_aside_sessions(
+    failures: list[str], pending_cancel: asyncio.CancelledError | None,
+) -> asyncio.CancelledError | None:
+    """Stop each set-aside app-server again; add the survivors to failures and return the first cancel."""
+    for key, (thread_id, session) in list(_SET_ASIDE_SESSIONS.items()):
+        try:
+            await session.terminate()
+        except asyncio.CancelledError as exc:
+            pending_cancel = pending_cancel or exc
+            log.warning("codex_runtime: stopping a set-aside app-server of %s was cancelled; still tracked", thread_id)
+        except Exception as exc:  # noqa: BLE001 — an unconfirmed exit stays tracked and is reported
+            log.error("codex_runtime: a set-aside app-server of %s survived shutdown: %s", thread_id, exc)
+            failures.append(f"{thread_id}: a set-aside app-server survived shutdown: {exc}")
+        else:
+            _SET_ASIDE_SESSIONS.pop(key, None)
+    return pending_cancel

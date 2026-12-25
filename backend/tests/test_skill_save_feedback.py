@@ -146,7 +146,6 @@ def test_placement_refusal_records_validation_errors(tmp_path, monkeypatch):
     captured: list[tuple[str, str, str | None]] = []
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
     monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (tmp_path, None))
-    monkeypatch.setattr(guidance_git, "find_commit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         guidance_git,
         "save_with_history",

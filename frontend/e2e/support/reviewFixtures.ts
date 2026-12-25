@@ -8,15 +8,21 @@ import { syntheticPng } from './syntheticImages';
 /** Seeded documents, images and comments for the review bar and the comments drawer, shared by their specs. */
 /** The desktop and mobile projects share one database, so every seeded thread needs a title no other run reuses. */
 export const uniqueTitle = (title: string) => `${title} ${Math.random().toString(36).slice(2, 7)}`;
-const seededThreadIds: string[] = [];
+/** Seeded threads with the spec file that made them: the next file starts on a reset backend, where they no longer exist. */
+const seededThreads: { id: string; file: string }[] = [];
+const rememberThread = (id: string) => seededThreads.push({ id, file: test.info().file });
 
-export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string } = {}) {
-	const title = uniqueTitle(baseTitle);
+/** `title` fixes the thread's and document's name for a run that must render the same text twice (a frame pair
+ * diffed pixel for pixel); without it every seeded thread gets a name no other run reuses. */
+export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string; title?: string } = {}) {
+	const title = options.title ?? uniqueTitle(baseTitle);
 	const threadId = await createThread(request, title);
-	seededThreadIds.push(threadId);
+	rememberThread(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
-	const name = `${options.sharedAsOf ? `${options.sharedAsOf}-` : ''}${title} ${Date.now()}.md`;
+	// A fixed title also fixes the file's name, so a frame pair renders the same text twice; a stamped one keeps
+	// every seeded document's path distinct inside a run.
+	const name = `${options.sharedAsOf ? `${options.sharedAsOf}-` : ''}${title}${options.title ? '' : ` ${Date.now()}`}.md`;
 	const docPath = options.sharedAsOf ? path.join(workspace, 'shared', 'documents', name) : path.join(workspace, name);
 	const text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, index) => `Step ${index + 1}: the rollout proceeds to the next ring.\n\n`).join('');
 	if (options.sharedAsOf) {
@@ -37,7 +43,7 @@ export type Doc = Awaited<ReturnType<typeof seed>>;
 export async function seedImage(request: APIRequestContext, baseTitle: string, exact?: { title: string; file: string }): Promise<Doc> {
 	const title = exact?.title ?? uniqueTitle(baseTitle);
 	const threadId = await createThread(request, title);
-	seededThreadIds.push(threadId);
+	rememberThread(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 	const name = exact?.file ?? `${title} ${Date.now()}.png`, docPath = path.join(workspace, name);
@@ -146,9 +152,9 @@ export type Case = readonly [label: string, mode: Mode, theme: 'light' | 'dark']
 /** The starting state a journey begins from — seeded documents, comments and asks — built before its own budget. */
 export type JourneySetup<Value> = (args: { request: APIRequestContext; mode: Mode; theme: 'light' | 'dark' }) => Promise<Value>;
 export type Run<Value = void> = (args: { page: Page; request: APIRequestContext; info: TestInfo; mode: Mode; theme: 'light' | 'dark'; value: Value }) => Promise<void>;
-/** Deletes the threads seeded since the last call, for a spec that needs a clean database between its cases. */
+/** Deletes the threads this spec file seeded since the last call, for a spec that needs a clean database between its cases. */
 export async function deleteSeededThreads(request: APIRequestContext) {
-	for (const threadId of seededThreadIds.splice(0)) {
+	for (const { id: threadId } of seededThreads.splice(0).filter(({ file }) => file === test.info().file)) {
 		// The backend refuses a delete with 409 while a turn is still running on the thread (a comment sent for immediate delivery starts one); retry until that turn ends.
 		const deleteThread = () => request.delete(`/api/threads/${threadId}?token=${TEST_TOKEN}`);
 		await expect.poll(async () => (await deleteThread()).status(), { message: `delete seeded thread ${threadId}`, timeout: 20_000 }).toBeLessThan(300);

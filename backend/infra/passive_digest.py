@@ -10,6 +10,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 
 
 DETAIL_LIMIT = 100
+NOTE_LINE_LIMIT = 2000
 CLOCK_INTERVAL = timedelta(hours=2)
 
 

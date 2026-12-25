@@ -711,34 +711,37 @@ def test_with_a_copy_the_fork_launches_it_and_never_its_cold_request(monkeypatch
     assert replace(request, warm_source=None) == cold
 
 
-def test_the_warm_launch_awaits_the_started_callback_before_the_fork_runs(monkeypatch):
-    """A 'warm' started callback that returns an awaitable is awaited before the fork launches, so its
-    write is committed before the launch; the cold sites stay sync (their callback returns None)."""
+@pytest.mark.parametrize("launch", ["warm", "cold", "cold_after_warm"])
+def test_every_launch_awaits_the_started_callback_before_the_fork_runs(monkeypatch, launch):
+    """A started callback that returns an awaitable is awaited before the fork launches, however it launches,
+    so its write is committed before the launch."""
     from core import fork_last_send, fork_runtime
+    from core.fork_types import WarmForkUnusable
 
     cold = _Request("fork-1", THREAD, _target("claude-code"), "Answer the comments on Design.")
     order = []
 
     async def last_send(thread_id, *, target, binary):
-        return SimpleNamespace(name="copy")
+        return "nothing_sent" if launch == "cold" else SimpleNamespace(name="copy")
 
     async def invoke(request, _cancel, *, kind):
         order.append("fork")
+        if launch == "cold_after_warm" and request is not cold:
+            raise WarmForkUnusable(fork_last_send.ANOTHER_ACCOUNT, reason=fork_last_send.ANOTHER_ACCOUNT)
         return "done"
 
     def started(mode, case=""):
-        if mode == "warm":
-            async def note():
-                order.append("note")
-            return note()
-        return None
+        async def note():
+            order.append(mode)
+        return note()
 
     monkeypatch.setattr(fork_last_send, "last_send", last_send)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     result = asyncio.run(fork_last_send.invoke(cold, asyncio.Event(), _kind("side_run"), started=started))
 
     assert result == "done"
-    assert order == ["note", "fork"]  # the awaited note completed before the fork launched
+    # each awaited note completed before its fork launched
+    assert order == (["warm", "fork"] if launch == "cold_after_warm" else []) + [launch, "fork"]
 
 
 @pytest.mark.parametrize("kind_name", FORK_KINDS)
@@ -959,7 +962,7 @@ def test_a_turn_on_another_harness_drops_the_held_native_send(monkeypatch, provi
     assert (store.last_send(THREAD) is not None) is kept
 
 
-@pytest.mark.parametrize("end", ["user_archive", "retention_archive", "worker_retired", "deleted", "purged"])
+@pytest.mark.parametrize("end", ["user_archive", "retention_archive", "worker_retired", "deleted"])
 def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db, end):
     from datetime import datetime, timezone
 
@@ -983,11 +986,8 @@ def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db,
                 thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
             elif end == "worker_retired":
                 assert thread_lifecycle_workers.archive_settled_worker(connection, THREAD)
-            elif end == "deleted":
+            else:
                 thread_family.delete_thread_family(connection, [THREAD])
-            else:  # retention purges only an archived thread
-                thread_lifecycle._apply_archive(connection, THREAD, now, "dormancy")
-                thread_lifecycle._apply_purge(connection, THREAD, now)
     finally:
         db.close()
 
@@ -1064,6 +1064,81 @@ def test_parallel_calls_saved_as_one_row_each_are_copied_as_the_one_message_they
     assert not isinstance(source, str), source
     assert source.prefix == b"".join(parts[part] for part in copied)
     assert source.boundary.message_id == ends_on
+
+
+SAVED_CALL = (
+    _row(6, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap"),
+    _row(7, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1"),
+)
+SAVED_TEXT = (_row(6, "say", "assistant", "Checking both files.", provider="msg-ap"),)
+SAVED_THINKING = (_row(6, "think", "assistant", "", provider="msg-ap"),)
+CC_SAY = {
+    "say": _rollout_bytes(_cc_assistant("msg-ap", {"type": "text", "text": "Checking both files."})),
+    "think": _rollout_bytes(_cc_assistant(
+        "msg-ap", {"type": "thinking", "thinking": "Two files to read.", "signature": "sig"})),
+}
+
+
+@pytest.mark.parametrize(("saved", "written"), [
+    # The next call is written before the saved call's result, or after it.
+    (SAVED_CALL, ("sp1", "sp2", "tp1")),
+    (SAVED_CALL, ("sp1", "sp2", "tp1", "tp2")),
+    (SAVED_CALL, ("sp1", "tp1", "sp2")),
+    (SAVED_CALL, ("sp1", "tp1", "sp2", "tp2")),
+    # The message goes on with text after the result: its next call can still come.
+    (SAVED_CALL, ("sp1", "tp1", "say")),
+    # Only the message's text is saved so far, and the file already has its call.
+    (SAVED_TEXT, ("say", "sp1")),
+    (SAVED_TEXT, ("say", "sp1", "tp1")),
+    # Only the message's thinking is saved so far, whether or not the file already has more of it.
+    (SAVED_THINKING, ("think",)),
+    (SAVED_THINKING, ("think", "say")),
+    (SAVED_THINKING, ("think", "sp1")),
+])
+def test_a_message_that_goes_on_past_its_saved_rows_is_passed_over(cc, saved, written):
+    """The history is read before the file, so a running agent's file can already hold the message's next
+    line. The rows saved so far aren't the whole message: the copy ends one send early, still exact."""
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT, **CC_SAY}
+    cc.history.rows[:] = [U1, A1, T1, _row(5, "u2", "user", "Now the budget."), *saved]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", "a1", "t1", "u2", *written)))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CC["u1"] + CC["a1"] + CC["t1"] + CC["u2"]
+    assert source.boundary.message_id == "u2"
+
+
+@pytest.mark.parametrize(("rows", "written"), [
+    ((U1, SP1, ST1, SP2, ST2), ("sp1", "sp2", "tp1", "tp2")),
+    # The message's next call isn't saved yet either, on whichever side of the result: still refused.
+    ((U1, SP1, ST1), ("sp1", "sp2", "tp1", "tp2")),
+    ((U1, SP1, ST1), ("sp1", "tp1", "sp2", "tp2")),
+])
+def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows, written):
+    """That file contradicts itself, so nothing older in it is taken either."""
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
+    again = _rollout_bytes(_cc_assistant(
+        "msg-other", {"type": "tool_use", "id": "toolu-p1", "name": "Read", "input": {}}))
+    cc.history.rows[:] = rows
+    cc.transcript.write_bytes(parts["u1"] + again + b"".join(parts[part] for part in written))
+
+    assert _copy("claude-code") == "group_unproved:tool"
+
+
+@pytest.mark.parametrize("order", [("think", "say"), ("say", "think")])
+def test_a_finished_answer_saved_as_thinking_and_text_is_copied_whole(cc, order):
+    parts = {**CC, **CC_SAY}
+    text = {"think": "", "say": "Checking both files."}
+    cc.history.rows[:] = [U1, *(
+        _row(seq, part, "assistant", text[part], provider="msg-ap") for seq, part in enumerate(order, 2))]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", *order)))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == parts["u1"] + b"".join(parts[part] for part in order)
+    assert source.boundary.message_id == order[-1]
 
 
 def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):

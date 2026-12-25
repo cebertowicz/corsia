@@ -18,6 +18,7 @@ from pathlib import Path
 PROFILE_ROOT_NAME = "browser-profile"
 # Copies of the saved sign-in for sessions that cannot share the profile; they live inside the profile root.
 COPIES_DIR_NAME = "copies"
+PAGE_REPORTS_FILE = "declarative_performance_observer.db"  # Chrome's own name for it, in the profile's Default folder
 STEALTH_INIT_SCRIPT = Path(__file__).with_name("browser_stealth_init.js")
 # No spaces: agent-browser splits --args on whitespace.
 HEADLESS_SCREEN = "--screen-info={1920x1080}"
@@ -55,6 +56,19 @@ def forget_open_pages(profile: str) -> None:
         sessions.unlink()
     elif sessions.exists():
         shutil.rmtree(sessions)
+
+
+def delete_page_reports(profile: str | Path) -> None:
+    """Delete the file where Chrome keeps pages' performance reports in this profile; raise if it can't be deleted.
+
+    Only for a Chrome that CORSIA started: that store is off in it (browser_chrome.CHROME_FLAGS), so it doesn't have
+    the file open. Only these names are touched, and a link at one of them is removed, not followed.
+    """
+    folder = Path(profile) / "Default"
+    if folder.is_symlink():
+        raise RuntimeError("the browser profile's folder is a link")
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        (folder / f"{PAGE_REPORTS_FILE}{suffix}").unlink(missing_ok=True)
 
 
 def copy_path(session: str) -> Path:

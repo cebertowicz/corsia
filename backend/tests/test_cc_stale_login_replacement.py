@@ -42,7 +42,7 @@ def _live(receipt, *, returncode=None):
 
 def _transition(db):
     return SimpleNamespace(
-        thread_id="destination", db=db,
+        thread_id="destination", db=db, refreshed=False,
         target=SimpleNamespace(transport_model="claude-code/sonnet", expected_reported_model=None),
     )
 

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
+import type { DocGone } from '$lib/api/docTypes';
 import { DocOpenError } from '$lib/docOpenRefusal';
-import { clearDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
+import { clearDraft, existingDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { commentDraft, commentDraftScope } from '$lib/stores/commentDraft';
 import { liveDocumentBindings, openLiveDocument } from '$lib/stores/liveDocuments';
 import { leavePreviousTarget, loadViewerContent, openFromDraft, viewerContent } from './docViewerLoading';
@@ -67,12 +68,78 @@ describe('a tab whose document relocated before its draft followed', () => {
 	});
 });
 
+describe('returning to a tab whose file is gone', () => {
+	const missing = new Error('404: This document was deleted.');
+	const load = async () => {
+		const onReady = vi.fn();
+		const onUnavailable = vi.fn();
+		const error = await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable })
+			.then(() => null, (thrown: unknown) => thrown);
+		return { onReady, onUnavailable, error };
+	};
+	const answer = (gone: DocGone) => api.fetchRevision.mockResolvedValue({ exists: false, path: null, revision: null, writable: false, artifact_id: null, freshness: null, gone });
+	const holdLive = () => {
+		const live = { text: { toString: () => 'live text' }, artifactId: 'artifact', writable: true, durability: { saved: true, unwritten: false } };
+		liveDocumentBindings.set({ [target.instanceId]: live } as never);
+		seedDraft(target, 'live text');
+		api.fetchContent.mockRejectedValue(missing);
+		return live;
+	};
+	afterEach(() => { liveDocumentBindings.set({}); });
+
+	it.each(['missing', 'moved'] as const)('shows the unsaved text with the refusal its save gets (%s)', async (gone) => {
+		seedDraft(target, 'saved');
+		setDraftText(target, 'typed');
+		answer(gone);
+		api.writeContent.mockRejectedValue(missing);
+		const { onReady } = await load();
+		expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'typed', artifactId: 'artifact', writable: true }));
+		expect(existingDraft(target)).toMatchObject({ editText: 'typed', status: 'error' });
+	});
+
+	it('never saves unsaved text to a document the server gives no reason for', async () => {
+		seedDraft(target, 'saved');
+		setDraftText(target, 'typed');
+		answer(null);
+		const { onReady, onUnavailable } = await load();
+		expect(api.writeContent).not.toHaveBeenCalled();
+		expect(onUnavailable).toHaveBeenCalledOnce();
+		expect(onReady).not.toHaveBeenCalled();
+		expect(existingDraft(target)?.editText).toBe('typed');
+	});
+
+	it.each(['moved', null] as const)('reports an open live document as gone when no line would say why (%s)', async (gone) => {
+		holdLive();
+		answer(gone);
+		const { onReady, error } = await load();
+		expect(error).toBe(missing);
+		expect(onReady).not.toHaveBeenCalled();
+	});
+
+	it('shows an open live document’s text with nothing unsaved', async () => {
+		const live = holdLive();
+		answer('missing');
+		const { onReady, error } = await load();
+		expect(error).toBeNull();
+		expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'live text', live }));
+	});
+
+	it('still reports a document with neither as gone', async () => {
+		seedDraft(target, 'saved');
+		api.fetchContent.mockRejectedValue(missing);
+		const { onReady, error } = await load();
+		expect(error).toBe(missing);
+		expect(onReady).not.toHaveBeenCalled();
+	});
+});
+
 describe('a live reopen that replayed a device copy', () => {
 	const fileText = '# Doc\nfirst';
 	const openWith = async (liveText: string, unwritten: boolean, history?: boolean, onReady = vi.fn()) => {
 		// Like the session's own flush, a landed flush marks every local transaction written.
 		const written = vi.fn(() => { durability.unwritten = false; });
-		const durability = { clean: true, unwritten, written, get saved() { return this.clean && !this.unwritten; },
+		const matchesFile = vi.fn(() => { durability.unwritten = false; });
+		const durability = { clean: true, unwritten, written, matchesFile, get saved() { return this.clean && !this.unwritten; },
 			snapshot: () => ({ localGeneration: 3, ackGeneration: 1 }) };
 		const flush = vi.fn(async () => { durability.written(); return {}; });
 		const live = { text: { toString: () => liveText }, artifactId: 'artifact', writable: true, flush, durability, connection: 'connected' };
@@ -82,7 +149,7 @@ describe('a live reopen that replayed a device copy', () => {
 		seedDraft(target, liveText);
 		await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable: vi.fn() });
 		await new Promise(resolve => setTimeout(resolve, 0));
-		return Object.assign(flush, { written });
+		return Object.assign(flush, { written, matchesFile });
 	};
 	afterEach(() => { liveDocumentBindings.set({}); });
 
@@ -94,7 +161,7 @@ describe('a live reopen that replayed a device copy', () => {
 	it('writes nothing when the replay added nothing to the file text, and owes no flush on close', async () => {
 		const flush = await openWith(fileText, true);
 		expect(flush).not.toHaveBeenCalled();
-		expect(flush.written).toHaveBeenCalledExactlyOnceWith(3);
+		expect(flush.matchesFile).toHaveBeenCalledOnce();
 	});
 
 	it('offers History on a live open only when the server says the file is recorded', async () => {
@@ -110,6 +177,7 @@ describe('a live reopen that replayed a device copy', () => {
 		const flush = await openWith('# Doc\nfirst\nremote edit', false);
 		expect(flush).not.toHaveBeenCalled();
 		expect(flush.written).not.toHaveBeenCalled();
+		expect(flush.matchesFile).not.toHaveBeenCalled();
 	});
 });
 

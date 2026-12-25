@@ -6,7 +6,6 @@ from contextlib import closing
 import sqlite3
 
 from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 
 _NEW_INDEXES = {"idx_llm_usage_plan_node", "idx_active_turns_plan_node"}
@@ -22,31 +21,13 @@ def _index_names(db) -> set[str]:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 231
+    assert SCHEMA_VERSION == 234
 
 
 def test_fresh_schema_creates_the_plan_node_indexes():
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
         assert _index_names(db) == _NEW_INDEXES
-
-
-def test_startup_migration_adds_the_indexes_to_an_existing_database(tmp_path):
-    path = tmp_path / "legacy-no-plan-node-index.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
-        db.execute("DROP INDEX idx_llm_usage_plan_node")
-        db.execute("DROP INDEX idx_active_turns_plan_node")
-        db.execute("PRAGMA user_version=30")
-        db.commit()
-
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, 31)
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 30, 31,
-        )
-        assert _index_names(db) == _NEW_INDEXES
-        assert not migrate_to_current(db, 31).migrated
 
 
 def test_the_plan_cost_queries_search_the_new_indexes_instead_of_scanning():

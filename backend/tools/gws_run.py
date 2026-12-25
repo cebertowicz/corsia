@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -15,7 +16,9 @@ from typing import NamedTuple
 
 import certifi
 
-from tools.gws_messages import NOT_FOUND
+from tools.gws_messages import FETCHED_AT_START, NOT_FOUND
+
+log = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 120
 CACHE_NAME = "corsia-gws"
@@ -66,7 +69,7 @@ def config_dir(account_id: str) -> Path:
 
 
 def gws_program() -> Path:
-    """The gws that ships with CORSIA: the app's bundled copy, else the one the installer set up.
+    """The gws that ships with CORSIA: the app's bundled copy, else the one the installer or a start set up.
 
     Never downloads anything.
     """
@@ -79,7 +82,25 @@ def gws_program() -> Path:
         return bundled
     if (installed := installed_runtime_path("gws")) is not None:
         return installed
-    raise GwsUnavailable(NOT_FOUND)
+    raise GwsUnavailable(NOT_FOUND + FETCHED_AT_START if bundle is None else NOT_FOUND)
+
+
+def install_missing_gws() -> None:
+    """At a source install's start, fetch the pinned gws if it's missing, then delete the version it replaces.
+
+    The app brings its own copy. A failure is logged, and the next start tries again.
+    """
+    from connections.pinned_harness import install_pinned
+    from infra.platform_paths import app_bundle_root
+    from tools.managed_runtime import ManagedRuntimeError, installed_runtime_path, remove_other_versions
+
+    if app_bundle_root() is not None or installed_runtime_path("gws") is not None:
+        return
+    try:
+        install_pinned("gws")
+        remove_other_versions("gws")
+    except ManagedRuntimeError as exc:
+        log.warning("could not set up CORSIA's gws copy: %s", exc)
 
 
 def _launch(words: list[str], account_id: str, token: str | None, workdir: Path | None):

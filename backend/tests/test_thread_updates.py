@@ -378,24 +378,6 @@ def test_deleting_a_thread_family_removes_every_members_updates_first(db):
     assert [row["id"] for row in db.execute("SELECT id FROM threads")] == ["other"]
 
 
-
-def test_purging_a_thread_removes_its_updates_and_keeps_other_threads(db):
-    from datetime import datetime, timezone
-
-    from core.thread_lifecycle import _apply_purge
-
-    node_id = _node(db)
-    _plan_update(db, "owner-event", node_id)
-    for thread_id in ("owner", "other"):
-        thread_updates.record_marked(
-            db, thread_id=thread_id, message_id=f"{thread_id}-sent", node_id=None, created_at=_AT,
-        )
-
-    _apply_purge(db, "owner", datetime(2026, 9, 29, tzinfo=timezone.utc))
-
-    assert [(row["thread_id"], row["source_id"]) for row in _rows(db)] == [("other", "other-sent")]
-
-
 def _assign(db, node_id: str, assignee: str | None) -> None:
     db.execute("UPDATE plan_nodes SET assignee=? WHERE id=?", (assignee, node_id))
 
