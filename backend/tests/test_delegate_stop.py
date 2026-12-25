@@ -114,7 +114,7 @@ async def test_a_standing_agent_beneath_a_late_worker_is_left_alone_and_named(sp
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_on_a_later_look_is_said_and_keeps_the_result(tree, monkeypatch):
+async def test_a_refusal_on_a_later_look_is_said_and_keeps_the_result(tree, monkeypatch, caplog):
     from tools import delegation_stop
 
     plan, calls = delegation_stop._stop_plan, []
@@ -124,10 +124,13 @@ async def test_a_refusal_on_a_later_look_is_said_and_keeps_the_result(tree, monk
         return plan(*args) if len(calls) == 1 else ([], [], None, "Error: refused")
 
     monkeypatch.setattr(delegation_stop, "_stop_plan", refuse_later)
-    out = await _stop("parent", "worker")
-    assert len(calls) == 2 and "Error" not in out
-    assert "Could not check for workers started beneath worker during the stop" in out
-    assert "so one may still be running: refused" in out
+    with caplog.at_level("WARNING", logger=delegation_stop.__name__):
+        out = await _stop("parent", "worker")
+    assert len(calls) == 2
+    assert ("Could not check for workers started beneath worker during the stop, so one may still be running."
+            in out.splitlines())
+    assert "refused" not in out and "Error" not in out  # the refusal's own words go only to the log
+    assert "Error: refused" in caplog.text
     assert "worker: was idle" in out and "grand: was idle" in out
 
 

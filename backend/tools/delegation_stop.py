@@ -1,11 +1,14 @@
 """A parent stops the temporary workers it spawned, through the existing Stop path."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from infra.db_async import run_in_db
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+
+log = logging.getLogger(__name__)
 
 
 def _stop_plan(caller: str, target: str, user_id: str) -> tuple[list[str], list[str], str | None, str | None]:
@@ -163,9 +166,10 @@ async def _stop_all(
         stop = [sid for sid in beneath if sid not in outcomes]
         skipped += [sid for sid in standing if sid not in skipped]
         if refused:
+            # The refusal is worded for a first look, before anything was stopped, so it goes only to the log.
+            log.warning("delegate_stop could not look again beneath %s: %s", target, refused)
             lines.append(
-                f"Could not check for workers started beneath {target} during the stop, so one may still be "
-                f"running: {refused.removeprefix('Error: ')}")
+                f"Could not check for workers started beneath {target} during the stop, so one may still be running.")
     return lines, step_open, list(outcomes.values())
 
 
