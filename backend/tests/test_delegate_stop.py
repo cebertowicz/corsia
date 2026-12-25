@@ -98,6 +98,7 @@ async def test_a_worker_started_during_the_stop_is_stopped_too(spawns_during_sto
     assert spawns_during_stop.stopped == ["worker", "grand", "late"]
     assert [line.split(":")[0] for line in out.splitlines()[:3]] == ["worker", "grand", "late"]
     assert "already archived" not in out  # each thread is handled once
+    assert "Could not check" not in out  # only a refused look says that
     assert spawns_during_stop.woken == ["worker"]
     assert [(e["workers"], e["mid_turn"], e["not_stopped"]) for e in spawns_during_stop.events] == [(3, 3, 0)]
 
