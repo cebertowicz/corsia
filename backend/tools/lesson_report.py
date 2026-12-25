@@ -63,10 +63,11 @@ class LessonReportTool(Tool):
             result = await (report if stop is None else await_or_cancel(report, stop))
         except asyncio.CancelledError:
             # A native Stop ends the report, not this task, so the loop still records a result.
+            # It is a failed one: the report was cut off and returned nothing.
             task = asyncio.current_task()
             if stop is None or not stop.is_set() or (task is not None and task.cancelling()):
                 raise
-            return USER_INTERRUPTION_TOOL_RESULT
+            return ToolResultText(USER_INTERRUPTION_TOOL_RESULT, failed=True)
         except (ValueError, PermissionError) as exc:
             if isinstance(exc, PermissionError):
                 next_step = "Caller identity comes from the runtime; restore the caller's existing thread identity."

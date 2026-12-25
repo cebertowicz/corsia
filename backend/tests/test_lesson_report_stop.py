@@ -69,6 +69,63 @@ async def test_native_stop_interrupts_the_running_report(report_target, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_report_is_recorded_as_failed(report_target, monkeypatch):  # noqa: F811
+    """The dispatch, the stored row and the chat row all say the report did not succeed."""
+    from core import lesson_report_access, step_handler
+    from infra import agent_pool_route
+    from tools import dispatch_ownership
+
+    db, _app, tool = report_target
+    event, identity = _running_turn(monkeypatch, "turn")
+    started = threading.Event()
+
+    def until_cancelled(*, cancellation_event=None, **_kwargs):
+        started.set()
+        assert cancellation_event.wait(timeout=30)
+        raise lesson_report_access.LessonReportCollectionCancelled("stopped")
+
+    monkeypatch.setattr(lesson_report_access, "collect_for_identity", until_cancelled)
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: False)
+    call = asyncio.create_task(tool.execute(
+        _thread_id="owner", _host_access_turn_identity=identity, scope="all", range="all"))
+    assert await asyncio.to_thread(started.wait, 10), "the stand-in report never started"
+    event.set()
+    result = await asyncio.wait_for(call, 30)
+
+    dispatched = []
+
+    def settle(_dispatch_id, outcome):
+        dispatched.append(outcome)
+        return True
+
+    monkeypatch.setattr("plans.public.settle_tool_dispatch", settle)
+    monkeypatch.setattr("infra.product_events.emit_product_event", lambda *_args, **_kwargs: None)
+    await dispatch_ownership.settle_completed_call("lesson_report", "owner", "dispatch", result, "turn")
+    assert dispatched == ["refused"]
+
+    async def broadcast(_frame):
+        return None
+
+    async def run_job(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(step_handler, "run_in_db", run_job)
+    handler = step_handler.StepHandler("owner", {"model": "test/model"}, broadcast, "turn")
+    handler.bind_turn_identity(identity)
+    await handler.handle("tool_calls_start", {
+        "tools": [{"id": "call", "name": "lesson_report", "hint": "", "args": "{}"}],
+        "tool_call_dicts": [{"id": "call", "type": "function",
+                             "function": {"name": "lesson_report", "arguments": "{}"}}],
+    })
+    portable = await handler.handle("tool_complete", {"id": "call", "name": "lesson_report", "result": result})
+    [row] = db.execute("SELECT content, metadata FROM messages WHERE thread_id='owner' AND role='tool'").fetchall()
+    assert row["content"] == result
+    assert json.loads(row["metadata"])["is_error"] is True
+    assert portable.is_error is True
+    assert handler.tool_calls[0]["outcome"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_another_turns_stop_leaves_the_report_alone(report_target, monkeypatch):  # noqa: F811
     from infra.thread_input_types import TurnIdentity
 
