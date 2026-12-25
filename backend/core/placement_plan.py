@@ -7,6 +7,7 @@ commits it and ends the entry, so the write and the answer-time loadability chec
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from core.placement_decide import (
     append_to_skill,
     over_cap,
     says,
+    squash,
     words,
 )
 from core import placement_room
@@ -44,6 +46,28 @@ def relative_path(path: Path) -> str:
         return str(path)
 
 
+#: What an append or a fold leaves before the text it writes on a line, once spacing is folded.
+_LINE_PREFIX = re.compile(r"(?:[-*] )?(?:\d{4}-\d\d-\d\d: )?")
+
+
+def _already_says(current: str | None, decision: Decision, room: Room | None = None) -> bool:
+    """Whether the file says the lesson: the line quoted as its duplicate, or a line this answer writes.
+
+    That line is the lesson itself, or the fold in ``room`` that carries it. It is also how a save that
+    landed but never settled is recognized when its answer runs again. The whole line must match, since
+    a longer one can say the opposite."""
+    if current is None:
+        return False
+    if decision.duplicate_of and says(current, decision.duplicate_of):
+        return True
+    folds = [op.text for op in room.operations if op.op == "fold" and op.text] if room else []
+    texts = [squash(text) for text in (decision.text, *(t for t in folds if says(t, decision.text)))]
+    return any(
+        row.endswith(text) and _LINE_PREFIX.fullmatch(row.removesuffix(text))
+        for row in map(squash, current.split("\n")) for text in texts
+    )
+
+
 def room_request(
     place: ThreadPlace, decision: Decision, destination: Destination
 ) -> tuple[str, str] | None:
@@ -52,7 +76,7 @@ def room_request(
     if path is None or destination.kind not in ("context", "skill") or not path.exists():
         return None
     current = path.read_text()
-    if decision.duplicate_of and says(current, decision.duplicate_of):
+    if _already_says(current, decision):
         return None
     if _over_cap(destination.kind, current, decision) is None:
         return None
@@ -91,7 +115,7 @@ def commit_plan(
     assert path is not None
     raw = read_regular(path)  # the expectation of the text read below, taken before it
     current = path.read_text() if path.exists() else None
-    if decision.duplicate_of and current is not None and says(current, decision.duplicate_of):
+    if _already_says(current, decision, room):
         return ALREADY
     over = _over_cap(destination.kind, current, decision)
     if over is None:

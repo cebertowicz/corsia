@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import subprocess
 import threading
@@ -656,25 +655,15 @@ def _answered() -> str:
 
 def test_a_rewrite_unmarks_the_entry(tmp_path, monkeypatch) -> None:
     from infra.continuity_store import replace_entry
-    from infra.placement_marks import clear_mark, selected_entries, set_mark
+    from infra.placement_marks import selected_entries, set_mark
 
     db = _db()
     _seed_thread(db)
     entry = _add(db, "decisions", {**_lesson("one"), "rationale": "r"})
     revision = _mark(db, entry)["revision"]
-    db.execute("UPDATE continuity_entries SET updated_at='2026-01-01T09:00:00' WHERE entry_id=?", (entry,))
-
-    def select() -> None:
-        set_mark(db, thread_id="thread-1", history_epoch=0, entry_id=entry,
-                 state="selected", revision=revision, detail=_answered())
-
-    select()
+    set_mark(db, thread_id="thread-1", history_epoch=0, entry_id=entry,
+             state="selected", revision=revision, detail=_answered())
     assert [row["entry_id"] for row in selected_entries(db)] == [entry]
-    # The placement lookup is bounded by the revision's time, which a failed save that
-    # clears the mark and a later re-selection of the same revision both leave alone.
-    clear_mark(db, thread_id="thread-1", history_epoch=0, entry_id=entry)
-    select()
-    assert selected_entries(db)[0]["revised_at"] == "2026-01-01T09:00:00"
     replace_entry(db, thread_id="thread-1", history_epoch=0, entry_id=entry,
                   body={**_lesson("one, revised"), "rationale": "r"})
     assert selected_entries(db) == []
@@ -936,8 +925,6 @@ def _placement_save(workspace: Path, target: Path, text: str, expected: str | No
 
 
 def test_placement_save_commits_its_path_after_recording_outside_edits(tmp_path) -> None:
-    from infra.guidance_git import find_commit
-
     repo = _repo(tmp_path)
     (repo / "keep.md").write_text("someone else's edit\n")
     target = repo / "context" / "LESSONS.md"
@@ -949,7 +936,6 @@ def test_placement_save_commits_its_path_after_recording_outside_edits(tmp_path)
     ).stdout.split()
     assert changed == ["context/LESSONS.md"]
     assert (repo / "keep.md").read_text() == "someone else's edit\n"
-    assert find_commit(repo, "Placement: t/1@2", target) == result.sha
 
     moved = _placement_save(repo, target, "other", "stale")
     assert (moved.outcome, moved.reason) == ("stale", "deferred-destination-changed")
@@ -966,54 +952,6 @@ def test_placement_save_commits_its_path_after_recording_outside_edits(tmp_path)
         capture_output=True, text=True, check=True,
     ).stdout
     assert swept == "# Lessons\n- x\n- outside\n"
-
-
-def _unexpected(*_args, **_kwargs) -> None:
-    raise AssertionError("the save should have been found or written")
-
-
-def test_a_save_resumes_its_revision_commit_and_walks_no_further_back(tmp_path, monkeypatch) -> None:
-    """A save's lookup walks back to the entry's revision, never the whole history, reading its time as UTC."""
-    from core.placement_save import save_placement
-    from infra.guidance_git import digest
-
-    monkeypatch.setenv("TZ", "America/Los_Angeles")
-    monkeypatch.setattr("core.context_source_paths.append_context_source_change", lambda *_a, **_k: None)
-    repo = _repo(tmp_path)
-    monkeypatch.setattr("infra.config.WORKSPACE", repo)
-    target = repo / "context" / "LESSONS.md"
-    target.parent.mkdir()
-    target.write_text("- x\n")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-qm", "placement: written\n\nPlacement: t/1@2\n"],
-        check=True, env={**os.environ, "GIT_COMMITTER_DATE": "2026-01-01T12:00:00+00:00"},
-    )
-    stopped = _log_sha(repo)
-
-    def save(revised_at: str) -> str | None:
-        entry = {"thread_id": "t", "entry_id": 1, "revision": 2, "revised_at": revised_at}
-        return save_placement(
-            entry, None, None, "context/LESSONS.md", target, {target: "- x\n- y\n"},
-            {target: digest("- x\n")}, [], settle=_unexpected, defer=_unexpected, refuse=_unexpected,
-            author=lambda _place: "Lane <t@a>",
-            message=lambda *_args: "placement: written\n\nPlacement: t/1@2\n", logger=None,
-        )
-
-    # The revision predates the commit, so the commit is this revision's, however late it is
-    # re-selected. Stamps are naive UTC; read as local time, 11:30 would bound at 18:30Z and miss.
-    assert save("2026-01-01T11:30:00") == stopped
-    assert target.read_text() == "- x\n"
-    # A revision written well after that commit cannot own it, so the save is made anew.
-    fresh = save("2026-01-01T14:00:00")
-    assert fresh not in (None, stopped)
-    assert target.read_text() == "- x\n- y\n"
-
-
-def _log_sha(repo: Path) -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
-    ).stdout.strip()
 
 
 def test_placement_save_inside_an_enclosing_repository_writes_nothing(tmp_path) -> None:
@@ -1096,6 +1034,134 @@ async def test_worker_writes_commits_and_retires_the_entry(worker_env) -> None:
     marked = _mark(db, entry)
     assert (marked["state"], marked["placement_state"]) == ("retired", "written")
     assert "RESPONSIBILITY.md" in marked["placement_detail"]
+
+
+async def test_a_slow_history_lookup_never_costs_a_lesson_its_place(worker_env) -> None:
+    """Placing a lesson reads no Git history, so a long history or a busy machine cannot stop it."""
+    from infra import guidance_git
+
+    worker, db, _, tray, select, monkeypatch = worker_env
+    real = guidance_git._git_bytes
+
+    def slow_log(repo, *args, **kwargs):
+        if args[0] == "log":
+            raise guidance_git.GitFault("git log: timed out after 30 seconds")
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(guidance_git, "_git_bytes", slow_log)
+    entry = select({**_lesson("small commits"), "rationale": "r"})
+
+    await _drain(worker)
+
+    assert "Run the smallest affected tests" in (tray / "context" / "RESPONSIBILITY.md").read_text()
+    marked = _mark(db, entry)
+    assert (marked["state"], marked["placement_state"]) == ("retired", "written")
+
+
+def _fail_once_landed(monkeypatch, where: str) -> list[str]:
+    """Break the first save after its commit: while it reports the save, or while it settles the entry."""
+    from core import placement_outcomes
+    from infra import guidance_git
+
+    failed: list[str] = []
+    module, name = {"report": (guidance_git, "after_save"), "settle": (placement_outcomes, "settle")}[where]
+    real = getattr(module, name)
+
+    def fails_once(*args, **kwargs):
+        if not failed:
+            failed.append(where)
+            raise RuntimeError("the database stayed busy")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, fails_once)
+    return failed
+
+
+@pytest.mark.parametrize("where", ["report", "settle"])
+@pytest.mark.parametrize("placement", [
+    {},
+    {"q2": "task_start", "skill_name": "small-tests", "skill_description": "Use before a push."},
+])
+async def test_a_save_that_landed_but_never_settled_is_not_written_twice(worker_env, placement, where) -> None:
+    """It keeps its selection, so no later answer can reword it, and the file shows it landed."""
+    worker, db, workspace, tray, select, monkeypatch = worker_env
+    failed = _fail_once_landed(monkeypatch, where)
+    answer = _raw(**placement)
+    entry = select({**_lesson("small commits"), "rationale": "r"}, placement=answer)
+    await _drain(worker)
+    assert failed and _mark(db, entry)["placement_state"] == "selected"
+    landed = _log(workspace)
+
+    await _drain(worker)
+
+    marked = _mark(db, entry)
+    assert (marked["state"], marked["placement_state"]) == ("retired", "already")
+    assert _log(workspace) == landed
+    written = [path for path in tray.rglob("*.md") if answer["text"] in path.read_text()]
+    assert [path.read_text().count(answer["text"]) for path in written] == [1]
+
+
+@pytest.mark.parametrize("item", ["- 2026-01-01: Keep commits small.", "  * Keep commits small."])
+async def test_a_landed_fold_is_not_followed_by_a_second_copy(worker_env, item) -> None:
+    """A fold leaves the lesson inside a longer line, and its room can leave space for another copy."""
+    from core.placement_decide import CONTEXT_WORDS
+
+    worker, db, workspace, tray, select, monkeypatch = worker_env
+    context = tray / "context"
+    context.mkdir(parents=True)
+    path = context / "RESPONSIBILITY.md"
+    filler = " ".join(["word"] * (CONTEXT_WORDS - 20))
+    base = f"# R\n\n## Notes\nThe filler goes away.\n{filler} The filler goes away.\n\n## Lessons\n{item}\n"
+    path.write_text(base)
+    answer = _raw()
+    fold = f"Keep commits small. {answer['text']}"
+    room = {"base": base, "operations": [
+        {"op": "fold", "start": 8, "end": None, "text": fold},
+        {"op": "remove", "start": 5, "end": None, "basis": "superseded-by", "quote": "The filler goes away."},
+    ]}
+    failed = _fail_once_landed(monkeypatch, "settle")
+    entry = select({**_lesson("small commits"), "rationale": "r"}, placement=answer, room=room)
+    await _drain(worker)
+    assert failed and fold in path.read_text() and filler not in path.read_text()
+    landed = _log(workspace)
+
+    await _drain(worker)
+
+    assert _mark(db, entry)["placement_state"] == "already"
+    assert _log(workspace) == landed and path.read_text().count(answer["text"]) == 1
+
+
+async def test_a_save_that_fails_before_it_lands_is_offered_again(worker_env) -> None:
+    """Only a lesson that is in its file keeps the selection; any other failure frees it."""
+    worker, db, _, tray, select, monkeypatch = worker_env
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no commit was made")
+
+    monkeypatch.setattr("infra.guidance_git._save", broken)
+    entry = select({**_lesson("small commits"), "rationale": "r"})
+
+    await _drain(worker)
+
+    assert not (tray / "context" / "RESPONSIBILITY.md").exists()
+    marked = _mark(db, entry)
+    assert (marked["state"], marked["placement_state"]) == ("active", None)
+
+
+async def test_a_longer_line_that_contains_the_lesson_does_not_stand_for_it(worker_env) -> None:
+    """Only the lesson's own line counts: a line that says the opposite can contain its words."""
+    worker, db, _, tray, select, _ = worker_env
+    context = tray / "context"
+    context.mkdir(parents=True)
+    opposite = "- 2026-01-01: Never settle for: Run the smallest affected tests before pushing."
+    (context / "RESPONSIBILITY.md").write_text(f"# R\n\n## Lessons\n{opposite}\n")
+    entry = select({**_lesson("small commits"), "rationale": "r"})
+
+    await _drain(worker)
+
+    text = (context / "RESPONSIBILITY.md").read_text()
+    assert opposite in text and text.count("Run the smallest affected tests before pushing.") == 2
+    assert _mark(db, entry)["placement_state"] == "written"
 
 
 async def test_worker_refuses_an_entry_with_no_source(worker_env) -> None:

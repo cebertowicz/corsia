@@ -54,6 +54,7 @@ def _spawn_kwargs() -> dict:
 
 def _wire_spawn(monkeypatch):
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     payload = SimpleNamespace(
         provider_text="provider text",
@@ -81,11 +82,11 @@ def _wire_spawn(monkeypatch):
 
     forwarded = AsyncMock(return_value="spawned-identity")
     resolver = object()
-    monkeypatch.setattr(codex_runtime, "_spawn_binary", spawn_binary)
-    monkeypatch.setattr(codex_runtime, "_resolve_spawn_payload", resolver)
-    monkeypatch.setattr(codex_runtime, "run_in_db", run_in_db)
-    monkeypatch.setattr(codex_runtime, "_spawn_runtime_epoch", runtime_epoch)
-    monkeypatch.setattr(codex_runtime, "_spawn_app_server_turn", forwarded)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_binary", spawn_binary)
+    monkeypatch.setattr(codex_turn_spawn, "_resolve_spawn_payload", resolver)
+    monkeypatch.setattr(codex_turn_spawn, "run_in_db", run_in_db)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_runtime_epoch", runtime_epoch)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", forwarded)
     return payload, seen, forwarded, resolver
 
 
@@ -247,9 +248,10 @@ def _app_server_kwargs() -> dict:
 
 def _capture_run(monkeypatch):
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     run = AsyncMock(return_value="ran-identity")
-    monkeypatch.setattr(codex_runtime, "_run_app_server_turn", run)
+    monkeypatch.setattr(codex_turn_spawn, "_run_app_server_turn", run)
     return run
 
 
@@ -257,12 +259,13 @@ def test_app_server_spawn_builds_a_spec_carrying_each_value_in_its_own_field(
     monkeypatch,
 ):
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     run = _capture_run(monkeypatch)
     kwargs = _app_server_kwargs()
 
     result = _run(
-        codex_runtime._spawn_app_server_turn("as-thread", "provider text", **kwargs)
+        codex_turn_spawn._spawn_app_server_turn("as-thread", "provider text", **kwargs)
     )
 
     assert result == "ran-identity"
@@ -279,10 +282,11 @@ def test_app_server_spawn_builds_a_spec_carrying_each_value_in_its_own_field(
 def test_app_server_spawn_spec_defaults_when_optional_values_are_omitted(monkeypatch):
     from llm.context_window import WindowFacts
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
 
     run = _capture_run(monkeypatch)
     _run(
-        codex_runtime._spawn_app_server_turn(
+        codex_turn_spawn._spawn_app_server_turn(
             "as-defaults",
             "text",
             current_user_text="user",
