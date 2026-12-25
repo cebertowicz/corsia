@@ -571,9 +571,11 @@ linux_install_needed() {
 }
 
 linux_browser_deps() {
-    local distro package missing=() packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
+    local distro version package missing=() packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
     distro="$( (. "$LINUX_OS_RELEASE"; printf '%s' "${ID:-}") )"
-    if [ "$distro" = ubuntu ]; then
+    version="$( (. "$LINUX_OS_RELEASE"; printf '%s' "${VERSION_ID:-}") )"
+    # Debian 13 renamed these five as Ubuntu 24.04 did, and dpkg-query finds a package only by its real name.
+    if [ "$distro" = ubuntu ] || version_at_least "$version" 13 0 0; then
         packages+=(libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64)
     else
         packages+=(libasound2 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2)
@@ -601,8 +603,9 @@ linux_browser_tidy() {
     local folder
     for folder in /opt/corsia/.browser-*; do
         [ -d "$folder" ] || continue
-        if [ ! -e /opt/corsia/chromium ] && as_admin test -d "$folder/previous"; then
-            as_admin mv "$folder/previous" /opt/corsia/chromium || return 1
+        if [ ! -e /opt/corsia/chromium ]; then
+            # Look and move in one command: a refused password must not read as "nothing was moved aside".
+            as_admin sh -c '[ ! -d "$1/previous" ] || mv "$1/previous" /opt/corsia/chromium' _ "$folder" || return 1
         fi
         as_admin rm -rf "$folder" || return 1
     done

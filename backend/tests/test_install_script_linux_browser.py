@@ -136,6 +136,21 @@ def test_a_second_run_needs_no_administrator_and_downloads_nothing(box, restrict
     assert box.rule.exists() is (restricted == "1\n")
 
 
+@pytest.mark.parametrize("distro, version, suffix", [("ubuntu", "24.04", "t64"), ("debian", "12", ""), ("debian", "13", "t64")])
+def test_a_second_run_finds_the_packages_under_the_names_the_release_gives_them(box, distro, version, suffix):
+    # dpkg-query reports a renamed package only under its real name, never the one it provides.
+    (box.root / "os-release").write_text(f'ID={distro}\nVERSION_ID="{version}"\n')
+    renamed = ["libasound2", "libatk1.0-0", "libatk-bridge2.0-0", "libatspi2.0-0", "libcups2"]
+    absent = "|".join(name + ("" if suffix else "t64") for name in renamed)
+    box.stub("dpkg-query", f'case "$3" in {absent}) exit 1 ;; esac; printf "install ok installed"')
+    assert box.run().returncode == 0
+
+    result = box.run()
+
+    assert result.returncode == 0, result.stderr
+    assert box.calls() == []
+
+
 def test_a_new_pinned_browser_replaces_the_old_one(box):
     assert box.run().returncode == 0
     box.publish("two")
@@ -230,6 +245,23 @@ def test_the_next_run_recovers_a_browser_left_aside_by_a_run_that_was_killed(box
     aside = box.opt / ".browser-killed"
     aside.mkdir()
     box.browser.rename(aside / "previous")
+
+    result = box.run(STUB_PACKAGES="1", STUB_CURL="fail")
+
+    assert result.returncode == 1
+    assert box.installed() == "one" and box.leftovers() == []
+
+
+def test_a_password_refused_during_the_tidy_does_not_cost_the_browser_left_aside(box):
+    assert box.run().returncode == 0
+    aside = box.opt / ".browser-killed"
+    aside.mkdir()
+    box.browser.rename(aside / "previous")
+    # The first administrator command is refused; the ones after it are allowed.
+    box.stub("sudo", (
+        'case "$1" in -n) exit 1 ;; -v) exit 0 ;; esac; '
+        f'[ -e "{box.root}/asked" ] || {{ echo > "{box.root}/asked"; exit 1; }}; exec "$@"'
+    ))
 
     result = box.run(STUB_PACKAGES="1", STUB_CURL="fail")
 
