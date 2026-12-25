@@ -36,8 +36,13 @@ class Process:
     def uids(self):
         return SimpleNamespace(real=os.getuid())
 
-    def create_time(self):
+    def create_time(self, monotonic=False):
         return self.birth
+
+    @property
+    def _proc(self):
+        # What psutil reads the unadjusted start time from; the identity helpers reach it directly.
+        return SimpleNamespace(create_time=self.create_time)
 
     def is_running(self):
         return True
@@ -374,7 +379,9 @@ def test_arguments_are_read_at_most_once_and_only_after_identity_checks(monkeypa
     monkeypatch.setattr(process, 'cmdline', spy)
     for method in ('ppid', 'uids', 'exe', 'create_time', 'is_running'):
         real = getattr(process, method)
-        monkeypatch.setattr(process, method, lambda real=real, method=method: (calls.append(method), real())[1])
+        # The start-time read reaches create_time with its ``monotonic`` keyword; the spy keeps that shape.
+        monkeypatch.setattr(process, method,
+                            lambda real=real, method=method, *args, **kwargs: (calls.append(method), real(*args, **kwargs))[1])
     monkeypatch.setattr(processes, 'stop_orphan_group', lambda pid, check, **_: 'stopped')
     owned = frozenset({12}) if failing == 'owned' else frozenset()
     if failing:
