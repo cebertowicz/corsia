@@ -99,6 +99,21 @@ def test_taggable_roster_includes_owner_and_corsia_excludes_viewer_and_unavailab
     db.close()
 
 
+def test_designated_corsia_agent_is_taggable_from_a_thread_outside_projects(isolated_db):
+    """A designated CORSIA agent that is not a registered agent is still a tag choice."""
+    db = get_db()
+    for name in ("viewer", "lead"):
+        seed_thread(db, name, model=None)
+    db.execute(
+        "INSERT INTO settings (key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
+        (json.dumps({"thread_id": "lead"}),),
+    )
+    agents = comment_recipients.taggable_agents(db, user_id="owner-token", thread_id="viewer")
+    assert agents == [{"id": "lead", "name": "lead", "responsibility": "Designated CORSIA agent."}]
+    comment_recipients.validate_tags(db, user_id="owner-token", thread_id="viewer", agent_ids=["lead"])
+    db.close()
+
+
 def test_top_level_routes_only_to_owner_and_tags(isolated_db):
     db = get_db()
     for name in ("owner", "writer", "tagged", "outsider"):
