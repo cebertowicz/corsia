@@ -15,7 +15,7 @@ import pytest
 from infra.background_tasks import drain
 from tests.background_tasks_helpers import drained  # noqa: F401
 from tests.rule_worker_helpers import (  # noqa: F401
-    make_rule, owner_wakes, request, settle_all, starts, world, worker_events,
+    WORKFLOW, make_rule, owner_wakes, request, settle_all, starts, world, worker_events,
 )
 from tests.test_shutdown_holds_prepared_turn import _begin_stop
 
@@ -91,3 +91,52 @@ async def test_a_start_during_a_restart_hold_returns_once_the_restart_is_called_
     assert starts(rule)[0][:2] == ("returned", None)
     assert [kind for kind, _ in worker_events()] == ["worker.result"]
     assert owner_wakes() == []
+
+
+@pytest.mark.asyncio
+async def test_time_spent_held_uses_none_of_the_workers_time_limit(world, monkeypatch):  # noqa: F811
+    """Held 40 minutes with a 30-minute limit: it is stopped 30 minutes into its Turn, not at once."""
+    from datetime import datetime, timedelta
+
+    from automation import self_restart, worker_runner, worker_settings
+    from automation.restart_settlement import abort_restart_control
+    from infra.database import get_db, write_transaction
+    from infra.time import utc_now
+
+    def at(minutes: int) -> None:
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(minutes=minutes)
+
+        monkeypatch.setattr(worker_settings, "datetime", Later)
+
+    world["reply"].write_text("HANG")
+    sidecar = world["root"] / "skills" / WORKFLOW / "corsia.yaml"
+    sidecar.write_text(sidecar.read_text() + "  worker:\n    time_limit_minutes: 30\n")
+    rule = await make_rule()
+    await request()
+    db = get_db()
+    operation = self_restart.try_acquire(None, None, None, None, "test update", db=db)
+    assert self_restart.transition_operation(operation, expected="holding", target="steering", db=db)
+    db.commit()
+    worker = await _start_while_held(monkeypatch, rule)
+    at(40)
+    await worker_runner.drive()
+    assert starts(rule)[0][:2] == ("started", None)
+
+    assert await abort_restart_control(operation, cancelled=True)
+    for _ in range(300):
+        if get_db().execute("SELECT 1 FROM active_turns WHERE thread_id=? AND status='running'",
+                            (worker,)).fetchone():
+            break
+        await asyncio.sleep(0.02)
+    with write_transaction(None, scope="rule_worker_held_limit") as tx:
+        began = (utc_now() + timedelta(minutes=40)).isoformat()
+        assert tx.execute("UPDATE active_turns SET started_at=? WHERE thread_id=?", (began, worker)).rowcount == 1
+    at(45)
+    await worker_runner.drive()
+    assert starts(rule)[0][:2] == ("started", None)
+    at(71)
+    await worker_runner.drive()
+    assert starts(rule)[0][:2] == ("no_result", "the agent ran past its 30-minute limit")
