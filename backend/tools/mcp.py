@@ -11,8 +11,8 @@ from infra.db_async import run_in_db
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.mcp_config import (
-    MCPConfigError, MCPConnectionError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name,
-    safe_error, timeout_seconds, url_origin,
+    RESULT_REFUSED, MCPConfigError, MCPConnectionError, _active_auth, allowed_names, http_options,
+    protect_transport_logs, public_name, result_refused, safe_error, timeout_seconds, url_origin,
 )
 from tools.mcp_local_transport import _mcp_denial_guidance, prepare_managed_runtime
 from tools.mcp_stamp import build_stamp
@@ -153,7 +153,8 @@ class MCPToolWrapper(Tool):
         try:
             result = await self._call(arguments)
         except Exception as error:
-            return f"Error: MCP tool '{self._name}': {safe_error(error)}."
+            reason = RESULT_REFUSED if result_refused(error) else safe_error(error)
+            return f"Error: MCP tool '{self._name}': {reason}."
         parts = [block.text if isinstance(block, types.TextContent) else str(block)
                  for block in result.content]
         output = self._redact("\n".join(parts) or "(no output)")
