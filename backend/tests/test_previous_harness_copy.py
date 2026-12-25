@@ -15,6 +15,7 @@ from connections import PINNED_HARNESSES, pinned_harness, source_state
 from tools import managed_runtime, previous_runtime
 
 OLD, NEW = "2.1.9", "2.1.10"  # 9 sorts after 10 as text, so a text comparison would fail these
+real_vendor_in_use = pinned_harness.vendor_in_use
 ROOTED = ((managed_runtime, "installed_runtime_path"), (managed_runtime, "pinned_executable_path"),
           (managed_runtime, "remove_other_versions"), (managed_runtime, "ensure_runtime"),
           (previous_runtime, "usable_runtime_path"))
@@ -148,6 +149,50 @@ def test_a_later_recheck_fetches_the_new_copy_and_moves_to_it(updated):
     new = managed_runtime.installed_runtime_path(vendor)
     assert new is not None and _row(vendor) == ("available", str(new))
     assert refreshed[-1] == str(new)
+
+
+class _ExitedLogin:
+    returncode = 0
+
+    def __init__(self):
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_eof()
+
+    async def wait(self):
+        return 0
+
+
+@both_vendors
+def test_signing_in_after_the_update_fetches_the_new_copy(updated, monkeypatch):
+    """Nothing is fetched for a signed-out vendor, so the sign-in that puts it back in use has to start it."""
+    from connections import account_controls
+    from connections.vendor_accounts import add_account, get_account
+
+    machine, vendor, old, refreshed = updated
+    monkeypatch.setattr(pinned_harness, "vendor_in_use", real_vendor_in_use)
+    monkeypatch.setattr("cli_location.service_binary", lambda *_a, **_k: None)
+
+    async def signed_in(*_args):
+        identity = {"account_fp": "synthetic"} if vendor == "codex" else {"email": "person@example.test", "org_id": "org"}
+        return True, identity, None
+
+    monkeypatch.setattr(account_controls, "_vendor_status", signed_in)
+    account = add_account(vendor, "Work")
+    asyncio.run(pinned_harness.install_used_harnesses())
+    assert managed_runtime.installed_runtime_path(vendor) is None and _row(vendor) == ("available", str(old))
+
+    async def sign_in():
+        operation = account_controls.SignIn(account["id"], vendor, account["revision"], process=_ExitedLogin())
+        await account_controls._hold(operation, account["source_home"], str(old))
+        assert operation.status == "completed"
+        await pinned_harness._installs[vendor]
+
+    asyncio.run(sign_in())
+
+    new = managed_runtime.installed_runtime_path(vendor)
+    assert get_account(account["id"])["state"] == "signed_in"
+    assert new is not None and _row(vendor) == ("available", str(new))
+    assert refreshed == [str(old), str(new)]
 
 
 @both_vendors

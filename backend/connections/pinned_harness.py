@@ -66,8 +66,8 @@ async def _install_then_check(vendor: str) -> None:
     """Install a missing copy for a vendor in use, then record it, read its catalogs and tell model screens.
 
     A failure is logged and changes nothing: the previous copy, if there is one, keeps
-    running, else the row stays ``not_installed``. Nothing retries here. The next start,
-    the Install button, or the next re-check tries again.
+    running, else the row stays ``not_installed`` and offers Install. Nothing retries here.
+    The next start, sign-in or re-check tries again.
     """
     from connections.source_state import check_harness_source
     from infra.state.ws import schedule_models_changed
