@@ -136,6 +136,62 @@ def test_a_saved_file_replaced_by_a_link_is_left_out(folders):
     assert row.inclusion == "omitted"
 
 
+@pytest.mark.parametrize("saved", [False, True], ids=["scanned", "saved"])
+def test_a_left_out_link_does_not_hide_the_agents_own_file_of_that_name(folders, saved):
+    context = folders.scopes["thread"].resolve() / "context"
+    link = _link(context, "a.md", folders.targets["other_project"])
+    (context / "doc.md").write_text("my own rules", encoding="utf-8")
+    if saved:
+        _save_list(folders, link)
+
+    rows = [source for source in _collect(folders) if source.origin_section == "thread"]
+
+    assert not _loaded(rows)
+    assert [(row.label.rsplit(" ", 1)[-1], row.inclusion) for row in rows if "bootloader" in row.label] == [
+        ("a.md", "omitted"), ("doc.md", "included")]
+    assert any("my own rules" in (row.prompt_content or "") for row in rows)
+
+
+def _review_texts(world, monkeypatch) -> dict:  # noqa: F811
+    from core.placement_answer import thread_place
+    from core.placement_decide import destination_texts
+    from infra import config
+
+    monkeypatch.setattr(config, "WORKSPACE", world.workspace)
+    return destination_texts(thread_place(world.db, ALPHA_AGENT), db=world.db)
+
+
+@pytest.mark.parametrize("name", ["RESPONSIBILITY.md", "LESSONS.md"])
+@pytest.mark.parametrize("target", ["other_project", "local_only", "state", "own_project"])
+def test_the_checkpoint_lesson_review_reads_only_a_context_file_the_agent_can_open(
+    folders, monkeypatch, target, name,
+):
+    folders.db.execute("UPDATE threads SET agent_enabled = ? WHERE id = ?", (name != "LESSONS.md", ALPHA_AGENT))
+    folders.db.commit()
+    _link(folders.scopes["thread"] / "context", name, folders.targets[target])
+
+    texts = _review_texts(folders, monkeypatch)
+
+    assert texts.get("bootloader") == (MARK if target == "own_project" else None)
+
+
+@pytest.mark.parametrize("target", ["other_project", "local_only", "own_project"])
+def test_the_checkpoint_lesson_review_lists_only_skills_the_agent_can_open(folders, monkeypatch, target):
+    away = folders.targets[target].parent / "linked"
+    away.mkdir()
+    (away / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    skills = folders.scopes["thread"] / "skills"
+    (skills / "own").mkdir(parents=True)
+    (skills / "own" / "SKILL.md").write_text(
+        "---\nname: own\ndescription: Use when own.\n---\n\nown\n", encoding="utf-8")
+    (skills / "mine").symlink_to(away)
+
+    texts = _review_texts(folders, monkeypatch)
+
+    assert [row["name"] for row in texts["skills"]] == (["mine", "own"] if target == "own_project" else ["own"])
+    assert (MARK in json.dumps(texts)) == (target == "own_project")
+
+
 def test_saving_the_list_again_keeps_the_path_that_was_chosen(folders):
     from core.bootloader_management import BootloaderTarget, normalize_bootloader_entries
 

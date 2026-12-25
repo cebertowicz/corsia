@@ -87,21 +87,29 @@ def _thread_context_dir_entries(
 
 
 def _thread_bootloader_entries(
-    thread_id: str, project_id: str | None, workspace: Path, db,
-) -> list[tuple[str, Path]]:
-    """The saved list, then the folder's other files: each entry and its path as written."""
+    thread_id: str, project_id: str | None, workspace: Path, db, scope_root: Path,
+) -> tuple[list[tuple[str, Path]], set[Path]]:
+    """The saved list, then the folder's other files: each entry and its path as written, and the closed links."""
     from core.bootloader_management import thread_bootloader_files
+    from core.context_links import closed_links
 
     base = workspace.expanduser().resolve(strict=False)
     entries = [(entry, base / Path(entry).expanduser()) for entry in thread_bootloader_files(thread_id, db=db)]
     saved = {written for _entry, written in entries}
-    seen_names = {Path(entry).name for entry, _written in entries}
-    for written in _thread_context_dir_entries(thread_id, project_id, workspace, db):
-        extra = str(Path(written).resolve(strict=False))
-        if Path(written) not in saved and Path(extra).name not in seen_names:
-            entries.append((extra, Path(written)))
-            seen_names.add(Path(extra).name)
-    return entries
+    found = [Path(path) for path in _thread_context_dir_entries(thread_id, project_id, workspace, db)]
+    closed = closed_links([*saved, *found], root=scope_root, thread_id=thread_id, db=db)
+    seen_names = {Path(entry).name for entry, written in entries if written not in closed}
+    for written in found:
+        if written in saved:
+            continue
+        if written in closed:  # its target's name doesn't stand in for the agent's own file
+            entries.append((str(written), written))
+            continue
+        extra = written.resolve(strict=False)
+        if extra.name not in seen_names:
+            entries.append((str(extra), written))
+            seen_names.add(extra.name)
+    return entries, closed
 
 
 def _thread_bootloader_sources(
@@ -110,7 +118,7 @@ def _thread_bootloader_sources(
     workspace: Path,
     db,
 ) -> list[ContextSourceEntry]:
-    from core.context_links import closed_links, left_out_source
+    from core.context_links import left_out_source
     from core.workspace_layout import resolve_project_root, resolve_workspace_root
 
     scope_root = (
@@ -121,8 +129,7 @@ def _thread_bootloader_sources(
     if scope_root is None:
         return []
 
-    listed = _thread_bootloader_entries(thread_id, project_id, workspace, db)
-    closed = closed_links((path for _, path in listed), root=scope_root, thread_id=thread_id, db=db)
+    listed, closed = _thread_bootloader_entries(thread_id, project_id, workspace, db, scope_root)
     entries: list[ContextSourceEntry] = []
     for entry, written in listed:
         if written in closed:
