@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
-from connections.claude_control_turns import ControlTimeout
+from connections.claude_context_probe import SelectorRefused
 from vendor_account_fixtures import (  # noqa: F401
     _accept,
     accounts,
@@ -90,9 +91,9 @@ async def _refresh(db, monkeypatch, listing, accepted: dict[str, str], window: i
     async def _probe(_binary, selector, context=None):
         probed.append(selector)
         if selector in unanswered:
-            raise ControlTimeout(f"Claude Code context discovery for {selector} timed out")
+            raise RuntimeError(f"Claude Code context discovery for {selector} timed out")
         if selector not in accepted:
-            raise RuntimeError(f"Claude Code rejected selector {selector}")
+            raise SelectorRefused(f"Claude Code rejected selector {selector}")
         return {"model": accepted[selector], "maxTokens": window, "rawMaxTokens": window}
 
     async def _version(_binary, env=None):
@@ -160,7 +161,7 @@ async def test_a_selector_not_kept_says_why(connections_db, monkeypatch, caplog)
         assert json.loads(row["metadata_json"])["availability_reason"] == "not_returned_by_discovery"
     # No reader shows a retired row's probe error; the discovery log keeps it.
     assert "maps it to claude-fable-5-1[1m], not claude-opus-5-5[1m]" in caplog.text
-    assert "RuntimeError: Claude Code rejected selector fable[1m]" in caplog.text
+    assert "SelectorRefused: Claude Code rejected selector fable[1m]" in caplog.text
 
 
 FULL_NAME = "claude-opus-5-5"
@@ -194,6 +195,45 @@ async def test_a_probe_that_gets_no_answer_keeps_the_selector(connections_db, mo
     probed = await _refresh(connections_db, monkeypatch, NEW_LIST, {})
     assert {FULL_NAME, "opus[1m]"} <= set(probed)
     assert not _runs(connections_db) and not _runs(connections_db, "opus[1m]")
+
+
+_REFUSAL = json.dumps({"type": "control_response", "response": {
+    "subtype": "error", "request_id": "corsia-set-model", "error": "no such model"}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, said, kept", [
+    ("while :; do sleep 0.01; done", "timed out", True),
+    ("echo crashed >&2; exit 3", "failed: crashed", True),
+    ("kill -9 $$", "failed: ", True),
+    ("exit 0", "returned no context evidence", True),
+    (None, "FileNotFoundError", True),
+    (f"read -r _; echo '{_REFUSAL}'", "rejected selector", False),
+], ids=["times-out", "exits-with-an-error", "is-killed", "exits-unanswered", "cannot-start", "refuses"])
+async def test_only_a_refusal_from_a_real_process_drops_the_name(tmp_path, monkeypatch, body, said, kept):
+    """Each way a CLI process can end without answering keeps the name; its refusal does not."""
+    from connections import claude_discovery
+    from connections.claude_unlisted import add_accepted_unlisted
+
+    binary = tmp_path / "claude"
+    if body is not None:
+        binary.write_text(f"#!/bin/sh\n{body}\n")
+        binary.chmod(0o755)
+    if said == "timed out":
+        wait_for = asyncio.wait_for
+        monkeypatch.setattr(claude_discovery.asyncio, "wait_for", lambda awaitable, timeout: wait_for(
+            awaitable, 0.1 if timeout == 30 else timeout))
+    account = SimpleNamespace(account_id="acct-1", source_home=str(tmp_path / "account-home"))
+    payload = {"models": [dict(raw) for raw in NEW_LIST]}
+    held = {"selector": FULL_NAME, "resolved_identity": FULL_NAME, "display_name": "Opus 5.5"}
+
+    errors = await add_accepted_unlisted(
+        payload, [held], lambda selector: claude_discovery._discover_claude_context(
+            str(binary), selector, context=account))
+
+    assert said in errors[FULL_NAME]
+    assert [raw["value"] for raw in payload["models"]] == [
+        "opus", "claude-fable-5-1", *([FULL_NAME] if kept else [])]
 
 
 @pytest.mark.asyncio

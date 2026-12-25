@@ -6,8 +6,8 @@ accepts the old selector for the same model. Threads, agents and the reviewer
 pinned to the old selector must keep running; the picker must not show it as
 a duplicate.
 
-An unlisted selector stays dispatchable only when all three hold, so nothing
-is ever substituted:
+An unlisted selector the CLI answers for stays dispatchable only when all three
+hold, so nothing is ever substituted:
 
 1. the CLI accepts it now (``set_model`` succeeds);
 2. it still reports the model recorded for it before, ignoring a ``[...]``
@@ -18,15 +18,15 @@ The ``[1m]`` variant of each listed selector is probed the same way even when
 no catalog row ever had it: a fresh install, or an account signed in after the
 update, has no old row, yet a review of a PR into ``main`` and a workflow that
 needs a larger context still ask for ``<model>[1m]``. Its row is an alias like
-any other, so the picker does not show it. Any ``[1m]`` selector, new or kept
-from an earlier refresh, is also kept only when the CLI reports a window of at
-least 1M tokens for it now: a run named 1M is never a smaller one.
+any other, so the picker does not show it. Any ``[1m]`` selector the CLI answers
+for, new or from an earlier refresh, is also kept only when the window reported
+is at least 1M tokens: a run named 1M is never a smaller one.
 
-Only an answer can take a selector away. When the probe gets none (it timed out
-or the CLI could not be started), a selector this account already had stays as
-it was, and the next refresh asks again. A full model name that this install
-has registered but this account does not have is probed too, so an account that
-lost it, or signed in later, gets it back.
+Only an answer can take a selector away. When the probe gets none (it timed out,
+or the CLI could not be started or ended early), a selector this account already
+had stays as it was, and the next refresh asks again. A full model name that
+this install has registered but this account does not have is probed too, so an
+account that lost it, or signed in later, gets it back.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import logging
 import re
 from typing import Any, Awaitable, Callable, Iterable
 
-from connections.claude_control_turns import ControlTimeout
+from connections.claude_context_probe import SelectorRefused
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ async def add_accepted_unlisted(
     for row, usage in zip(candidates, results, strict=True):
         selector = row["selector"]
         if isinstance(usage, BaseException):
-            keep = selector in held and isinstance(usage, (ControlTimeout, OSError))
+            keep = selector in held and not isinstance(usage, SelectorRefused)
             errors[selector] = (
                 f"Claude Code does not list {selector}, and probing it failed: "
                 f"{type(usage).__name__}: {usage}{' (kept as it was)' if keep else ''}"

@@ -19,7 +19,7 @@ from loguru import logger
 
 from connections import claude_usage
 from connections.claude_context_probe import read_context_usage
-from connections.claude_control_turns import ControlTimeout, converse
+from connections.claude_control_turns import converse
 from connections.harness_process import killed_on_exit
 from subagents.cc_env import clean_claude_env
 from subagents.managed_launch import claude_project_discovery_args
@@ -74,7 +74,7 @@ async def run_claude_control(
             else:
                 stdout, stderr = await asyncio.wait_for(process.communicate(payload), timeout=30)
     except asyncio.TimeoutError:
-        raise ControlTimeout(f"Claude Code {operation} timed out") from None
+        raise RuntimeError(f"Claude Code {operation} timed out") from None
     if process.returncode:
         # A signed-out CLI reports on stdout; fall back to it so the reason shows.
         detail = (stderr or stdout).decode("utf-8", "replace").strip()
