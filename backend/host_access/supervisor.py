@@ -9,6 +9,7 @@ import inspect
 from pathlib import Path
 import time
 from typing import Any, Awaitable, Callable
+import uuid
 
 from loguru import logger
 
@@ -120,7 +121,6 @@ class _LeaseOwner:
     activated: asyncio.Event = field(default_factory=asyncio.Event)
     review_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
-    wake_retry_task: asyncio.Task[None] | None = None
     graceful: bool = False
     stopping: bool = False
 
@@ -512,92 +512,42 @@ async def _action_review_or_unavailable(target, application, action):
 
 
 async def _deliver_activation_wake(lease: dict[str, Any]) -> bool:
-    from events.delivery import deliver_to_thread
+    """Queue the wake for the requesting chat like any other, then drive that chat.
 
-    return await deliver_to_thread(
-        lease["root_thread_id"],
-        "host_access.activated",
-        "Reviewed temporary host access is active.",
-        {"lease_id": lease["id"]},
-    )
-
-
-# One best-effort courtesy retry of the activation wake. The requesting thread
-# is usually still mid-turn when its lease activates (thread-input delivery is
-# rejected with "turn already active"), so the retry waits long enough for a
-# short turn to end. Wake delivery never gates lease liveness.
-_ACTIVATION_WAKE_RETRY_DELAY_SECONDS = 30.0
-
-
-def _schedule_activation_wake_retry(owner: _LeaseOwner) -> None:
-    """Schedule the single bounded retry of a failed activation wake."""
-    if owner.wake_retry_task is not None:
-        return
-    owner.wake_retry_task = asyncio.create_task(
-        _retry_activation_wake(owner),
-        name=f"host-access-wake-retry:{owner.lease_id}",
-    )
-
-
-async def _retry_activation_wake(owner: _LeaseOwner) -> None:
-    """Retry the activation wake once, then give up on notifying.
-
-    The wake is a courtesy notification: its failure never changes lease
-    state. ``activation_wake_delivered_at`` stays NULL — the truthful durable
-    record of non-delivery — unless a wake actually reaches the thread, so a
-    receipt is never fabricated. Errors here must never propagate.
+    The wake is a courtesy: failing to queue it never changes the lease.
     """
+    from events.delivery import enqueue_event_wake
+    from infra.thread_execution import drive_thread
+
+    lease_id, thread_id = lease["id"], lease["root_thread_id"]
     try:
-        await asyncio.sleep(_ACTIVATION_WAKE_RETRY_DELAY_SECONDS)
-        revision = owner.active_revision
-        if (
-            _owners.get(owner.lease_id) is not owner
-            or not _owner_is_active(owner)
-            or revision is None
-        ):
-            return
-        if not await _deliver_activation_wake(_owner_public(owner)):
-            logger.error(
-                "host-access activation wake for lease {} failed again on its "
-                "single retry (delivery failure reason on the preceding "
-                "event-routing error line); giving up on the notification — "
-                "the lease remains active and armed, and the holder discovers "
-                "it by polling or on its next action",
-                owner.lease_id,
+        await run_in_db(
+            lambda: enqueue_event_wake(
+                thread_id,
+                "host_access.activated",
+                "Reviewed temporary host access is active.",
+                {"lease_id": lease_id},
+                message_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"host_access.activated:{lease_id}")),
             )
-            return
-        try:
-            current = await run_in_db(
-                lambda: record_activation_wake_delivery(
-                    owner.lease_id,
-                    expected_revision=revision,
-                    application_hash=owner.application_hash,
-                )
-            )
-        except (LeaseConflictError, LeaseNotFoundError) as exc:
-            logger.warning(
-                "host-access activation wake retry for lease {} was delivered "
-                "but the lease changed concurrently ({}); the wake receipt "
-                "stays absent",
-                owner.lease_id,
-                exc,
-            )
-            return
-        if _owners.get(owner.lease_id) is owner:
-            owner.public_lease_json = _encoded(current)
-        _notify_changed(current)
-        logger.info(
-            "host-access activation wake for lease {} was delivered on retry",
-            owner.lease_id,
         )
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.exception(
-            "host-access activation wake retry for lease {} failed "
-            "unexpectedly; the lease is unaffected",
-            owner.lease_id,
+            "host-access activation wake for lease {} (root thread {}) could not be "
+            "queued; the lease stays active and armed",
+            lease_id,
+            thread_id,
         )
+        return False
+    try:
+        await drive_thread(thread_id)
+    except Exception:
+        logger.exception(
+            "host-access activation wake for lease {} is queued, but its chat {} could "
+            "not be driven now",
+            lease_id,
+            thread_id,
+        )
+    return True
 
 
 async def _current(lease_id: str) -> dict[str, Any]:
@@ -734,7 +684,6 @@ def _claim_owner_terminalization(
         owner.graceful = True
         owner.stopping = True
         owner.permits.clear()
-        _cancel_wake_retry(owner)
         owner_task = owner.task
         current_task = asyncio.current_task()
         if (
@@ -911,13 +860,6 @@ def _arm_owner(owner: _LeaseOwner, lease: dict[str, Any]) -> None:
     owner.activated.set()
 
 
-def _cancel_wake_retry(owner: _LeaseOwner) -> None:
-    """Drop a pending courtesy wake retry when its owner is fenced."""
-    retry_task = owner.wake_retry_task
-    if retry_task is not None and not retry_task.done():
-        retry_task.cancel()
-
-
 async def _stop_owner(lease_id: str, *, graceful: bool) -> None:
     owner = _owners.get(lease_id)
     if owner is None or owner.task is None:
@@ -925,7 +867,6 @@ async def _stop_owner(lease_id: str, *, graceful: bool) -> None:
     owner.graceful = graceful
     owner.stopping = True
     owner.permits.clear()
-    _cancel_wake_retry(owner)
     if _owners.get(lease_id) is owner:
         _owners.pop(lease_id, None)
     if not owner.task.done():
@@ -1156,27 +1097,12 @@ async def approve_and_activate(
                     )
                 _notify_changed(active)
                 if reviewer_approved:
-                    # The tool result is the in-band activation signal. Sending
-                    # a wake while its request turn is active always fails and
-                    # would schedule a redundant turn after the agent proceeds.
+                    # The tool result is the in-band activation signal. A wake
+                    # would start a redundant turn after the agent proceeds.
                     return active
                 if not await _deliver_activation_wake(active):
-                    # The wake is a courtesy notification; its failure is not
-                    # a lease fault. The armed lease stays active, the missing
-                    # receipt (activation_wake_delivered_at NULL) durably
-                    # records the non-delivery, and one bounded retry runs in
-                    # the background.
-                    logger.error(
-                        "host-access activation wake for lease {} (root "
-                        "thread {}) was not delivered (delivery failure "
-                        "reason on the preceding event-routing error line); "
-                        "the lease stays active and armed; retrying the wake "
-                        "once in {}s",
-                        lease_id,
-                        active["root_thread_id"],
-                        _ACTIVATION_WAKE_RETRY_DELAY_SECONDS,
-                    )
-                    _schedule_activation_wake_retry(owner)
+                    # The missing receipt (activation_wake_delivered_at NULL)
+                    # durably records that no wake was queued.
                     return active
                 current = await run_in_db(
                     lambda: record_activation_wake_delivery(
