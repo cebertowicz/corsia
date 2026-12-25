@@ -254,10 +254,9 @@ class KeepFileTool(Tool):
             "Keep a file or folder from cleanup. You can keep your own work and a direct "
             "worker's work in the same project or workspace. Shared working folders require "
             "write access. Keeping anything inside a folder keeps the whole top-level entry. "
-            "For example, working/trip/notes keeps trip; in your own thread folder, "
-            "scratch/trip/notes keeps your whole scratch folder. Check the returned entry and "
-            "leave_date. Cleanup can remove the entry 90 days after its last change or Keep, "
-            "whichever is later."
+            "For example, working/trip/notes keeps working/trip, and scratch/trip/notes keeps "
+            "scratch/trip. Check the returned entry and leave_date. Cleanup can remove the entry "
+            "90 days after its last change or Keep, whichever is later."
         )
 
     @property
