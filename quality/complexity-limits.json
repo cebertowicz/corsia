@@ -646,7 +646,6 @@
     "backend/tools/delegation.py::DelegateCreateThreadTool.execute": 17,
     "backend/tools/delegation_model.py::DelegateSetModelTool.execute": 15,
     "backend/tools/delegation_send_context.py::native_send_scope_error": 16,
-    "backend/tools/delegation_stop.py::DelegateStopTool.execute": 16,
     "backend/tools/delegation_stop.py::_stop_plan": 16,
     "backend/tools/documents.py::DocCommentUpdateTool.execute": 33,
     "backend/tools/filesystem_match.py::_candidate_starts": 17,
