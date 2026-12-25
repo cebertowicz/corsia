@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 import { openArtifactTab } from '$lib/stores/artifactWorkspace';
 import { measurementScope } from '$lib/stores/measurement';
 import { openSubagentRequest, subagentMeta } from '$lib/stores/subagents';
+import { uiScope } from '$lib/stores/uiScope';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { takeReturn } from './correctedMistakesRead';
 import type { About, Point } from './correctedPoints';
@@ -29,6 +30,7 @@ let host: HTMLElement;
 let scopes = 0;
 /** What the server says of a chat's status and of a file, what it was asked, and the chats that were opened. */
 let chat: number;
+let chats: Record<string, object>;
 let file: { status: number; body: unknown };
 let asked: URL[];
 let went: string[];
@@ -36,6 +38,7 @@ let stop: () => void;
 
 beforeEach(() => {
 	chat = 200;
+	chats = {};
 	file = { status: 200, body: { exists: true, path: '/work/context/letters.md', revision: 'r', artifact_id: 'a9' } };
 	asked = []; went = [];
 	vi.clearAllMocks();
@@ -47,6 +50,7 @@ afterEach(() => {
 	stop();
 	openSubagentRequest.set(null);
 	subagentMeta.set(new Map());
+	uiScope.set(null);
 	if (component) unmount(component);
 	component = null;
 	host?.remove();
@@ -60,7 +64,7 @@ async function listed(items: Point[]) {
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
 		asked.push(url);
-		if (url.pathname.endsWith('/status')) return answer(chat, { project_id: 'home' });
+		if (url.pathname.endsWith('/status')) return answer(chat, chats[url.pathname.split('/').at(-2)!] ?? { project_id: 'home' });
 		if (url.pathname === '/api/files/tree') return answer(200, { roots: [{ kind: 'workspace', path: '/work', label: 'Workspace' }] });
 		if (url.pathname === '/api/files/revision') return answer(file.status, file.body);
 		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : COUNTS);
@@ -126,11 +130,21 @@ describe('a name under a corrected point', () => {
 		['the document a subagent was corrected on', point({ source: { kind: 'doc_comment', thread_id: 't1', artifact_id: 'a9', path: '/work/context/letters.md', title: 'Letters' } }), 'on “Letters”', { artifactId: 'a9', title: 'Letters' }],
 	])('opens %s beside its parent’s chat, whose tabs are the ones on screen', async (_, item, name, tab) => {
 		subagentMeta.set(new Map([['t1', { childThreadId: 't1', parentThreadId: 'parent', name: 'Source checks', provider: '', status: 'idle' }]]));
+		// Its parent was moved to another project, which leaves a subagent where it was.
+		chats = { t1: { project_id: 'away', thread_kind: 'subagent', parent_thread_id: 'parent' } };
 		await listed([item]);
 		[...host.querySelectorAll<HTMLButtonElement>('li.point button.link')].find((button) => button.textContent === name)!.click();
 		await vi.waitFor(() => expect(openArtifactTab).toHaveBeenCalledWith('parent', { ...tab, path: '/work/context/letters.md' }));
 		expect(asked.find((url) => url.pathname === '/api/files/revision')!.searchParams.get('project_id')).toBe('home');
 		expect(went).toEqual(['t1']);
+	});
+	it('checks the file of a subagent’s own subagent under the project on screen, which opening it does not change', async () => {
+		uiScope.set({ id: 'shown', name: 'Shown', color: '' });
+		chats = { t1: { project_id: 'away', thread_kind: 'subagent', parent_thread_id: 'parent' }, parent: { project_id: 'home', thread_kind: 'subagent', parent_thread_id: 'root' } };
+		await listed([point()]);
+		link('context/letters.md').click();
+		await vi.waitFor(() => expect(openArtifactTab).toHaveBeenCalled());
+		expect(asked.find((url) => url.pathname === '/api/files/revision')!.searchParams.get('project_id')).toBe('shown');
 	});
 	it('takes a file outside the workspace by its whole path, whatever is in its name', async () => {
 		await listed([point({ instruction_file: { path: '/notes/50% #1.md', name: '50% #1.md', private: false } })]);

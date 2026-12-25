@@ -220,6 +220,26 @@ def test_a_file_the_agents_chat_may_not_show_is_marked_as_the_document_viewer_wo
     assert refused is outside
 
 
+@pytest.mark.parametrize("beside, path, outside", [
+    ("home", "projects/home/letters.md", False),
+    ("home", "projects/away/letters.md", True),
+    (None, "projects/home/letters.md", False),
+])
+def test_a_subagents_file_is_judged_by_the_project_of_the_chat_it_is_shown_beside(db, tmp_path, beside, path, outside):
+    for folder in ("home", "away"):
+        (tmp_path / "projects" / folder).mkdir(parents=True)
+    seed.add_project(db, "away")
+    seed.add_thread(db, "lead", project=beside)
+    seed.add_thread(db, "writer", project="away")
+    db.execute("UPDATE threads SET spawned_by='lead' WHERE id='writer'")
+    subject = seed.message(db, "m1", "writer")
+    seed.sort(db, subject)
+    seed.close(db, subject, outcome="instruction", instruction_file=path)
+
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    assert item["instruction_file"]["outside_project"] is outside
+
+
 @pytest.mark.parametrize("path", ["projects/home/letters.md", "standards/letters.md"])
 def test_a_file_replaced_by_a_link_that_loops_does_not_fail_the_list(db, tmp_path, path):
     file = tmp_path / path

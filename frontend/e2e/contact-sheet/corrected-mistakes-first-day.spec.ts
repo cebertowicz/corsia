@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, listBody, listItems, madeLink, nameLink, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, FAILURE, leaveDocument, leaveSubagentBehind, listBody, listItems, madeLink, nameLink, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -824,17 +824,18 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await shot(page, 'plan-without-it');
 			seen.push('the plan said the task is not in it');
 		});
-		await step('9g. The instruction file a subagent wrote in opens beside its parent’s chat, and coming back keeps the place', 'ideal', async (page, seen) => {
+		const subagentsFile = async (page: Page, seen: string[], name: string) => {
 			await serveRow(page, [], seeded.standard, false, seeded.subagentThreadId);
 			await openList(page, 'sorted');
 			await settle(page);
 			await goAndReturn(page, path.basename(seeded.standard), async () => {
 				await expect(page.getByText('Use the name the person signs with.').first()).toBeVisible({ timeout: 20_000 });
 				await page.waitForTimeout(1000);
-				await shot(page, 'instruction-file-subagent');
+				await shot(page, name);
 			}, async () => { if (narrow(page)) await leaveDocument(page); });
 			seen.push('the file was on screen beside the parent’s chat; back: the pressed name at the same height with the focus');
-		});
+		};
+		await step('9g. The instruction file a subagent wrote in opens beside its parent’s chat, and coming back keeps the place', 'ideal', (page, seen) => subagentsFile(page, seen, 'instruction-file-subagent'));
 		await step('10. A name that cannot be opened says why beside itself, and the list stays', 'ideal', async (page, seen) => {
 			const status = '**/api/delegation/threads/*/status*';
 			for (const [name, file, answer, says] of [
@@ -886,6 +887,11 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await link(page, 1).click();
 			await expect(scroller(page)).toHaveCount(0);
 			seen.push(`"${says}" on its own row, with the focus; pressed again once reachable, it opened`);
+		});
+		// Last, because the project it adds stays in the sidebar.
+		await step('9h. It opens there too when the subagent is in another project than its parent', 'ideal', async (page, seen) => {
+			await leaveSubagentBehind(page.request, seeded);
+			await subagentsFile(page, seen, 'instruction-file-subagent-elsewhere');
 		});
 		expect(failed, failed.join(' | ')).toEqual([]);
 	});

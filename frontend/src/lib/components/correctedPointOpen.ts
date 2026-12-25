@@ -1,5 +1,5 @@
 import { get } from 'svelte/store';
-import { fetchRevision, fetchRoots } from '$lib/api/docs';
+import { fetchRevision, fetchRoots, ok } from '$lib/api/docs';
 import { referenceFrom } from '$lib/api/errorReference';
 import { apiFetch } from '$lib/api/request';
 import { findDocument } from '$lib/findDocument';
@@ -8,6 +8,7 @@ import { openArtifactTab, openDecisionTab, setActiveSurface, setLeafVisible } fr
 import { chatMessageJump } from '$lib/stores/chatReplyJump';
 import { openSubagentRequest, resolveSubagentOpenTarget, subagentMeta } from '$lib/stores/subagents';
 import { activeThreadId } from '$lib/stores/threads';
+import { uiScope } from '$lib/stores/uiScope';
 import { isMobile } from '$lib/stores/viewport';
 import { referenceOf } from './correctedMistakesRead';
 import type { Opens, Point } from './correctedPoints';
@@ -37,6 +38,17 @@ type Doc = { path: string; title: string | null; artifactId?: string | null };
 /** What stops the press and the server's reference for it, or nothing and the document to open when it was made on one. */
 export type Found = { why: Failure; reference?: string; document?: undefined } | { why: null; document?: Doc };
 
+/** What the server says of one chat. Asked of it, because the app's own list of chats holds no subagent's. */
+type Chat = { project_id?: string | null; thread_kind?: string; parent_thread_id?: string | null };
+const statusOf = (thread: string) => apiFetch(`/api/delegation/threads/${encodeURIComponent(thread)}/status?messages=0`, { sessionInAddress: true });
+
+/** The project documents are read under once goTo() is done: that of the chat it selects, which for a subagent is its parent. Selecting a parent that is a subagent too leaves the project on screen as it is. */
+async function projectShown(chat: Chat): Promise<string | null | undefined> {
+	if (chat.thread_kind !== 'subagent' || !chat.parent_thread_id) return chat.project_id;
+	const parent = await ok(await statusOf(chat.parent_thread_id)) as Chat;
+	return parent.thread_kind === 'subagent' ? get(uiScope)?.id : parent.project_id;
+}
+
 /** The instruction file, which the server names from the workspace's own folder whatever project the chat is in. */
 async function findFile(path: string, project: string | null | undefined): Promise<Found> {
 	const workspace = path.startsWith('/') ? null : (await fetchRoots(null)).find((root) => root.kind === 'workspace');
@@ -50,12 +62,11 @@ async function findFile(path: string, project: string | null | undefined): Promi
 export async function find(item: Point, opens?: Opens): Promise<Found> {
 	const thread = opens?.kind === 'task' ? opens.thread : threadOf(item);
 	try {
-		const chat = await apiFetch(`/api/delegation/threads/${encodeURIComponent(thread)}/status?messages=0`, { sessionInAddress: true });
-		if (chat.status === 404) return { why: opens?.kind === 'task' ? 'task' : 'chat' };
-		if (!chat.ok) return { why: 'unreachable', reference: await referenceFrom(chat) };
-		// Asked of the server, because the app's own list of chats holds no subagent's.
-		const { project_id: project } = await chat.json() as { project_id?: string | null };
-		if (opens) return opens.kind === 'file' ? await findFile(opens.path, project) : { why: null };
+		const answer = await statusOf(thread);
+		if (answer.status === 404) return { why: opens?.kind === 'task' ? 'task' : 'chat' };
+		if (!answer.ok) return { why: 'unreachable', reference: await referenceFrom(answer) };
+		const chat = await answer.json() as Chat;
+		if (opens) return opens.kind === 'file' ? await findFile(opens.path, await projectShown(chat)) : { why: null };
 		const source = item.source;
 		if (source?.kind !== 'doc_comment') return { why: null };
 		let document: Doc | null = source.path ? { path: source.path, title: source.title ?? null } : null;
@@ -68,7 +79,7 @@ export async function find(item: Point, opens?: Opens): Promise<Found> {
 		}
 		if (!document) return { why: null };
 		// The viewer's own check, so a document it would show as unavailable is caught here.
-		return (await fetchRevision(document.path, project, source.artifact_id ?? undefined)).exists ? { why: null, document } : { why: 'document' };
+		return (await fetchRevision(document.path, await projectShown(chat), source.artifact_id ?? undefined)).exists ? { why: null, document } : { why: 'document' };
 	} catch (problem) {
 		return { why: 'unreachable', reference: referenceOf(problem) };
 	}

@@ -66,8 +66,8 @@ def list_with_openings(
     for work in a subagent's plan, the step that plan hangs under, with its title, because the chat's plan
     shows that step and not the task. It is null for a deleted task, for a subagent's plan no step holds, and when
     the task's chat or the chat it would open is Local only: neither is named.
-    ``outside_project`` says the agent's own chat may not show the instruction file, by the rule the document viewer
-    refuses it with.
+    ``outside_project`` says the agent's chat may not show the instruction file, by the rule the document viewer
+    refuses it with. A subagent's chat is shown beside its parent's, under the parent's project.
     """
     private = LocalOnly(db)
     page = correction_list(db, user_id, scope, name, limit=limit, offset=offset, private=private)
@@ -85,7 +85,8 @@ def _mark_files_outside(db: sqlite3.Connection, items: list[dict[str, Any]]) -> 
     written = [(item["agent_id"], item["instruction_file"]) for item in items
                if item.get("instruction_file") and item["instruction_file"]["path"] is not None]
     projects = {row["id"]: row["project_id"] for row in fetch_all(
-        db, "SELECT id,project_id FROM threads WHERE id IN (SELECT value FROM json_each(:ids))",
+        db, "SELECT t.id,CASE WHEN p.id IS NULL THEN t.project_id ELSE p.project_id END AS project_id FROM threads t "
+            "LEFT JOIN threads p ON p.id=t.spawned_by WHERE t.id IN (SELECT value FROM json_each(:ids))",
         {"ids": json.dumps(sorted({agent for agent, _file in written}))})}
     bases: dict[str | None, list[Path]] = {}
     for project in set(projects.values()):

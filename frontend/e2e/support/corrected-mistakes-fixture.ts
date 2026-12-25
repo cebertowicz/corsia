@@ -155,6 +155,13 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside };
 }
 
+/** Leaves the subagent in a project of its own, as it is once its parent's chat has been moved to another one. */
+export async function leaveSubagentBehind(request: APIRequestContext, seeded: Seeded): Promise<void> {
+	const created = await request.post('/api/projects', { params: { token: TEST_TOKEN }, data: { name: 'Supplier terms', description: 'Terms agreed with suppliers', status: 'active' } });
+	expect(created.ok(), await created.text()).toBeTruthy();
+	isolatedDb(['assert connection.execute("UPDATE threads SET project_id=? WHERE id=?", sys.argv[2:]).rowcount == 1'], (await created.json()).project.id, seeded.subagentThreadId);
+}
+
 // ---- the section's data ----
 
 type Item = Point & { doc?: 'letter' | 'quotes' };
