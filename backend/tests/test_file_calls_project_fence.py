@@ -257,14 +257,85 @@ async def test_a_refusal_keeps_its_reason_whatever_the_project_is_called(two_pro
 
 
 def _names_a_file(field: str) -> bool:
-    return field in {"path", "external_id", "comment_id"} or field.endswith(("_path", "artifact_id"))
+    return field in {"path", "files", "external_id", "comment_id"} or field.endswith(("_path", "artifact_id"))
+
+
+def _undeclared_body(route) -> bool:
+    """Whether the route reads a body whose fields its signature doesn't name."""
+    if (route.methods or set()) <= {"GET", "HEAD"}:
+        return False
+    declared = route.dependant.body_params
+    return any(not hasattr(field.field_info.annotation, "model_fields") for field in declared) or (
+        not declared and route.dependant.request_param_name is not None)
+
+
+#: Routes whose bodies this test can't see into, each read by hand: none opens, saves, lists or returns a file,
+#: document or comment the body names. An upload carries the file's bytes. ``/api/google/connect`` reads a Google
+#: client file to start the person's sign-in, and its answer has nothing from the file.
+READ_BY_HAND = frozenset({
+    "PATCH /api/agents/{thread_id}",
+    "POST /api/browser/{thread_id}/file-chooser/{chooser_id}",
+    "PUT /api/credential-scope/{kind}/{credential_id}",
+    "POST /api/delegation/threads",
+    "POST /api/delegation/threads/{thread_id}/send",
+    "POST /api/delegation/threads/{thread_id}/set-model",
+    "PUT /api/devices",
+    "POST /api/devices/code",
+    "POST /api/devices/identity",
+    "POST /api/devices/pair/finish",
+    "POST /api/devices/pair/start",
+    "POST /api/google/connect",
+    "POST /api/keys",
+    "PUT /api/mcp/accounts/{account_id}/mailhost/servers",
+    "PUT /api/mcp/accounts/{account_id}/reach",
+    "POST /api/mcp/import",
+    "POST /api/mcp/servers",
+    "PATCH /api/mcp/servers/{app_id}",
+    "PUT /api/mcp/servers/{app_id}/reach",
+    "POST /api/messages/connect",
+    "POST /api/microsoft/connect",
+    "PATCH /api/models/{model_id:path}/profile",
+    "POST /api/providers/local/downloads",
+    "POST /api/providers/local/setup",
+    "PUT /api/relay/connection",
+    "POST /api/saved-logins/offer/not-now",
+    "POST /api/saved-logins/offer/save",
+    "DELETE /api/saved-logins/{login_id}",
+    "PATCH /api/settings",
+    "PATCH /api/settings/models/{model_id:path}",
+    "PUT /api/settings/network-servers/{server_id}/models/{model_id:path}/settings",
+    "PUT /api/settings/network-servers/{server_id}/settings",
+    "PUT /api/setup/account",
+    "POST /api/setup/classifier",
+    "POST /api/setup/classifier/recheck",
+    "POST /api/setup/first-account",
+    "POST /api/setup/local-download",
+    "POST /api/setup/local-download/stop",
+    "POST /api/setup/local-model",
+    "POST /api/setup/local-model/stop",
+    "PUT /api/setup/progress",
+    "POST /api/setup/report",
+    "POST /api/system/drain",
+    "POST /api/system/drain/hard-cap",
+    "POST /api/system/drain/ready",
+    "POST /api/system/drain/update",
+    "POST /api/system/host-resources/check-load",
+    "POST /api/system/restart",
+    "POST /api/system/restart-self",
+    "POST /api/system/stop-local-model",
+    "PUT /api/system/update-schedule",
+    "POST /api/threads",
+    "PUT /api/threads/{thread_id}/local-only",
+    "POST /api/threads/{thread_id}/system-message",
+    "POST /api/upload",
+})
 
 
 def test_every_route_that_takes_a_file_document_or_comment_asks_the_project_question():
-    """A new route that names one is covered by its path, or this fails."""
+    """A new route that names one is covered by its path, or this fails. So does one whose fields can't be seen."""
     from main import app
 
-    uncovered = {}
+    uncovered, unread = {}, set()
     for route in registered_routes(app):
         dependant = getattr(route, "dependant", None)
         if dependant is None or route_class(route) != "open" or not route.path.startswith("/api/"):
@@ -274,10 +345,16 @@ def test_every_route_that_takes_a_file_document_or_comment_asks_the_project_ques
             names |= set(getattr(field.field_info.annotation, "model_fields", {}))
         named = sorted(filter(_names_a_file, names))
         sets_up = {(method, route.path) for method in getattr(route, "methods", None) or ()} <= SETUP_CALLS
-        if named and not (sets_up or holds_to_project(route.path) or route.path.startswith("/api/delegation/docs/")):
+        if sets_up or holds_to_project(route.path) or route.path.startswith("/api/delegation/docs/"):
+            continue
+        if named:
             uncovered[route.path] = named
+        if _undeclared_body(route):
+            unread |= {f"{method} {route.path}" for method in route.methods}
 
     assert not uncovered, uncovered
+    # Read a new one's handler. If it takes a file, document or comment, cover its path; if not, list it.
+    assert unread == READ_BY_HAND, "\n".join(repr(r) for r in sorted(unread ^ READ_BY_HAND))
 
 
 def test_every_call_that_changes_a_projects_folders_is_registered():

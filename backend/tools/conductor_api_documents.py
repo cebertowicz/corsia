@@ -1,4 +1,4 @@
-"""Hold ``corsia_api``'s document, file and project set-up routes to the tools' project rule.
+"""Hold ``corsia_api``'s document, file, instruction and project set-up routes to the tools' project rule.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This asks for
 them, before the route runs: it turns what the call names (an id, a comment, a path, an identity, a
@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
+
+from fastapi import HTTPException
 
 from doceditor.comments import get_comment
 from infra import config
@@ -29,6 +31,8 @@ _HOLDS_ITSELF = "/api/delegation/docs/"
 _COMMENT_ROUTE = "/api/comments/{comment_id}"
 #: Routes that open, save or list files by path, as the file tools do.
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
+#: Routes that read or change the instruction files and skills of a project or chat.
+_INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
 #: Calls that give a project a folder or take one from it, and so decide whose documents are in it.
 SETUP_CALLS = frozenset({
     ("POST", "/api/projects"),
@@ -41,8 +45,8 @@ _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"}
 
 
 def holds_to_project(path: str) -> bool:
-    """Whether a registered route reaches documents or files, by its path template."""
-    return path.startswith(_FILE_ROUTES) or path == _COMMENT_ROUTE or (
+    """Whether a registered route reaches documents, files or instructions, by its path template."""
+    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path == _COMMENT_ROUTE or (
         "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
@@ -141,6 +145,28 @@ class _Check:
             return refusal
         return self.listing(_text(values, "thread_id"), _text(values, "project_id"))
 
+    def instructions(self, values: dict[str, Any]) -> str | None:
+        """The project or chat whose instructions these are, and each file the call would add to them."""
+        target = _text(values, "target_id")
+        if refusal := self.listing(_text(values, "thread_id"), _text(values, "project_id")) or self.listing(target, target):
+            return refusal
+        files = values.get("files")
+        named = [name.strip() for name in (values.get("path"), *(files if isinstance(files, list) else ()))
+                 if isinstance(name, str) and name.strip()]
+        if not named:
+            return None
+        from api.context_bootloader import _current_files, _target_from_body
+
+        try:
+            layer = _target_from_body(values, self.db, self.user_id)
+        except HTTPException:  # the route refuses it
+            return None
+        listed = set(_current_files(layer, self.db))
+        # Read as the route reads it: a relative name sits in the layer's own folder.
+        root = layer.root.expanduser().resolve()
+        added = [file for name in named if not {name, file := str((root / name).resolve())} & listed]
+        return other_project_refusal(self.actor, *added, db=self.db)
+
     def set_up(self, project_id: str | None, body: dict[str, Any]) -> str | None:
         """The project whose folders change, and each folder it would be given."""
         folders = [folder for key in ("path", "repo_path") if (folder := _text(body, key))]
@@ -182,6 +208,8 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return refusal
         if refusal := check.listing(params.get("thread_id"), params.get("project_id")):
             return refusal
+        if template.startswith(_INSTRUCTION_ROUTES):
+            return next(filter(None, (check.instructions(place) for place in places)), None)
         if opens_files:
             return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES
