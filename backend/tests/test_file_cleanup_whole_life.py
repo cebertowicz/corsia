@@ -55,6 +55,9 @@ def test_from_the_start_to_the_first_removals(fresh, workspace, agent):  # noqa:
     assert is_activated(fresh) and marked(fresh) == {str(pointed_to)} and removals(fresh) == []
     # Made after the start, then only read and run: that is no change, so it doesn't keep a file.
     used = make_file(agent / "working" / "used" / "run.sh", "echo ran\n").parent
+    # Changed last on day 10, when the first 14 days no longer decide.
+    late = make_file(agent / "working" / "late.md")
+    os.utime(late, ((started + 10 * DAY).timestamp(),) * 2)
 
     told: dict[int, str] = {}
     left: dict[int, list[str]] = {}
@@ -69,16 +72,15 @@ def test_from_the_start_to_the_first_removals(fresh, workspace, agent):  # noqa:
             told[night] = "\n".join(new)
         if new := removals(fresh)[gone:]:
             left[night] = new
-        assert used.exists() is (night < 7) and old.exists() is (night < 14)
 
-    assert left == {7: [str(used)], 14: [str(old)]}
+    assert {night: set(paths) for night, paths in left.items()} == {14: {str(old), str(used)}, 17: {str(late)}}
     # Each is named on the two nights before it leaves, and on no other.
-    assert {night for night, note in told.items() if quoted(str(used)) in note} == {5, 6}
-    assert {night for night, note in told.items() if quoted(str(old)) in note} == {12, 13}
-    assert set(told) == {5, 6, 12, 13}
+    for entry, nights in ((used, {12, 13}), (old, {12, 13}), (late, {15, 16})):
+        assert {night for night, note in told.items() if quoted(str(entry)) in note} == nights
+    assert set(told) == {12, 13, 15, 16}
     assert (pointed_to / "sub" / "result.txt").read_text() == "work" and holding_folders(workspace) == []
     end = started + 21 * DAY
-    assert {row["path"] for row in removed_for_thread(fresh, AGENT, end)} <= {str(old), str(used)}
+    assert {row["path"] for row in removed_for_thread(fresh, AGENT, end)} <= {str(old), str(used), str(late)}
     assert str(old) in {row["path"] for row in removed_for_thread(fresh, AGENT, end)}
     assert state_of(fresh, record) == "tombstone"
 
