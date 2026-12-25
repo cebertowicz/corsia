@@ -321,7 +321,7 @@ async def _tell_agent(pending: _Pending, *, cause: str, message: str | None = No
 
 
 async def complete_sign_in(code: object, state: object, *, access_token: object = None,
-                           refresh_token: object = None, scope: object = None) -> str:
+                           refresh_token: object = None, scope: object = None, redirect_error: str | None = None) -> str:
     """Finish one pending sign-in from Google's redirect; returns the connected address."""
     pending = _take_pending(state)
     try:
@@ -331,7 +331,7 @@ async def complete_sign_in(code: object, state: object, *, access_token: object 
 
             grant = await exchange(
                 code, verifier=pending.verifier, client_id=pending.client_id, client_secret=pending.client_secret,
-                redirect_uri=pending.redirect_uri, denied=DENIED, browser_denied=BROWSER_DENIED,
+                redirect_uri=pending.redirect_uri, redirect_error=redirect_error, denied=DENIED, browser_denied=BROWSER_DENIED,
             )
         else:
             grant = {"access_token": access_token, "refresh_token": refresh_token, "scope": scope}
@@ -350,7 +350,7 @@ async def complete_sign_in(code: object, state: object, *, access_token: object 
             raise
         except Exception:
             # The built-in client's relay returns no tokens, and no reason, when the person declines.
-            cause = CONSENT_CANCELLED if published and not refresh_token else REQUEST_REFUSED
+            cause = CONSENT_CANCELLED if published and not (access_token or refresh_token) else REQUEST_REFUSED
             raise GoogleSignInError(DENIED, browser_message=BROWSER_DENIED, cause=cause) from None
         await run_in_db(_store, pending, refresh_token, email, scopes, provider_subject)
         await drive_starting_agent(pending.starting_thread_id, pending.state)

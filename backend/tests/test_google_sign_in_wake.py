@@ -120,6 +120,32 @@ async def test_a_refused_sign_in_wakes_the_thread_with_the_cause(google, conduct
     assert _accounts() == []
 
 
+@pytest.mark.parametrize(("error", "cause"), [
+    ("access_denied", CONSENT_CANCELLED),
+    ("server_error", PROVIDER_UNAVAILABLE),
+    ("temporarily_unavailable", PROVIDER_UNAVAILABLE),
+    ("invalid_scope", REQUEST_REFUSED),
+])
+async def test_an_error_google_redirects_with_is_recorded_and_told_as_itself(
+    google, conductor, client_file, monkeypatch, error, cause,
+):
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        "connections.account_state.emit_product_event",
+        lambda _category, action, **kwargs: events.append((action, kwargs["properties"])),
+    )
+    _, state = await _start(google, conductor, client_file)
+
+    status, page = await _callback(state, error=error)
+
+    assert status == 400 and oauth.BROWSER_DENIED in page
+    assert [wake["cause"] for wake in wakes()] == [cause]
+    assert [(action, event.get("cause")) for action, event in events] == [
+        ("connect_started", None), ("connect_failed", cause),
+    ]
+    assert _accounts() == []
+
+
 async def test_missing_scopes_wake_the_thread_with_the_cause_and_what_to_ask_for(google, conductor, client_file):
     _, state = await _start(google, conductor, client_file)
     google.scope = oauth.SCOPES[0]
@@ -154,8 +180,9 @@ async def test_a_code_google_does_not_exchange_is_never_reported_as_cancelled(
 
 @pytest.mark.parametrize(("tokens", "cause"), [
     ({}, CONSENT_CANCELLED),
+    ({"access_token": ACCESS}, REQUEST_REFUSED),
     ({"access_token": ACCESS, "refresh_token": REFRESH}, REQUEST_REFUSED),
-], ids=["declined", "no-identity"])
+], ids=["declined", "no-refresh-token", "no-identity"])
 async def test_the_built_in_client_tells_a_declined_sign_in_from_one_google_gave_no_identity_for(
     google, conductor, tokens, cause,
 ):
