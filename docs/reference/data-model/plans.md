@@ -75,6 +75,7 @@ Source: `backend/infra/activity_ranking_schema.py`.
 | `review_started_at` | TEXT | No | No | — | — |
 | `review_basis` | TEXT | No | No | — | — |
 | `review_pages` | TEXT | No | No | — | — |
+| `reviewed_by` | TEXT | No | No | — | — |
 | `arrivals_upto` | INTEGER | No | No | — | — |
 | `arrivals_pages` | TEXT | No | No | — | — |
 

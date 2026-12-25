@@ -19,6 +19,8 @@ from plans.public import PlanInputError, ask_place, lead_place_line
 
 PLACES = ('later', 'today', 'clear')
 _VERSIONED = re.compile(r'^(.+)@([0-9a-f]{8})$')
+_GONE = "{key} is no longer waiting on the person, so there's nothing to place."
+_CHANGED = '{key} changed since you read it. Read its page again, then place it.'
 
 
 def split_version(key: str) -> tuple[str, str | None]:
@@ -39,7 +41,7 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
         return f'Error: Unknown key {bare!r}. Copy the key exactly as the page shows it.'
     source = db.execute('SELECT user_id, project_id FROM threads WHERE id=?', (ask.thread_id,)).fetchone()
     if not ask.open or source is None or source['user_id'] != user_id:
-        return f"Error: {bare} is no longer waiting on the person, so there's nothing to place."
+        return f'Error: {_GONE.format(key=bare)}'
     scope, ranker = ranker_for(db, user_id, source['project_id'])
     if not ranker:
         return 'Error: no thread places asks in this scope; it has no conductor or workspace agent.'
@@ -49,10 +51,13 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
         return (f'Error: {bare} needs its version. Copy the key exactly as the page shows it, '
                 'for example task:4f2a@7c1e0b22.')
     if version != ask.version:
-        return f'Error: {bare} changed since you read it. Read its page again, then place it.'
-    # Only the ask's own row is read inside the hold: a change to the ask that lands before the
-    # commit is caught at read time, where a Later on an older version no longer counts.
+        return f'Error: {_CHANGED.format(key=bare)}'
     with write_transaction(db, scope='attention_place') as tx:
+        # Read again inside the hold: the ask may have closed or changed since. A document's stored
+        # row is found by its oldest open item, so an old one would miss the person's own choice.
+        ask = ask_place.probe(tx, user_id, bare)
+        if not ask.open or ask.version != version:
+            return f'Error: {(_CHANGED if ask.open else _GONE).format(key=bare)}'
         row = ask_place.sides(tx, user_id, bare, ask.instance)
         if refused := _stands(bare, row, to, today):
             return f'Error: {refused}'

@@ -414,7 +414,7 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     assert REVIEW_COLUMNS == (
         ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
         ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),
-        ("review_pages", "TEXT"), ("arrivals_upto", "INTEGER"), ("arrivals_pages", "TEXT"),
+        ("review_pages", "TEXT"), ("reviewed_by", "TEXT"), ("arrivals_upto", "INTEGER"), ("arrivals_pages", "TEXT"),
     )
 
 

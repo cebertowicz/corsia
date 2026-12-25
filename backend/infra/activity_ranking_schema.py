@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS activity_rank_nudges (
     review_started_at TEXT,
     review_basis TEXT,
     review_pages TEXT,
+    reviewed_by TEXT,
     arrivals_upto INTEGER,
     arrivals_pages TEXT,
     PRIMARY KEY (user_id, scope)

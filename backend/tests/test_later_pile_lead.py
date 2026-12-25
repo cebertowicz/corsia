@@ -352,6 +352,6 @@ def test_many_set_aside_asks_are_checked_in_one_read_each_for_versions_and_leads
     finally:
         db.set_trace_callback(None)
     assert [row["place"] for row in rows] == ["later"] * 6
-    assert sum("n.revision" in sql for sql in statements) == 1
+    assert sum("n.acceptance_criteria" in sql for sql in statements) == 1
     assert sum("conductor_thread_id" in sql for sql in statements) == 1
     assert len(statements) <= 9, statements

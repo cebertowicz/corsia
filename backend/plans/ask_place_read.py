@@ -92,6 +92,10 @@ def lead_line(db, user_id: str, key: str, row: Mapping[str, Any], ask: SourceAsk
     today, zone, _ = ask_place.person_today(db, user_id)
     kind, ident = split_key(key)
     detail = {"node_id": ask.node_id} if ask.node_id else {"artifact_id": ident}
+    if kind == "draft":  # its key is the draft's own id; its agent's request is on the draft's document
+        from infra.activity_draft_rows import draft_rows
+
+        detail = next((row["detail"] for row in draft_rows(db, user_id, subjects=False) if row["key"] == key), {})
     agent = agent_later(db, [{"key": key, "kind": kind, "detail": detail}]).get(key)
     lead = Leads(db, user_id).of_ask(row, ask)
     return rules.lead_line(key, row, today, zone, lead=lead, agent=agent, cleared=cleared)

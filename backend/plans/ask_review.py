@@ -5,9 +5,9 @@ writer of its review columns. The runner's Activity sweep calls ``sweep`` with t
 already read; ``attention_rank`` starts a review at its lead's first read and ends it at the last
 page. A review is one wake, never a plan task, so it holds no slot in the lead's plan.
 
-One is due when the scope was never reviewed, a week after the last one ended, when a priorities
-file was saved after the last one started, and when Today empties while Later holds an ask the lead
-can move and something it judges by has changed since. A review that is open blocks every other
+One is due when the scope's present lead didn't read its last one, a week after that one ended, when
+a priorities file was saved after it started, and when Today empties while Later holds an ask the
+lead can move and something it judges by has changed since. A review that is open blocks every other
 reason; what changed meanwhile is compared with its start, so the first sweep after its end finds
 it. One nobody read is sent again after a week, with its pages kept.
 
@@ -35,7 +35,8 @@ from prompts import ask_review as text
 #: The gap between reviews of one list, as for a plan's own Later (``plans.later_review``).
 REVIEW_DAYS = 7
 
-_COLUMNS = ("today_empty", "review_at", "review_lead", "review_seq", "review_started_at", "review_basis", "review_pages")
+_COLUMNS = ("today_empty", "review_at", "review_lead", "review_seq", "review_started_at", "review_basis",
+            "review_pages", "reviewed_by")
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class Review:
     review_started_at: str | None = None
     review_basis: str | None = None
     review_pages: str | None = None  # set while a started review is open
+    reviewed_by: str | None = None  # who read the last one that ended
 
 
 def stored(db, user_id: str, scope: str) -> Review:
@@ -123,7 +125,7 @@ def turn_page(tx, user_id: str, scope: str, *, lead_id: str, pages: str | None, 
     review = stored(tx, user_id, scope)
     if review.review_lead != lead_id or review.review_pages is None:
         return False
-    ended = {"review_lead": None, "review_at": _week_out(now)} if pages is None else {}
+    ended = {"review_lead": None, "reviewed_by": lead_id, "review_at": _week_out(now)} if pages is None else {}
     _write(tx, user_id, scope, now, review_pages=pages, **ended)
     return True
 
@@ -134,8 +136,9 @@ def _why(db, review: Review, *, user_id: str, lead_id: str, mine: list[dict[str,
     if not mine:
         return None
     started = _instant(review.review_started_at)
-    # An open review sent to someone else means the list has a new lead, who has read none of it.
-    if started is None or review.review_lead not in (None, lead_id):
+    # An open review sent to someone else, or a last one someone else read, means the list has a
+    # new lead, who has read none of it.
+    if started is None or (review.review_lead or review.reviewed_by) != lead_id:
         return text.ASK_REVIEW_FIRST
     if _past(review.review_at, now):
         return text.ASK_REVIEW_WEEKLY

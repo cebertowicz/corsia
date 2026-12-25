@@ -8,9 +8,10 @@ the two refuses the write.
 
 The instance is set only for per-document keys (``review:`` the earliest open hold, ``doc:`` the
 oldest unread reply): a row written for an earlier ask on the same document counts as no row.
-The marker is what the source already carries for a change (task revision, newest hold, when the
+The marker is what the source already carries for a change (a task's own words, newest hold, when the
 decision was raised, the draft's recorded revision, the held reply's version, the fill id, the newest
-reply). A decision's own revision also moves when it is only reordered; rewriting one raises it again.
+reply). A task's or decision's own revision also moves when it is only reordered, so neither is used;
+rewriting a decision raises it again.
 The thread is the one the ask's Activity row names as its source, whose project is the ask's scope.
 """
 
@@ -75,14 +76,18 @@ def read_asks(db, user_id: str, ask_keys: Iterable[str]) -> dict[str, SourceAsk]
 
 
 def _tasks(db, _user_id: str, node_ids: list[str]) -> dict[str, SourceAsk]:
+    from plans.node_states import in_work_sql
     from plans.public import TERMINAL_STATES
 
     rows = db.execute(
-        "SELECT n.id, n.state, n.revision, p.owner_id FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
-        " WHERE n.id IN (SELECT value FROM json_each(?)) AND n.archived_at IS NULL AND p.state<>'archived'",
+        "SELECT n.id, n.state, n.title, n.description, n.acceptance_criteria, p.owner_id"
+        " FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
+        f" WHERE n.id IN (SELECT value FROM json_each(?)) AND {in_work_sql('n')} AND p.state<>'archived'",
         (json.dumps(node_ids),),
     )
-    return {str(row["id"]): SourceAsk(True, None, str(row["revision"]), row["owner_id"], str(row["id"]))
+    return {str(row["id"]): SourceAsk(
+                True, None, json.dumps([row["title"], row["description"], row["acceptance_criteria"]]),
+                row["owner_id"], str(row["id"]))
             for row in rows if row["state"] not in TERMINAL_STATES}
 
 

@@ -1,0 +1,118 @@
+"""A lead's ``place`` when the ask moves under it: what lands between its checks and its write stands.
+
+Each change is made by the code that makes it in use, inside the gap the tool leaves between reading
+the ask and taking its write transaction, and the answer the lead reads must match what is stored.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from plans import ask_place, service
+from tests.test_agent_later_asks import PERSON, _node_op, _task_ask
+from tests.test_ask_pile_journeys import _ask, _document
+from tests.test_later_pile_instances import _two_threads
+from tests.test_later_pile_lead import WHY, _day, _due, _id, _shown, _views, rank  # noqa: F401
+from tests.test_later_pile_places import _DbProxy, db, person  # noqa: F401
+
+
+@pytest.fixture
+def meanwhile(db, monkeypatch):  # noqa: F811
+    """Run a change after ``place`` has read the ask and before it opens its write."""
+    from tools import attention_place
+
+    write = attention_place.write_transaction
+
+    def arrange(change) -> None:
+        def after(*args, **kwargs):
+            monkeypatch.setattr(attention_place, "write_transaction", write)
+            change()
+            db.commit()
+            return write(*args, **kwargs)
+        monkeypatch.setattr(attention_place, "write_transaction", after)
+    return arrange
+
+
+@pytest.mark.parametrize("side", ["the person's Later", "the asker's date"])
+def test_a_side_set_as_the_oldest_reply_is_read_survives(db, rank, meanwhile, monkeypatch, side):  # noqa: F811
+    """Reading the oldest reply moves the row to the next one; the newest, so the version, is the same."""
+    from doceditor import comment_thread_views
+
+    monkeypatch.setattr(comment_thread_views, "get_db", lambda: _DbProxy(db))
+    artifact, [(root, oldest), (_, newest)] = _two_threads(db, "user")
+    db.execute("UPDATE threads SET project_id='project' WHERE id='doc-owner'")
+    db.commit()
+    key = f"doc:{artifact}"
+    shown = f"{key}@{ask_place.probe(db, 'user', key).version}"
+
+    def change():
+        if side == "the person's Later":
+            ask_place.person_move(db, "user", key, "later")
+        else:
+            _due(db, key, _day(12))
+        db.commit()
+        comment_thread_views.mark_viewed("user", artifact, root["id"], oldest["id"])
+
+    meanwhile(change)
+    answer = rank("place", key=shown, place="later", reason=WHY)
+    row = db.execute("SELECT * FROM ask_places WHERE ask_key=?", (key,)).fetchone()
+    assert row["ask_instance"] == newest["id"]
+    if side == "the person's Later":
+        assert "the person put this in Later themselves" in answer
+        assert (row["person_place"], row["lead_place"]) == ("later", None)
+    else:
+        assert (row["asker_due"], row["lead_place"]) == (_day(12), "later")
+
+
+def test_an_ask_answered_meanwhile_is_refused_and_leaves_no_row(db, rank, meanwhile):  # noqa: F811
+    ask = _task_ask(db)
+    shown = _shown(rank, ask["key"])
+    meanwhile(ask["answer"])
+    assert rank("place", key=shown, place="later", reason=WHY) == (
+        f"Error: {ask['key']} is no longer waiting on the person, so there's nothing to place.")
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  # noqa: F811
+    ask = _task_ask(db)
+    shown = _shown(rank, ask["key"])
+    meanwhile(lambda: _node_op(db, ask["plan"], ask["node"], "edit", title="Sign both forms"))
+    assert rank("place", key=shown, place="later", reason=WHY) == (
+        f"Error: {ask['key']} changed since you read it. Read its page again, then place it.")
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_only_new_words_bring_a_set_aside_task_back(db, rank):  # noqa: F811
+    from plans.boundary import mutate
+
+    _task_ask(db)
+    ask = _task_ask(db)
+    rank("place", key=_shown(rank, ask["key"]), place="later", reason=WHY)
+    before = service._node_row(db, ask["node"])["revision"]
+    mutate(ask["plan"], "reorder", {"node_id": ask["node"], "expected_revision": before, "order_key": 0},
+           actor=PERSON, provenance="test.lead", mutation_id=_id(), db=db)
+    db.commit()
+    assert service._node_row(db, ask["node"])["revision"] > before
+    assert [place for place, _ in _views(rank, ask["key"])] == ["later", "later"]
+    _node_op(db, ask["plan"], ask["node"], "edit", acceptance_criteria="Both forms are signed")
+    assert _views(rank, ask["key"]) == [("today", None)] * 2
+
+
+def test_a_draft_its_agent_set_aside_is_answered_where_the_list_shows_it(db, rank):  # noqa: F811
+    from infra import config
+    from tools import action_drafts
+
+    note = config.WORKSPACE / "drafts" / "note.eml"
+    note.parent.mkdir(exist_ok=True)
+    note.write_bytes(b"Subject: Hi\n\nHello")
+    draft = action_drafts.create_draft("owner", "email", "drafts/note.eml", b"Subject: Hi\n\nHello", db=db)
+    plan = service.ensure_plan("thread", "owner", db=db).id
+    node = service.add_node(plan, kind="task", title="Send note", acceptance_criteria="Sent", db=db).id
+    _ask(db, plan, node, _document(db, str(note)))
+    key = f"draft:{draft['draft_id']}"
+    _due(db, key, _day(12))
+    shown = _shown(rank, key)
+    _node_op(db, plan, node, "edit", later=True, reason="Waits behind the release")
+    assert rank("place", key=shown, place="today", reason="Blocks the release") == (
+        f"Placed: {key} stays in Later: its agent set this work aside.")
+    assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "agent")] * 2

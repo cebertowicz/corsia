@@ -2,7 +2,7 @@
 
 ``activity_rank_nudges`` holds one row per (person, scope). These columns keep the scope's review
 and its lead's read of new asks (``plans.ask_review``): when the next review is due, whose review is
-open, when the last one started, what it covered and where its pages begin. Every existing row reads
+open, who read the last one, when it started, what it covered and where its pages begin. Every existing row reads
 as never reviewed.
 
 Adds nullable columns only; a second run does nothing. Runs inside the runner's transaction; it
@@ -22,6 +22,7 @@ COLUMNS = (
     ("review_started_at", "TEXT"),
     ("review_basis", "TEXT"),
     ("review_pages", "TEXT"),
+    ("reviewed_by", "TEXT"),
     ("arrivals_upto", "INTEGER"),
     ("arrivals_pages", "TEXT"),
 )

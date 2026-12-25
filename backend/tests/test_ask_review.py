@@ -178,12 +178,17 @@ def test_today_emptied_by_the_persons_own_moves_wakes_no_one(db, sweep, rank):  
     assert sweep(minutes=3) == [] and _today_empty(db)
 
 
-def test_a_new_lead_gets_its_own_first_review(db, sweep):  # noqa: F811
-    _task_ask(db)
-    sweep()
+@pytest.mark.parametrize("last", ["still open", "over"])
+def test_a_new_lead_gets_its_own_first_review(db, sweep, rank, last):  # noqa: F811
+    if last == "over":
+        _reviewed(db, sweep, rank)
+    else:
+        _task_ask(db)
+        sweep()
     db.execute("UPDATE projects SET conductor_thread_id='other' WHERE id='project'")
     db.commit()
-    assert sweep(minutes=1) == ["other"]
+    assert sweep(minutes=3) == ["other"]
+    assert sweep(minutes=4) == []
 
 
 def test_only_a_due_look_sorts_owners_and_only_an_emptied_today_reads_versions(db, sweep, rank, monkeypatch):  # noqa: F811
