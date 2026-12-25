@@ -287,7 +287,7 @@
 		</div>{/if}
 		{#if paneHere}<div class="p-section"><button type="button" class="p-row" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
 	</div>
-	<DocLiveStatus session={liveSession} {openRefusal} {liveUnavailable} {tabText} {onReopen} {onRead} connectionStatusId={connectionDescriptionId} />
+	<DocLiveStatus session={liveSession} {openRefusal} {liveUnavailable} {tabText} tabKey={targetInstanceId} {onReopen} {onRead} connectionStatusId={connectionDescriptionId} />
 	<span class="metadata-status" class:sr-only={!verificationError} class:metadata-error={!!verificationError} role="status">{verificationError || verificationNotice || staleAnnouncement}</span>
 </header>
 

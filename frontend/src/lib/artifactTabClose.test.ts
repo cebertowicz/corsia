@@ -25,6 +25,7 @@ vi.mock('$lib/stores/toast', () => ({ toasts: { show: mocks.show } }));
 
 import { DocFeedbackError } from '$lib/api/docFeedback';
 import { requestArtifactTabClose } from './artifactTabClose';
+import { openTabDocumentImage, tabViewState } from '$lib/stores/tabViewState';
 import type { ArtifactTab } from '$lib/artifactTabTypes';
 
 const doc = { kind: 'document', instanceId: 'tab-1', artifactId: 'art-1', path: '/a.md', title: 'a.md' } as unknown as ArtifactTab;
@@ -44,11 +45,24 @@ describe('requestArtifactTabClose', () => {
 		expect(mocks.sendDocFeedback).toHaveBeenCalledWith('art-1');
 	});
 
-	it('tells the save gate where the person pressed close, and nothing for a close they did not press', async () => {
-		await requestArtifactTabClose('t1', doc, vi.fn(), 'list');
+	it('tells the save gate whether the person pressed close', async () => {
+		await requestArtifactTabClose('t1', doc, vi.fn(), true);
 		await requestArtifactTabClose('t1', doc, vi.fn());
-		expect(mocks.closeTabWithSaveGate.mock.calls.map(([, callbacks]) => callbacks.from)).toEqual(['list', undefined]);
+		expect(mocks.closeTabWithSaveGate.mock.calls.map(([, callbacks]) => callbacks.pressed)).toEqual([true, false]);
 	});
+
+	it('closes an image open over the document when a pressed close is held, and leaves it for a close nobody pressed', async () => {
+		mocks.closeTabWithSaveGate.mockImplementation(async (_target, callbacks) => { callbacks.onBringIntoView(); return { closed: false }; });
+		const image = { src: '/a.png', alt: '', from: 0, to: 1, scrollTop: 0, top: 0 };
+		openTabDocumentImage('t1', 'tab-1', image);
+		const bringIntoView = vi.fn();
+		await requestArtifactTabClose('t1', doc, bringIntoView);
+		expect(tabViewState('t1', 'tab-1')?.documentImage).toBeDefined();
+		await requestArtifactTabClose('t1', doc, bringIntoView, true);
+		expect(tabViewState('t1', 'tab-1')?.documentImage).toBeUndefined();
+		expect(bringIntoView).toHaveBeenCalledTimes(2);
+	});
+
 
 	it('neither sends nor closes when the pending save fails', async () => {
 		mocks.closeTabWithSaveGate.mockResolvedValue({ closed: false });

@@ -8,10 +8,10 @@ export interface DocSaveFailure {
 	code: string | null;
 	/** Whether the failure said nothing specific. */
 	generic: boolean;
-	/** For a file that is gone (`docSaveGone`): when its refusal arrived with the document on screen. */
-	seenAt?: number;
-	/** For a file that is gone: when a pressed close was first held and brought the refusal into view. */
-	heldAt?: number;
+	/** For a file that is gone (`docSaveGone`): the message about this text has been in front of the person long enough to read. */
+	read?: boolean;
+	/** For a file that is gone: a pressed close was held, and the message has yet to be brought into view. */
+	bringIntoView?: boolean;
 }
 
 export interface DocSaveDraft {

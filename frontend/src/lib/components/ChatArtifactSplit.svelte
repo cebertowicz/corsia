@@ -160,7 +160,7 @@
 			setLeafVisible(tid, true);
 			setActiveSurface(tid, 'artifact');
 			artifactTabSheetOpen.set(false);
-		}, 'list');
+		}, true);
 	}
 </script>
 

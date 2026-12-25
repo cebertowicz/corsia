@@ -450,7 +450,7 @@ describe('Activity browser steps', () => {
 		closeTab.mockImplementationOnce(async (_key, _tab, bringIntoView) => { bringIntoView(); });
 		document.querySelector<HTMLButtonElement>('button[aria-label="Close held.md"]')!.click();
 		await settle();
-		expect(closeTab).toHaveBeenLastCalledWith(key, expect.objectContaining({ instanceId: held }), expect.any(Function), 'list');
+		expect(closeTab).toHaveBeenLastCalledWith(key, expect.objectContaining({ instanceId: held }), expect.any(Function), true);
 		expect(get(threadWorkspaces)[key]!.activeTabId).toBe(held);
 		expect(document.querySelector('button[aria-label="Close held.md"]')).toBeNull();
 	});

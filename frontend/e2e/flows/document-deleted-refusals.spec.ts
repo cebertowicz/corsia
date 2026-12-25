@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { createThread } from '../support/corsia';
 import { chooseThread, openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
 import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
 import { openFilesButton } from '../support/documentBar';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
+import { openDocument, openImage, overlay, seedImageDocument } from '../support/docImageComments';
 
 const original = '# Proof\n\nThe original sentence is here.\n';
 const guidance = (ownerId: string, workspace: string) => {
@@ -158,19 +159,10 @@ async function closeButton(page: Page, fileName: string) {
 }
 
 /** The refusal is up: give the person time to read it, then close, as it says they can. */
-async function closesOnceRead(page: Page, fileName: string, refusal: Locator) {
-	const editor = page.locator('.cm-content');
-	await page.waitForTimeout(1_200);
+async function closesOnceRead(page: Page, fileName: string) {
+	await page.waitForTimeout(1_600);
 	await (await closeButton(page, fileName)).click();
-	if (onPhone(page)) {
-		// The list covers the document, so the first press there brings the document and its refusal back into view.
-		await expect(page.getByRole('dialog', { name: 'Open side panel items' })).toHaveCount(0);
-		await expect(editor).toContainText('Unsaved writing.');
-		await expect(refusal).toBeVisible();
-		await page.waitForTimeout(1_200);
-		await (await closeButton(page, fileName)).click();
-	}
-	await expect(editor).toHaveCount(0);
+	await expect(page.locator('.cm-content')).toHaveCount(0);
 	await expect(page.getByText('Unsaved writing.')).toHaveCount(0);
 }
 
@@ -186,7 +178,7 @@ test('a document whose file was deleted closes once its refusal has been read, a
 	await expect(refusal).toContainText('Your text stays here until you close it');
 	await expect(doc.editor).toContainText('Unsaved writing.');
 	await page.screenshot({ path: info.outputPath('held-close.png') });
-	await page.waitForTimeout(1_200);
+	await page.waitForTimeout(1_600);
 	await (await closeButton(page, fileName)).click();
 	await expect(doc.editor).toHaveCount(0);
 	await page.screenshot({ path: info.outputPath('closed.png') });
@@ -198,7 +190,7 @@ test('a document whose deletion was already on screen closes from its tab', asyn
 	fs.unlinkSync(doc.docPath);
 	await typeAtDocumentEnd(page, ' Unsaved writing.');
 	await expect(refusal).toContainText('Your text stays here until you close it');
-	await closesOnceRead(page, path.basename(doc.docPath), refusal);
+	await closesOnceRead(page, path.basename(doc.docPath));
 });
 
 test('a live document whose file was deleted closes once its refusal has been read', async ({ page, request }) => {
@@ -208,7 +200,26 @@ test('a live document whose file was deleted closes once its refusal has been re
 	await typeAtDocumentEnd(page, ' Unsaved writing.');
 	const refusal = page.locator('.live-line, .live-block').filter({ hasText: 'Couldn’t save because this document was deleted.' });
 	await expect(refusal).toBeVisible();
-	await closesOnceRead(page, document.fileName, refusal);
+	await closesOnceRead(page, document.fileName);
+});
+
+test('a refusal behind an open image is not read: the close puts the image away and shows it first', async ({ page, request }) => {
+	test.skip(onPhone(page), 'On a phone the image covers the list of open files too.');
+	const seeded = await seedImageDocument(page, request, 'gone-behind-image', null);
+	const docPath = path.join(path.dirname(path.dirname(seeded.imagePath)), 'walkthrough.md');
+	await openDocument(page, seeded, page.viewportSize()!.width);
+	fs.unlinkSync(docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	await openImage(page);
+	const refusal = page.locator('.save-error, .live-block').filter({ hasText: 'Your text stays here until you close it' });
+	await expect(refusal).toBeAttached();
+	await expect(refusal).toBeHidden();
+	await page.waitForTimeout(3_000);
+	await (await closeButton(page, 'walkthrough.md')).click();
+	await expect(overlay(page)).toHaveCount(0);
+	await expect(page.locator('.cm-content')).toContainText('Unsaved writing.');
+	await expect(refusal).toBeInViewport();
+	await closesOnceRead(page, 'walkthrough.md');
 });
 
 test('a deleted document whose file is back saves and closes', async ({ page, request }) => {
