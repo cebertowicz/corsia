@@ -212,7 +212,7 @@ def _filter_local_only_paths(report: MovementReport, db: sqlite3.Connection) -> 
     """Remove other Local only projects' paths before any event consumer sees them."""
     from infra import config
     from llm.locality import cloud_off_project_ids
-    from tools.project_fence import Fence, _project_roots
+    from tools.project_fence import fence_for_project
 
     cloud_off = cloud_off_project_ids(db=db)
     if not cloud_off:
@@ -227,9 +227,7 @@ def _filter_local_only_paths(report: MovementReport, db: sqlite3.Connection) -> 
     if not fenced:
         return report
     workspace = Path(config.WORKSPACE)
-    # A folder no project claims has no id. It counts as Local only while such a project's folder is lost.
-    roots = Fence(tuple(_project_roots(
-        workspace, db, lambda project, local: local and (project is None or project != own))))
+    roots = fence_for_project(workspace, db, own)
 
     def visible(change: PrecedingChange) -> bool:
         path = Path(change.ref).expanduser()
