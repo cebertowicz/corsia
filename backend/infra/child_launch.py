@@ -23,12 +23,11 @@ import subprocess
 import threading
 from asyncio.base_subprocess import BaseSubprocessTransport
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import psutil
 
-if TYPE_CHECKING:
-    from subagents.codex_process import CodexProcessGroup
+from infra.process_group import OwnedProcessGroup
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +62,7 @@ class _Child:
         self.exited: asyncio.Future[int] = loop.create_future()
         self.transport: _LaunchedTransport | None = None
         # The program's own group, bound while the launch is still its id; None unless the launch led one.
-        self.family: CodexProcessGroup | None = None
+        self.family: OwnedProcessGroup | None = None
         # A daemon, so a child that outlives the server does not hold up the server's exit.
         threading.Thread(target=self._run, args=(argv, options), name="child-process", daemon=True).start()
 
@@ -88,10 +87,8 @@ class _Child:
         """
         if os.name != "posix" or not options.get("start_new_session"):
             return
-        from subagents.codex_process import CodexProcessGroup
-
         try:
-            self.family = CodexProcessGroup(popen.pid)
+            self.family = OwnedProcessGroup(popen.pid)
         except Exception as error:  # a failed binding must never strand the launch; the single kill still applies
             log.warning("child_launch: could not bind the process group of pid %s: %r", popen.pid, error)
             self.family = None
@@ -137,14 +134,15 @@ class _Child:
         raise cancelled
 
     def _stop_started(self, popen: subprocess.Popen) -> None:
-        """Kill the started program whole, so a cancelled launch leaves nothing of it running (#4909).
+        """Kill the started program: its whole group where the launch led one, the process alone otherwise.
 
-        A launch that led its own group kills the group: the program's children die with it, and the
-        binding taken at launch proves the id is still the leader's, so no other group is signalled.
-        A group the system refuses, or one that no longer matches, falls back to killing the new
-        process alone with the refusal logged: popen is this launch's own child, and killing it by
-        pid does nothing once it has been collected. Any other launch kills only the new process;
-        its group belongs to the launcher and is not ours.
+        A launch that led its own group kills the group, so a cancelled launch of it leaves nothing of
+        the program running: the program's children die with it, and the binding taken at launch proves
+        the id is still the leader's, so no other group is signalled. A launch that shared the launcher's
+        group kills only the new process; that group is not this launch's to kill, and its children can
+        be left. A group the system refuses, or one that no longer matches, falls back to killing the
+        new process alone with the refusal logged: popen is this launch's own child, and killing it by
+        pid does nothing once it has been collected.
         """
         if self.family is not None:
             try:
@@ -206,6 +204,10 @@ async def _subprocess_exec(
     try:
         await waiter
     except BaseException:
+        # A cancel here lands while the pipes are connected; transport.close() would kill only the
+        # leader, so stop the program the same way wait_launched does, while it has not exited (#4909).
+        if not child.exited.done():
+            child._stop_started(popen)
         transport.close()
         await transport._wait()
         raise

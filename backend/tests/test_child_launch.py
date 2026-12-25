@@ -171,7 +171,7 @@ def test_a_cancelled_launch_that_led_its_own_group_kills_the_whole_program(tmp_p
 
 @pytest.mark.skipif(os.name != "posix", reason="a process group is a POSIX idea")
 def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tmp_path):
-    """A cancel one stage later, with the pipes connected, kills the group too, not just the leader."""
+    """A cancel one stage later, while the pipes are still being connected, kills the group too."""
     lock, born = str(tmp_path / "lock"), str(tmp_path / "grandchild")
     holder = (
         f"import fcntl, os, sys, time; f = open({lock!r}, 'a');"
@@ -180,30 +180,34 @@ def test_a_cancelled_launch_past_its_launched_handoff_kills_the_whole_program(tm
     program = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {holder!r}]); time.sleep(600)"
 
     async def main() -> None:
-        seen = []
-        real = child_launch._Child.wait_launched
+        gate, connected = threading.Event(), threading.Event()
+        real_connect = child_launch._LaunchedTransport._connect_pipes
 
-        async def wait_launched(self):
-            seen.append(self)
-            return await real(self)
+        async def connect_then_hold(self, waiter):
+            connected.set()  # the transport exists and the task now waits on the pipe connection
+            await asyncio.to_thread(gate.wait, GIVE_UP)
+            await real_connect(self, waiter)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(child_launch._Child, "wait_launched", wait_launched)
+            patch.setattr(child_launch._LaunchedTransport, "_connect_pipes", connect_then_hold)
             launch = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, "-c", program, stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
             ))
             try:
+                assert await asyncio.to_thread(connected.wait, GIVE_UP), "the transport was never built"
                 assert await asyncio.to_thread(_until, lambda: not _lock_free(lock)), (
                     "the program never started its lock holder"
                 )
-                await asyncio.sleep(0)  # one turn: the task now suspends on its waiter, pipes connected
-                assert seen[0].transport is not None  # the handoff happened; the cancel lands one stage later
+                await asyncio.sleep(0)  # one turn: the task now suspends on the held connection
+                assert not launch.done()
                 launch.cancel()
+                gate.set()
                 with pytest.raises(asyncio.CancelledError):
                     await launch
                 # The holder died with the killed group, so the lock is free again.
                 assert await asyncio.to_thread(_until, lambda: _lock_free(lock))
             finally:
+                gate.set()
                 # Leave nothing behind, whether this run proved the fix or not.
                 if not _lock_free(lock):
                     try:
@@ -254,8 +258,6 @@ def test_a_group_kill_that_fails_still_kills_the_process_and_cancels(error):
     """A group kill that is refused or no longer matches still kills the new process, closes the pipes and raises the cancel."""
 
     async def main() -> None:
-        from subagents import codex_process
-
         seen = []
 
         class RefusingGroup:
@@ -272,7 +274,7 @@ def test_a_group_kill_that_fails_still_kills_the_process_and_cancels(error):
             return await real(self)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(codex_process, "CodexProcessGroup", RefusingGroup)
+            patch.setattr(child_launch, "OwnedProcessGroup", RefusingGroup)
             patch.setattr(child_launch._Child, "wait_launched", wait_launched)
             launch = asyncio.create_task(asyncio.create_subprocess_exec(
                 "sleep", "600", stdin=PIPE, stdout=PIPE, stderr=PIPE, start_new_session=True,
@@ -303,8 +305,6 @@ def test_a_binding_that_fails_never_strands_the_launch():
     """Whatever the group binding does, the launch still hands the process to its caller."""
 
     async def main() -> None:
-        from subagents import codex_process
-
         seen = []
         real = child_launch._Child.wait_launched
 
@@ -317,7 +317,7 @@ def test_a_binding_that_fails_never_strands_the_launch():
                 raise OSError(errno.EACCES, "the leader could not be read")
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(codex_process, "CodexProcessGroup", Unbindable)
+            patch.setattr(child_launch, "OwnedProcessGroup", Unbindable)
             patch.setattr(child_launch._Child, "wait_launched", wait_launched)
             # asyncio.wait, not wait_for: a launch whose future never completes cannot be cancelled
             # either — wait_launched waits for the launch by design — so the bound wait must fail.
