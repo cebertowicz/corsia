@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from typing import cast
 from urllib.parse import urlencode
 
+from connections import account_state
 from connections.app_reach import AppReach
-from connections.account_state import CONSENT_CANCELLED, PROVIDER_UNAVAILABLE, emit_lifecycle_event
+from connections.account_state import CONSENT_CANCELLED, PROVIDER_UNAVAILABLE, REQUEST_REFUSED, emit_lifecycle_event
 from connections.account_state import mark_signed_in, record_audit
 from connections.connected_accounts import Actor
 from connections.google import client
@@ -262,11 +263,13 @@ def _add(pending: _Pending, email: str, provider_subject: str | None, conn) -> N
             # These replies address the person, so the callback page shows them as they are.
             if account["state"] != STATUS_CONNECTED:
                 reply = ALREADY_NEEDS_SIGN_IN.format(address=account["address"])
+                cause = account_state.ALREADY_NEEDS_SIGN_IN
             else:
                 reply = not_covered_reply(account, pending.adding_thread_id, conn) or ALREADY_CONNECTED.format(
                     address=account["address"], reach="",
                 )
-            raise GoogleSignInError(reply, browser_message=reply)
+                cause = account_state.ALREADY_CONNECTED
+            raise GoogleSignInError(reply, browser_message=reply, cause=cause)
     fields = {
         "created_by": pending.actor, "signed_in_by": pending.actor, "provider_subject": provider_subject,
         "account_id": pending.account_id, "state": STATUS_CONNECTED,
@@ -294,12 +297,12 @@ def _store(
                 account = get_account(pending.account_id, db=conn)
             except ConnectedAccountError:
                 raise GoogleSignInError(
-                    GONE,
+                    GONE, cause=account_state.ACCOUNT_REMOVED,
                     browser_message="This Google account was removed from CORSIA. Go back to CORSIA and connect it again.",
                 ) from None
             if not _same_identity(account, email, provider_subject):
                 raise GoogleSignInError(
-                    WRONG_ACCOUNT.format(signed_in=email, address=account["address"]),
+                    WRONG_ACCOUNT.format(signed_in=email, address=account["address"]), cause=account_state.DIFFERENT_ACCOUNT,
                     browser_message=f"That's a different Google account. Go back to CORSIA and sign in again as {account['address']}.",
                 )
         store_credentials(pending.account_id, bundle, db=conn)
@@ -309,10 +312,6 @@ def _store(
             )
         record_audit(pending.account_id, "connect" if pending.adding else "sign_in", pending.actor, db=conn)
         wake_on_connect(conn, pending.starting_thread_id, pending.state, "google", pending.account_id, email)
-
-
-def _failure_cause(error: GoogleError) -> str:
-    return CONSENT_CANCELLED if isinstance(error, GoogleSignInError) else PROVIDER_UNAVAILABLE
 
 
 async def _tell_agent(pending: _Pending, *, cause: str, message: str | None = None) -> None:
@@ -350,14 +349,16 @@ async def complete_sign_in(code: object, state: object, *, access_token: object 
         except GoogleError:
             raise
         except Exception:
-            raise GoogleSignInError(DENIED, browser_message=BROWSER_DENIED) from None
+            # The built-in client's relay returns no tokens, and no reason, when the person declines.
+            cause = CONSENT_CANCELLED if published and not refresh_token else REQUEST_REFUSED
+            raise GoogleSignInError(DENIED, browser_message=BROWSER_DENIED, cause=cause) from None
         await run_in_db(_store, pending, refresh_token, email, scopes, provider_subject)
         await drive_starting_agent(pending.starting_thread_id, pending.state)
         from events.connectors.mail_poller import schedule_account
 
         schedule_account(pending.account_id)
     except GoogleError as error:
-        cause = _failure_cause(error)
+        cause = error.cause if isinstance(error, GoogleSignInError) else PROVIDER_UNAVAILABLE
         emit_lifecycle_event("connect_failed", pending.account_id, "google", cause=cause)
         await _tell_agent(pending, cause=cause, message=str(error))
         raise

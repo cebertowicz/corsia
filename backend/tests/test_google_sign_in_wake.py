@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 
-from connections.account_state import CONSENT_CANCELLED, PROVIDER_UNAVAILABLE
+from connections.account_state import (
+    ACCOUNT_REMOVED, ALREADY_CONNECTED, ALREADY_NEEDS_SIGN_IN, CONSENT_CANCELLED, DIFFERENT_ACCOUNT,
+    PROVIDER_UNAVAILABLE, REQUEST_REFUSED,
+)
 from connections.app_reach import AppReach
+from connections.connected_accounts import ConnectedAccountError
 from connections.google import oauth
 from connections.sign_in_notice import EXPIRED_MESSAGE, SHUT_DOWN_MESSAGE, UNAVAILABLE_MESSAGE, notify_starting_agent
 from infra.database import get_db
@@ -20,7 +26,7 @@ from sign_in_wake_helpers import (
     adopt, break_notice_write, parked_reports, record_drives, refuse_sign_in_wakes, reports_for, wakes,
 )
 from tests.test_google_sign_in import (  # noqa: F401  (the fixtures)
-    EMAIL, REFRESH, SECRET, _accounts, _connect, _http, _start, client_file, conductor, google,
+    ACCESS, EMAIL, REFRESH, SECRET, _accounts, _connect, _http, _start, client_file, conductor, google,
 )
 
 CALLBACK = "/api/google/oauth/callback"
@@ -52,6 +58,15 @@ def _stop_timer(state: str) -> None:
     oauth._expiries.pop(state).cancel()
 
 
+def _set_state(account_id: str, account_state: str) -> None:
+    db = get_db()
+    try:
+        db.execute("UPDATE connected_accounts SET state=? WHERE id=?", (account_state, account_id))
+        db.commit()
+    finally:
+        db.close()
+
+
 async def test_an_agent_added_account_wakes_the_starting_thread_with_the_address(google, conductor, client_file):
     _, state = await _start(google, conductor, client_file)
 
@@ -72,12 +87,7 @@ async def test_an_agent_added_account_wakes_the_starting_thread_with_the_address
 async def test_an_agent_signing_an_account_in_again_wakes_that_thread_not_an_adding_one(google, conductor, client_file):
     account_id = await _connect(google, conductor, client_file)
     assert len(wakes()) == 1
-    db = get_db()
-    try:
-        db.execute("UPDATE connected_accounts SET state='needs_sign_in' WHERE id=?", (account_id,))
-        db.commit()
-    finally:
-        db.close()
+    _set_state(account_id, "needs_sign_in")
     async with _http() as http:
         with internal_request("steve", conductor):
             started = await http.post("/api/google/connect", json={"account_id": account_id})
@@ -120,6 +130,87 @@ async def test_missing_scopes_wake_the_thread_with_the_cause_and_what_to_ask_for
     [wake] = wakes()
     assert (wake["outcome"], wake["cause"], wake["message"]) == ("failed", "consent_cancelled", oauth.missing_scopes(oauth.OPTIONAL_SCOPES))
     assert _accounts() == []
+
+
+@pytest.mark.parametrize(("answer", "cause", "message"), [
+    (httpx.Response(400, json={"error": "invalid_grant"}), REQUEST_REFUSED, oauth.DENIED),
+    (httpx.Response(200, json={"scope": " ".join(oauth.SCOPES)}), REQUEST_REFUSED, oauth.DENIED),
+    (httpx.Response(503, text="try later"), PROVIDER_UNAVAILABLE, UNAVAILABLE_MESSAGE),
+    (httpx.Response(200, text="not json"), PROVIDER_UNAVAILABLE, UNAVAILABLE_MESSAGE),
+], ids=["refused", "no-tokens", "unavailable", "unreadable"])
+async def test_a_code_google_does_not_exchange_is_never_reported_as_cancelled(
+    google, conductor, client_file, monkeypatch, answer, cause, message,
+):
+    _, state = await _start(google, conductor, client_file)
+    monkeypatch.setattr(google, "handler", lambda _request: answer)
+
+    status, page = await _callback(state, code="auth-code")
+
+    assert status == 400 and oauth.BROWSER_DENIED in page
+    [wake] = wakes()
+    assert (wake["outcome"], wake["cause"], wake["message"]) == ("failed", cause, message)
+    assert _accounts() == []
+
+
+@pytest.mark.parametrize(("tokens", "cause"), [
+    ({}, CONSENT_CANCELLED),
+    ({"access_token": ACCESS, "refresh_token": REFRESH}, REQUEST_REFUSED),
+], ids=["declined", "no-identity"])
+async def test_the_built_in_client_tells_a_declined_sign_in_from_one_google_gave_no_identity_for(
+    google, conductor, tokens, cause,
+):
+    google.scope = " ".join(oauth.PUBLISHED_REQUIRED_SCOPES)
+    url, _ = await oauth.start_sign_in(
+        actor=("agent", conductor), adding_thread_id=conductor, starting_thread_id=conductor,
+    )
+    state = json.loads(base64.b64decode(parse_qs(urlparse(url).query)["state"][0]))["csrf"]
+
+    status, _page = await _callback(state, scope=google.scope, **tokens)
+
+    assert status == 400
+    assert [(wake["outcome"], wake["cause"]) for wake in wakes()] == [("failed", cause)]
+
+
+@pytest.mark.parametrize(("account_state", "cause"), [
+    ("connected", ALREADY_CONNECTED), ("needs_sign_in", ALREADY_NEEDS_SIGN_IN),
+])
+async def test_adding_an_account_corsia_already_has_names_that_cause(
+    google, conductor, client_file, account_state, cause,
+):
+    account_id = await _connect(google, conductor, client_file)
+    _set_state(account_id, account_state)
+    _, state = await _start(google, conductor, client_file)
+
+    status, _page = await _callback(state, code="auth-code")
+
+    assert status == 400 and len(_accounts()) == 1
+    assert [wake.get("cause") for wake in wakes()] == [None, cause]
+    assert EMAIL in wakes()[1]["message"]
+
+
+@pytest.mark.parametrize("cause", [DIFFERENT_ACCOUNT, ACCOUNT_REMOVED])
+async def test_signing_in_again_to_the_wrong_or_a_removed_account_names_that_cause(
+    google, conductor, client_file, monkeypatch, cause,
+):
+    account_id = await _connect(google, conductor, client_file)
+    _set_state(account_id, "needs_sign_in")
+    url, _ = await oauth.start_sign_in(
+        actor=("agent", conductor), account_id=account_id, starting_thread_id=conductor,
+    )
+    query = parse_qs(urlparse(url).query)
+    google.challenge = query["code_challenge"][0]
+    if cause == DIFFERENT_ACCOUNT:
+        google.email = "someone-else@example.com"
+    else:
+        def removed(*_args, **_kwargs):
+            raise ConnectedAccountError("gone")
+
+        monkeypatch.setattr("connections.connected_accounts.get_account", removed)
+
+    status, _page = await _callback(query["state"][0], code="auth-code")
+
+    assert status == 400
+    assert [wake.get("cause") for wake in wakes()] == [None, cause]
 
 
 async def test_a_fault_inside_corsia_wakes_the_thread_with_the_shared_provider_unavailable_facts(
