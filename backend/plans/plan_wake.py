@@ -388,7 +388,7 @@ def notify_closed(
         plan_id=plan_id,
         content=with_next(
             db, plan_id, executor,
-            wakes.WAKE_TASK_CLOSED.format(title=str(node["title"])),
+            closure.settled_line(db, node),
             **({"reason": bounded(reason, RETURNED_EVIDENCE_MAX_BYTES)} if reason else {}),
         ),
     )

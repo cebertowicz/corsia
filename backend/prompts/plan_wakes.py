@@ -21,6 +21,11 @@ from prompts.plan_pause_wakes import (  # noqa: F401 - re-exported: readers impo
 #: What a thread is told when a plan result it did not cause reaches it. Each
 #: line is followed by the same `next` block a close returns.
 WAKE_TASK_CLOSED = "[CORSIA plan] {title} was closed by another actor."
+#: The person settled the task themselves, through their own Mark done or Won't do: "another actor"
+#: reads as a stranger taking the work, and hides which of the person's two outcomes it was. These are
+#: the same plan.task_closed wake worded by whose word it was, not wakes of their own.
+TASK_CLOSED_MARKED_DONE = '[CORSIA plan] The person marked "{title}" done.'
+TASK_CLOSED_WONT_DO = '[CORSIA plan] The person chose Won\'t do on "{title}".'
 WAKE_WORK_SELECTED = "[CORSIA plan] {title} is now your current task."
 WAKE_ASK_RELEASED = "[CORSIA plan] {summary}"
 #: The ask-answer sentence the wake and its plan receipt share. A verdict or
@@ -283,7 +288,7 @@ WAKE_DECISION_WITHDRAWN = (
 #: ``event_type``. The lines above are written for the agent and stay its own
 #: input; the chip is one short line for the person reading the transcript.
 WAKE_CHIPS = {
-    "plan.task_closed": "Task closed by another actor",
+    "plan.task_closed": "Task closed",
     "plan.work_selected": "New current task",
     "plan.ask_released": "Artifact ask released work",
     "plan.child_returned": "Delegated work returned for your review",
