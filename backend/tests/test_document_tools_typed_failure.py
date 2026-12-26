@@ -20,6 +20,7 @@ from registry import models as registry_models
 from tests.test_artifact_tools_project_fence import two_projects, workspace  # noqa: F401 - fixtures
 from tools.document_feedback import DocFeedbackSendTool
 from tools.document_open import DocumentOpenTool
+from tools.documents import DocCommentCreateTool
 from tools.registry import ToolRegistry
 
 pytestmark = pytest.mark.asyncio
@@ -169,15 +170,25 @@ async def test_a_partly_refused_send_is_done_and_says_first_what_was_left_out(db
     _done(partial)
 
 
-def _stopped_reply(reply_id: str, why: str) -> str:
+TAG = 'reply again with "other" in tagged_agent_ids'
+MESSAGE = 'send it to "other" with delegate_send'
+
+
+def _stopped_reply(reply_id: str, why: str, step: str = MESSAGE) -> str:
     return (f"Comment {reply_id} to other was not delivered: other has {why} that comment thread. It stays on the "
-            'thread, unread by other. If other needs to see it, reply again with "other" in tagged_agent_ids.')
+            f"thread, unread by other. If other needs to see it, {step}.")
 
 
+@pytest.mark.parametrize("on_roster", [True, False], ids=("agent", "worker"))
 @pytest.mark.parametrize("why", ["left", "acknowledged"])
-async def test_a_reply_its_recipient_no_longer_hears_says_why_and_how_to_bring_them_back(db, why):
-    """Replies stop for an agent that left the thread and for one that acknowledged it; a tag ends both."""
+async def test_a_reply_its_recipient_no_longer_hears_says_why_and_how_to_bring_them_back(db, why, on_roster):
+    """Replies stop for an agent that left the thread and for one that acknowledged it.
+
+    A tag ends both, but only an agent on the roster can be tagged.
+    """
     seed_thread(db, "other")
+    if on_roster:
+        db.execute("UPDATE threads SET agent_enabled=1,agent_responsibility='Venue' WHERE id='other'")
     artifact_id = seed_document(db, "other")
     root, _ = add_comment(db, artifact_id, author_id="other")
     reply, _ = add_comment(db, artifact_id, parent_id=root["id"])
@@ -188,9 +199,16 @@ async def test_a_reply_its_recipient_no_longer_hears_says_why_and_how_to_bring_t
     db.commit()
     sent = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
     answer = json.loads(sent)
-    assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why)}"
+    step = TAG if on_roster else MESSAGE
+    assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why, step)}"
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], True)
     _failed(sent)
+    # The tag works exactly when it is the step named, and then the reply arrives.
+    tagged = await DocCommentCreateTool().execute(
+        parent_id=root["id"], body="Once more", tagged_agent_ids=["other"], _thread_id="author")
+    assert ("visible roster" in tagged) is not on_roster
+    again = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+    assert (json.loads(again)["result"] == "Feedback was delivered to the owner.") is on_roster
 
 
 async def test_a_send_with_comments_left_out_and_others_waiting_names_both(db):

@@ -55,12 +55,12 @@ def after_send(db, author_id: str, before: dict[str, tuple[str, frozenset[str]]]
 
 
 def _told(db, author_id: str, recipient_id: str, comment_ids: tuple[str, ...]) -> list[Withheld]:
-    from doceditor.comment_recipients import locality_disposition
+    from doceditor.comment_recipients import locality_disposition, taggable_agents
     from infra.local_only import send_held_reason
 
     row = db.execute("SELECT title FROM threads WHERE id=?", (recipient_id,)).fetchone()
     name = (row["title"] if row else None) or recipient_id
-    sender = db.execute("SELECT id,local_only,project_id FROM threads WHERE id=?", (author_id,)).fetchone()
+    sender = db.execute("SELECT id,user_id,local_only,project_id FROM threads WHERE id=?", (author_id,)).fetchone()
     # The delivery already counted this refusal; ask again without counting it twice.
     if locality_disposition(db, {}, recipient_id, sender, emit=False):
         several = len(comment_ids) > 1
@@ -69,10 +69,15 @@ def _told(db, author_id: str, recipient_id: str, comment_ids: tuple[str, ...]) -
             f"Comment{'s' if several else ''} {', '.join(comment_ids)} to {name} {'were' if several else 'was'} not "
             f"delivered: {send_held_reason(name)}. Send {them} with delegate_send, which holds {them} for the "
             f"person's approval, or send {them} to a local agent."))]
+    # Only an agent on the author's roster can be tagged; a worker, for one, is reached by a message.
+    on_roster = any(agent["id"] == recipient_id
+                    for agent in taggable_agents(db, user_id=sender["user_id"], thread_id=author_id))
+    step = f'reply again with "{recipient_id}" in tagged_agent_ids' if on_roster else (
+        f'send it to "{recipient_id}" with delegate_send')
     return [Withheld((comment_id,), (
         f"Comment {comment_id} to {name} was not delivered: {name} has {_stopped(db, comment_id, recipient_id)} that "
-        f"comment thread. It stays on the thread, unread by {name}. If {name} needs to see it, reply again with "
-        f'"{recipient_id}" in tagged_agent_ids.')) for comment_id in comment_ids]
+        f"comment thread. It stays on the thread, unread by {name}. If {name} needs to see it, {step}."))
+        for comment_id in comment_ids]
 
 
 def _stopped(db, comment_id: str, recipient_id: str) -> str:

@@ -70,7 +70,7 @@ def _send_feedback(
                 pending, woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
-            reached, withheld = feedback_withheld.after_send(connection, actor_thread_id, before)
+        reached, withheld = feedback_withheld.after_send(db, actor_thread_id, before)
         answer = {
             "artifact_id": resolved_id,
             "woken": woken,
