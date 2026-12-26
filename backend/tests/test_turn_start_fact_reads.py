@@ -99,3 +99,19 @@ def test_probe_claim_reads_the_account_row_it_wrote(isolated_db, monkeypatch):
     assert claimed == [True]
     [(answer, row)] = served
     assert answer == row != before
+
+
+def test_admit_reads_an_account_once_across_the_hold_check_and_the_claim(vendors, monkeypatch):
+    from infra.thread_driver import admit_input
+
+    db, accounts_by_provider = vendors
+    _freeze(monkeypatch)
+    source, _model = _seed(db, "codex", accounts_by_provider["codex"], "bound")
+    calls, reads = _count_reads(monkeypatch)
+
+    admission = admit_input(THREAD, role="user", content="hello", intent="apply_now", message_id="input",
+                            turn_id="turn", boot_epoch="boot", admitted_at=NOW, db=db)
+
+    assert admission.batch is not None
+    of_source = ("account_id", source["id"])
+    assert len([key for key in _family(reads, "get_account") if of_source in key[3]]) == 1

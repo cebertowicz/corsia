@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 from core.checkpoint_types import IdleCheckpointReason
 from connections.account_receipts import ReceiptFence, subject_matches_thread
-from connections.fact_memo import fact_reads
+from connections.fact_memo import fact_reads, in_scope
 from infra.admission_fence import BEING_DELETED, is_fenced
 from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
@@ -271,8 +271,8 @@ def start_idle_turn(
     lift_account: bool = True,
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
-    # No fact memo under a probe: claim_probe rewrites the usage row that get_account and list_accounts return.
-    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None else nullcontext()):
+    # Keep a caller's open memo; none under a probe: claim_probe rewrites the row get_account and list_accounts return.
+    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None and not in_scope() else nullcontext()):
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None
