@@ -480,7 +480,6 @@
     "backend/llm/managed_omlx_binary.py::reserve_managed_omlx_port": 15,
     "backend/llm/managed_sweep.py::sweep_managed": 17,
     "backend/llm/network_endpoints.py::freshness_guard": 19,
-    "backend/llm/pricing.py::calculate_cost": 17,
     "backend/llm/providers/anthropic.py::_parse_response": 33,
     "backend/llm/providers/anthropic.py::anthropic_completion": 15,
     "backend/llm/providers/anthropic_streaming.py::_build_stream_response": 20,
