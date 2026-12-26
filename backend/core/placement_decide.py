@@ -278,13 +278,13 @@ def destination_texts(
             # model can answer with: _optional reads that name as no value.
             if skill.parent.name.lower() in _NULL_PLACEHOLDERS:
                 continue
-            skills.append({
-                "name": skill.parent.name,
-                "description": skill_description(skill.read_text()) or "",
-            })
+            description = skill_description(skill.read_text()) or ""
+            skills.append({"name": skill.parent.name, "description": description})
     _show(texts, "skills", skills, 20, "skills")
-    if place.reference_dir is not None and place.reference_dir.is_dir():
-        names = sorted(path.name for path in place.reference_dir.glob("*.md"))
+    if place.tray is not None and place.reference_dir is not None and place.reference_dir.is_dir():
+        files = sorted(place.reference_dir.glob("*.md"))
+        closed = closed_links(files, root=place.tray.parent.parent, thread_id=place.thread_id, db=db)
+        names = [path.name for path in files if path not in closed]
         _show(texts, "reference_files", names, 40, "reference files")
     return texts
 
