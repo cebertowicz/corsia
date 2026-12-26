@@ -471,6 +471,30 @@ async def test_unconfirmed_update_settles_after_timeout(
         await asyncio.gather(*release_tasks)
 
 
+async def test_restored_backend_settles_update_after_startup_migration_failure(isolated_db, monkeypatch, tmp_path):
+    from loguru import logger
+    from automation.update_verification import settle_unconfirmed_update
+
+    # The new backend failed before startup reconciliation; the restored one
+    # inherits the pre-bounce restarting phase and adopts the operation.
+    operation_id = await run_in_db(operation_in, "restarting")
+    bundle = tmp_path / "CORSIA.app"
+    bundle.mkdir()
+    monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
+    monkeypatch.setattr("infra.build_info.app_version", lambda: "0.4.1")
+    monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
+    await run_in_db(restart_startup.close_out_prior_self_restart)
+    assert (await run_in_db(self_restart.operation_by_id, operation_id))["phase"] == "resuming"
+    assert await run_in_db(restart_startup._complete_restart_operation) is None
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("in_flight", "verifying", None)
+    await settle_unconfirmed_update(logger, timeout=0)
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("failed", None, "rolled_back")
+    if restart._RESUME_TASKS:
+        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+
+
 async def test_shell_confirmation_before_timeout_wins(isolated_db, monkeypatch):
     from loguru import logger
 
