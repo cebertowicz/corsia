@@ -113,6 +113,29 @@ def test_a_pattern_through_a_linked_folder_is_reported(ownership_scope, absolute
     assert len(_notices(scope, f"touch {typed}/*.md", started)) == 1
 
 
+@pytest.mark.parametrize("command", [
+    "sed -i 's/foo.*/../' shared/documents/named.md",
+    "sed -i 's/[a-z]*/../g' shared/documents/named.md",
+    "printf x > shared/documents/named.md; ls */../README.md",
+    "printf x > shared/documents/named.md; grep 'a*/..' README.md",
+])
+def test_a_word_whose_wildcard_is_stepped_back_over_hides_no_document(ownership_scope, command):
+    """Its ``..`` takes the wildcard away, which leaves a plain path and not a pattern."""
+    _, started = _edited(ownership_scope)
+    assert len(_notices(ownership_scope, command, started)) == 1
+
+
+@pytest.mark.parametrize("command", [
+    "touch shared/documents/*/../named.md",
+    "touch shared/documents/*/../n*.md",
+    "touch shared/documents/*/../../documents/n*.md",
+])
+def test_a_document_named_by_stepping_back_over_a_wildcard_is_reported(ownership_scope, command):
+    (ownership_scope["category"] / "sub").mkdir()
+    _, started = _edited(ownership_scope)
+    assert len(_notices(ownership_scope, command, started)) == 1
+
+
 def test_a_pattern_reports_only_changed_documents_it_matches(ownership_scope):
     scope = ownership_scope
     _write(scope, "unchanged.md", "first\n")

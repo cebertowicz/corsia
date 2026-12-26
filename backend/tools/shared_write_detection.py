@@ -230,7 +230,11 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
                 first = min(word.find(char) for char in _WILDCARDS if char in word)
                 cut = word.rfind("/", 0, first) + 1
                 folder = os.path.realpath(base / word[:cut])
-                patterns.add(os.path.join(glob.escape(folder), os.path.normpath(word[cut:])))
+                rest = os.path.normpath(word[cut:])
+                if any(char in rest for char in _WILDCARDS):
+                    patterns.add(os.path.normpath(os.path.join(glob.escape(folder), rest)))
+                else:  # A ".." stepped back over every wildcard, so this is a plain path.
+                    exact.add(os.path.normpath(os.path.join(folder, rest)))
             else:
                 exact.add(os.path.normpath(base / word))
     return exact, sorted(patterns)
