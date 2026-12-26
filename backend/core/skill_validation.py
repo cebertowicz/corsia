@@ -348,7 +348,7 @@ def validate_skill_file(path: Path) -> SkillValidation:
             _validate(data.decode("utf-8"), bundle=True, sidecar=sidecar, problem=problem),
             raw_sha256=hashlib.sha256(data).hexdigest(), source_data=data,
         )
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return SkillValidation(
             ok=False,
             name=None,
