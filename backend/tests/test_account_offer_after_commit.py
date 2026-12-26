@@ -49,6 +49,24 @@ def _completed_turn(db, v, receipt, monkeypatch):
         settle_turn_login("turn", "completed", db=connection)
 
 
+def _other_connection(db):
+    other = sqlite3.connect(db.execute("PRAGMA database_list").fetchone()["file"], timeout=0)
+    other.row_factory = sqlite3.Row
+    return other
+
+
+def _write_lock_free(db):
+    other = _other_connection(db)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        other.rollback()
+        return True
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        other.close()
+
+
 def _committed(db, v):
     """The second account's stored facts as another connection reads them."""
     path = db.execute("PRAGMA database_list").fetchone()["file"]
@@ -89,7 +107,8 @@ def test_the_look_up_runs_with_no_save_open_and_schedules_the_held_head(accounts
     original = release.limited_project_threads
 
     def limited(project_id, provider, *, db):
-        open_saves.append((db.in_transaction, get_db().in_transaction))
+        # The look-up holds a read snapshot; another writer can still take the write lock.
+        open_saves.append(_write_lock_free(accounts[0]))
         return original(project_id, provider, db=db)
 
     monkeypatch.setattr(release, "limited_project_threads", limited)
@@ -98,7 +117,8 @@ def test_the_look_up_runs_with_no_save_open_and_schedules_the_held_head(accounts
     SAVES[save][0](db, v, receipt, monkeypatch)
 
     assert offers == [[v.thread]]
-    assert open_saves and set(open_saves) == {(False, False)}
+    assert open_saves and all(open_saves)
+    assert not get_db().in_transaction
 
 
 @pytest.mark.parametrize("save", SAVES)
@@ -127,3 +147,48 @@ def test_a_look_up_that_raises_leaves_the_save_committed(accounts, monkeypatch, 
     else:
         after = db.execute("SELECT * FROM vendor_accounts WHERE id=?", (v.second["id"],)).fetchone()
         assert tuple(after) != tuple(before)
+
+
+def test_a_chat_deleted_during_the_look_up_does_not_cost_the_others_their_offer(accounts, monkeypatch, caplog):  # noqa: F811
+    import infra.connection_limit_drive as drive
+    import infra.held_admission as held_admission
+    from connections.account_policy import select_account
+    from infra.input_admission import accept_thread_input
+    from infra.thread_inputs import start_idle_turn
+
+    db = accounts[0]
+    v, receipt = _held(db, monkeypatch)
+    second = "second-held"
+    db.execute("INSERT INTO threads(id,user_id,model,project_id,created_at,updated_at) "
+               "VALUES (?,'user',?,'destination-project','t','t')", (second, v.model))
+    db.commit()
+    select_account(second, v.provider, account_id=v.first["id"], db=db)
+    accept_thread_input(second, role="user", content="input", intent="apply_now", message_id="second-input", db=db)
+    assert type(start_idle_turn(second, turn_id="second-turn", boot_epoch="test", started_at="t", db=db)
+                ).__name__ == "HeldAdmission"
+    offers, deleted = [], []
+    original = held_admission.limited_admission
+
+    def read_after_delete(thread_id, model, **kwargs):
+        # Both chats are listed by now; delete the one not being read, before its own read.
+        if not deleted:
+            gone = second if thread_id == v.thread else v.thread
+            other = _other_connection(db)
+            try:
+                other.execute("DELETE FROM messages WHERE thread_id=?", (gone,))
+                other.execute("DELETE FROM threads WHERE id=?", (gone,))
+                other.commit()
+            finally:
+                other.close()
+            deleted.append(gone)
+        return original(thread_id, model, **kwargs)
+
+    monkeypatch.setattr(held_admission, "limited_admission", read_after_delete)
+    monkeypatch.setattr(drive, "schedule_limited_heads", offers.append)
+
+    _usage_reading(db, v, receipt, monkeypatch)
+
+    assert deleted
+    assert db.execute("SELECT 1 FROM threads WHERE id=?", (deleted[0],)).fetchone() is None
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
+    assert [sorted(offer) for offer in offers] == [sorted([v.thread, second])]

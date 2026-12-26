@@ -275,16 +275,21 @@ def _offer_committed(provider: str, account_ids: list[str]) -> None:
 
     db = get_db()
     heads: dict[str, None] = {}
-    projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
-    for project_id in projects:
-        policy = effective_policy(project_id, provider, db=db)
-        permitted = rollover_accounts(provider, project_id, policy, db=db)
-        if set(account_ids).isdisjoint(permitted or []):
-            continue
-        if project_id is None:
-            limited = limited_workspace_threads(provider, db=db)
-        else:
-            limited = limited_project_threads(project_id, provider, db=db)
-        heads.update(dict.fromkeys(limited))
+    # One read snapshot: each list and its per-chat reads must see the same chats.
+    db.execute("BEGIN")
+    try:
+        projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
+        for project_id in projects:
+            policy = effective_policy(project_id, provider, db=db)
+            permitted = rollover_accounts(provider, project_id, policy, db=db)
+            if set(account_ids).isdisjoint(permitted or []):
+                continue
+            if project_id is None:
+                limited = limited_workspace_threads(provider, db=db)
+            else:
+                limited = limited_project_threads(project_id, provider, db=db)
+            heads.update(dict.fromkeys(limited))
+    finally:
+        db.rollback()
     if heads:
         schedule_limited_heads(list(heads))
