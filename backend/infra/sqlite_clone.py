@@ -28,6 +28,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from infra import startup_progress
@@ -159,7 +160,10 @@ def bytes_freed_by_deleting(path: Path) -> int:
     sharing blocks only with each other are each credited less than deleting both would free,
     which errs toward keeping backups.
     """
-    size = path.stat().st_size
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return 0  # the after-serving deleter renamed or removed it since it was listed
     if sys.platform == "darwin":
         private = _darwin_private_size(path)
         if private is not None:
@@ -170,6 +174,11 @@ def bytes_freed_by_deleting(path: Path) -> int:
 #: Small enough that a step ends well inside the update's one-minute wait even where freeing a
 #: GiB takes many seconds.
 _DELETE_STEP_BYTES = 1 << 30
+
+#: The step while the app serves, where a stop waits for the step in hand: the shortest wait any stop
+#: gives is 15 seconds, and freeing has measured about 0.94 s per GiB, so 256 MiB takes about a
+#: quarter of a second and stays inside that wait on a disk sixty times slower.
+_SERVING_DELETE_STEP_BYTES = 1 << 28
 
 
 def delete_backup(path: Path) -> None:
@@ -200,6 +209,39 @@ def delete_backup(path: Path) -> None:
                 log.warning("Freeing deleted backup %s in one step: %s", path.name, error)
                 return
             startup_progress.beat()
+    finally:
+        os.close(fd)
+
+
+def shorten_backup(path: Path, stop: threading.Event) -> bool:
+    """Free a superseded backup from its end, then remove it; False when ``stop`` came first.
+
+    The caller has already given ``path`` a name no backup reader matches, and it keeps that name
+    until it is empty, so a stop or a kill leaves a shortened file nothing takes for a backup and
+    the next start can finish. A file with another name (a hard link) is not shortened. A symlink,
+    or a file that cannot be opened, is removed in one step and logged.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as error:
+        log.warning("Deleting backup %s in one step: %s", path.name, error)
+        path.unlink()
+        return True
+    try:
+        held = os.fstat(fd)
+        if held.st_nlink == 1:
+            for end in range(held.st_size - _SERVING_DELETE_STEP_BYTES, 0, -_SERVING_DELETE_STEP_BYTES):
+                if stop.is_set():
+                    return False
+                try:
+                    os.ftruncate(fd, end)
+                except OSError as error:
+                    log.warning("Freeing backup %s in one step: %s", path.name, error)
+                    break
+        if stop.is_set():
+            return False
+        path.unlink()
+        return True
     finally:
         os.close(fd)
 

@@ -85,9 +85,11 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,6 +103,7 @@ from infra.sqlite_clone import (
     clone_database,
     delete_backup,
     next_to_delete,
+    shorten_backup,
 )
 from infra.database import write_transaction
 from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
@@ -229,6 +232,14 @@ _PRE_MIGRATION_BACKUPS_KEEP = max(
 #: fails an update, so a step that adds to one shows. Delete this and the WARNING level, with the "database
 #: opened" line in ``app_startup_init``, once an update of a large database has shown the fix works.
 _BACKUP_DELETION_SLOW_SECONDS = 1.0
+
+#: Added to a backup's name before it is freed while the app serves, so no reader of backups takes
+#: a part-freed file for one.
+_DELETING_SUFFIX = ".deleting"
+
+#: Superseded backups an upgrade left for the server to delete once it serves.
+_deferred: list[Path] = []
+_deferring = False
 
 #: How long a losing starter waits for the migration's write lock.
 #:
@@ -434,6 +445,7 @@ def backup_room(source: Path) -> tuple[int, int]:
     deleting a database that a clone shares blocks with frees almost no room for it.
     """
     required, free, stale = _backup_room_state(source)
+    stale = stale + _part_deleted_backups(source)
     return required - sum(bytes_freed_by_deleting(path) for path in stale), free
 
 
@@ -480,7 +492,8 @@ def require_backup_room(source: Path, from_version: int) -> None:
     if free >= required:
         return
     if clones:
-        required = _clone_room(source)
+        leftover = sum(bytes_freed_by_deleting(path) for path in _part_deleted_backups(source))
+        required = _clone_room(source) - leftover
         if free >= required:
             return
     raise _backup_room_error(source, from_version, required, free, clone=clones)
@@ -495,8 +508,22 @@ def pre_migration_backups(source: Path) -> list[Path]:
     Ordered by the stamp in the name, not mtime, which a restore or copy
     rewrites.
     """
+    return _named_backups(source, "")
+
+
+def _part_deleted_backups(source: Path) -> list[Path]:
+    """Backups already renamed for deletion that a stop left on disk, oldest first."""
+    return _named_backups(source, _DELETING_SUFFIX)
+
+
+def backup_files(source: Path) -> list[Path]:
+    """Every file beside the database that is, or was, one of its pre-migration backups."""
+    return pre_migration_backups(source) + _part_deleted_backups(source)
+
+
+def _named_backups(source: Path, suffix: str) -> list[Path]:
     pattern = re.compile(
-        re.escape(source.name) + r"\.pre-migration-v(\d+)-(\d{8}T\d{6}Z)\.bak"
+        re.escape(source.name) + r"\.pre-migration-v(\d+)-(\d{8}T\d{6}Z)\.bak" + re.escape(suffix)
     )
     found: list[tuple[str, int, Path]] = []
     for path in source.parent.iterdir():
@@ -514,7 +541,7 @@ def _deletion_level(took: float) -> int:
     return logging.WARNING if took >= _BACKUP_DELETION_SLOW_SECONDS else logging.INFO
 
 
-def _delete_backups(victims: list[Path], reason: str) -> None:
+def _delete_backups(victims: list[Path], reason: str, stop: threading.Event | None = None) -> None:
     """Delete backups, logging one line with the count, bytes reclaimed and time taken."""
     removed = 0
     reclaimed = 0
@@ -522,7 +549,10 @@ def _delete_backups(victims: list[Path], reason: str) -> None:
     for path in victims:
         try:
             size = path.stat().st_size
-            delete_backup(path)
+            if stop is None:
+                delete_backup(path)
+            elif not shorten_backup(path, stop):
+                break
         except OSError as error:
             log.warning("Could not remove pre-migration backup %s: %s", path, error)
             continue
@@ -542,7 +572,49 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
     backups = pre_migration_backups(source)
     survivors = backups[-_PRE_MIGRATION_BACKUPS_KEEP:]
     victims = [path for path in backups if path not in survivors and path != keep_path]
+    if _deferring:
+        _deferred.extend(path for path in victims if path not in _deferred)
+        return
     _delete_backups(victims, "retention after migration")
+
+
+@contextmanager
+def deferred_backup_deletion() -> Iterator[None]:
+    """Hold the backups an upgrade supersedes for :func:`delete_deferred_backups`.
+
+    For the server's start only; every other upgrade deletes them before it returns.
+    """
+    global _deferring
+    _deferring = True
+    try:
+        yield
+    finally:
+        _deferring = False
+
+
+def delete_deferred_backups(stop: threading.Event | None = None) -> None:
+    """Delete the held backups, after any an earlier stop left part deleted.
+
+    With ``stop``, for a serving app: each is freed in short steps and the call returns when
+    ``stop`` is set. Without it, for a run with no server, each goes as it would in an upgrade.
+    Held backups are all renamed first, so one not reached is finished by a later start.
+    """
+    import infra.database
+
+    held = list(_deferred)
+    _deferred.clear()
+    for path in held:
+        try:
+            path.rename(path.with_name(path.name + _DELETING_SUFFIX))
+        except OSError as error:
+            log.warning("Could not remove pre-migration backup %s: %s", path, error)
+    reason = "retention after migration" if held else "left by an earlier stop"
+    try:
+        victims = _part_deleted_backups(Path(infra.database.DB_PATH))
+    except OSError as error:
+        log.warning("Pre-migration backup pruning failed: %s", error)
+        return
+    _delete_backups(victims, reason, stop)
 
 
 def _ensure_backup_room(source: Path, from_version: int) -> None:
@@ -596,6 +668,11 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
     target = source.with_name(f"{source.name}.pre-migration-v{from_version}-{stamp}.bak")
     if target.exists():
         raise MigrationError(f"backup path already exists, refusing to overwrite: {target}")
+    leftovers = _part_deleted_backups(source)
+    if leftovers:
+        required, free, _ = _backup_room_state(source)
+        if free < required:
+            _delete_backups(leftovers, "making room for the backup")
     # A copy-on-write clone takes milliseconds where the page copy below takes about a minute on a
     # 25 GB database, all of it inside this write hold before the app can start. It writes at most
     # the WAL's pages, so it needs that plus the reserve, not room for a full copy; and it runs

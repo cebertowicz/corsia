@@ -191,6 +191,27 @@ async def initialize_startup_off_loop(logger) -> None:
     after this returns), and the sequence inside ``initialize_startup`` is
     untouched, so startup still finishes before anything else starts.
     """
+    from infra.database_migrations import deferred_backup_deletion
     from infra.db_async import run_off_db
 
-    await run_off_db(initialize_startup, logger)
+    with deferred_backup_deletion():
+        await run_off_db(initialize_startup, logger)
+
+
+def start_deferred_backup_deletion() -> None:
+    """Now the server serves, delete the backups its start's upgrade superseded."""
+    import asyncio
+    import threading
+
+    from infra.background_tasks import track_background_task
+    from infra.database_migrations import delete_deferred_backups
+
+    async def delete() -> None:
+        stop = threading.Event()
+        try:
+            await asyncio.to_thread(delete_deferred_backups, stop)
+        except asyncio.CancelledError:
+            stop.set()  # cancelling does not end the thread; it returns after the step in hand
+            raise
+
+    track_background_task(asyncio.create_task(delete()))

@@ -111,10 +111,12 @@ async def _discover(stages: _Stages) -> None:
 
     from app_startup_init import initialize_startup
     from app_startup_runtime import _startup_harness_discovery
+    from infra.database_migrations import delete_deferred_backups
 
     # The first run builds the app here, exactly as the server's startup would.
     stages("Preparing CORSIA")
     await asyncio.to_thread(initialize_startup, logger)
+    await asyncio.to_thread(delete_deferred_backups)  # any a stopped server left part deleted
     stages("Checking Claude Code and Codex")
     await _startup_harness_discovery()
 
