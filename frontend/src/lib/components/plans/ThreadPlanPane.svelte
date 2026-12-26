@@ -115,7 +115,6 @@
 	});
 
 	onMount(followQueue);
-
 	$effect(() => {
 		const request = pendingFocus;
 		const status = query.status;
