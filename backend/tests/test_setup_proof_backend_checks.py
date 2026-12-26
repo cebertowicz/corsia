@@ -4,8 +4,10 @@ Python strips ``assert`` under ``-O``, so a start check written as one does not 
 interpreter started that way. The sibling harness ``scripts/saved-login-fill-proof-backend.py``
 already uses an explicit check for the same job; this keeps this script in line with it.
 
-The first two tests only read the script's source: the script is never run here, and never on
-an unchanged file, because an unchanged file under ``-O`` refuses nothing and starts a server.
+The first two tests only read the script's source, so they are safe on any version of it. The
+others run the script under ``-O`` and rely on its checks to stop it before it imports the backend
+or binds a port. Written with ``assert``, the same script under ``-O`` refuses nothing and starts
+a server, so ``_run`` refuses to start a script that still holds one.
 """
 
 from __future__ import annotations
@@ -28,9 +30,13 @@ def _tree() -> ast.Module:
     return ast.parse(SCRIPT.read_text())
 
 
+def _assert_lines() -> list[int]:
+    return [node.lineno for node in ast.walk(_tree()) if isinstance(node, ast.Assert)]
+
+
 def test_source_holds_no_assert_node() -> None:
     """No ``assert`` in the script: every check survives ``python -O``."""
-    asserts = [node.lineno for node in ast.walk(_tree()) if isinstance(node, ast.Assert)]
+    asserts = _assert_lines()
     assert not asserts, f"{SCRIPT.name} still uses assert at line(s) {asserts}"
 
 
@@ -50,6 +56,7 @@ def test_live_ports_include_the_web_port() -> None:
 
 def _run(*argv: str) -> subprocess.CompletedProcess[str]:
     """Run the script with -O, so a check that only exists as an assert would not run."""
+    assert not _assert_lines(), f"not running {SCRIPT.name}: under -O its assert checks would not stop it"
     env = {**os.environ, 'CORSIA_TEST_MODE': '1', 'CORSIA_ANALYTICS_DISABLE': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
     return subprocess.run([sys.executable, '-O', str(SCRIPT), *argv], capture_output=True, text=True,
                           timeout=60, cwd=str(REPO), env=env)
