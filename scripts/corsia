@@ -89,6 +89,21 @@ BACKEND_DIR="$CORSIA_DIR/backend"
 PYTHON="${_CORSIA_REQUEST_PYTHON:-$CORSIA_DIR/.venv/bin/python}"
 BOOTSTRAP_CONFIG="$HOME/.corsia/config.json"
 ENV_FILE="${_CORSIA_REQUEST_ENV_FILE:-$CORSIA_DIR/.env}"
+# A side checkout that names both folders hands that pair to every child, as
+# absolute paths: some children run from backend/, so a relative folder is
+# anchored to the caller's directory. `~` forms are left for expanduser.
+if ! is_app_mode && ! is_canonical_checkout \
+    && [ -n "${CORSIA_WORKSPACE:-}" ] && [ -n "${CORSIA_STATE_DIR:-}" ]; then
+    case "$CORSIA_WORKSPACE" in
+        /*|"~"*) ;;
+        *) CORSIA_WORKSPACE="$PWD/$CORSIA_WORKSPACE" ;;
+    esac
+    case "$CORSIA_STATE_DIR" in
+        /*|"~"*) ;;
+        *) CORSIA_STATE_DIR="$PWD/$CORSIA_STATE_DIR" ;;
+    esac
+    export CORSIA_WORKSPACE CORSIA_STATE_DIR
+fi
 if is_app_mode; then
     [ "$#" -gt 0 ] || set -- help
     app_mode_checkout || exit 1

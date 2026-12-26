@@ -395,6 +395,250 @@ def test_noncanonical_mutation_accepts_distinct_roots_with_production_bootstrap(
     assert identity["CORSIA_STATE_DIR"] == str(selected_state.resolve())
 
 
+def machine_bootstrap(tmp_path: Path) -> Path:
+    """Write a bootstrap under a disposable home and return that home."""
+    home = tmp_path / "home"
+    bootstrap = home / ".corsia" / "config.json"
+    bootstrap.parent.mkdir(parents=True)
+    workspace = tmp_path / "bootstrap-workspace"
+    state_root = tmp_path / "bootstrap-state"
+    workspace.mkdir()
+    state_root.mkdir()
+    bootstrap.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "workspace": {
+                    "id": "workspace-id",
+                    "name": "workspace",
+                    "root": str(workspace),
+                },
+                "state_root": str(state_root),
+            }
+        )
+    )
+    return home
+
+
+def tracing_python(tmp_path: Path) -> Path:
+    """Record the roots and directory of each child process.
+
+    The isolation check takes its roots as arguments; other children inherit
+    them. Backend CLI calls are answered here, so no account or token is
+    written. Every other call runs on this interpreter.
+    """
+    wrapper = tmp_path / "python"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'ws="${CORSIA_WORKSPACE:-}" state="${CORSIA_STATE_DIR:-}"\n'
+        'case "$*" in\n'
+        '  "-m cli "*) kind="cli $3 $4" ;;\n'
+        '  *load_bootstrap*) kind=check; ws="$5"; state="$6" ;;\n'
+        "  *CORSIA_RUNTIME_IDENTITY*) kind=identity ;;\n"
+        "  *) kind=other ;;\n"
+        "esac\n"
+        'printf \'%s\\t%s\\t%s\\t%s\\n\' "$kind" "$ws" "$state" "$(pwd -P)" '
+        '>> "$TRACE"\n'
+        'case "$kind" in cli*) echo stub; exit 0 ;; esac\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def side_checkout_run(
+    tmp_path: Path, env_file_text: str, *args: str, cwd: Path | None = None
+) -> subprocess.CompletedProcess:
+    """Run a command of a side checkout configured by its own .env."""
+    home = machine_bootstrap(tmp_path)
+    checkout = fake_checkout(tmp_path / "checkout", python=tracing_python(tmp_path))
+    (checkout / ".env").write_text(env_file_text)
+    path = isolated_unloaded_service_path(tmp_path)
+    # ``logs`` follows the file; return at once instead.
+    fake_tail = tmp_path / "isolated-service-bin" / "tail"
+    fake_tail.write_text("#!/bin/sh\nexit 0\n")
+    fake_tail.chmod(0o755)
+    return subprocess.run(
+        ["bash", str(checkout / "scripts" / "corsia"), *args],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env={
+            "HOME": str(home),
+            "PATH": path,
+            "BACKEND_PORT": "3999",
+            "LAUNCH_AGENTS_DIR": str(tmp_path / "agents"),
+            "TRACE": str(tmp_path / "trace"),
+            "CORSIA_ANALYTICS_DISABLE": "1",
+        },
+        timeout=60,
+    )
+
+
+def child_calls(tmp_path: Path) -> list[list[str]]:
+    """Return ``[kind, workspace, state root, directory]`` for each child."""
+    return [line.split("\t") for line in (tmp_path / "trace").read_text().splitlines()]
+
+
+def installed_roots(tmp_path: Path) -> tuple[str, str]:
+    with (tmp_path / "agents" / "com.corsia.prod.plist").open("rb") as plist_file:
+        identity = plistlib.load(plist_file)["EnvironmentVariables"]
+    return identity["CORSIA_WORKSPACE"], identity["CORSIA_STATE_DIR"]
+
+
+def test_side_checkout_env_file_roots_reach_every_child(tmp_path):
+    """Plain NAME=value roots in a side checkout's .env select its identity."""
+    workspace = (tmp_path / "side-workspace").resolve()
+    state_root = (tmp_path / "side-state").resolve()
+
+    proc = side_checkout_run(
+        tmp_path,
+        f"CORSIA_WORKSPACE={workspace}\nCORSIA_STATE_DIR={state_root}\n",
+        "service",
+        "install",
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    side = (str(workspace), str(state_root))
+    assert installed_roots(tmp_path) == side
+    calls = child_calls(tmp_path)
+    assert "identity" in {call[0] for call in calls}
+    assert {(ws, state) for _, ws, state, _ in calls} == {side}
+
+
+@pytest.mark.parametrize("spelling", ["symlinked-parent", "trailing-slash", "tilde"])
+def test_side_checkout_env_file_roots_accept_another_spelling(tmp_path, spelling):
+    """Other spellings of a folder install the same resolved pair."""
+    real = (tmp_path / "real").resolve()
+    real.mkdir()
+    if spelling == "symlinked-parent":
+        (tmp_path / "link").symlink_to(real, target_is_directory=True)
+        prefix, suffix = str(tmp_path / "link"), ""
+    elif spelling == "trailing-slash":
+        prefix, suffix = str(real), "/"
+    else:
+        # Quoted in the env file, so the shell leaves the tilde for Python.
+        real = (tmp_path / "home").resolve()
+        prefix, suffix = "~", ""
+
+    proc = side_checkout_run(
+        tmp_path,
+        f'CORSIA_WORKSPACE="{prefix}/side-workspace{suffix}"\n'
+        f'CORSIA_STATE_DIR="{prefix}/side-state{suffix}"\n',
+        "service",
+        "install",
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert installed_roots(tmp_path) == (
+        str(real / "side-workspace"),
+        str(real / "side-state"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "kind"),
+    [
+        (("user", "add"), "cli user add"),
+        (("token", "create"), "cli token create"),
+        (("logs",), "identity"),
+    ],
+    ids=["user-add", "token-create", "logs"],
+)
+def test_side_checkout_env_file_roots_reach_account_and_log_commands(
+    tmp_path, args, kind
+):
+    """Commands outside the service lifecycle receive the .env pair too."""
+    workspace = (tmp_path / "side-workspace").resolve()
+    state_root = (tmp_path / "side-state").resolve()
+
+    proc = side_checkout_run(
+        tmp_path,
+        f"CORSIA_WORKSPACE={workspace}\nCORSIA_STATE_DIR={state_root}\n",
+        *args,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    calls = child_calls(tmp_path)
+    assert kind in {call[0] for call in calls}
+    assert {(ws, state) for _, ws, state, _ in calls} == {
+        (str(workspace), str(state_root))
+    }
+
+
+def test_side_checkout_relative_roots_are_anchored_to_the_caller(tmp_path):
+    """A relative folder means the same place for a child run from backend/."""
+    caller = (tmp_path / "caller").resolve()
+    caller.mkdir()
+
+    proc = side_checkout_run(
+        tmp_path,
+        "CORSIA_WORKSPACE=side-workspace\nCORSIA_STATE_DIR=side-state\n",
+        "service",
+        "install",
+        cwd=caller,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    side = (str(caller / "side-workspace"), str(caller / "side-state"))
+    calls = child_calls(tmp_path)
+    assert {"check", "cli token service", "identity"} <= {call[0] for call in calls}
+    assert {(ws, state) for _, ws, state, _ in calls} == {side}
+    mint = next(call for call in calls if call[0] == "cli token service")
+    assert mint[3] == str((REPO_ROOT / "backend").resolve())
+    assert installed_roots(tmp_path) == side
+
+
+@pytest.mark.parametrize("name", ["CORSIA_WORKSPACE", "CORSIA_STATE_DIR"])
+def test_side_checkout_naming_one_root_exports_nothing(tmp_path, name):
+    """One plain name stays a shell variable and lifecycle commands refuse."""
+    env_file_text = f"{name}={tmp_path / 'side-root'}\n"
+
+    proc = side_checkout_run(tmp_path, env_file_text, "user", "add")
+
+    assert proc.returncode == 0, proc.stderr
+    assert {(ws, state) for _, ws, state, _ in child_calls(tmp_path)} == {("", "")}
+
+    lifecycle = tmp_path / "lifecycle"
+    lifecycle.mkdir()
+    refused = side_checkout_run(lifecycle, env_file_text, "service", "install")
+
+    assert refused.returncode != 0
+    assert (
+        f"Lifecycle mutation from noncanonical checkout {lifecycle.resolve()}/checkout "
+        "requires explicit CORSIA_WORKSPACE and CORSIA_STATE_DIR; refusing the "
+        "machine bootstrap identity."
+    ) in refused.stderr
+    assert not (lifecycle / "agents").exists()
+
+
+def test_canonical_checkout_ignores_a_plain_workspace_line_in_env_file(tmp_path):
+    """The installed checkout keeps the bootstrap identity over an unexported name."""
+    home = machine_bootstrap(tmp_path)
+    checkout = fake_checkout(home / ".corsia")
+    (checkout / ".env").write_text(f"CORSIA_WORKSPACE={tmp_path / 'other-workspace'}\n")
+
+    proc = subprocess.run(
+        ["bash", str(checkout / "scripts" / "corsia"), "service", "install"],
+        capture_output=True,
+        text=True,
+        env={
+            "HOME": str(home),
+            "PATH": isolated_unloaded_service_path(tmp_path),
+            "BACKEND_PORT": "3999",
+            "LAUNCH_AGENTS_DIR": str(tmp_path / "agents"),
+            "CORSIA_ANALYTICS_DISABLE": "1",
+        },
+        timeout=60,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert installed_roots(tmp_path) == (
+        str((tmp_path / "bootstrap-workspace").resolve()),
+        str((tmp_path / "bootstrap-state").resolve()),
+    )
+
+
 @pytest.mark.parametrize(
     ("selected_workspace", "selected_state"),
     [
