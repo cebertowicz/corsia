@@ -189,14 +189,22 @@ def test_the_latest_runs_agents_are_found_from_the_runs_and_not_from_every_plan(
     assert all("SEARCH n USING" in text and "(id=?)" in text and "owner_kind=?" not in text for text in plans), plans
 
 
+def noting(paths: list, read):
+    """``read``, with each path it is given added to ``paths``."""
+    def note_and_read(path):
+        paths.append(path)
+        return read(path)
+
+    return note_and_read
+
+
 @pytest.fixture
 def validated(monkeypatch) -> list:
     """The skill files validated whole, in order."""
     from core import skill_scanning
 
     read: list = []
-    validate = skill_scanning.validate_skill_file
-    monkeypatch.setattr(skill_scanning, "validate_skill_file", lambda path: read.append(path) or validate(path))
+    monkeypatch.setattr(skill_scanning, "validate_skill_file", noting(read, skill_scanning.validate_skill_file))
     return read
 
 
@@ -217,8 +225,7 @@ def test_naming_the_skills_wanted_validates_only_those_and_picks_the_whole_reads
         events.clear()
         validated.clear()
         opened: list = []
-        name_of = skill_scanning.plain_name
-        monkeypatch.setattr(skill_scanning, "plain_name", lambda path: opened.append(path) or name_of(path))
+        monkeypatch.setattr(skill_scanning, "plain_name", noting(opened, skill_scanning.plain_name))
         wanted = WantedSkills(frozenset({INVOICE}))
         named = {row.name: row.path for row in resolve_effective_skills(**asked, wanted=wanted).included}
         assert {path.parent.name for path in validated} == {INVOICE} and len(validated) == 3 and not events
