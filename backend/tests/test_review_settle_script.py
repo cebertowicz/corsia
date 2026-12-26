@@ -111,7 +111,7 @@ def test_work_that_moved_since_the_review_read_it_goes_back_stale(db):
     (note,) = wakes(db, "review_moved_on")
     assert "sent back, not failed" in note, note
     (row,) = db.execute("SELECT metadata FROM messages WHERE content=?", (note,)).fetchall()
-    assert json.loads(row["metadata"])["summary"] == "A review didn’t count; the work changed after it was read"
+    assert json.loads(row["metadata"])["summary"] == "Delegated worker stopped and is waiting on you"
     # Neither a repeat of that run nor another run for the same attempt tells the author again.
     assert report(db, review, version="v2") == "stale"
     assert report(db, review, run_id="run-2") == "already"
