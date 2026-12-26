@@ -358,8 +358,9 @@ def test_close_refuses_a_step_the_system_did_not_open_or_an_empty_reason(db):
     assert row(db, step)["state"] == "pending"
 
 
-def test_a_step_end_is_not_news_once_the_plan_is_paused(db):
-    """The active-plan check runs before the step rule, so a pause still silences the wake at claim."""
+def test_a_step_end_stays_news_and_starts_no_turn_once_the_plan_is_paused(db):
+    """A pause holds the wake for the agent's next digest instead of dropping it (#4487)."""
+    from infra.thread_inputs import start_idle_turn
     from plans import wake_currency
 
     plan = owner_plan(db)
@@ -374,7 +375,8 @@ def test_a_step_end_is_not_news_once_the_plan_is_paused(db):
     )
     db.commit()
 
-    assert not wake_currency.is_current("owner", condition, db=db)
+    assert wake_currency.is_current("owner", condition, db=db)
+    assert start_idle_turn("owner", turn_id="t", boot_epoch="b", started_at="t", db=db) is None
 
 
 def test_an_agent_asked_person_task_closing_with_nothing_to_do_wakes_no_one(db):

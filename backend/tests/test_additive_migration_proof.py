@@ -42,6 +42,11 @@ def _version_208() -> sqlite3.Connection:
 _FIXTURES = {208: _version_208}
 # The guard and body-pin proof share this mapping so neither can drift.
 _PINNED_BODIES = {
+    235: '''
+    def step(conn):
+        conn.execute(CREATE_TABLE)
+        conn.execute(CREATE_INDEX)
+    ''',
     209: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

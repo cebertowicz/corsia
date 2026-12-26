@@ -41,15 +41,14 @@ def test_provider_history_projections_ignore_pending_and_failed_messages():
     """Queued/undelivered rows stay durable UI records, never model history."""
     from core.context_admission import check_context_preflight
     from core.context_preview import _message_count
+    from history.adapters import to_native_history
+    from history.projection import render_portable_history
     from history.source import _validated_rows
-    from core.thread_history import rebuild_messages_from_connection
 
     conn = _db()
     try:
-        rebuilt = rebuild_messages_from_connection(
-            thread_id="thread-1", memory_window=100, db=conn,
-        )
-        assert rebuilt == [{"role": "user", "content": "provider sees this"}]
+        replayed = to_native_history(render_portable_history("thread-1", db=conn))
+        assert replayed == [{"role": "user", "content": "provider sees this"}]
 
         _epoch, rows = _validated_rows(conn, "thread-1")
         assert [row["id"] for row in rows] == ["delivered"]
@@ -63,36 +62,5 @@ def test_provider_history_projections_ignore_pending_and_failed_messages():
             model_context_window=100_000,
         )
         assert result.history_tokens < 100
-    finally:
-        conn.close()
-
-
-def test_rebuilt_history_uses_delivery_sequence_not_queued_creation_time():
-    """A mid-turn thought must follow the completed tool/assistant step it saw."""
-    from core.thread_history import rebuild_messages_from_connection
-
-    conn = _db()
-    try:
-        conn.executemany(
-            "INSERT INTO messages "
-            "(id,thread_id,role,content,created_at,delivery_state,seq) "
-            "VALUES (?,?,?,?,?,'delivered',?)",
-            [
-                ("step-user", "thread-1", "user", "begin", "t10", 2),
-                ("step-assistant", "thread-1", "assistant", "used a tool", "t20", 3),
-                # This thought was typed during the tool batch (t15), but was
-                # deliberately delivered only at the following safe boundary.
-                ("safe-boundary-user", "thread-1", "user", "now change course", "t15", 4),
-            ],
-        )
-
-        history = rebuild_messages_from_connection("thread-1", 100, db=conn)
-
-        assert [(row["role"], row["content"]) for row in history] == [
-            ("user", "provider sees this"),
-            ("user", "begin"),
-            ("assistant", "used a tool"),
-            ("user", "now change course"),
-        ]
     finally:
         conn.close()

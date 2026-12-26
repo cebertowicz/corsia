@@ -142,6 +142,11 @@ def _artifact_line(row: dict[str, Any]) -> str:
         return identity + _one_line(_compact(row))
 
 
+def rendered_unreadable(header: str, text: str) -> bool:
+    """Whether a renderer above fell back to showing a column it could not read."""
+    return text.startswith(f"{header}\n{_UNREADABLE_MARKER}")
+
+
 def _unreadable(header: str, raw: str) -> str:
     return "\n".join((header, _UNREADABLE_MARKER, _one_line(raw)))
 
