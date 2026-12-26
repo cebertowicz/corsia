@@ -24,6 +24,7 @@ from infra.thread_confinement import Reader
 from registry import models, service
 from tools.artifact_tool_helpers import artifact_file, handover_refusal, other_project_refusal, record_refusal, tool_path
 from tools.document_comment_target import document_refusal
+from tools.host_path_policy import ordinary_host_path_denial
 from tools.project_fence import setup_refusal
 
 #: Routes that hold the calling agent themselves (``api/delegation_docs``, ``api/doc_reviews``).
@@ -214,7 +215,10 @@ class _Check:
         except (HTTPException, ValueError):  # the route refuses it
             return None
         file = str(path.resolve(strict=False))
-        return other_project_refusal(self.actor, file, db=self.db, names={file: str(path)})
+        if refusal := other_project_refusal(self.actor, file, db=self.db, names={file: str(path)}):
+            return refusal
+        denial = ordinary_host_path_denial(path, for_write=True)
+        return f"`{path}` can't be written. {denial}" if denial else None
 
     def set_up(self, project_id: str | None, body: dict[str, Any]) -> str | None:
         """The project whose folders change, and each folder it would be given."""
