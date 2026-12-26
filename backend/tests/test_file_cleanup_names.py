@@ -121,8 +121,9 @@ def test_a_local_only_project_whose_folder_is_lost_closes_every_folder_no_projec
 def test_counts_name_five_projects():
     held = Counter({"a": 1, 'b"': 4, "c": 2, "d": 3, "e": 1, "f": 1, "g": 1})
     night = "2026-12-25"
-    note, named = corsia_note(night, {"failures": {}, "stuck": {"/x": None}, "undeclared": {}}, Counter(), {},
-                              {"stuck": held, "undeclared": Counter()})
+    untold = {"failures": {}, "wanted": {}, "stuck": {"/x": None}, "undeclared": {}}
+    note, named = corsia_note(night, untold, Counter(), {},
+                              {"wanted": Counter(), "stuck": held, "undeclared": Counter()})
     assert named == [("stuck", "/x")]
     assert 'It could not remove 13 entries, not named here: held in projects set to Local models only ' \
            '("b\\"": 4, "d": 3, "c": 2, "a": 1, "e": 1, and 2 more).' in note
@@ -174,7 +175,12 @@ def test_a_night_whose_notes_fail_twice_ends_and_the_next_night_runs(db, workspa
     run.run_once(db, now)
     assert len(calls) == 2 and [event["result"] for event in attempts(db)] == ["failed", "failed"]
     run.run_once(db, now + DAY)
-    assert quoted("stray.txt") in notes(db)[-1]
+    night = day.night_label(day.record_key(now.date()))
+    told = f"The cleanup of {night} did not finish. Cause, for a problem report: {quoted(result['failure'])}."
+    assert quoted("stray.txt") in notes(db)[-1] and told in notes(db)[-1]
+    consume(db)
+    run.run_once(db, now + 2 * DAY)
+    assert told not in notes(db)[-1]
 
 
 def test_notes_the_app_stopped_before_are_written_before_the_new_night(db, workspace, owner, monkeypatch):
@@ -191,3 +197,21 @@ def test_notes_the_app_stopped_before_are_written_before_the_new_night(db, works
     assert written == [day.night_label(day.record_key(at.date())) for at in (now, later)]
     assert state(db, now)[1]["notes_written"] and state(db, later)[0] == "ok"
     assert [event["result"] for event in attempts(db)] == ["ok", "ok"]
+
+
+def test_the_still_needed_and_failed_night_lines_read_right_for_one_and_for_several():
+    empty = {"failures": {}, "wanted": {}, "stuck": {}, "undeclared": {}}
+    none = {kind: Counter() for kind in ("wanted", "stuck", "undeclared")}
+
+    def report(untold, withheld):
+        return corsia_note("2026-12-25", empty | untold, Counter(), {}, none | withheld)[0]
+
+    assert report({"wanted": {"/h/a": None, "/h/b": None}}, {}) == (
+        "File cleanup, night of 2026-12-25: It moved 2 entries aside and could not put them back, for example because "
+        "something new has the same name. Treat them as still needed: don't delete them. "
+        'They are at "/h/a", "/h/b", and can be moved back under another name.')
+    assert report({}, {"wanted": Counter({None: 1})}).endswith(
+        f"Treat it as still needed: don't delete it. It is {UNKNOWN}.")
+    assert report({"failures": {"2026-12-25": "the disk is full"}}, {}) == (
+        "File cleanup, night of 2026-12-25: It failed and its one retry did not finish. It runs again the next night. "
+        'Cause, for a problem report: "the disk is full".')

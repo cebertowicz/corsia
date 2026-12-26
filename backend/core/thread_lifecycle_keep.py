@@ -64,7 +64,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     """Answer KEPT, NOT_KEPT, PROTECTED or UNKNOWN for each path, reading the reader once.
 
     One ``WorkAreas`` for the batch, one ``entries_for``, one ``collect_marks`` and
-    one rollout date, then the reader's own ``keep_state`` and ``leave_date`` per
+    one first wait, then the reader's own ``keep_state`` and ``leave_date`` per
     entry. Nothing is built at all for an empty list.
 
     The reader keys its answers by the text of each path it is given. ``given`` is
@@ -88,7 +88,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         if not areas.valid:  # The ownership lookup failed on the way here.
             return _unknown(paths)
         marks = reader.collect_marks(db, list(locations.values()), areas=areas, index=index)
-        rollout = reader.rollout_date(db)
+        wait = reader.first_wait(db, [entry for _root, entry in locations.values()])
     except _UNREADABLE as exc:
         logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)
         return _unknown(paths)
@@ -107,7 +107,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
             )
             if state is None:  # The reader refuses the entry: not one of its own.
                 continue
-            leave, _shown = reader.leave_date(state, db, now, rollout=rollout)
+            leave, _shown = reader.leave_date(state, db, now, wait=wait)
             answers[entry] = KEPT if state["kept"] and leave > now else NOT_KEPT
         except _UNREADABLE as exc:
             logger.warning("Keep reader could not answer for {}: {!r}", entry, exc)

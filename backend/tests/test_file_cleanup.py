@@ -56,7 +56,7 @@ def test_nothing_leaves_in_the_fourteen_days_after_rollout(isolated_db, workspac
     connection = get_db()
     entry = make_folder(agent / "working" / "draft")
     rollout = newest(entry) + 20 * DAY  # Its own 7 days are long past by the time it may go.
-    activate(connection, rollout)
+    activate(connection, rollout, everything=True)
 
     report = cleanup.run_cleanup(connection, now=rollout + 14 * DAY + offset)
 
@@ -183,14 +183,30 @@ def test_an_attached_file_stays(db, agent):  # noqa: F811
 
 # --- links ------------------------------------------------------------------
 
-def test_a_link_leaves_as_a_link_and_what_it_names_stays(db, workspace, agent):  # noqa: F811
-    target = make_folder(workspace / "elsewhere")
+@pytest.mark.parametrize("leads_to", ["a folder elsewhere", "nothing", "an entry beside it", "another agent's entry"])
+def test_an_entry_that_is_a_link_stays_wherever_it_leads(db, workspace, agent, leads_to):  # noqa: F811
+    target = {"a folder elsewhere": workspace / "elsewhere", "nothing": workspace / "gone",
+              "an entry beside it": agent / "working" / "beside",
+              "another agent's entry": agent.parent / "another-agent" / "working" / "theirs"}[leads_to]
+    if leads_to != "nothing":
+        make_folder(target)
     link = agent / "working" / "shortcut"
-    link.symlink_to(target, target_is_directory=True)
+    link.symlink_to(target)
 
     report = cleanup.run_cleanup(db, now=SOON)
 
-    assert report.removed == [link] and not link.is_symlink()
+    in_a_work_area = leads_to in ("an entry beside it", "another agent's entry")
+    assert link.is_symlink() and report.removed == ([target] if in_a_work_area else [])
+    assert not report.unread and not report.refused and not report.kept
+    assert all(listed.path != link for entries in report.leaving.values() for listed in entries)
+
+
+def test_a_link_inside_a_folder_leaves_with_it_and_what_it_names_stays(db, workspace, agent):  # noqa: F811
+    target = make_folder(workspace / "elsewhere")
+    folder = make_folder(agent / "working" / "results")
+    (folder / "shortcut").symlink_to(target, target_is_directory=True)
+
+    assert cleanup.run_cleanup(db, now=SOON).removed == [folder] and not folder.exists()
     assert (target / "top.txt").exists() and (target / "sub" / "result.txt").exists()
 
 
@@ -218,9 +234,9 @@ def test_nothing_is_removed_until_the_cleanup_is_activated(isolated_db, workspac
 
 def test_activating_twice_never_moves_the_rollout_date(isolated_db, workspace):  # noqa: F811
     connection = get_db()
-    first = activate(connection, SOON)
+    first = activate(connection, SOON, everything=True)
 
-    assert activate(connection, SOON + 5 * DAY) == first == SOON.isoformat()
+    assert activate(connection, SOON + 5 * DAY, everything=True) == first == SOON.isoformat()
 
 
 def test_a_run_needs_a_clean_connection(db):  # noqa: F811

@@ -20,11 +20,12 @@ from core.correction_erase import erase_gone_documents
 from core.thread_lifecycle import (
     LifecycleConfig,
     RetentionReport,
-    RETIRED_WORKER_REASONS,
     _iso,
     _row_get,
     _thread_dir,
 )
+from core.thread_lifecycle_workers import RETIRED_WORKER
+from core.thread_lifecycle_working import protected_working_dirs, taken_if_there_before, was_there_before
 from infra.database import write_transaction
 from infra.tool_retention_marker import TOOL_TRIM_MARKER, TOOL_TRIM_CONTENT_SQL
 
@@ -38,11 +39,6 @@ TOOL_TRIM_BATCH_SIZE = 100
 TOOL_TRIM_BATCH_CHARS = 16 * 1024 * 1024
 TOOL_TRIM_BATCH_SECONDS = 0.25
 _clock = time.monotonic
-_RETIRED_WORKER = (
-    "COALESCE(lifecycle_state, 'active') = 'archived' "
-    f"AND archived_reason IN ({', '.join(repr(r) for r in RETIRED_WORKER_REASONS)}) AND spawned_by IS NOT NULL "
-    "AND COALESCE(agent_enabled, 0) = 0"
-)
 
 # Kept as one predicate so the unlocked candidate read and each writer-side
 # recheck cannot drift on which payloads retention may replace, and built from
@@ -251,41 +247,6 @@ def _remove_empty_dir(path: Path) -> bool:
     return True
 
 
-def _protected_working_dirs(db) -> tuple[set[Path], set[Path]]:
-    """Read active and always-protected paths once, with their ancestors.
-
-    A settled worker retains every active identity, including a released
-    ephemeral one. Every eligible thread retains durable active identities and
-    open-ask targets. The one query keeps the two protection classes in sync.
-    """
-    from plans.public import open_asks_sql
-
-    open_ask_paths = open_asks_sql(
-        "i.path, 0 AS active_identity, 1 AS always_protected",
-        joins="JOIN artifact_identities i ON i.id=l.artifact_id",
-        by="all",
-    ) + " AND i.path IS NOT NULL AND i.path != ''"
-    rows = db.execute(
-        "SELECT path, 1 AS active_identity, "
-        "retention='durable' AS always_protected "
-        "FROM artifact_identities "
-        "WHERE state='active' AND path IS NOT NULL AND path != '' "
-        "UNION " + open_ask_paths
-    ).fetchall()
-    active_dirs: set[Path] = set()
-    always_dirs: set[Path] = set()
-    for row in rows:
-        if "://" in row["path"]:
-            continue
-        path = Path(row["path"]).expanduser().resolve(strict=False)
-        paths = {path, *path.parents}
-        if row["active_identity"]:
-            active_dirs.update(paths)
-        if row["always_protected"]:
-            always_dirs.update(paths)
-    return active_dirs, always_dirs
-
-
 def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
                       report: RetentionReport) -> None:
     """Trim stale top-level ``working/`` units for eligible threads.
@@ -296,6 +257,8 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     durable identities or open-ask targets in every eligible thread preserve
     units. Removal re-judges entries before unlinking; filesystem
     errors keep and log the unit, while ``working_files_trimmed`` counts whole removals.
+    Once the nightly file cleanup has started for a folder, less goes from it and then
+    nothing (``core.thread_lifecycle_working``).
     A unit that is stale goes only if the Keep reader does not hold it
     (``core.thread_lifecycle_keep``); one it cannot answer about is kept and counted.
     """
@@ -305,12 +268,13 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     busy = active_turn_thread_ids(db=db)
     rows = db.execute(
         "SELECT id, project_id, "
-        f"CASE WHEN {_RETIRED_WORKER} THEN 1 ELSE 0 END AS retired_worker "
+        f"CASE WHEN {RETIRED_WORKER} THEN 1 ELSE 0 END AS retired_worker "
         "FROM threads WHERE COALESCE(lifecycle_state, 'active') IN ('active', 'dormant') "
-        f"OR ({_RETIRED_WORKER})",
+        f"OR ({RETIRED_WORKER})",
     ).fetchall()
-    active_identity_dirs, always_protected_dirs = _protected_working_dirs(db)
+    active_identity_dirs, always_protected_dirs = protected_working_dirs(db)
     cutoff = (now - timedelta(days=cfg.working_ttl_days)).timestamp()
+    there_before = taken_if_there_before(db, now, report)
     working_roots: dict[str, Path] = {}
     stale: list[Path] = []
     for r in rows:
@@ -327,6 +291,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
         working_roots[sid] = working
         if sid in busy:
             continue
+        before = there_before.finished_helpers if _row_get(r, "retired_worker") else there_before.others
         try:
             working_stat = _lstat_or_none(working)
             if working_stat is None or not stat.S_ISDIR(working_stat.st_mode):
@@ -344,7 +309,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
                         or (_row_get(r, "retired_worker")
                             and resolved_unit in active_identity_dirs)):
                     continue
-                if not _unit_is_stale(unit, cutoff):
+                if not (was_there_before(unit, before) and _unit_is_stale(unit, cutoff)):
                     continue
             except OSError as exc:
                 _record_trim_error(report, unit, exc)

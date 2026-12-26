@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
+import sqlite3
+from typing import NamedTuple
 
 from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
@@ -14,6 +17,8 @@ from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
 from registry.script_holds import SCRIPT, registered_scripts, script_marks
 from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
+
+log = logging.getLogger(__name__)
 
 
 def _date(value: str) -> datetime:
@@ -160,19 +165,72 @@ def rollout_date(db) -> str:
     return row[0]
 
 
-def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
-    """Return the entry's leave instant and whether its pane date is visible."""
+def agent_of(path: Path) -> str | None:
+    """The agent whose folder this is or holds this path, at its top or in a folder there."""
+    return next((folder.name for folder in (path, *path.parents[:2]) if folder.parent.name == ".threads"), None)
+
+
+class FirstWait(NamedTuple):
+    """What the nightly cleanup covers, and how long that stays after its start whatever its age, as threads are now."""
+
+    rollout: datetime
+    helpers: datetime | None  # what finished helpers' files wait from; None before any start
+    everything: bool  # the cleanup has started for every work area
+    finished: frozenset[str]  # the finished helpers among the agents asked about
+
+    def covers(self, agent: str | None) -> bool:
+        """Whether the cleanup handles this agent's folder, or with None, the shared working folders."""
+        return self.everything or (self.helpers is not None and agent in self.finished)
+
+    def ends(self, entry: Path) -> datetime:
+        # FK9 sets 14 days for every entry: a creation time can't show that one is new, because a save
+        # can replace a file and an old file can be moved into a new folder. A finished helper's
+        # entries wait 7: approved file keep and cleanup design, project owner's decision 2026-12-25.
+        if self.helpers is not None and agent_of(entry) in self.finished:
+            return self.helpers + timedelta(days=7)
+        return self.rollout + timedelta(days=14)
+
+
+def first_wait(db, entries: Iterable[Path] | None = None) -> FirstWait:
+    """The first wait for a batch of entries, or for every finished helper's, reading threads once.
+
+    Never stored: a helper that is started again has the longer wait again and is covered no
+    more, and so is any agent whose thread is missing or can't be read. Raises without a
+    readable rollout date, as ``keep_file`` then refuses.
+    """
+    from core.file_cleanup_state import read_starts
+    from core.thread_lifecycle_workers import RETIRED_WORKER
+
+    rollout, starts = _date(rollout_date(db)), read_starts(db)
+    helpers = starts.helpers or (rollout if starts.everything else None)
+    asked, agents = "", tuple[str, ...]()
+    if entries is not None:
+        named = {agent for entry in entries if (agent := agent_of(entry)) is not None}
+        if not named:
+            return FirstWait(rollout, helpers, starts.everything, frozenset())
+        asked, agents = "id IN (SELECT value FROM json_each(?)) AND ", (json.dumps(sorted(named)),)
+    try:
+        finished = db.execute(f"SELECT id FROM threads WHERE {asked}{RETIRED_WORKER}", agents).fetchall()
+    except sqlite3.Error as error:
+        if entries is None:
+            raise  # A night that can't tell whose files it covers has failed.
+        log.warning("finished helpers could not be read: %s", type(error).__name__)
+        finished = []
+    return FirstWait(rollout, helpers, starts.everything, frozenset(row[0] for row in finished))
+
+
+def leave_date(state: dict, db, now: datetime, *, wait: FirstWait | None = None) -> tuple[datetime, bool]:
+    """Return the entry's leave instant and whether its pane date is visible.
+
+    A caller with many entries reads their ``first_wait`` once and passes it.
+    """
     # Approved file keep and cleanup design, project owner's decision 2026-12-01:
     # FK4 sets 90 days for kept entries; FK1 sets 7 days for unkept entries.
     if state["kept"]:
         leave = max(state["last_change"], state["kept_at"]) + timedelta(days=90)
     else:
         leave = state["last_change"] + timedelta(days=7)
-    if rollout is None:
-        rollout = rollout_date(db)
-    # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
-    # under the same approved design and project owner's decision above.
-    # The floor holds for every entry: a creation time can't show that one is new,
-    # because a save can replace a file and an old file can be moved into a new folder.
-    leave = max(leave, _date(rollout) + timedelta(days=14))
+    wait = wait or first_wait(db, [state["entry"]])
+    leave = max(leave, wait.ends(state["entry"]))
+    # FK5 sets the 14-day display window, under the same approved design and decision.
     return leave, not state["kept"] or leave <= now + timedelta(days=14)

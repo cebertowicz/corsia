@@ -20,6 +20,7 @@ from registry.doc_freshness import artifact_freshness
 from registry.document_supervisor import is_multi_person, ownership as document_ownership
 from registry.instruction_owners import owner_agents_at
 from registry.identity_bridge import written_row
+from registry.removal_needed import opened_missing
 
 #: Typed ``detail.code`` of the 415 a text open answers for an image file.
 IMAGE_FILE_CODE = "image_file"
@@ -69,6 +70,7 @@ def checked_read_path(path: str, project_id: str | None, db) -> tuple[Path, list
         return checked_read(path, bases, db=db), bases
     except ReadRefused as exc:
         if exc.reason == "missing":
+            opened_missing(path, "person")
             raise missing_file(exc) from exc
         detail = "Path is outside this scope's roots" if exc.reason == "outside" else "Not a file"
         raise HTTPException(400, detail) from exc

@@ -165,7 +165,7 @@ def _mark(path: Path, *, thread_id: str | None, db) -> None:
     write_keep(path, kind="agent", by_id=thread_id, source="manual", db=db)
 
 
-def _answer(path: str, entry: Path, db, *, rollout: str, areas, location) -> str:
+def _answer(path: str, entry: Path, db, *, areas, location) -> str:
     """Read back what stays and when it leaves, from the Files list's own reader."""
     from registry.keep_state import keep_state, leave_date
 
@@ -173,7 +173,7 @@ def _answer(path: str, entry: Path, db, *, rollout: str, areas, location) -> str
     state = keep_state(str(entry), db, now, areas=areas, location=location)
     if state is None:  # Not reachable after the entry check; refuse rather than guess.
         return NOT_AN_ENTRY.format(path=path)
-    leave, _shown = leave_date(state, db, now, rollout=rollout)
+    leave, _shown = leave_date(state, db, now)
     return json.dumps({
         "path": path,
         "entry": str(entry),
@@ -252,7 +252,7 @@ def keep_file(
         _mark(target, thread_id=thread_id, db=db)
         entry = location[1]
         try:
-            return _answer(path, entry, db, rollout=rollout, areas=areas, location=location)
+            return _answer(path, entry, db, areas=areas, location=location)
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
             return READBACK_FAILED.format(entry=entry, error=error)
     finally:

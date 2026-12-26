@@ -139,8 +139,8 @@ def test_a_new_file_made_before_a_restart_settles_survives_with_its_registration
         assert settled["finished"] == [str(path)] and seen["deleted"] == [str(path)]
         assert holding_folders(workspace) == []
     else:  # Its name is taken, so the old file waits where it is.
-        assert settled["held"] == [str(path)] and seen["deleted"] == []
         (holding,) = holding_folders(workspace)
+        assert settled["held"] == [str(holding / path.name)] and seen["deleted"] == []
         assert (holding / path.name).read_text() == "the contents"
 
 

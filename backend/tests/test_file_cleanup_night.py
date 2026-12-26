@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from core.file_cleanup_state import load_state
+from core.file_cleanup_state import HELPERS_ACTIVATED, load_state
 from infra.message_link_keep import LINK_VISIBILITY_PATH
 from infra.queries import insert_message
 from infra.settings import set_setting
@@ -58,8 +58,10 @@ def test_seeded_rollout_is_not_activation(db, agent):
     db.execute("DELETE FROM settings WHERE key='file_cleanup'")
     db.commit()
     assert db.execute("SELECT 1 FROM file_cleanup_rollout").fetchone() is not None
-    run.run_once(db, local(WHEN))
-    assert state(db, WHEN) == (None, {}) and file.exists()
+    run.run_once(db, local(WHEN), recovery_only=True)
+    assert state(db, WHEN) == (None, {}) and file.exists() and load_state(db) == {}
+    run.run_once(db, local(WHEN))  # The normal check starts the cleanup, and that run removes nothing.
+    assert state(db, WHEN) == (None, {}) and file.exists() and set(load_state(db)) == {HELPERS_ACTIVATED}
 
 
 def test_start_minute_sleep_and_new_local_day(db):

@@ -84,9 +84,12 @@ def test_a_cancelled_script_holds_nothing(db, agent, owner):  # noqa: F811
 
 
 @pytest.mark.parametrize("moment", ["before the second walk", "after the move", "as the lock is taken"])
-def test_a_script_paused_during_the_run_counts_from_its_pause(db, agent, owner, at, moment):  # noqa: F811
-    """The last check judges a paused script by its date, so an old pause does not hold and a new one does."""
-    entry = make_folder(agent / "working" / "tool")
+def test_a_script_paused_during_the_run_counts_from_its_pause(db, workspace, owner, at, moment):  # noqa: F811
+    """The last check judges a paused script by its date, so an old pause does not hold and a new one does.
+
+    In a shared folder, because an agent is warned again before an item of its own leaves on a new date.
+    """
+    entry = make_folder(workspace / "working" / "tool")
     script = make_file(entry / "run.py")
     ran = at(moment, lambda: pause_script(db, register_script(db, owner, script), WHEN - 91 * DAY))
 
