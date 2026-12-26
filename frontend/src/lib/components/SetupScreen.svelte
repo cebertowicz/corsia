@@ -60,7 +60,7 @@
 	let finishing = $state(false), showAdd = $state(false), openProvider = $state<HostProvider | null>(null);
 	// The subscriptions answer; null until answered (or skipped, or a resumed setup), when every CLI row shows.
 	// toolsOff: tools turned off from a row before the question was answered; nothing is recorded for them.
-	let picks = $state<SetupPicks | null>(null), toolsOff = $state<string[]>([]), confirmLocalStop = $state(false), localStopFailed = $state(false), confirmConnect = $state(false), localOffFailed = $state<{ reference?: string } | undefined>();
+	let picks = $state<SetupPicks | null>(null), toolsOff = $state<string[]>([]), confirmLocalStop = $state(false), localStopFailed = $state<{ reference?: string } | undefined>(), confirmConnect = $state(false), localOffFailed = $state<{ reference?: string } | undefined>();
 	const connectFlow = createSetupConnect({ token: () => get(token), sources: () => sources, refreshSources });
 	const canConnect = shellInfo() !== null;
 	let preauthLocal = $state<LocalRowState | undefined>();
@@ -100,7 +100,7 @@
 	]);
 	const localRow = $derived(setupLocalRow({ source: local, pick: localPick.pick, eligible, downloading, preparing: localPreparing || localBusy || localPick.pick?.state === 'checking', ready: localReady, startError: localStartError, startFix, startReference: localStartReference, freeDisk: status.free_disk_gb,
 		cloudReady, confirmingStop: confirmLocalStop, turnOffFailed: localOffFailed, stopFailed: localStopFailed, start: () => void startLocal(), stop: () => void stopLocal(), check: () => void checkLocal(),
-		confirmStop: (next) => { confirmLocalStop = next; if (next) localStopFailed = false; }, turnOff: () => void turnOffLocal() }));
+		confirmStop: (next) => { confirmLocalStop = next; if (next) localStopFailed = undefined; }, turnOff: () => void turnOffLocal() }));
 	const aiRows = $derived.by((): AiRow[] => {
 		const rows = CLI_VENDORS.filter((vendor) => cliSignedIn(vendor) || cliPicked(vendor)).map((vendor): AiRow => {
 			const source = sources.find((row) => row.source === vendor);
@@ -212,7 +212,7 @@
 	async function readLocalProgress() { preauthLocal = (await readPreauthLocal()) ?? preauthLocal; }
 	async function startLocal() {
 		if (!eligible || localBusy) return;
-		localBusy = true; localStopFailed = false; localStartError = ''; localStartReference = ''; startFix = undefined;
+		localBusy = true; localStopFailed = undefined; localStartError = ''; localStartReference = ''; startFix = undefined;
 		try {
 			const current = get(token);
 			const { result, reference, fix } = await requestLocalStart();
@@ -224,8 +224,9 @@
 	}
 	async function stopLocal() {
 		if (!get(token)) { await apiFetch('/api/setup/local-download/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return; }
-		localStopFailed = false;
-		try { await cancelLocalDownload(); } catch { localStopFailed = true; }
+		localStopFailed = undefined;
+		// Nothing changed when it fails, and the download's own poll keeps the row current: a refresh that failed too would drop the catalog and hold the switch.
+		try { await cancelLocalDownload(); } catch (caught) { localStopFailed = { reference: (caught as { reference?: string }).reference }; return; }
 		await refreshSources();
 	}
 	async function turnOffLocal() {

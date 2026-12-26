@@ -36,7 +36,7 @@ const fixtures: Fixture[] = [
 	...['ready', 'signed-out', 'not-installed', 'installing', 'signing-in', 'install-connection', 'install-failed', 'signin-failed', 'unusable', 'shadow', 'limited', 'both-ready', 'codex-ready', 'claude-ready-codex-signed-out'].map((cli): Fixture => ({ name: `cli-${cli}`, cli, element: `Claude Code ${cli} row` })),
 	{ name: 'cli-ready-background-download', cli: 'ready', local: 'downloading', element: 'Claude Code Ready; Local model Downloading 42%' },
 	...['downloading', 'paused', 'starting', 'ready', 'stopped', 'disk-space', 'pick-failed', 'connection', 'disk-full', 'memory', 'other-ref', 'other-no-ref', 'setup-failed', 'start-failed'].map((local): Fixture => ({ name: `local-${local}`, local, element: `Local model ${local} row` })),
-	{ name: 'local-stop-failed', cli: 'ready', local: 'downloading', stop: 'failed', element: 'Local model still downloading: Couldn’t cancel the local model download. Try again.' },
+	{ name: 'local-stop-failed', cli: 'ready', local: 'downloading', stop: 'failed', element: 'Local model still downloading: Couldn’t cancel the local model download, its reference and Save a report' },
 	{ name: 'finish-progress-save', cli: 'ready', finish: 'progress-save', element: 'CORSIA couldn’t save setup progress; Retry' },
 	{ name: 'api-add-menu', api: 'menu', element: 'Add provider: Cloud providers before other ways to connect' },
 	{ name: 'api-address-sheet', api: 'address', element: 'Other provider by address: web address and API key, with more options hidden' },
@@ -130,7 +130,7 @@ async function serve(page: Page, fixture: Fixture) {
 			if (method === 'GET') json = { ...flight, model: 'Qwen 3.8', percent: 42, eta_seconds: 720 };
 			else json = { ok: true };
 		}
-		else if (path === '/api/providers/local/cancel' && fixture.stop === 'failed') { await route.fulfill({ status: 500, json: {} }); return; }
+		else if (path === '/api/providers/local/cancel' && fixture.stop === 'failed') { await route.fulfill({ status: 500, json: { detail: 'Internal Server Error', reference: '7K3M9Q' } }); return; }
 		else if (path === '/api/setup/classifier') json = fixture.classifier === 'downloading' ? { state: 'downloading', bytes_done: 60, bytes_total: 100 } : fixture.classifier === 'failed' ? { state: 'failed', reason: 'Couldn’t download' } : { state: 'ready' };
 		else if (path === '/api/setup/first-account') {
 			if (fixture.screen === 'creating') {
@@ -310,7 +310,11 @@ async function assertState(page: Page, fixture: Fixture) {
 			: 'Free and private. Runs on this computer, even offline. 30 GB download.';
 		await expect(row).toContainText(expected);
 		if (['downloading', 'paused', 'starting', 'ready'].includes(fixture.local ?? '') && !fixture.cli && !fixture.api) await expect(row).toContainText('Good for private work. To run many agents at once, add a cloud model.');
-		if (fixture.stop) await expect(row.getByText('Couldn’t cancel the local model download. Try again.', { exact: true })).toBeVisible();
+		if (fixture.stop) {
+			await expect(row.getByText('Couldn’t cancel the local model download. Try again, or save a report.', { exact: true })).toBeVisible();
+			await expect(row.getByText('Reference: 7K3M9Q', { exact: true })).toBeVisible();
+			await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible();
+		}
 		if (fixture.local === 'other-no-ref' || fixture.local === 'start-failed') await expect(row.getByText(/Reference:/)).toHaveCount(0);
 		if (fixture.local === 'setup-failed' || fixture.local === 'start-failed') await expect(row.getByRole('button', { name: 'Save a report', exact: true })).toBeVisible();
 	}

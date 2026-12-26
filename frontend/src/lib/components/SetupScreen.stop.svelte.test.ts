@@ -14,6 +14,7 @@ let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let cancel: () => Promise<Response>;
 let cancels: number;
+let unreachable: boolean;
 let local: Record<string, unknown>;
 
 const settle = async () => { await vi.advanceTimersByTimeAsync(10); await tick(); };
@@ -28,11 +29,12 @@ async function stopDownload() {
 }
 
 beforeEach(async () => {
-	vi.useFakeTimers(); cancels = 0;
+	vi.useFakeTimers(); cancels = 0; unreachable = false;
 	local = { source: 'omlx', name: 'Local model', state: 'needs_setup', local_state: 'downloading', download_size: '30 GB', download_percent: 42 };
 	token.set('setup-token'); user.set({ id: 'user', name: 'Ada' });
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 		const url = String(input);
+		if (unreachable) throw new TypeError('Failed to fetch');
 		if (url === '/api/providers/local/cancel') { cancels += 1; return cancel(); }
 		if (url === '/api/setup/progress') return json({ setup_completed: false, step: 'models', local_ai: false, status: { local_eligible: true, work_folder: '~/CORSIA' } });
 		if (url.startsWith('/api/providers/sources')) return json({ sources: [{ source: 'codex', name: 'Codex', state: 'ready' }, local] });
@@ -54,7 +56,8 @@ afterEach(async () => {
 describe('SetupScreen stopping the local download', () => {
 	it.each([
 		['the service refuses', async () => new Response('{}', { status: 500 })],
-		['the service does not answer', async () => { throw new TypeError('Failed to fetch'); }],
+		['the cancel gets no answer', async () => { throw new TypeError('Failed to fetch'); }],
+		['nothing answers any more', async () => { unreachable = true; throw new TypeError('Failed to fetch'); }],
 	])('says so on the row, which keeps downloading, when %s', async (_case, answer) => {
 		cancel = answer;
 		await stopDownload();
@@ -62,6 +65,18 @@ describe('SetupScreen stopping the local download', () => {
 		expect(row().querySelector('.detail.err')?.textContent).toBe(STOP_FAILED);
 		expect(row().textContent).toContain('Downloading 42%');
 		expect(row().querySelector('button[aria-label="Local model"]')?.getAttribute('aria-pressed')).toBe('true');
+
+		// The switch still works: pressing it asks again.
+		row().querySelector<HTMLElement>('button[aria-label="Local model"]')!.click(); await settle();
+		expect(row().textContent).toContain('Stop downloading the local model?');
+	});
+
+	it('shows the reference the service logged the failure under, and offers a report', async () => {
+		cancel = async () => new Response(JSON.stringify({ detail: 'Internal Server Error', reference: '7K3M9Q' }), { status: 500 });
+		await stopDownload();
+		expect(row().querySelector('.detail.err')?.textContent).toBe('Couldn’t cancel the local model download. Try again, or save a report.');
+		expect(row().textContent).toContain('Reference: 7K3M9Q');
+		expect(row().textContent).toContain('Save a report');
 	});
 
 	it('clears the failure when the person tries again and the download stops', async () => {
