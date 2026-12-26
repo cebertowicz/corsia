@@ -83,20 +83,41 @@ def _failed_immediate_delivery(owner_thread: str) -> str:
     return artifact
 
 
-def test_immediate_failure_is_projected_and_retried_from_the_document_lane(client, owner_thread, drives):
+@pytest.mark.parametrize(("first", "other"), [("document-held", "image-held"), ("image-held", "document-held")])
+def test_immediate_failure_is_retried_once_from_either_lane(client, owner_thread, drives, first, other):
+    """The document header and the image viewer both offer Retry for a failed immediate batch."""
     artifact = _failed_immediate_delivery(owner_thread)
 
     [failed] = _feedback(client, artifact)["undelivered_batches"]
     assert (failed["delivery_policy"], failed["item_count"]) == ("immediate", 1)
 
     _set_model("openai/test-checkpoint")
-    image = _post(client, "retry", artifact_id=artifact, delivery_policy="image-held")
-    assert [batch["delivery_policy"] for batch in image["undelivered_batches"]] == ["immediate"]
-    assert image["sent_count"] == 0
+    retried = _post(client, "retry", artifact_id=artifact, delivery_policy=first)
+    assert (retried["sent_count"], retried["undelivered_batches"]) == (1, [])
 
-    document = _post(client, "retry", artifact_id=artifact, delivery_policy="document-held")
-    assert (document["sent_count"], document["undelivered_batches"]) == (1, [])
+    again = _post(client, "retry", artifact_id=artifact, delivery_policy=other)
+    assert (again["sent_count"], again["woken"]) == (0, [])
     assert drives == [[owner_thread]]
+    db = get_db()
+    try:
+        [batch] = batches(db)
+        assert (batch["state"], batch["attempts"]) == ("delivered", 2)
+    finally:
+        db.close()
+
+
+def test_an_image_lane_batch_waiting_from_before_is_still_delivered_at_its_deadline(client, owner_thread):
+    db = get_db()
+    try:
+        artifact = seed_document(db, owner_thread)
+        add_comment(db, artifact, author_kind="user", author_id=None, author="Steve", delivery_policy="image-held")
+        [batch] = batches(db, state="open")
+        assert batch["delivery_policy"] == "image-held"
+        feedback_batches.close_due(batch["closes_at"], db=db)
+        [batch] = batches(db)
+        assert (batch["delivery_policy"], batch["state"]) == ("image-held", "delivered")
+    finally:
+        db.close()
 
 
 def test_a_migrated_undelivered_immediate_row_is_projected(client, owner_thread):
