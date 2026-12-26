@@ -174,7 +174,7 @@ def test_a_changed_goal_on_a_step_it_was_handed(order) -> None:
 
 def _worker_news(db, plan, node, news: str) -> None:
     """Make one thing happen to the worker, through the writer that reports it."""
-    from plans import delegation_child_lifecycle, mutations
+    from plans import delegation_child_lifecycle, later_fields, mutations
     from plans.delegation_lost_ask import notify_ask_not_run
 
     if news == "blocker":
@@ -183,6 +183,11 @@ def _worker_news(db, plan, node, news: str) -> None:
         conditions._drafted(db, node, plan)
     elif news == "failed_step":
         mutations.fail_node(node.id, actor_id="worker", db=db)
+        end_worker_turn(db)
+    elif news == "stopped_with_later":
+        later_fields.flip(
+            db, node.id, later=True, reason="Not now", actor_id="worker", provenance="test",
+        )
         end_worker_turn(db)
     elif news == "message_not_run":
         db.execute(
@@ -207,6 +212,7 @@ def _worker_news(db, plan, node, news: str) -> None:
     ("drafted_decision", '"tradeoff": "Rows are simpler; columns are faster."'),
     ("failed_step", "A step of the work delegated for Delegate work failed"),
     ("message_not_run", "did not run: its Turn failed to start: start refused"),
+    ("stopped_with_later", "stopped with its work still open"),
     ("returned_nothing", "it returned nothing, so the work is not underway"),
     ("archived", "was archived with work still open"),
     ("deleted", "was deleted with work still open"),
@@ -235,6 +241,36 @@ def test_what_a_worker_reports(news, says, order) -> None:
 
         assert decisions.read(facts["decision_id"], db=db)["title"] == "Pick the storage shape"
         assert [option["label"] for option in facts["options"]] == ["Rows", "Columns"]
+
+
+def _stops_with_later(db, *, paused: str, ready_step: bool) -> list[str]:
+    """End the worker's Turn inside a pause, one step set aside; return the stops told."""
+    _step, plan, node = delegated(db)
+    if ready_step:
+        other_open_step(db, plan)
+    begin_worker_turn(db)
+    db.commit()
+    _change(db, paused, "pause")
+    _worker_news(db, plan, node, "stopped_with_later")
+    db.commit()
+    return [str(row["id"]) for row in wakes(db) if ":child_stopped_open:" in str(row["id"])]
+
+
+def test_a_worker_the_resume_restarts_has_not_stopped() -> None:
+    """It still has a step it can do: its parent is told nothing and the resume wakes it."""
+    from automation import plan_liveness
+
+    db = seeded_db()
+
+    assert _stops_with_later(db, paused="parent", ready_step=True) == []
+    _change(db, "parent", "resume")
+    assert plan_liveness.wake_for("worker", db)["status"] == plan_liveness.ARMED
+
+
+def test_a_pause_on_the_worker_alone_wakes_no_running_parent() -> None:
+    db = seeded_db()
+
+    assert _stops_with_later(db, paused="worker", ready_step=False) == []
 
 
 def _queued(db, thread: str) -> list[str]:

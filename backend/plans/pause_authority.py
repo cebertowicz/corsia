@@ -74,6 +74,62 @@ def reaches_paused_agent(row) -> bool:
     )
 
 
+def waits_on_resume(db, plan, projected) -> bool:
+    """Whether a paused worker's stop is not news for its parent; ``projected`` holds its open steps.
+
+    Paused together, a worker left with only work it set aside has stopped, and
+    its parent reads that in its next digest (#5025). One that still has work it
+    can do has not stopped: the resume restarts it, unless it was idle when the
+    pause arrived (#5104). Nor has one whose step is with a helper the resume
+    restarts. A pause on the worker alone is not lifted by its parent, and the
+    news would start a Turn of a parent still running, so that parent is not
+    told, then or at the resume (#5105).
+    """
+    from plans import projections
+
+    if plan["state"] != "paused":
+        return False
+    parent = db.execute(
+        "SELECT 1 FROM plans WHERE id=? AND state='paused'", (plan["parent_plan_id"],),
+    ).fetchone()
+    if parent is None:
+        return True
+    actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
+    return bool(actionable) or _helper_resumes(db, projected)
+
+
+def _helper_resumes(db, projected) -> bool:
+    """Whether a step is with a helper the resume restarts, or one waiting on such a helper.
+
+    The resume starts nothing for a helper with a pause of its own, one that was
+    not working when the pause arrived, or one with no work left that it can do.
+    """
+    from plans import projections
+    from plans.lifecycle import cascade_paused
+    from plans.wait_causes import DELEGATED_CHILD_PAUSED
+
+    helpers = sorted({
+        cause["child_thread_id"]
+        for projection in projected.values()
+        for cause in projection["causes"]
+        if cause["reason_key"] == DELEGATED_CHILD_PAUSED
+    })
+    if not helpers:
+        return False
+    marks = ",".join("?" for _ in helpers)
+    rows = db.execute(
+        f"SELECT * FROM plans WHERE owner_kind='thread' AND owner_id IN ({marks})", helpers,
+    ).fetchall()
+    quiet = cascade_paused(db, [str(row["id"]) for row in rows])
+    for plan in rows:
+        if str(plan["id"]) not in quiet:
+            continue
+        actionable, below = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
+        if (actionable and not quiet[str(plan["id"])]) or _helper_resumes(db, below):
+            return True
+    return False
+
+
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:
     """Move a paused agent's automatic inputs into its digest; True if no Turn starts.
 
