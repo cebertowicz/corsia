@@ -5,8 +5,6 @@ import json
 import pytest
 
 from core.message_display import llm_to_display
-from core.message_history import db_to_llm_history
-from core.tool_lineage import ToolLineageError
 
 
 SID = "thread-lineage"
@@ -102,44 +100,6 @@ def test_late_result_projects_onto_emitting_step_without_crossing_user() -> None
     assert "tool_calls" not in json.loads(display[2]["metadata"])
 
 
-def test_model_history_emits_late_result_immediately_after_its_step() -> None:
-    rows = [
-        _assistant("step-a", ["call-a"], content="checking"),
-        _user("user-b", "change direction", "2026-07-14T00:00:01Z"),
-        _tool("result-a", "call-a", "step-a", "finished late"),
-    ]
-
-    history = db_to_llm_history(rows)
-
-    assert [message["role"] for message in history] == [
-        "assistant", "tool", "user",
-    ]
-    assert history[1] == {
-        "role": "tool",
-        "tool_call_id": "call-a",
-        "name": "Bash",
-        "content": "finished late",
-    }
-
-
-@pytest.mark.parametrize(
-    ("result_row", "match"),
-    [
-        (_tool("bad", "call-a", "missing", "x"), "missing assistant step"),
-        (
-            _tool("bad", "call-a", "step-a", "x", thread_id="other-thread"),
-            "cross-thread",
-        ),
-        (_tool("bad", "wrong-call", "step-a", "x"), "does not declare"),
-    ],
-)
-def test_invalid_authoritative_lineage_stays_loud_for_model_replay(
-    result_row: dict, match: str,
-) -> None:
-    with pytest.raises(ToolLineageError, match=match):
-        db_to_llm_history([_assistant("step-a", ["call-a"]), result_row])
-
-
 @pytest.mark.parametrize(
     "result_row",
     [
@@ -159,17 +119,6 @@ def test_invalid_authoritative_lineage_degrades_in_display(result_row: dict) -> 
 
 
 @pytest.mark.parametrize("tool_call_id", [None, "", 7])
-def test_invalid_tool_call_id_stays_loud_for_model_replay(tool_call_id) -> None:
-    result = _tool("bad", "call-a", "step-a", "x")
-    metadata = json.loads(result["metadata"])
-    metadata["tool_call_id"] = tool_call_id
-    result["metadata"] = json.dumps(metadata)
-
-    with pytest.raises(ToolLineageError, match="invalid tool_call_id"):
-        db_to_llm_history([_assistant("step-a", ["call-a"]), result])
-
-
-@pytest.mark.parametrize("tool_call_id", [None, "", 7])
 def test_invalid_tool_call_id_degrades_in_display(tool_call_id) -> None:
     result = _tool("bad", "call-a", "step-a", "x")
     metadata = json.loads(result["metadata"])
@@ -178,15 +127,6 @@ def test_invalid_tool_call_id_degrades_in_display(tool_call_id) -> None:
 
     display = llm_to_display([_assistant("step-a", ["call-a"]), result])
     assert [row["id"] for row in display] == ["step-a"]
-
-
-def test_ambiguous_authoritative_call_definition_stays_loud_for_replay() -> None:
-    assistant = _assistant("step-a", ["call-a", "call-a"])
-    with pytest.raises(ToolLineageError, match="ambiguous"):
-        db_to_llm_history([
-            assistant,
-            _tool("result-a", "call-a", "step-a", "x"),
-        ])
 
 
 def test_ambiguous_authoritative_call_definition_degrades_in_display() -> None:
@@ -204,34 +144,6 @@ def test_legacy_result_without_step_id_uses_stable_tool_id_pairing() -> None:
         _tool("result-a", "call-a", None, "legacy"),
     ])
     assert json.loads(display[0]["metadata"])["tool_calls"][0]["result"] == "legacy"
-
-
-def test_legacy_tool_call_shape_reconstructs_model_call_and_result() -> None:
-    assistant = _assistant("step-a", [])
-    assistant["metadata"] = json.dumps({
-        "tool_calls": [{
-            "id": "legacy-call",
-            "name": "Read",
-            "args": '{"file_path":"/tmp/a"}',
-        }],
-    })
-
-    history = db_to_llm_history([
-        assistant,
-        _tool("legacy-result", "legacy-call", None, "contents"),
-    ])
-
-    assert [message["role"] for message in history] == ["assistant", "tool"]
-    assert history[0]["tool_calls"] == [{
-        "id": "legacy-call",
-        "type": "function",
-        "function": {
-            "name": "Read",
-            "arguments": '{"file_path":"/tmp/a"}',
-        },
-    }]
-    assert history[1]["tool_call_id"] == "legacy-call"
-    assert history[1]["content"] == "contents"
 
 
 def test_real_result_wins_over_structurally_synthetic_duplicate() -> None:

@@ -1889,3 +1889,72 @@ def test_native_translation_reconstructs_agent_send_envelope_from_typed_source()
         "please inspect\n"
         '[To reply, call delegate_send(thread_id="source-thread", message="<your reply>")]'
     )
+
+
+@pytest.mark.parametrize("row_type", ["activity_receipt", "subagent_ref"])
+def test_receipts_and_worker_references_never_reach_the_model(row_type) -> None:
+    from history.adapters import to_native_history
+    from history.projection import render_portable_history
+
+    db = _db()
+    _turn(db, "turn-1", "completed")
+    _message(db, "u1", 1, "user", "hi", turn_id="turn-1")
+    _message(
+        db, "note", 2, "system", "NOT_FOR_THE_MODEL", turn_id=None,
+        metadata={"type": row_type},
+    )
+    _message(db, "a1", 3, "assistant", "On it", turn_id="turn-1")
+    db.commit()
+
+    history = to_native_history(render_portable_history("thread-1", db=db))
+
+    assert history == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "On it"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "stored_args", ['{"path": "x"}', {"path": "x"}], ids=["json-string", "dict"],
+)
+def test_legacy_tool_call_shape_replays_as_a_provider_call_with_its_result(
+    stored_args,
+) -> None:
+    """``tool_calls`` with ``name``/``args``, answered by a result naming no Step."""
+    from history.adapters import to_native_history
+    from history.projection import render_portable_history
+
+    db = _db()
+    legacy = {"turn_unbound_reason": "pre_turn_binding_migration"}
+    _message(
+        db, "a1", 1, "assistant", "", turn_id=None,
+        metadata={
+            **legacy,
+            "tool_calls": [{"id": "c1", "name": "read_file", "args": stored_args}],
+        },
+    )
+    _message(
+        db, "r1", 2, "tool", "contents", turn_id=None,
+        metadata={**legacy, "tool_call_id": "c1", "name": "read_file"},
+    )
+    db.commit()
+
+    history = to_native_history(render_portable_history("thread-1", db=db))
+
+    assert history == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path": "x"}'},
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": "read_file",
+            "content": "contents",
+        },
+    ]

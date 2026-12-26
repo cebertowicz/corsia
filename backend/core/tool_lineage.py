@@ -1,7 +1,6 @@
 """Resolve which Assistant Step owns each durable tool result.
 
-Shared by the display projection (``core.message_display``, lenient) and the
-model-history projection (``core.message_history``, strict).
+Used by the display projection (``core.message_display``).
 """
 
 from __future__ import annotations
@@ -129,19 +128,13 @@ def _resolve_tool_owner(
     return target
 
 
-def resolve_tool_lineage(
-    rows: list[dict], *, lenient: bool = False,
-) -> dict[str, dict[str, dict]]:
+def resolve_tool_lineage(rows: list[dict]) -> dict[str, dict[str, dict]]:
     """Resolve display winners for each emitting Assistant Step and tool call.
 
-    ``lenient`` is the display projection's mode: display never fails a
-    thread over one row, so a tool result the lineage rules reject — a
-    provisional result awaiting its provider call id, a quarantined unbound
-    result, a malformed legacy row — renders unattached rather than raising.
-    Model replay (``db_to_llm_history``) stays strict: silently dropping a
-    real result from the model's context would replace durable truth with a
-    fabricated interruption stub, so replay keeps the loud failure. The
-    strict replay path keeps its fail-closed resolution.
+    Display never fails a thread over one row, so a tool result the lineage
+    rules reject — a provisional result awaiting its provider call id, a
+    quarantined unbound result, a malformed legacy row — renders unattached
+    rather than raising.
     """
     assistant_by_id, assistants = _assistant_lineage_index(rows)
 
@@ -160,8 +153,6 @@ def resolve_tool_lineage(
                 require_preceding_authoritative=False,
             )
         except ToolLineageError as error:
-            if not lenient:
-                raise
             logger.warning(
                 "display lineage skipped tool result {} in thread {}: {}",
                 row.get("id"),

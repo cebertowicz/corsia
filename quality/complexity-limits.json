@@ -183,7 +183,6 @@
     "backend/core/lesson_report_sources.py::source_inputs": 31,
     "backend/core/lesson_trials.py::lesson_errors": 22,
     "backend/core/media_delivery.py::expected_image_digests": 17,
-    "backend/core/message_history.py::db_to_llm_history": 21,
     "backend/core/message_history.py::render_agent_envelope": 21,
     "backend/core/node_usage_groups.py::recount": 23,
     "backend/core/placement_decide.py::map_destination": 16,
