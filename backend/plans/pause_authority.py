@@ -74,6 +74,28 @@ def reaches_paused_agent(row) -> bool:
     )
 
 
+def waits_on_resume(db, plan) -> bool:
+    """Whether a paused worker's stop is left to its resume, not told to its parent.
+
+    A resume restarts a worker that still has work it can do, so that worker has
+    not stopped. A pause on the worker alone is not lifted by its parent: the
+    news would start a Turn of a parent still running. Paused together, a worker
+    left with only work it set aside has stopped, and its parent reads that in
+    its next digest (#5025).
+    """
+    from plans import projections
+
+    if plan["state"] != "paused":
+        return False
+    parent = db.execute(
+        "SELECT 1 FROM plans WHERE id=? AND state='paused'", (plan["parent_plan_id"],),
+    ).fetchone()
+    if parent is None:
+        return True
+    actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
+    return bool(actionable)
+
+
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:
     """Move a paused agent's automatic inputs into its digest; True if no Turn starts.
 

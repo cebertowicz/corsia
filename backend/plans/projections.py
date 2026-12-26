@@ -331,7 +331,7 @@ def actionable_leaves(connection, plan, *, executor: str | None = None):
 
 
 def later_leaves(connection, thread_id: str) -> list:
-    """Return the open leaf work below the cut in this thread's active plan.
+    """Return the open leaf work below the cut in this thread's active or paused plan.
 
     Nobody's actionable work, so no liveness wake counts it, yet it is
     unfinished: a delegated worker that stops with only this left has not
@@ -340,7 +340,7 @@ def later_leaves(connection, thread_id: str) -> list:
     if not node_states.later_ready(connection):
         return []
     plan = connection.execute(
-        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=? AND state='active'",
+        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=? AND state IN ('active','paused')",
         (thread_id,),
     ).fetchone()
     if plan is None:
