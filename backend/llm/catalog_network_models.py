@@ -125,11 +125,11 @@ async def _enrich_admin_aliases(cfg: dict, canonical: dict[str, dict]) -> None:
 async def _enrich_generation_configs(cfg: dict, canonical: dict[str, dict]) -> None:
     import httpx
 
-    from llm.providers.omlx_endpoints import admin_request
+    from llm.providers.omlx_endpoints import admin_request, path_name
 
     async def read(provider_model_id: str, model: dict) -> None:
         try:
-            response = await admin_request(cfg, "GET", f"/models/{provider_model_id}/generation_config", timeout=5)
+            response = await admin_request(cfg, "GET", f"/models/{path_name(provider_model_id)}/generation_config", timeout=5)
             if response.status_code != 200:
                 return
             context_length = extract_context_length(response.json() or {})

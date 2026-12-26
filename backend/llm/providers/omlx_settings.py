@@ -19,6 +19,7 @@ from llm.providers.omlx_endpoints import (
     NO_ENDPOINT,
     OmlxAdminError,
     admin_request,
+    path_name,
 )
 
 
@@ -195,7 +196,7 @@ async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, An
 async def get_model_config(cfg: dict, model_id: str) -> dict[str, Any]:
     """Read per-model generation config for the model details UI."""
     try:
-        resp = await admin_request(cfg, "GET", f"/models/{model_id}/generation_config")
+        resp = await admin_request(cfg, "GET", f"/models/{path_name(model_id)}/generation_config")
     except OmlxAdminError as e:
         if str(e) in (ADMIN_KEY_NEEDED, NO_ENDPOINT):
             return {"ok": True, "config": {}}
@@ -300,7 +301,7 @@ async def update_model_settings(
     """
     wire = {_OMLX_FIELD_ALIASES.get(k, k): v for k, v in settings.items()}
     try:
-        resp = await admin_request(cfg, "PUT", f"/models/{model_id}/settings", json=wire)
+        resp = await admin_request(cfg, "PUT", f"/models/{path_name(model_id)}/settings", json=wire)
         if resp.status_code == 200:
             resp_json = resp.json() or {}
             if "settings" in resp_json and isinstance(resp_json["settings"], dict):

@@ -193,11 +193,11 @@ async def model_settings_payload(server_id: str, model: LocalModel) -> dict[str,
 
 async def _read_optimal_inputs(server_id: str, model: LocalModel) -> tuple[dict[str, Any], object, object, object] | OptimalResult:
     """Read the candidate, benchmark and current oMLX state without writing."""
-    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request, path_name
 
     try:
         candidate = await admin_request(
-            {"server_id": server_id}, "GET", f"/models/{model.model}/settings/optimal", timeout=15.0,
+            {"server_id": server_id}, "GET", f"/models/{path_name(model.model)}/settings/optimal", timeout=15.0,
         )
         if candidate.status_code == 404:
             return OptimalResult("not_found")
@@ -214,7 +214,7 @@ async def _read_optimal_inputs(server_id: str, model: LocalModel) -> tuple[dict[
         if benchmark.status_code != 200:
             return OptimalResult("offline")
         fields = await admin_request({"server_id": server_id}, "GET", "/profile-fields", timeout=15.0)
-        current = await admin_request({"server_id": server_id}, "GET", f"/models/{model.model}/settings", timeout=15.0)
+        current = await admin_request({"server_id": server_id}, "GET", f"/models/{path_name(model.model)}/settings", timeout=15.0)
         if fields.status_code != 200 or current.status_code != 200:
             return OptimalResult("offline")
         return row, benchmark.json(), fields.json(), current.json()
@@ -230,7 +230,7 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
     try:
         from llm.local_model import omlx_has_recommender
         from llm.local_setup_auth import omlx_version
-        from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+        from llm.providers.omlx_endpoints import OmlxAdminError, admin_request, path_name
 
         if not omlx_has_recommender(await asyncio.to_thread(omlx_version)):
             return OptimalResult("unsupported")
@@ -262,7 +262,7 @@ async def apply_optimal_settings(server_id: str, model: LocalModel) -> OptimalRe
         writer_attempted = True
         try:
             response = await admin_request(
-                {"server_id": server_id}, "PUT", f"/models/{model.model}/settings",
+                {"server_id": server_id}, "PUT", f"/models/{path_name(model.model)}/settings",
                 json={**corsia, **compatible}, timeout=15.0,
             )
         except (httpx.HTTPError, OmlxAdminError):
@@ -283,11 +283,11 @@ async def configure_model_settings(server_id: str, model: LocalModel) -> None:
     ``local_profiles.json``; sampling is left unset so the model's own generation
     config applies.
     """
-    from llm.providers.omlx_endpoints import admin_request
+    from llm.providers.omlx_endpoints import admin_request, path_name
 
     payload = await model_settings_payload(server_id, model)
     response = await admin_request(
-        {"server_id": server_id}, "PUT", f"/models/{model.model}/settings", json=payload, timeout=15.0,
+        {"server_id": server_id}, "PUT", f"/models/{path_name(model.model)}/settings", json=payload, timeout=15.0,
     )
     if response.status_code != 200:
         raise RuntimeError(f"oMLX could not save settings for {model.display_name} (HTTP {response.status_code}).")

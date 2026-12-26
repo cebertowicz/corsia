@@ -170,8 +170,8 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
             return {"ok": True}
         raise HTTPException(404, "Couldn't find this local model download. Refresh the list and try again.")
     downloaded = local_downloads.get(model_id)
-    from llm.providers.omlx_endpoints import admin_request
-    response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
+    from llm.providers.omlx_endpoints import admin_request, path_name
+    response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{path_name(model_id)}", timeout=30.0)
     if response.status_code != 200:
         raise HTTPException(502, "Couldn't delete this local model download. Try again.")
     from llm.catalog_network_models import discover_network_models
