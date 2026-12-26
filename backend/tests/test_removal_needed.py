@@ -212,15 +212,10 @@ async def test_a_slow_or_locked_database_does_not_hold_up_the_reader(db, workspa
         for _many in range(200):
             assert await call("read_file", path, workspace) == f"Error: File not found: {path}"
         assert monotonic() - started < 20
-        assert removal_needed._worker._work_queue.qsize() <= removal_needed._WAITING
+        assert removal_needed._worker._work_queue.qsize() == 200  # None is dropped.
     finally:
         release.set()
     assert len(needed(db)) == 1
-    # Every place was given back, so later looks are not dropped.
-    assert [removal_needed._room.acquire(blocking=False) for _place in range(removal_needed._WAITING)] == (
-        [True] * removal_needed._WAITING)
-    for _place in range(removal_needed._WAITING):
-        removal_needed._room.release()
 
 
 @pytest.mark.asyncio

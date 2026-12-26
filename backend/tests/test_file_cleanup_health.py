@@ -128,29 +128,41 @@ def test_the_record_counts_what_is_due_and_stays_only_for_a_registered_script(db
     assert tool.exists() and kept_too.exists()
 
 
+def test_the_record_counts_what_is_due_and_stays_for_the_repository_in_it(db, agent):  # noqa: F811
+    clone = make_folder(agent / "working" / "clone")
+    (clone / ".git").mkdir()
+    make_file(agent / "working" / "unkept.md")
+
+    run.run_once(db, local(STARTED + 6 * DAY))
+    assert records(db)[-1]["repository_held"] == 0  # Not due by age yet.
+    run.run_once(db, local(SOON))
+
+    assert records(db)[-1]["repository_held"] == 1 and records(db)[-1]["removed"] == 1
+    assert (clone / "sub" / "result.txt").exists()
+
+
 def test_the_record_says_what_the_night_before_warned_of_and_what_was_kept_since(
         db, workspace, agent, owner):  # noqa: F811
     thread(db)
     work = agent / "working"
     for name in ("dropped.md", "kept.md"):
         make_file(work / name)
-    for name in ("clone-dropped", "clone-kept"):
-        (make_folder(work / name) / ".git").mkdir()
+    for name in ("folder-dropped", "folder-kept"):
+        make_folder(work / name)
     kept_before = make_file(work / "kept-before.md")
     listed = local(newest(kept_before) + 6 * DAY, time(18))
     write_keep(kept_before, kind="agent", by_id=AGENT, source="manual", db=db, at=(listed - DAY).isoformat())
     db.commit()
     run.run_once(db, listed)
     first = records(db)[-1]
-    for path in (work / "kept.md", work / "clone-kept" / "inside.txt"):  # A Keep inside a folder keeps the folder.
+    for path in (work / "kept.md", work / "folder-kept" / "inside.txt"):  # A Keep inside a folder keeps the folder.
         write_keep(path, kind="agent", by_id=AGENT, source="manual", db=db, at=(listed + DAY / 4).isoformat())
     db.commit()
 
     run.run_once(db, listed + DAY)
 
-    fields = ("warned", "warned_kept", "warned_repositories", "warned_repositories_kept")
-    assert [first[field] for field in fields] == [0, 0, 0, 0]
-    assert [records(db)[-1][field] for field in fields] == [4, 2, 2, 1]
+    assert (first["warned"], first["warned_kept"]) == (0, 0)
+    assert (records(db)[-1]["warned"], records(db)[-1]["warned_kept"]) == (4, 2)
 
 
 def test_a_keep_on_the_folder_above_counts_for_all_in_it(db, workspace, agent, owner):  # noqa: F811

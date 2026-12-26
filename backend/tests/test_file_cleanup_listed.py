@@ -12,11 +12,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import sqlite3
 
 import pytest
 
 from core import file_cleanup_remove as remover
 from core.file_cleanup_listed import first_listings
+from core.file_cleanup_warned import WarnedAgents
 from infra.corsia_agent import set_corsia_agent
 from jobs import file_cleanup_run as run
 from prompts.file_cleanup_text import quoted
@@ -206,12 +208,83 @@ def test_a_warning_withdrawn_unread_is_given_again_to_whoever_is_warned_now(
     assert set(night(db, started, 9)) == {str(finished), str(mine)}
 
 
-def test_a_warning_already_read_keeps_its_listing(db, started, finished):  # noqa: F811
+@pytest.mark.parametrize("recovered_first", [False, True])
+def test_a_night_stopped_before_its_notes_warned_nobody(
+        db, workspace, agent, started, recovered_first):  # noqa: F811
+    """The computer is next on two days later, when that night's notes are still owed."""
+    thread(db)
+    entry = make_file(agent / "working" / "draft.md")
+    fifth = started + 5 * DAY + timedelta(hours=1)
+    joined(child(db, workspace, "night", now=fifth.isoformat(), stop="attempt recorded"), STOPPED)
+    status, result = state(db, fifth)
+    assert status == "ok" and not result["notes_written"] and str(entry) in result["leaving"][AGENT]
+
+    if recovered_first:
+        run.run_once(db, started + 7 * DAY + timedelta(minutes=30), recovery_only=True)
+        assert state(db, fifth)[1]["notes_written"] and notes(db, AGENT, LEAVING) == []
+    assert night(db, started, 7) == [] and entry.exists()
+    [first] = notes(db, AGENT, LEAVING)
+    assert on_or_after(entry, started, 9) in first
+    assert night(db, started, 8) == [] and night(db, started, 9) == [str(entry)]
+
+
+def test_a_night_that_failed_and_then_died_warned_nobody(
+        db, workspace, agent, started, monkeypatch):  # noqa: F811
+    thread(db)
+    entry = make_file(agent / "working" / "draft.md")
+    fifth = started + 5 * DAY + timedelta(hours=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(run, "undeclared_top_entries", lambda _db: (_ for _ in ()).throw(OSError("unreadable")))
+        run.run_once(db, fifth)
+    assert state(db, fifth)[0] == "error" and str(entry) in state(db, fifth)[1]["leaving"][AGENT]
+    joined(child(db, workspace, "night", now=fifth.isoformat(), stop="attempt claimed"), STOPPED)
+    assert state(db, fifth)[0] == "running"
+
+    assert night(db, started, 7) == [] and entry.exists()
+    [first] = notes(db, AGENT, LEAVING)
+    assert on_or_after(entry, started, 9) in first
+    assert night(db, started, 8) == [] and night(db, started, 9) == [str(entry)]
+
+
+@pytest.mark.parametrize("nights", [(5, 7, 8, 9), (5, 6, 7, 8)])
+def test_a_warning_to_an_agent_that_finished_since_is_given_again_to_whoever_is_warned_now(
+        db, agent, owner, started, nights):  # noqa: F811
+    thread(db)
+    entry = make_file(agent / "working" / "draft.md")
+    first, again, between, last = nights
+    assert night(db, started, first) == [] and len(notes(db, AGENT, LEAVING)) == 1
+    db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (AGENT,))
+    db.commit()
+
+    assert night(db, started, again) == [] and night(db, started, between) == [] and entry.exists()
+    assert all(quoted(str(entry)) in note for note in notes(db, OWNER, LEAVING)) and len(notes(db, OWNER, LEAVING)) == 2
+    assert night(db, started, last) == [str(entry)]
+
+
+def test_nothing_leaves_while_nobody_can_tell_who_is_warned(db, agent, started, monkeypatch):  # noqa: F811
+    thread(db)
+    entry = make_file(agent / "working" / "draft.md")
+    assert night(db, started, 5) == []
+    leaves, today = newest(entry) + 7 * DAY, (started + 7 * DAY).date()
+    assert first_listings(db, {entry: leaves}, today)
+
+    def unreadable(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(WarnedAgents, "agent_for", unreadable)
+    assert first_listings(db, {entry: leaves}, today) == {}
+
+
+def test_a_warning_already_read_keeps_its_listing_while_its_agent_is_still_the_one_warned(
+        db, workspace, started, finished):  # noqa: F811
+    mine = workspace / ".threads" / OWNER / "working" / "mine.md"
     assert night(db, started, 5) == []
     assert quoted(str(finished)) in consume(db)
     assert night(db, started, 6) == []
     set_corsia_agent(SUCCESSOR, db=db)  # Withdraws the second warning. The first was read two nights before.
-    assert str(finished) in night(db, started, 7)
+    assert night(db, started, 7) == [str(mine)] and night(db, started, 8) == []
+    assert on_or_after(finished, started, 9) in notes(db, SUCCESSOR, LEAVING)[0]
+    assert night(db, started, 9) == [str(finished)]
 
 
 def test_the_first_listing_is_found_however_long_ago(db, agent, started):  # noqa: F811

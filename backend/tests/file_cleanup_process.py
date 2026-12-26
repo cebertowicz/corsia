@@ -52,6 +52,14 @@ def _stop_at(point: str) -> None:
         remover._record = _stop
     elif point == "recorded":
         remover._delete = _stop
+    elif point == "attempt claimed":
+        from jobs import file_cleanup_run
+
+        file_cleanup_run._attempt = _stop
+    elif point == "attempt recorded":
+        from jobs import file_cleanup_run
+
+        file_cleanup_run.find_warnings = _stop
     elif point == "half deleted":
         real = os.unlink
 

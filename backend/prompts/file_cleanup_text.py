@@ -18,7 +18,6 @@ KEEP_ACTION = (
     "Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
     "Let the rest go; the person doesn't need to hear about it."
 )
-REPOSITORY = " (holds a Git repository; not checked for unsaved work)"
 AGENT_NAME_MAX = 80  # characters of another agent's name, as quoted
 
 
@@ -27,7 +26,6 @@ class Leaving(NamedTuple):
 
     path: str
     when: datetime
-    repository: bool  # it holds a Git repository, so it may hold unsaved work
     folder: str  # the folder of the agent whose entry it is
     agent: str | None  # that agent's name when it is not active; None for the reader's own entry
 
@@ -52,7 +50,7 @@ def _not_named(projects: Counter[str | None]) -> str:
 
 def leaving_note(night: str, items: Sequence[Leaving], zone: tzinfo | None) -> str:
     """One agent's note about all it is warned of."""
-    ordered = sorted(items, key=lambda item: (not item.repository, item.when, item.path))
+    ordered = sorted(items, key=lambda item: (item.when, item.path))
 
     def note(named: int, folder: bool) -> str:
         return f"File cleanup, night of {night}: {_leaving(ordered, named, zone, folder)}"
@@ -88,8 +86,7 @@ def _leaving(ordered: Sequence[Leaving], named: int, zone: tzinfo | None, folder
 
 
 def _dated(item: Leaving, zone: tzinfo | None) -> str:
-    holds = REPOSITORY if item.repository else ""
-    return f"{quoted(item.path)}{holds} on or after {item.when.astimezone(zone).date().isoformat()}"
+    return f"{quoted(item.path)} on or after {item.when.astimezone(zone).date().isoformat()}"
 
 
 def _from(agent: str | None) -> str:

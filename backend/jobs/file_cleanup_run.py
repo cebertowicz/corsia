@@ -16,7 +16,7 @@ from core.file_cleanup_catchup import catch_up_message_links
 from core.file_cleanup_listed import WARNING_OUTCOME, told_only, warning_outcome
 from core.file_cleanup_names import counted_only, sorting_rules, still_sorted
 from core.file_cleanup_notes import leaving_notes, remember_failure, write_night_notes
-from core.file_cleanup_start import EVERYTHING, start, waits_for_tomorrow
+from core.file_cleanup_start import EVERYTHING, start
 from core.file_cleanup_state import CleanupReport, failure_category, first_start, is_activated, load_state
 from core.file_cleanup_warned import find_warnings
 from core.workspace_top_entries import undeclared_top_entries
@@ -28,7 +28,7 @@ from registry.holding import has_holding_prefix
 _CUT_SHORT = "the cleanup was cut short"
 _COUNTS = ("removed", "put_back", "kept", "held", "undeleted", "unread", "refused")
 #: What a second attempt finds again, so the night's figure is the higher of the two.
-_HIGHEST = ("lookalikes", "script_held", "record_passes")
+_HIGHEST = ("lookalikes", "script_held", "repository_held", "record_passes")
 _TERMINAL = ("ok", "ended")
 _ATTEMPTED = "document.file_cleanup.attempted"
 
@@ -46,13 +46,9 @@ def _run_lock(db):
             yield True
 
 
-def _start_is_due(db, now: datetime, everything: bool) -> bool:
-    return not is_activated(db, everything=everything) and not waits_for_tomorrow(db, now)
-
-
 def needs_worker(db, now: datetime, *, recovery_only: bool = False, everything: bool = EVERYTHING) -> bool:
     # The worker starts the cleanup; the check at app start only settles.
-    if not recovery_only and _start_is_due(db, now, everything):
+    if not recovery_only and not is_activated(db, everything=everything):
         return True
     activated = first_start(load_state(db))
     if not activated:
@@ -82,7 +78,7 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False,
         # Retirement uses the plan API. Load it before a cold child acquires any write lock.
         import_module("plans.public")
         running = is_activated(db)
-        if not recovery_only and _start_is_due(db, current, everything):
+        if not recovery_only and not is_activated(db, everything=everything):
             start(db, now, everything=everything)
         if not running:
             return
@@ -144,7 +140,7 @@ def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None
     for owner, entries in report.leaving.items():
         items = findings.setdefault(owner, {})
         for item in entries:
-            items[str(item.path)] = (item.leaves.isoformat(), item.repository, item.told.isoformat())
+            items[str(item.path)] = (item.leaves.isoformat(), item.told.isoformat())
     # Every attempt settles what is held first, so a path in a holding folder is this attempt's to report again.
     # An attempt cut short may not have got there: its list stays, less what it did see leave or go back.
     settled = {_place(path) for path in (*report.removed, *report.finished, *report.kept, *report.put_back,
@@ -182,7 +178,7 @@ def _counts(result: dict, report: CleanupReport, seconds: float) -> None:
     for field in _COUNTS:
         result[field] = result.get(field, 0) + len(getattr(report, field))
     found = {"lookalikes": len(report.lookalikes), "script_held": report.script_held,
-             "record_passes": report.record_passes}
+             "repository_held": report.repository_held, "record_passes": report.record_passes}
     result.update({field: max(result.get(field, 0), value) for field, value in found.items()})
     result["seconds"] = result.get("seconds", 0.0) + seconds
 
@@ -228,6 +224,9 @@ def _finish_notes(db, now: datetime, zone) -> None:
         return
     key, status, result = latest
     night = day.night_label(key)
+    if key != day.record_key(now.date()):
+        # Owed since an earlier day. A warning given now would count from that night, so the next one gives it.
+        result["leaving"] = {}
     try:
         written = False
         while not written:  # Sort again when what the paths were sorted by has changed since.

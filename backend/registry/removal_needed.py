@@ -16,7 +16,6 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-import threading
 from typing import Literal
 import unicodedata
 
@@ -30,10 +29,7 @@ from registry.holding import surely_gone
 NEEDED = "document.file_cleanup.needed"
 #: The cleanup takes entries only from an agent's own folder or a shared ``working`` folder.
 _AREAS = frozenset({".threads", "working"})
-#: Looks that may wait at once; one more is dropped, so a burst of missing paths costs little.
-_WAITING = 32
 
-_room = threading.BoundedSemaphore(_WAITING)
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="removal-needed")
 
 
@@ -45,13 +41,8 @@ def opened_missing(path: str | Path | None, by: Literal["person", "agent"]) -> N
     if path is None:
         return
     try:
-        if _AREAS.isdisjoint(part.casefold() for part in Path(path).parts) or not _room.acquire(blocking=False):
-            return
-        try:
+        if not _AREAS.isdisjoint(part.casefold() for part in Path(path).parts):
             _worker.submit(_look, str(path), by, Path(database.DB_PATH), datetime.now(timezone.utc))
-        except BaseException:
-            _room.release()
-            raise
     except Exception as error:
         _dropped(error)
 
@@ -65,8 +56,6 @@ def _look(path: str, by: str, database_path: Path, at: datetime) -> None:
                 _record(db, missing, by, at)
     except Exception as error:
         _dropped(error)
-    finally:
-        _room.release()
 
 
 def _record(db: sqlite3.Connection, missing: Path, by: str, at: datetime) -> None:

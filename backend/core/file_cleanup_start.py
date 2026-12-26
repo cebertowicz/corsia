@@ -18,9 +18,6 @@ off, nor does a work area that can't be listed: each is counted, and a night tak
 nothing from an area it can't list. A mention written into a document after it was read
 is missed; the first wait is there for that.
 
-Listing and reading take minutes on a large install. An attempt that got that far and
-stopped is made again on the next local day; one that stopped before, at the next check.
-
 Approved file keep and cleanup design, project owner's decisions 2026-12-01, 2026-12-21 and 2026-12-25.
 """
 
@@ -86,15 +83,15 @@ def start(db, now: datetime | None = None, *, everything: bool = EVERYTHING) -> 
     began = now or datetime.now().astimezone()
     areas = WorkAreas(db)
     if not areas.valid:
-        _record_stopped(db, began, CannotStart("inventory"), listed=False, everything=everything)
+        _record_stopped(db, began, CannotStart("inventory"), everything=everything)
         return False
     try:
         return _start(db, areas, now, everything)
     except CannotStart as stop:
-        _record_stopped(db, began, stop, listed=True, everything=everything)
+        _record_stopped(db, began, stop, everything=everything)
         return False
     except Exception:
-        _record_stopped(db, began, CannotStart("failed"), listed=True, everything=everything)
+        _record_stopped(db, began, CannotStart("failed"), everything=everything)
         raise
 
 
@@ -139,24 +136,16 @@ def _start(db, areas: WorkAreas, now: datetime | None, everything: bool) -> bool
     return True
 
 
-def waits_for_tomorrow(db, now: datetime) -> bool:
-    """Whether an attempt to start already listed the work areas and stopped on this local day."""
-    day = f"{_STOPPED}:{now.date().isoformat()}:listed"
-    return db.execute("SELECT 1 FROM outcome_events WHERE dedupe_key>? AND dedupe_key<? LIMIT 1",
-                      (f"{day}:", f"{day};")).fetchone() is not None
-
-
 def record_crash(db, began: datetime, *, everything: bool = EVERYTHING) -> None:
-    """Record that the process making an attempt died. How far it got is unknown, so it counts as far."""
+    """Record that the process making an attempt died."""
     if not is_activated(db, everything=everything):
-        _record_stopped(db, began, CannotStart("crashed"), listed=True, everything=everything)
+        _record_stopped(db, began, CannotStart("crashed"), everything=everything)
 
 
-def _record_stopped(db, began: datetime, stop: CannotStart, *, listed: bool, everything: bool) -> None:
+def _record_stopped(db, began: datetime, stop: CannotStart, *, everything: bool) -> None:
     """Say in the health record that the start is put off, once for each reason on the local day the attempt began."""
-    logger.warning("file cleanup did not start, {} tries again: {}",
-                   "the next day" if listed else "the next check", stop.reason)
-    key = f"{_STOPPED}:{began.date().isoformat()}:{'listed' if listed else 'early'}:{stop.reason}"
+    logger.warning("file cleanup did not start, the next check tries again: {}", stop.reason)
+    key = f"{_STOPPED}:{began.date().isoformat()}:{stop.reason}"
     if db.execute("SELECT 1 FROM outcome_events WHERE dedupe_key=?", (key,)).fetchone():
         return
     counted = {} if stop.unlisted is None else {"unlisted": stop.unlisted}

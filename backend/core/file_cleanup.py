@@ -118,9 +118,10 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, wait: FirstWai
             logger.warning("file cleanup could not read an entry: {}", failure_category(error))
             report.unread.append(entry.path)
             continue
-        if leaves <= now:
+        if facts.repository:  # FK11: a code copy has its own remover, which checks for unsaved work.
+            report.repository_held += leaves <= now
+        elif leaves <= now:
             due[entry] = Due(facts, leaves)
         elif leaves <= horizon and entry.folder.owner is not None:
-            report.leaving.setdefault(entry.folder.owner, []).append(
-                Listed(entry.path, leaves, bool(facts.repository), told=leaves))
+            report.leaving.setdefault(entry.folder.owner, []).append(Listed(entry.path, leaves, told=leaves))
     return due

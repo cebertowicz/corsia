@@ -213,6 +213,11 @@ def withdraw_unread_notes(db, reader: str | None = None) -> None:
 # its index; left to choose, SQLite reads every journal row or message there is.
 
 
+def _one(reader: str | None) -> str:
+    """One agent is looked up by its key: an OR here would read every thread for it."""
+    return "t.id=?1" if reader else "?1 IS NULL"
+
+
 def _withdraw(db, reader: str | None, *, others_only: bool = False) -> set[str]:
     """Delete the notes still in the journal and return the nights whose report was among them.
 
@@ -222,7 +227,7 @@ def _withdraw(db, reader: str | None, *, others_only: bool = False) -> set[str]:
         f"""DELETE FROM context_change_journal WHERE seq IN (
                 SELECT j.seq FROM threads t CROSS JOIN context_change_journal j
                     ON j.object_kind='thread_context' AND j.object_id=t.id AND j.seq>t.last_context_change_seq
-                WHERE (?1 IS NULL OR t.id=?1) AND CASE WHEN json_valid(j.details_json) THEN
+                WHERE {_one(reader)} AND CASE WHEN json_valid(j.details_json) THEN
                     json_extract(j.details_json,'$.kind')=?2 OR (json_extract(j.details_json,'$.kind')=?3
                         AND (NOT ?4 OR json_extract(j.details_json,'$.{_COVERS_OTHERS}'))) END)
             RETURNING json_extract(details_json,'$.kind'),json_extract(details_json,'$.night')""",
@@ -238,9 +243,9 @@ def _stop_reoffers(db, reader: str | None) -> None:
     """
     nights: set[str] = set()
     for message, stored in db.execute(
-            """SELECT m.id,m.metadata FROM threads t CROSS JOIN messages m
+            f"""SELECT m.id,m.metadata FROM threads t CROSS JOIN messages m
                    ON m.thread_id=t.id AND m.input_order IS NOT NULL AND m.delivery_state='queued'
-               WHERE (?1 IS NULL OR t.id=?1) AND (instr(m.metadata,?2) OR instr(m.metadata,?3))""",
+               WHERE {_one(reader)} AND (instr(m.metadata,?2) OR instr(m.metadata,?3))""",
             (reader, REPORT_KIND, LEAVING_KIND)).fetchall():
         metadata = json.loads(stored)
         held = [details for event in metadata.get("context_events") or ()

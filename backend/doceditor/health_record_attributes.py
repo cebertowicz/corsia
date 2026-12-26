@@ -69,12 +69,12 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             # Moved aside and still wanted; recorded as left and not deleted yet.
             "held": count_attr(), "undeleted": count_attr(),
             "unread": count_attr(), "refused": count_attr(), "stuck": count_attr(),
-            # Folders only named like cleanup's own; entries due but held by a registered script's folder;
-            # and the most readings of the registry one removal's record took.
-            "lookalikes": count_attr(), "script_held": count_attr(), "record_passes": count_attr(),
-            # What the night before warned of, how many were kept since, and the same for Git repositories.
+            # Folders only named like cleanup's own; entries due but held by a registered script's folder,
+            # or because they hold a Git repository; and the most readings of the registry one removal's record took.
+            "lookalikes": count_attr(), "script_held": count_attr(), "repository_held": count_attr(),
+            "record_passes": count_attr(),
+            # What the night before warned of, and how many were kept since.
             "warned": count_attr(), "warned_kept": count_attr(),
-            "warned_repositories": count_attr(), "warned_repositories_kept": count_attr(),
             "unwarned": count_attr(),  # due to leave, but there was no agent to warn, so they stay
         },
         "document.comment.posted": {

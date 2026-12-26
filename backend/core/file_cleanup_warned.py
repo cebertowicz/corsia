@@ -161,15 +161,15 @@ class Warnings:
     projects: dict[str, str | None] = field(default_factory=dict)  # each reader's, as it was when chosen
 
 
-def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, bool, str]]]) -> Warnings:
+def find_warnings(db, leaving: Mapping[str, Mapping[str, tuple[str, str]]]) -> Warnings:
     """Sort one night's leaving entries, given by folder owner, by the agent warned.
 
     This reads folders and settings, so call it outside any write transaction.
     """
-    folders: dict[Path, list[tuple[str, datetime, bool]]] = {}
+    folders: dict[Path, list[tuple[str, datetime]]] = {}
     for owner, items in leaving.items():
-        for path, (_leaves, repository, told) in items.items():
-            item = (path, datetime.fromisoformat(told), repository)
+        for path, (_leaves, told) in items.items():
+            item = (path, datetime.fromisoformat(told))
             folders.setdefault(_agent_folder(owner, Path(path)), []).append(item)
     agents = WarnedAgents(db)
     by_reader: dict[str, list[Leaving]] = {}

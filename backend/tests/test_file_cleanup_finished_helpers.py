@@ -103,6 +103,22 @@ def test_a_later_start_for_everything_moves_no_helpers_date_and_gives_the_rest_1
     assert len(notes(fresh, AGENT, LEAVING)) == 2
 
 
+@pytest.mark.usefixtures("real_listings")
+@pytest.mark.parametrize("place", ["clone/.git/HEAD", "project/deep/clone/.git/HEAD"])
+def test_a_folder_with_a_separate_clone_stays_and_nobody_is_warned_of_it(fresh, workspace, begun, place):  # noqa: F811
+    """No registered repository lists it, so only the walk can tell that it may hold unsaved work."""
+    make_file(workspace / ".threads" / HELPER / "scratch" / place)
+    unsaved = helpers_file(workspace, f"{place.split('/')[0]}/unsaved.md")
+    plain = helpers_file(workspace)
+    run.run_once(fresh, begun)
+
+    told, left = nights(fresh, begun, 1, 30)
+
+    assert left == {7: [str(plain)]} and unsaved.read_text() == "work"
+    assert all(str(unsaved.parent) not in note for note in told.values())
+    assert state(fresh, begun + 30 * DAY)[1]["repository_held"] == 1
+
+
 # --- which start, and its own date --------------------------------------------------
 
 
