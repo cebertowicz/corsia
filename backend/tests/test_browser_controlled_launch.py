@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock
 import psutil
 import pytest
 
-from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_owner_lock,
-                         browser_ports, browser_session_launch)
+from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_orphan,
+                         browser_owner_lock, browser_ports, browser_session_launch)
 from host_access.browser_identity import BrowserPidAbsent
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionRecord
 from tools.host_path_policy import ProtectedHostPathPolicy
@@ -98,9 +98,10 @@ def test_ports_closed_browsers_left_waiting_are_taken_only_when_too_few_are_free
         for expected in (free, waiting):
             pairs.append(browser_ports.reserve_pair())
             assert tuple(listener.getsockname()[1] for listener in pairs[-1]) == expected
-        # Every port is held now, and a held one is never given out again.
-        with pytest.raises(RuntimeError, match='listener ports are unavailable'):
+        # Every port is held now, and a held one is never given out again. The server log says so by name.
+        with pytest.raises(RuntimeError, match='listener ports are unavailable') as failure:
             browser_ports.reserve_pair()
+        assert browser_orphan.startup_message(failure.value) == browser_ports.PORTS_UNAVAILABLE
     finally:
         for listener in (listener for pair in pairs for listener in pair):
             listener.close()

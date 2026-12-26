@@ -17,6 +17,7 @@ RESERVED_PORTS = (
     6665, 6666, 6667, 6668, 6669, 6697, 10080,
 )
 SOCKET_ROOT = Path(f"/tmp/corsia-ab-{os.getuid()}")
+PORTS_UNAVAILABLE = "managed browser listener ports are unavailable; close an unused browser and retry"
 
 
 def _hold(port: int, *, waiting: bool) -> socket.socket | None:
@@ -58,7 +59,7 @@ def reserve_pair() -> tuple[socket.socket, socket.socket]:
                 held.append(listener)
                 if len(held) == 2:
                     return held[0], held[1]
-        raise RuntimeError("managed browser listener ports are unavailable; close an unused browser and retry")
+        raise RuntimeError(PORTS_UNAVAILABLE)
     except BaseException:
         for listener in held:
             listener.close()
