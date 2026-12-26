@@ -158,13 +158,12 @@ async def _enrich_admin_models(cfg: dict, canonical: dict[str, dict]) -> None:
 async def _fetch_omlx_canonical_models(
     api_base: str,
     mgmt_base: str,
-    api_key: str | None,
-    server_id: str | None = None,
+    server_id: str,
 ) -> tuple[list[dict], dict]:
     import httpx
 
     from llm.providers.omlx_public_auth import public_headers
-    headers = await public_headers({"server_id": server_id, "api_key": api_key}, url=api_base)
+    headers = await public_headers({"server_id": server_id}, url=api_base)
     async with httpx.AsyncClient(timeout=5) as client:
         try:
             response = await client.get(f"{api_base}/models/status", headers=headers)
@@ -176,11 +175,10 @@ async def _fetch_omlx_canonical_models(
             ) from exc
         await _enrich_runtime_windows(client, api_base, canonical, headers)
         status_data = await _fetch_omlx_status_data(client, mgmt_base, headers)
-    if api_key or server_id:
-        # The endpoint the caller already resolved, so admin calls go where /v1 went.
-        parsed = urlsplit(mgmt_base)
-        cfg = {"server_id": server_id, "api_key": api_key, "host": parsed.hostname, "port": parsed.port}
-        await _enrich_admin_models(cfg, canonical)
+    # The endpoint the caller already resolved, so admin calls go where /v1 went.
+    parsed = urlsplit(mgmt_base)
+    cfg = {"server_id": server_id, "host": parsed.hostname, "port": parsed.port}
+    await _enrich_admin_models(cfg, canonical)
 
     return list(canonical.values()), status_data
 
@@ -364,11 +362,11 @@ async def discover_network_models(server_id: str) -> dict:
 
     try:
         canonical_models, status_data = await _fetch_omlx_canonical_models(
-            api_base, mgmt_base, None, server_id,
+            api_base, mgmt_base, server_id,
         )
         if await lift_earlier_cap(server_id, canonical_models):
             canonical_models, status_data = await _fetch_omlx_canonical_models(
-                api_base, mgmt_base, None, server_id,
+                api_base, mgmt_base, server_id,
             )
     except Exception as exc:
         result["error"] = f"Connection failed: {exc}"

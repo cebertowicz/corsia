@@ -189,8 +189,18 @@ def test_keyed_omlx_discovery_uses_header_for_all_authenticated_surfaces(monkeyp
     monkeypatch.setattr(httpx, "AsyncClient", RoutedClient)
     caplog.set_level(logging.DEBUG)
 
+    monkeypatch.setattr(
+        "llm.providers.omlx_public_auth._registered_origins_and_key",
+        lambda _sid: ({("http", "omlx.test", None)}, token),
+    )
+
+    async def no_admin_models(_cfg, _canonical):
+        return None
+
+    monkeypatch.setattr(catalog, "_enrich_admin_models", no_admin_models)
+
     models, status = asyncio.run(catalog._fetch_omlx_canonical_models(
-        "http://omlx.test/v1", "http://omlx.test/admin/api", token,
+        "http://omlx.test/v1", "http://omlx.test/admin/api", "ns-test",
     ))
 
     assert models == []
