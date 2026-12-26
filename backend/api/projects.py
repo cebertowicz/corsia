@@ -108,7 +108,7 @@ async def get_project(token: str, project_id: str):
         context_files = project_context_filenames(workspace_dir) if workspace_dir else []
         projected = _project_api_projection(project, db=db)
         # An agent of another project sees which chats there are, not what they are about.
-        line = HistoryFence.for_reader(Reader.from_user(user), db=db).withheld_line(project_id)
+        line = HistoryFence.for_list(Reader.from_user(user), db=db).withheld_line(project_id)
 
         db.close()
 

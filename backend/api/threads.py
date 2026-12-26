@@ -93,7 +93,7 @@ async def list_threads(token: str, archived: int = 0):
         from infra.thread_confinement import Reader, hidden_clause, project_thread
 
         reader = Reader.from_user(user)
-        fence = HistoryFence.for_reader(reader, db=db)
+        fence = HistoryFence.for_list(reader, db=db)
         visible, identity = hidden_clause(reader, "s")
         sql = f"""SELECT s.*,
                CASE WHEN {visible} THEN {LAST_MESSAGE_PREVIEW} END as last_message

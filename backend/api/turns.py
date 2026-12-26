@@ -37,7 +37,7 @@ async def get_active_turns(token: str):
             "ORDER BY t.started_at DESC",
             (user["id"],),
         ).fetchall()
-        fence = HistoryFence.for_reader(Reader.from_user(user), db=db)
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
         db.close()
 
         turns = []

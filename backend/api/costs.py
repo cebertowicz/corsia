@@ -258,7 +258,7 @@ async def cost_summary(token: str, project: str = "all", agent: str = "none", ra
         # Today and this month are workspace-wide, so they stay unscoped.
         monthly, today_row = _period_totals(db)
         # An agent of another project sees what its chats cost, not what they are about.
-        fence = HistoryFence.for_reader(Reader.from_user(user), db=db)
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
         db.close()
         return {
             "scope": selected_scope,

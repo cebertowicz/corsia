@@ -109,7 +109,7 @@ async def active_turn_state(thread_id: str, token: str = ""):
     db = get_db()
     try:
         thread_row = get_thread_for_user(thread_id, user["id"], db=db)
-        fence = HistoryFence.for_reader(Reader.from_user(user), db=db)
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
     finally:
         db.close()
     if not thread_row:

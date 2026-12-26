@@ -61,7 +61,7 @@ async def list_agents(project_id: str | None = None, user: dict = Depends(requir
                 sql += " AND project_id IS NULL"
             sql += " ORDER BY updated_at DESC, id ASC"
             agents = [_agent_row(row) for row in db.execute(sql, params).fetchall()]
-            line = HistoryFence.for_reader(Reader.from_user(user), db=db).withheld_line(project_id or None)
+            line = HistoryFence.for_list(Reader.from_user(user), db=db).withheld_line(project_id or None)
             return [withhold(agent, line, *_WORDS) for agent in agents]
         finally:
             db.close()

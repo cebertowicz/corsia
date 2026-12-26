@@ -28,7 +28,7 @@ read fences every thread that has a project, never nothing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from infra.thread_confinement import Reader
@@ -225,7 +225,7 @@ class HistoryFence:
     person: bool = False
     everything: bool = False
     project_ids: frozenset[str] = frozenset()
-    #: The Local only projects, which only choose the words that say why something is withheld.
+    #: The Local only projects, read by :meth:`for_list` alone: they only choose which line says why.
     local_only_ids: frozenset[str] = frozenset()
 
     @classmethod
@@ -233,13 +233,20 @@ class HistoryFence:
         """The caller's fence. A person's session has none, by construction."""
         if reader.is_person:
             return cls(person=True)
+        fenced = fenced_project_ids(read_caller(reader.thread_id, db=db), db=db)
+        if isinstance(fenced, _All):
+            return cls(everything=True)
+        return cls(project_ids=fenced)
+
+    @classmethod
+    def for_list(cls, reader: Reader, *, db) -> HistoryFence:
+        """The caller's fence for an answer that keeps every row and says why its words are withheld."""
+        fence = cls.for_reader(reader, db=db)
+        if not fence.any_walled:
+            return fence
         from llm.locality import cloud_off_project_ids
 
-        fenced = fenced_project_ids(read_caller(reader.thread_id, db=db), db=db)
-        local_only = frozenset(cloud_off_project_ids(db=db))
-        if isinstance(fenced, _All):
-            return cls(everything=True, local_only_ids=local_only)
-        return cls(project_ids=fenced, local_only_ids=local_only)
+        return replace(fence, local_only_ids=frozenset(cloud_off_project_ids(db=db)))
 
     @property
     def any_walled(self) -> bool:
@@ -291,7 +298,10 @@ class HistoryFence:
             project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
 
     def withheld_line(self, project_id: object) -> str | None:
-        """What stands in for a project's words here, or None when this caller may read them."""
+        """What stands in for a project's words here, or None when this caller may read them.
+
+        Ask it of a fence built with :meth:`for_list`.
+        """
         if not self.fences_project(project_id):
             return None
         return WITHHELD_LOCAL_ONLY if project_id in self.local_only_ids else WITHHELD_PROJECT
