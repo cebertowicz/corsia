@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -198,6 +199,7 @@ def test_backup_stops_when_the_bootstrap_file_cannot_be_checked(tmp_path: Path) 
         corsia_dir.chmod(0o755)
 
     assert result.returncode == 1
+    assert "could not be checked" in result.stderr
     assert "Failed to resolve" in result.stderr
     assert list((home / "backups" / "corsia").glob("corsia-*.db")) == []
 
@@ -242,6 +244,133 @@ def test_backup_copies_the_key_store_file_privately_and_rotates_it_with_the_data
     assert oct(copies[0].stat().st_mode & 0o777) == "0o600"
     assert oct(backup_dir.stat().st_mode & 0o777) == "0o700"
     assert "synthetic-value" not in result.stdout + result.stderr
+
+
+def test_backup_fails_and_keeps_no_half_backup_when_the_key_store_copy_fails(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    state_root = tmp_path / "state"
+    workspace.mkdir()
+    _write_marker_database(state_root / "corsia.db", "production-state")
+    (state_root / "keys").mkdir()
+    (state_root / "keys" / "values.json").write_text('{"web-search": "synthetic-value"}', encoding="utf-8")
+    _write_v2_bootstrap(home, workspace, state_root)
+    backup_dir = home / "backups" / "corsia"
+    old = backup_dir / "corsia-20000101-000000.db"
+    _write_marker_database(old, "old-state")
+    old_keys = backup_dir / "corsia-20000101-000000.keys.json"
+    old_keys.write_text("{}", encoding="utf-8")
+    # A cp that writes half the file and then fails, as a full disk does.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "cp").write_text('#!/bin/sh\nprintf \'{"web\' > "$2"\nexit 1\n', encoding="utf-8")
+    (fake_bin / "cp").chmod(0o755)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "corsia-backup-db"
+    environment_vars = os.environ.copy()
+    environment_vars.pop("CORSIA_WORKSPACE", None)
+    environment_vars.pop("CORSIA_STATE_DIR", None)
+    environment_vars.update({"HOME": str(home), "PATH": f"{fake_bin}{os.pathsep}{environment_vars['PATH']}"})
+
+    result = subprocess.run(
+        [str(script), "--keep", "1"],
+        env=environment_vars,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "Key store copied" not in result.stdout
+    assert "ERROR: Key store could not be copied" in result.stderr
+    # Neither half of the new backup stays, and the earlier pair is not rotated out for it.
+    assert sorted(path.name for path in backup_dir.iterdir()) == [old.name, old_keys.name]
+    assert "synthetic-value" not in result.stdout + result.stderr
+
+
+def test_backup_fails_and_keeps_no_file_when_the_key_store_cannot_be_checked(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can search any folder")
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    state_root = tmp_path / "state"
+    workspace.mkdir()
+    _write_marker_database(state_root / "corsia.db", "production-state")
+    keys_dir = state_root / "keys"
+    keys_dir.mkdir()
+    (keys_dir / "values.json").write_text('{"web-search": "synthetic-value"}', encoding="utf-8")
+    _write_v2_bootstrap(home, workspace, state_root)
+    backup_dir = home / "backups" / "corsia"
+    old = backup_dir / "corsia-20000101-000000.db"
+    _write_marker_database(old, "old-state")
+    old_keys = backup_dir / "corsia-20000101-000000.keys.json"
+    old_keys.write_text("{}", encoding="utf-8")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "corsia-backup-db"
+    environment_vars = os.environ.copy()
+    environment_vars.pop("CORSIA_WORKSPACE", None)
+    environment_vars.pop("CORSIA_STATE_DIR", None)
+
+    keys_dir.chmod(0o000)
+    try:
+        result = subprocess.run(
+            [str(script), "--keep", "1"],
+            env={**environment_vars, "HOME": str(home)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        keys_dir.chmod(0o755)
+
+    assert result.returncode == 1
+    assert "Key store copied" not in result.stdout
+    assert f"ERROR: Key store at {state_root.resolve() / 'keys' / 'values.json'} could not be checked" in result.stderr
+    assert sorted(path.name for path in backup_dir.iterdir()) == [old.name, old_keys.name]
+    assert "synthetic-value" not in result.stdout + result.stderr
+
+
+def test_backup_fails_and_keeps_no_file_when_the_database_copy_fails(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    state_root = tmp_path / "state"
+    workspace.mkdir()
+    _write_marker_database(state_root / "corsia.db", "production-state")
+    _write_v2_bootstrap(home, workspace, state_root)
+    backup_dir = home / "backups" / "corsia"
+    old = backup_dir / "corsia-20000101-000000.db"
+    _write_marker_database(old, "old-state")
+    old_keys = backup_dir / "corsia-20000101-000000.keys.json"
+    old_keys.write_text("{}", encoding="utf-8")
+    # A .backup that leaves a file behind and then fails; other calls run as usual.
+    real_sqlite3 = shutil.which("sqlite3")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "sqlite3").write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  .backup*) target=${2#*\\\'}; : > "${target%\\\'}"; exit 1 ;;\n'
+        "esac\n"
+        f'exec "{real_sqlite3}" "$@"\n',
+        encoding="utf-8",
+    )
+    (fake_bin / "sqlite3").chmod(0o755)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "corsia-backup-db"
+    environment_vars = os.environ.copy()
+    environment_vars.pop("CORSIA_WORKSPACE", None)
+    environment_vars.pop("CORSIA_STATE_DIR", None)
+    environment_vars.update({"HOME": str(home), "PATH": f"{fake_bin}{os.pathsep}{environment_vars['PATH']}"})
+
+    result = subprocess.run(
+        [str(script), "--keep", "1"],
+        env=environment_vars,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert "Backup created" not in result.stdout
+    assert "ERROR: Database copy failed; no backup was kept from this run" in result.stderr
+    assert sorted(path.name for path in backup_dir.iterdir()) == [old.name, old_keys.name]
 
 
 def test_backup_without_a_key_store_file_writes_no_key_copy(tmp_path: Path) -> None:

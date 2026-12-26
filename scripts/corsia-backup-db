@@ -19,6 +19,12 @@
 #   chmod 600 <state root>/keys/values.json
 # (skip the last three lines if that backup has no .keys.json: it was taken
 # before any key was saved). Then start CORSIA.
+#
+# A run exits 1 and keeps no file when the database copy fails, when the key
+# store cannot be checked or is not a regular file, or when its copy fails. So
+# a database copy without a .keys.json means there was no key store to copy.
+# A run killed part way is the exception: it can leave a database copy with no
+# key copy even though there was a key store.
 
 set -euo pipefail
 
@@ -74,7 +80,7 @@ else:
     raise SystemExit("CORSIA runtime is not configured")
 
 print(state_root / "corsia.db")
-' 2>/dev/null || true)"
+' || true)"
 if [ -z "$DB_PATH" ]; then
     echo "ERROR: Failed to resolve the CORSIA database from the canonical runtime config." >&2
     exit 1
@@ -93,7 +99,11 @@ if [ ! -f "$DB_PATH" ]; then
 fi
 
 # SQLite .backup is atomic and works correctly with WAL mode
-sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"
+if ! sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"; then
+    rm -f "$BACKUP_FILE"
+    echo "ERROR: Database copy failed; no backup was kept from this run" >&2
+    exit 1
+fi
 
 # Verify the backup
 if sqlite3 "$BACKUP_FILE" "PRAGMA integrity_check;" | grep -q "^ok$"; then
@@ -107,10 +117,35 @@ fi
 
 # Keep the key store's values file beside the database copy, private to this user.
 KEYS_FILE="$(dirname "$DB_PATH")/keys/values.json"
-if [ -f "$KEYS_FILE" ]; then
+# Only a missing file means there is nothing to copy; a refused check does not.
+KEY_STORE="$(/usr/bin/python3 -c '
+import os
+import stat
+import sys
+
+try:
+    mode = os.stat(sys.argv[1]).st_mode
+except (FileNotFoundError, NotADirectoryError):
+    print("absent")
+except OSError:
+    raise SystemExit(1)
+else:
+    print("file" if stat.S_ISREG(mode) else "other")
+' "$KEYS_FILE" || true)"
+if [ "$KEY_STORE" != "file" ] && [ "$KEY_STORE" != "absent" ]; then
+    rm -f "$BACKUP_FILE"
+    echo "ERROR: Key store at $KEYS_FILE could not be checked or is not a regular file; no backup was kept from this run" >&2
+    exit 1
+fi
+if [ "$KEY_STORE" = "file" ]; then
     KEYS_BACKUP="${BACKUP_FILE%.db}.keys.json"
-    ( umask 077 && cp "$KEYS_FILE" "$KEYS_BACKUP" ) && chmod 600 "$KEYS_BACKUP"
-    echo "OK: Key store copied to $KEYS_BACKUP"
+    if ( umask 077 && cp "$KEYS_FILE" "$KEYS_BACKUP" ) && chmod 600 "$KEYS_BACKUP"; then
+        echo "OK: Key store copied to $KEYS_BACKUP"
+    else
+        rm -f "$KEYS_BACKUP" "$BACKUP_FILE"
+        echo "ERROR: Key store could not be copied to $KEYS_BACKUP; no backup was kept from this run" >&2
+        exit 1
+    fi
 fi
 
 # Prune old backups (keep last N). The digit anchor matches only the
