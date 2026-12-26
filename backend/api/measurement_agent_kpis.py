@@ -63,6 +63,17 @@ def _builtins(spec: dict[str, Any]) -> set[str]:
     return needed
 
 
+def _problem(item: dict[str, Any]) -> str | None:
+    """Why this KPI can't be computed, or None. One that counts a workflow's runs needs that workflow:
+    without it only this KPI is not tracked, and the agent's other KPIs still read."""
+    if (problem := unfit(item["spec"])) is not None:
+        return problem
+    if item["workflow"] is None and _builtins(item["spec"]):
+        return ("the workflow whose runs it counts was moved, removed or is no longer yours; "
+                "if it moved, check workflow:")
+    return None
+
+
 def _builtin_value(result, version: str | None) -> Value:
     if result.reason:
         return Value(None, 0, reason=result.reason)
@@ -141,9 +152,9 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     now = datetime.now(timezone.utc)
     workflow_names: dict[str, set[str]] = {}
     # A KPI the evaluator can't compute selects no operands and reads as not tracked, with its reason.
-    problems = [unfit(item["spec"]) for item in kpis]
+    problems = [_problem(item) for item in kpis]
     for item, problem in zip(kpis, problems):
-        if problem is None and item['workflow'] and (needed := _builtins(item['spec'])):
+        if problem is None and (needed := _builtins(item['spec'])):
             workflow_names.setdefault(item['workflow'], set()).update(needed)
     windows = list(zip(boundaries, boundaries[1:]))
     builtin_reads, prepared = _workflow_builtin_reads(db, user_id, scope, workflow_names, windows)
@@ -166,7 +177,7 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
                        if entry["kind"] == "event" and entry["file_path"] == item["file_path"]}
         builtin_names = _builtins(spec) if problem is None else set()
         version_rows = [event for event in events if event.name in file_events or event.name in event_names(spec)]
-        if builtin_names and item['workflow']:
+        if builtin_names:
             version_rows += [Event('', timestamp(row['created_at']), {}, None, row['workflow_version'], 'Observed')
                              for row in prepared[item['workflow']].nodes]
         versions = _versions(version_rows)

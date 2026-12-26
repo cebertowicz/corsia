@@ -422,3 +422,26 @@ def test_a_stored_empty_den_reads_as_not_tracked_while_the_other_kpi_still_reads
     assert row["reason"] == ("den is empty or not a mapping; give it an event or a builtin, or remove it "
                              "in the measures file, then run measure_sync")
     assert period(result, "items")["value"] == 3
+
+
+@pytest.mark.parametrize("spec", [
+    {"formula": "count", "num": {"builtin": "runs"}, "min_n": 1},
+    {"formula": "ratio", "num": {"event": "demo.done"}, "den": {"builtin": "runs"}, "min_n": 1},
+    {"formula": "rate_per_run", "num": {"event": "demo.done"}, "min_n": 1},
+])
+def test_a_kpi_whose_workflow_is_gone_reads_as_not_tracked_while_the_other_kpi_still_reads(client, spec):
+    http, path = client
+    db = get_db()
+    definition(db, path, "event", "demo.done", {"attributes": {}})
+    definition(db, path / "gone", "kpi", "per_run", spec)  # no workflow of the agent holds this file any more
+    definition(db, path, "kpi", "items", {"formula": "count", "num": {"event": "demo.done"}, "min_n": 1})
+    for day in (5, 6, 7):
+        fact(db, "demo.done", day, {})
+    db.commit()
+    db.close()
+    result = read(http)
+    row = period(result, "per_run")
+    assert row["status"] == "not tracked"
+    assert row["reason"] == ("the workflow whose runs it counts was moved, removed or is no longer yours; "
+                             "if it moved, check workflow: in the measures file, then run measure_sync")
+    assert period(result, "items")["value"] == 3

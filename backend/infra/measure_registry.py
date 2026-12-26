@@ -239,25 +239,27 @@ def _latest(rows: Any) -> Latest:
     return latest
 
 
+def _has_moved(stored: str, path: str) -> bool:
+    """True when ``path`` takes over from a stored file that is gone, as when its folder is renamed.
+    A file still at the stored path is a second copy declaring the same names, not a move."""
+    return stored != path and not os.path.exists(stored)
+
+
 def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str]], sha: str, now: str) -> tuple[list[tuple[Any, ...]], list[dict[str, str]]]:
     """The rows to insert and every item's status, from one read of the owner's latest versions."""
     inserts: list[tuple[Any, ...]] = []
     changes: list[dict[str, str]] = []
     for kind, name, normalized in items:
         row = latest.get((kind, name))
+        verb = "changed"
         if row and row[1] == normalized and not row[2]:
-            if row[3] != path and not os.path.exists(row[3]):
-                # The stored file is gone: the folder moved, so a new version of the same definition names
-                # the new path. A file still at the stored path is a second copy declaring the same name.
-                version = row[0] + 1
-                inserts.append((owner, kind, name, version, normalized, path, sha, now, 0))
-                changes.append({"name": name, "status": f"moved v{row[0]}→v{version}"})
+            if not _has_moved(row[3], path):
+                changes.append({"name": name, "status": "unchanged"})
                 continue
-            changes.append({"name": name, "status": "unchanged"})
-            continue
+            verb = "moved"  # a new version of the same definition, naming the new path
         version = 1 if row is None else row[0] + 1
         inserts.append((owner, kind, name, version, normalized, path, sha, now, 0))
-        changes.append({"name": name, "status": "added" if row is None or row[2] else f"changed v{row[0]}→v{version}"})
+        changes.append({"name": name, "status": "added" if row is None or row[2] else f"{verb} v{row[0]}→v{version}"})
     declared = {(kind, name) for kind, name, _ in items}
     for (kind, name), (version, last_spec, removed, file) in sorted(latest.items()):
         if file == path and not removed and (kind, name) not in declared:
