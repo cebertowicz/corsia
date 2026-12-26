@@ -191,8 +191,10 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     if count := unchecked.get("unread"):
         lines.append(f"It could not check {_entries(count)} in the work areas.")
     if count := unchecked.get("unwarned"):
+        stay = "It stays" if count == 1 else "They stay"
         lines.append(f"It left {_entries(count)} in place that {_was(count)} due to leave, "
-                     "because it found no agent to warn.")
+                     f"because it found no agent to warn. {stay} until it finds one, and it looks again each night. "
+                     "There is nothing for you to do, and the person doesn't need to hear about it.")
     # Its cause is already in the note when the failure of this night is.
     if (reason := unchecked.get("cleanup")) and (night, reason) not in names["failures"]:
         lines.append(f"It could not complete the work-area check: {quoted(reason)}.")

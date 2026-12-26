@@ -104,7 +104,9 @@ async def test_a_finished_agent_in_a_local_only_project_is_named_only_to_one_tha
 
     assert list(told(db)) == ([reader] if reader else [])
     report = " ".join(notes(db))
-    assert ("It left 1 entry in place that was due to leave, because it found no agent to warn." in report) is (reader is None)
+    assert ("It left 1 entry in place that was due to leave, because it found no agent to warn. It stays until it finds "
+            "one, and it looks again each night. There is nothing for you to do, and the person doesn't need to hear "
+            "about it." in report) is (reader is None)
     assert "payroll" not in report and "Merger" not in report
     for one in (AGENT, "lead", OWNER):
         # The agent that started it keeps what it could keep before, warned or not.
@@ -161,7 +163,9 @@ def test_a_setting_nobody_can_read_warns_nobody_and_the_night_still_ends(db, wor
     now = local(newest(own) + 6 * DAY, time(18))
     settle_night(db, now)
     report = notes(db)[-1]
-    assert not told(db) and "It left 2 entries in place that were due to leave, because it found no agent to warn." in report
+    assert not told(db)
+    assert ("It left 2 entries in place that were due to leave, because it found no agent to warn. They stay until it "
+            "finds one, and it looks again each night.") in report
     assert not any(word in report for word in ("Merger", "payroll", "own.txt", "private"))
     assert state(db, now)[0] == "ok" and state(db, now)[1]["notes_written"]
 
