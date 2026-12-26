@@ -13,6 +13,7 @@ import pytest
 from core.thread_family import delete_thread_family
 from infra import local_only
 from infra.database import write_transaction
+from infra.passive_changes import materialize_pending_digest
 from plans import service, status_context
 from plans.current import read_checkpoint_status, read_current_status
 from plans.upkeep_notice import notice_for
@@ -62,7 +63,7 @@ def test_the_reminder_leaves_out_the_words(db, rule, failed):
     reader, _own = _held(db, rule, failed=failed)
 
     line = notice_for(db, reader.thread_id, "bash")
-    assert OWN in line
+    assert OWN in line and ".." not in line
     assert TITLE not in line and "lane" not in line
 
 
@@ -83,6 +84,55 @@ def test_a_checkpoints_plan_status_leaves_out_the_words(db, rule):
     line = json.dumps(read_checkpoint_status(actor=reader, db=db))
     assert OWN in line
     assert TITLE not in line and "lane" not in line
+
+
+def _digest(db, reader) -> str:
+    accepted = materialize_pending_digest(db, reader.thread_id)
+    db.commit()
+    assert accepted is not None
+    return db.execute("SELECT content FROM messages WHERE id=?", (accepted.message_id,)).fetchone()[0]
+
+
+def _computes(monkeypatch) -> list[str]:
+    real, plans = status_context.compute_status, []
+
+    def counted(db, row, **kw):
+        plans.append(str(row["id"]))
+        return real(db, row, **kw)
+
+    monkeypatch.setattr(status_context, "compute_status", counted)
+    return plans
+
+
+@RULES
+def test_a_line_stored_before_the_rule_held_it_is_rebuilt_before_it_is_sent(db, rule):
+    reader, own = _held(db, rule)
+    stored = [str(row[0]) for row in db.execute(
+        "SELECT summary FROM context_change_journal WHERE object_id=? AND change_kind='plan.status'", (own.plan_id,))]
+    assert TITLE in stored[-1]  # written before the setting, as a line from an earlier build would be
+    assert not db.execute("SELECT 1 FROM plan_status_dirty WHERE plan_id=?", (own.plan_id,)).fetchone()
+
+    content = _digest(db, reader)
+    assert OWN in content
+    assert TITLE not in content and "lane" not in content
+
+
+def test_only_an_undelivered_line_about_another_plans_task_is_rebuilt(db, monkeypatch):
+    reader, own = _held(db, None)
+    _digest(db, reader)
+    computed = _computes(monkeypatch)
+
+    materialize_pending_digest(db, reader.thread_id)
+    db.commit()
+    assert computed == []  # nothing is waiting to be sent
+
+    edge = db.execute("SELECT depends_on_node_id FROM plan_node_dependencies WHERE node_id=?", (own.id,)).fetchone()[0]
+    _mutate(db, own.plan_id, "remove_dependency", {
+        "node_id": own.id, "depends_on_node_id": edge,
+        "expected_revision": service.get_node(own.id, db=db).revision}, reader)
+    computed.clear()
+    _digest(db, reader)
+    assert computed == []  # a new line, but it names no other plan's task
 
 
 @pytest.mark.parametrize("model", ["cloud/model", LOCAL], ids=["cloud reader", "local reader"])

@@ -142,7 +142,7 @@ def _held_task(db, plan, thread_id: str) -> tuple[str, str] | None:
 
     dependencies({"nodes": [{"execution": projection}]}, recipient=thread_id, plan_owner=thread_id, db=db, sent=True)
     wait = text.condition_text(projection["condition"], projection["primary_reason"])
-    return str(node["title"]), wait
+    return str(node["title"]), wait.rstrip(".")  # the reminder ends the sentence itself
 
 
 def _cut(value: str, max_bytes: int) -> str:
