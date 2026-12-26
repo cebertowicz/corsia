@@ -128,9 +128,12 @@ class SearchKnowledgeTool(Tool):
     async def execute(self, query: str, category: str | None = None, limit: int = 10, **kwargs: Any) -> str:
         from memory.knowledge_base import search_entries
 
-        results = await asyncio.to_thread(
-            search_entries, query=query, category=category, limit=limit, thread_id=kwargs.get("_thread_id"),
-        )
+        try:
+            results = await asyncio.to_thread(
+                search_entries, query=query, category=category, limit=limit, thread_id=kwargs.get("_thread_id"),
+            )
+        except ValueError as e:
+            return f"Error: {e}"
 
         if not results:
             scope = f" in category '{category}'" if category else ""
@@ -182,7 +185,10 @@ class ListKnowledgeTool(Tool):
     async def execute(self, category: str | None = None, **kwargs: Any) -> str:
         from memory.knowledge_base import list_entries
 
-        entries = await asyncio.to_thread(list_entries, category=category, thread_id=kwargs.get("_thread_id"))
+        try:
+            entries = await asyncio.to_thread(list_entries, category=category, thread_id=kwargs.get("_thread_id"))
+        except ValueError as e:
+            return f"Error: {e}"
 
         if not entries:
             scope = f" in category '{category}'" if category else ""
