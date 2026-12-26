@@ -382,3 +382,25 @@ def test_a_retracted_row_is_gone_from_the_level_read_as_from_every_other(client,
     result = read(http, timezone="UTC", grain="days")
     assert period(result, "installed", "2026-12-10")["value"] == 100
     assert period(result, "days_reported", "2026-12-10")["value"] == 1
+
+
+def test_an_unfit_kpi_is_partial_only_in_the_unfinished_period(client, monkeypatch):
+    # The route judges "unfinished" by the real clock, so the page's today is the real one here.
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime.now(timezone.utc))
+    http, path = client
+    db = get_db()
+    definition(db, path, "event", "demo.done", {"attributes": {}})
+    # Two KPIs with one reason: an answer shared between them would carry the first one's flag to the second.
+    for name in ("broken_a", "broken_b"):
+        definition(db, path, "kpi", name, {"formula": "mystery", "num": {"event": "demo.done"}, "min_n": 1})
+    fact(db, "demo.done", 5, {"workflow_version": "abc"})
+    db.commit()
+    db.close()
+    result = read(http)
+    for name in ("broken_a", "broken_b"):
+        periods = item(result, name)["periods"]
+        unfinished = [False] * (len(periods) - 1) + [True]
+        assert len(periods) > 2
+        assert {row["status"] for row in periods} == {"not tracked"}
+        assert [row["partial"] for row in periods] == unfinished
+        assert [[part["partial"] for part in row["versions"]] for row in periods] == [[flag] for flag in unfinished]
