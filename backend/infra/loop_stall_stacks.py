@@ -12,9 +12,9 @@ stops every thread, so a loop held in a C call that never detaches keeps the wat
 stall. The handler (faulthandler) writes only to that pipe, in memory, never to the log, so a slow disk
 cannot hold the loop in it; a stack larger than the pipe loses its outermost frames. If the thread has not
 answered within ``OWN_STACK_WAIT_SECONDS`` (a signal does not interrupt every system call), one line says so,
-the all-threads dump goes ahead and a later tick writes the block; the same silence after a piece of an answer
-is taken as its end. Where the handler cannot be set up or
-signalled, one line says so and the rest of the recorder works without it.
+the all-threads dump goes ahead and a later tick writes the block; a short silence after a piece of an answer
+(``OWN_STACK_QUIET_SECONDS``) is taken as its end and a later tick writes any rest. Where the handler cannot be
+set up or signalled, one line says so and the rest of the recorder works without it.
 When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
 written and, if not, why (resumed before the watcher's check, the watcher was still reading memory for an
 earlier stall, dumps used up, or the write failed).
@@ -68,13 +68,20 @@ TOP_MEMORY_LINES = 10
 # that starts with the same text, and a program can put anything there. The first 15 characters are always
 # the system's own short name, so nothing past them is written.
 NAME_CHARS = 15
-# Basis: the signalled thread must get a core to answer and again to finish answering. On the machine this was
-# written for, a thread that always had work to do was measured left off a core for up to 295 ms at a time (load
-# 54 to 66, 2026-12-25), so this is a round figure above that longest stop. In this module's tests the answer
-# arrived within 0.32 ms when the thread had a core. The bound is spent in full once per dump, as the silence
-# after the last piece or as the wait for a thread that cannot take the signal, delaying only the all-threads dump
-# on a stall already STALL_SECONDS old. An answer later than that is written by a later tick, so no work stops.
+# Basis: the signalled thread must get a core to start answering. On the machine this was written for, a thread
+# that always had work to do was measured left off a core for up to 295 ms at a time (load 54 to 66, 2026-12-25),
+# so this is a round figure above that longest stop. Answers in this module's tests took 0.32 ms at most in
+# earlier runs, and 3.6 ms once at load average about 42. The bound is spent in full only when the thread does not
+# start answering in that time (it cannot take the signal, or it is off a core that long), and only then delays
+# the all-threads dump by that much, on a stall already STALL_SECONDS old. An answer later than that is written by
+# a later tick, so no work stops.
 OWN_STACK_WAIT_SECONDS = 0.5
+# Basis: the handler writes a stack as many small writes back to back, so with a core the gaps between pieces are
+# far below this. Every dump spends this much once, as the silence after the last piece: 1% of TICK_SECONDS, so it
+# cannot be told apart from detection's own spread of one tick. A thread taken off a core mid-answer for longer
+# gets its block cut, and a later tick writes the rest under the same label, so nothing is lost unless the process
+# ends first.
+OWN_STACK_QUIET_SECONDS = 0.01
 
 # The one pipe the loop thread's handler writes into, as (read end, write end). Never closed once the handler
 # is registered, and the handler never unregistered: a late signal must not meet the default action (ending
@@ -153,7 +160,7 @@ def _read_own_stack(reader: int, wait: float) -> bytes:
     answer = b""
     while pipe.poll(wait * 1000):
         answer += os.read(reader, 1 << 16)
-        wait = OWN_STACK_WAIT_SECONDS
+        wait = OWN_STACK_QUIET_SECONDS
     return answer
 
 

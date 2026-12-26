@@ -29,10 +29,7 @@ def _capture_warnings():
     return lines, handler
 
 
-async def _run_with_blocks(
-    monkeypatch, path, blocks: list[float], max_dumps: int, own_wait: float = 0.05
-) -> list[str]:
-    monkeypatch.setattr(stall, "OWN_STACK_WAIT_SECONDS", own_wait)
+async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: int) -> list[str]:
     monkeypatch.setattr(stall, "STALL_SECONDS", 0.3)
     monkeypatch.setattr(stall, "TICK_SECONDS", 0.05)
     monkeypatch.setattr(stall, "MAX_DUMPS", max_dumps)
@@ -357,9 +354,10 @@ def _own_block(text: str) -> str:
     return text[text.index(_OWN_BLOCK) :]
 
 
-# The watcher's wait where a test needs the whole answer: far past any stop a loaded machine makes. Each such
-# dump spends it once, as the silence after the last piece.
-_WHOLE_ANSWER_WAIT = 5.0
+def _wait_for_the_whole_answer(monkeypatch) -> None:
+    """Make the watcher's waits hang guards, so no load on the machine can cut an answer short."""
+    monkeypatch.setattr(stall, "OWN_STACK_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr(stall, "OWN_STACK_QUIET_SECONDS", 1.0)
 
 
 def _wait_until(path, written, what: str) -> None:
@@ -390,12 +388,13 @@ async def test_the_loop_thread_s_stack_is_written_when_the_all_threads_dump_is_c
     # Newer threads are listed first, so more than faulthandler's 100 leave the loop's thread out.
     parked = [threading.Thread(target=release.wait, args=(30,), daemon=True) for _ in range(110)]
     path = tmp_path / "stderr.txt"
+    _wait_for_the_whole_answer(monkeypatch)
     _print_answer_times(monkeypatch)
     _hold_each_stall_until_dumped(monkeypatch, path)
     try:
         for thread in parked:
             thread.start()
-        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50, own_wait=_WHOLE_ANSWER_WAIT)
+        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
     finally:
         release.set()
         for thread in parked:
@@ -439,6 +438,24 @@ async def test_a_loop_thread_that_answers_late_is_written_on_a_later_tick(tmp_pa
     text = path.read_text()
     assert text.count("not answered yet") == 1
     assert "held_then_answering" in _own_block(text)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cut_by_a_silence_is_finished_by_a_later_tick(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    first, rest = "Stack (most recent call first):\n  the first piece\n", "  the rest\n"
+    # The test writes the answer itself, so the second piece can be held until the first is in the log.
+    monkeypatch.setattr(stall.signal, "pthread_kill", lambda *_: os.write(stall._own_stack_pipe[1], first.encode()))
+
+    def held_between_pieces(seconds: float) -> None:
+        time.sleep(seconds)
+        _wait_until(path, lambda text: f"{_OWN_LABEL}\n{first}" in text, "the first piece")
+        os.write(stall._own_stack_pipe[1], rest.encode())
+        _wait_until(path, lambda text: f"{_OWN_LABEL}\n{rest}" in text, "the rest")
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_between_pieces)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    assert path.read_text().count(_OWN_LABEL) == 2
 
 
 @pytest.mark.asyncio
@@ -489,8 +506,9 @@ async def test_the_whole_own_stack_is_in_the_log_before_the_all_threads_dump_sta
     )
     monkeypatch.setattr(stall, "os", short_reads)
     monkeypatch.setattr(stall.faulthandler, "dump_traceback", lambda **_: at_dump_start.append(path.read_text()))
+    _wait_for_the_whole_answer(monkeypatch)
     _hold_each_stall_until_dumped(monkeypatch, path)
-    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50, own_wait=_WHOLE_ANSWER_WAIT)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
     assert len(at_dump_start) == 1
     assert at_dump_start[0].count(_OWN_BLOCK) == 1
     assert "held_until_dumped" in _own_block(at_dump_start[0])
