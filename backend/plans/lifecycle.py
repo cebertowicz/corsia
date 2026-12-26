@@ -221,11 +221,11 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
 def _cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
     """Map the plans among these whose latest pause a cascade carried to quietness.
 
-    Quiet means the worker was not working when paused and nothing was set
-    aside for it since. A pause recorded before ``quiet`` existed is not quiet,
-    so it resumes the way it always did.
+    Quiet means the worker was not working when paused, and since then nothing
+    was set aside for it and no message started its Turn. A pause recorded
+    before ``quiet`` existed is not quiet, so it resumes the way it always did.
     """
-    from plans.pause_authority import held_since
+    from plans.pause_authority import held_since, turned_since
 
     carried: dict[str, bool] = {}
     quiet_since: dict[str, str] = {}
@@ -247,7 +247,7 @@ def _cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
                 carried[str(row["plan_id"])] = bool(payload.get("quiet"))
                 if payload.get("quiet"):
                     quiet_since[str(row["plan_id"])] = str(row["created_at"])
-        for plan_id in held_since(db, quiet_since):
+        for plan_id in held_since(db, quiet_since) | turned_since(db, quiet_since):
             carried[plan_id] = False
         quiet_since.clear()
     return carried
