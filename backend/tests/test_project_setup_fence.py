@@ -222,7 +222,8 @@ async def test_no_agent_makes_a_closed_folder_a_projects_folder(root, closed, ki
             ("POST", "/api/projects/alpha/repos", {"mode": "link", "path": folder, "name": "linked"}),
         ):
             answer = await _call(agent, method, route, body=body)
-            assert answer.startswith("Error: "), (route, body, answer)
+            # The API tool's own path check answers before the route runs.
+            assert answer.startswith("Error: Protected file paths are off-limits"), (route, body, answer)
 
     assert _setup() == before and not (root / "projects" / "gamma").exists()
 
@@ -269,15 +270,20 @@ async def test_a_new_skill_is_not_written_behind_a_link_into_a_closed_folder(roo
 
 
 @pytest.mark.asyncio
-async def test_the_folders_found_for_setup_leave_out_what_a_project_would_be_refused(root, closed, monkeypatch):
-    """The list a person picks projects from offers only folders the same agent can then set up."""
+async def test_the_folders_found_for_setup_leave_out_what_the_agent_may_not_use(root, closed, monkeypatch):
+    """The list a person picks projects from leaves out the closed folders and other projects' folders.
+
+    A folder set-up refuses for a reason the person can act on stays, so they hear that reason.
+    """
     from onboarding import project_discovery
     from tools import project_fence
 
     outside = _repo(closed["home"] / "code")
     plain = closed["home"] / "Documents"
     plain.mkdir()
-    found = [*(closed[kind] for kind in _CLOSED), root / "projects", root / "projects" / "beta", outside, plain]
+    configured = _repo(closed["home"] / "configured")
+    subprocess.run(["git", "-C", str(configured), "config", "core.pager", "less"], check=True)
+    found = [*(closed[kind] for kind in _CLOSED), root / "projects", root / "projects" / "beta", outside, plain, configured]
     rows = [{"path": str(folder), "name": folder.name} for folder in found]
     monkeypatch.setattr(project_discovery, "consume_consent", lambda *_args: None)
     monkeypatch.setattr(project_discovery, "discover", lambda *_args, **_kwargs: list(rows))
@@ -290,9 +296,11 @@ async def test_the_folders_found_for_setup_leave_out_what_a_project_would_be_ref
 
     recorded = []
     monkeypatch.setattr(project_fence, "_event", lambda action, *_args, **_kwargs: recorded.append(action))
-    assert await listed("alpha-lead") == [str(outside), str(plain)]
+    assert await listed("alpha-lead") == [str(outside), str(plain), str(configured)]
     assert "refused" not in recorded, "the agent asked for none of the folders left out"
     assert await listed("corsia-agent") == [str(folder) for folder in found[len(_CLOSED):]]
-    for folder in await listed("alpha-lead"):
-        created = await CreateProjectTool().execute(name=Path(folder).name, repo_path=folder, _thread_id="alpha-lead")
+    for folder in (outside, plain):
+        created = await CreateProjectTool().execute(name=folder.name, repo_path=str(folder), _thread_id="alpha-lead")
         assert json.loads(created)["created"] is True, created
+    told = await CreateProjectTool().execute(name="configured", repo_path=str(configured), _thread_id="alpha-lead")
+    assert "Project settings" in told, told
