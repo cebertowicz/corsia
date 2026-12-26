@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from host_access import browser_ports
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
@@ -47,6 +48,17 @@ def _validate_url(url: str) -> tuple[bool, str]:
         return True, ""
     except Exception as e:
         return False, str(e)
+
+
+async def _refuse_reserved_port(request: httpx.Request) -> None:
+    """Refuse the ports kept for the shared browser, from the one list ``browser_ports`` holds.
+
+    httpx calls this before each request it sends, redirects included. It goes by port on every host, so no
+    name lookup decides it, and by the 16 bits a socket uses, so a larger number can't stand for a reserved one.
+    """
+    port = request.url.port
+    if port is not None and port % 65536 in browser_ports.RESERVED_PORTS:
+        raise ValueError(f"Port {port} is reserved for CORSIA's shared browser. Use an address on another port.")
 
 
 class WebSearchTool(Tool):
@@ -133,7 +145,8 @@ class WebFetchTool(Tool):
             async with httpx.AsyncClient(
                 follow_redirects=True,
                 max_redirects=MAX_REDIRECTS,
-                timeout=30.0
+                timeout=30.0,
+                event_hooks={"request": [_refuse_reserved_port]},
             ) as client:
                 r = await client.get(url, headers={"User-Agent": USER_AGENT})
                 r.raise_for_status()
