@@ -18,7 +18,7 @@ def agent_roster_scope_id(user_id: str, project_id: str | None) -> str:
 
 
 def corsia_agent_contact_scope_id(user_id: str) -> str:
-    """Return the project-agent subscription key for a CORSIA agent."""
+    """Return the key every caller of a user reads for CORSIA agent contact changes."""
     return f"user:{user_id}:corsia-agent-contact"
 
 
@@ -64,7 +64,7 @@ OWED_ROWS = {
     "workspace_context": ("1", _EVERY_ID.format(kind="workspace_context")),
     "global_context": ("1", _EVERY_ID.format(kind="global_context")),
     "agent_roster": (
-        "(change.object_id=:roster OR (change.object_id=:contact AND :project IS NOT NULL))",
+        "(change.object_id=:roster OR change.object_id=:contact)",
         "SELECT :roster AS id UNION SELECT :contact",
     ),
 }
