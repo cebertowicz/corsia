@@ -42,7 +42,7 @@ def harness(monkeypatch):
     from core import fork_last_send, fork_runtime
     from core.fork_types import WarmForkUnusable
 
-    seen = SimpleNamespace(cases=[FULL], launched=[], during=None, error=None)
+    seen = SimpleNamespace(cases=[FULL], launched=[], refusing=[], during=None, error=None)
 
     async def last_send(thread_id, *, target, binary):
         case = seen.cases.pop(0)
@@ -51,6 +51,8 @@ def harness(monkeypatch):
     async def invoke(request, cancel_event, *, kind, **_kwargs):
         assert request.warm_source is not None, "a side run started cold"
         if request.warm_source.case == FULL:
+            if seen.refusing:
+                seen.refusing.pop(0)()
             raise WarmForkUnusable("too large", reason=FULL)
         seen.launched.append(request)
         if seen.during is not None:
@@ -69,8 +71,10 @@ def page(side_run, monkeypatch):  # noqa: F811
     """The page of a side run about to start with a chat too full to copy."""
     monkeypatch.setattr(page_claims, "start_side_run", start_for_real)
     after_summary._pages.clear()
+    after_summary._summarized.clear()
     yield side_run
     after_summary._pages.clear()
+    after_summary._summarized.clear()
 
 
 async def _quiet() -> None:
@@ -176,6 +180,46 @@ def test_a_step_that_settles_while_the_side_run_works_starts_no_other(page, harn
     harness.during = during
     _run(page, _summary, _step, _step)
     assert len(harness.launched) == 1
+
+
+def test_a_side_run_still_working_when_the_next_turn_steps_says_what_it_followed(page, harness, caplog):
+    harness.cases += [FITS]
+    later = TurnIdentity("turn-2", 2)
+
+    async def during(_request):
+        _summary(later)
+        _step(later)
+
+    harness.during = during
+    with caplog.at_level(logging.INFO, logger="core.comment_side_run_runtime"):
+        _run(page, _summary, _step)
+    assert len(harness.launched) == 1 and after_summary._pages == {}
+    assert [(end["outcome"], end["after"]) for end in _ends(caplog)][-1] == ("clean", FULL)
+
+
+# ---- A summary while the refusal is under way ----
+
+def test_a_summary_installed_while_the_copy_is_being_refused_counts(page, harness):
+    harness.cases += [FITS]
+    harness.refusing = [_summary]
+    _run(page, _step)
+    assert len(harness.launched) == 1
+
+
+def test_a_summary_installed_while_a_later_try_is_being_refused_counts(page, harness):
+    harness.cases += [FULL, FITS]
+    harness.refusing = [lambda: None, _summary]
+    _run(page, _summary, _step, _step)
+    assert len(harness.launched) == 1 and harness.cases == []
+
+
+def test_a_summary_from_before_the_run_started_does_not_count(page, harness, monkeypatch):
+    harness.cases += [FITS]
+    monkeypatch.setitem(after_summary._started, "another-run", 1.0)  # else the summary isn't remembered at all
+    _summary()
+    assert "owner" in after_summary._summarized
+    _run(page, _step, _step)
+    assert harness.launched == [] and harness.cases == [FITS]
 
 
 # ---- Refused again ----
@@ -330,7 +374,12 @@ def test_a_stopped_turn_starts_nothing_and_no_later_turn_does(page, harness, nex
 
 def test_a_restart_forgets_the_page_and_the_break_answers(page, harness):
     harness.cases += [FITS]
-    _run(page, _summary, after_summary._pages.clear, _step, _summary, _step)
+
+    def restart():
+        after_summary._pages.clear()
+        after_summary._summarized.clear()
+
+    _run(page, _summary, restart, _step, _summary, _step)
     assert harness.launched == [] and _claim(page.db, page.page) == BLOCKED
     _the_agent_takes_it_at_its_break(page)
 
