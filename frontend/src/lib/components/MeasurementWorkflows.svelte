@@ -10,7 +10,7 @@
  import MeasurementBarChart from './MeasurementBarChart.svelte';
  import Popover from './ui/Popover.svelte';
  import Button from './ui/Button.svelte';
- import { agentName, caughtText, chartPoints, dayName, format, measures, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
+ import { agentName, caughtText, chartPoints, dayName, format, measures, ownerName, value, versions, workflowName, type Measure, type WorkflowDetail, type WorkflowEntry, type WorkflowRow, type WorkflowTable, type WorkflowRun } from './workflowView';
  import { apiFetch } from '$lib/api/request';
 
  /** Rows per table request; the table reads every page, so this bounds one response, not the table.
@@ -223,7 +223,7 @@
      <thead><tr><th>Workflow</th><th>Owner</th><th>Runs</th><th>What's happening</th><th>First-try success</th><th>Your corrections per run</th><th>Cost per run</th></tr></thead>
      <tbody>{#each response.workflows as row (row.ref)}<tr class:selected={open === row.ref}>
       <th scope="row"><button class="row-action" aria-expanded={open === row.ref} onclick={() => { open = open === row.ref ? null : row.ref; if (open) emitProductEvent('measurement', 'workflow_opened'); }}>{workflowName(row)}</button></th>
-      <td data-label="Owner">{row.owner?.label ?? '—'}</td><td data-label="Runs">{row.runs}</td><td data-label="What's happening">{status(row)}</td>
+      <td data-label="Owner">{ownerName(row.owner)}</td><td data-label="Runs">{row.runs}</td><td data-label="What's happening">{status(row)}</td>
       <td data-label="First-try success">{format(value(row.measures, 'first_try'), 'first_try')}</td><td data-label="Your corrections per run">{format(value(row.measures, 'corrections'), 'corrections')}</td><td data-label="Cost per run">{format(value(row.measures, 'cost'), 'cost')}{row.cost_partial ? '*' : ''}</td>
      </tr>{/each}</tbody>
     </table></div>

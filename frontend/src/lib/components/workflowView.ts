@@ -93,6 +93,8 @@ export const caughtText: Record<NonNullable<WorkflowRun['caught']>, string> = {
 };
 export const dayName = (value: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
 export const agentName = (run: WorkflowRun) => run.agent?.label ?? '—';
+/** The table's Owner cell. `ui` is the person at this install, whom the read calls "the user" for its agent readers. */
+export const ownerName = (owner: WorkflowRow['owner']) => owner?.id === 'ui' ? 'You' : owner?.label ?? '—';
 export const workflowName = (entry: { ref: string; name: string | null }) => entry.name ?? entry.ref;
 export function value<M extends Measure>(measures: Record<M, MeasureValue>, measure: M): number | null {
   const result = measures[measure].value;

@@ -13,15 +13,15 @@ from core.skill_registry_types import SkillRow, SkillScope
 from core.skill_validation import validate_skill_file
 
 
-def skill_files(root: Path) -> list[Path]:
-    """Return direct ``skills/<name>/SKILL.md`` files in deterministic order."""
+def skill_files(root: Path, names: frozenset[str] | None = None) -> list[Path]:
+    """Return direct ``skills/<name>/SKILL.md`` files in deterministic order, or only these folders' files."""
     skills_dir = root / "skills"
     if not skills_dir.is_dir():
         return []
     return sorted(
         path
         for path in skills_dir.glob("*/SKILL.md")
-        if path.is_file() and path.parent.parent == skills_dir
+        if (names is None or path.parent.name in names) and path.is_file() and path.parent.parent == skills_dir
     )
 
 
@@ -31,10 +31,11 @@ def scan_scope(
     scope_id: str,
     *,
     role: RoleName | None = None,
+    names: frozenset[str] | None = None,
 ) -> list[SkillRow]:
-    """Read and validate skills physically present at one scope root."""
+    """Read and validate skills physically present at one scope root, or only those in the folders ``names`` lists."""
     rows: list[SkillRow] = []
-    for path in skill_files(root):
+    for path in skill_files(root, names):
         validation = validate_skill_file(path)
         if validation.ok and validation.name and validation.description:
             rows.append(
