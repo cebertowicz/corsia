@@ -120,15 +120,17 @@
 	$effect(() => {
 		const tab = activeTab;
 		const instanceId = tab && tab.kind === 'document' ? tab.instanceId : null;
-		if (instanceId === trackedInstanceId) return;
-		trackedInstanceId = instanceId;
-		if (!tab || instanceId === null) {
-			abandonArtifactOpen();
-			return;
+		if (instanceId !== trackedInstanceId) {
+			trackedInstanceId = instanceId;
+			if (!tab || instanceId === null) abandonArtifactOpen();
+			else {
+				beginArtifactOpen(instanceId, tab.kind);
+				// An already-loaded tab renders from memory: there is nothing to wait for.
+				if (tab.status === 'ready' || tab.status === 'readonly') markArtifactRendered(instanceId);
+			}
 		}
-		beginArtifactOpen(instanceId, tab.kind);
-		// An already-loaded tab renders from memory: there is nothing to wait for.
-		if (tab.status === 'ready' || tab.status === 'readonly') markArtifactRendered(instanceId);
+		// A revision check can find the file gone before the read answers; that late answer must not settle the open.
+		if (instanceId !== null && tab?.status === 'unavailable') failArtifactOpen(instanceId);
 	});
 
 	// A tab that saved rebaselines on the revision the server returned for its
