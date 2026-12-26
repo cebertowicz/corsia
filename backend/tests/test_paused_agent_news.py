@@ -104,7 +104,7 @@ def test_the_end_of_a_task_a_conductor_added(
     conductor_db, monkeypatch, local_only, order,  # noqa: F811
 ) -> None:
     """A Local only chat's words stay out of the line; the task is still named by id."""
-    from infra import local_only as rule
+    import infra.local_only as rule
     from plans import closure, service
 
     db = conductor_db

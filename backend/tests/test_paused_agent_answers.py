@@ -167,3 +167,33 @@ def test_a_paused_plans_news_never_starts_a_thread_that_is_not_its_agent(
     main_db.execute("UPDATE plans SET owner_kind=?, owner_id=? WHERE id=?",
                     (owner_kind, owner_id, review.plan_id))
     assert not wake_currency.is_current(THREAD, condition, db=main_db)
+
+
+@pytest.mark.parametrize("roster_changed", [False, True], ids=["documents", "documents_and_roster"])
+def test_an_answer_is_not_pushed_out_by_a_busy_document(
+    agent, main_db, roster_changed,  # noqa: F811
+) -> None:
+    """More changes than a digest holds arrive after the answer and before the next Turn."""
+    from infra.passive_changes import append_change
+    from infra.passive_digest import DETAIL_LIMIT
+    from infra.passive_relevant import agent_roster_scope_id
+
+    review = Review(main_db)
+    agent.change("pause")
+    review.answer("approved", NOTE)
+    assert agent.start() is None
+    if roster_changed:
+        project = main_db.execute(
+            "SELECT project_id FROM threads WHERE id=?", (THREAD,)).fetchone()[0]
+        append_change(main_db, object_kind="agent_roster", change_kind="updated",
+                      object_id=agent_roster_scope_id(review.user, project), summary="Roster changed")
+    for index in range(DETAIL_LIMIT + 1):
+        append_change(main_db, object_kind="artifact", object_id=review.document,
+                      change_kind="updated", summary=f"Edit {index}")
+
+    [*_, digest] = [item.content for item in agent.say("hello")
+                    if item.message_id.startswith("context-digest:")]
+
+    assert digest.count(f"Arrived while paused: {review.line('approved', NOTE)}") == 1
+    assert f"Edit {DETAIL_LIMIT}" in digest
+    assert ("Agent responsibility map" in digest) is roster_changed
