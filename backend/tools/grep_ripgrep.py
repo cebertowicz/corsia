@@ -33,7 +33,6 @@ from tools.search_scope import (
 
 TIMEOUT_SECONDS = 30
 _ERROR_CHARS = 1_000
-_FLAGS = ("--no-config", "--no-follow", "--hidden")
 _SKIP_GLOBS = ("!.*", *(f"!{name}" for name in sorted(SKIPPED_NAMES)))
 _GLOB_ESCAPE = str.maketrans({char: f"\\{char}" for char in "\\*?[]{}!"})
 # After the NUL that ends the path: the line number, then ':' for a match or
@@ -47,6 +46,13 @@ class _Ripgrep:
 
     output: str
     error: str = ""
+
+
+def _ripgrep() -> tuple[str, ...]:
+    """How every command starts: the ripgrep this install runs, and the flags each search needs."""
+    if (program := ripgrep_program()) is None:
+        raise FileNotFoundError("the app's own ripgrep is missing")
+    return (program, "--no-config", "--no-follow", "--hidden")
 
 
 async def search_ripgrep(
@@ -71,6 +77,7 @@ async def search_ripgrep(
             exclusions = await asyncio.to_thread(scope.fence.ripgrep_globs, cwd) if cwd and scope.fence else []
             roots, listing = await _search_roots(search_dir, glob_filter, scope, cwd, exclusions)
             search = await _run([
+                *_ripgrep(),
                 "--no-heading",
                 *_mode_arguments(output_mode, case_insensitive, context),
                 *_glob_arguments(_search_globs(glob_filter) + exclusions),
@@ -133,16 +140,14 @@ def _render(
     return f"{header}{rendered}"
 
 
-async def _run(arguments: list[str], *, cwd: Path | None = None) -> _Ripgrep:
-    """Run ripgrep once to completion; the process never outlives the call.
+async def _run(command: list[str], *, cwd: Path | None = None) -> _Ripgrep:
+    """Run one ripgrep command to completion; the process never outlives the call.
 
     ripgrep exits 0 when it finds something, 1 when it finds nothing, and 2 when
     anything failed, possibly after printing partial results.
     """
-    if (program := ripgrep_program()) is None:
-        return _Ripgrep("", "the app's own ripgrep is missing")
     process = await asyncio.create_subprocess_exec(
-        program, *_FLAGS, *arguments,
+        *command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
@@ -172,6 +177,7 @@ async def _search_roots(
     if not scope.current_thread_id and not scope.all_threads:
         return roots, _Ripgrep("")
     listing = await _run([
+        *_ripgrep(),
         "--files",
         *_glob_arguments(_thread_listing_globs(glob_filter, scope) + exclusions),
         "--", str(search_dir),
