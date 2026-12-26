@@ -149,6 +149,8 @@ async def test_never_ready_upgrade_fails_held_call_in_finite_time(isolated_db, m
         booting.set()
         await asyncio.Event().wait()
 
+    # Only the boot may time out here. A version read through the executor can use up the short limit on a slow runner.
+    monkeypatch.setattr(omlx_upgrade, "recorded_version", AsyncMock(return_value="old"))
     monkeypatch.setattr(omlx_supervisor, "_start_recovery", start)
     monkeypatch.setattr(omlx_supervisor, "MANAGED_HEALTH_STARTUP_CAP_S", 0.05)
     upgrade = omlx_supervisor.schedule_startup_upgrade("seat", "old")
