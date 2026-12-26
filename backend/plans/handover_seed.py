@@ -7,10 +7,12 @@ worker-owned task, and both seeding paths share one creation.
 
 They differ in the guard. ``seed_worker_hand_over`` seeds only when the
 worker's plan holds no open step for the handed step -- the attach path's
-idempotency, so a re-attach adds no second step. ``create_worker_step``
-creates unconditionally -- the rejection path's, whose ``Revise:`` step must
-exist for every reject. The guard cannot gate that path: it keys on the
-handed step's canonical intent, a key wider than one hand-over.
+idempotency, so a re-attach adds no second open step. A review handed over
+again after its check script gave no result does get a new one:
+``close_unsettled_return`` closes the returned step first.
+``create_worker_step`` creates unconditionally -- the rejection path's, whose
+``Revise:`` step must exist for every reject. The guard cannot gate that path:
+it keys on the handed step's canonical intent, a key wider than one hand-over.
 """
 
 from __future__ import annotations
