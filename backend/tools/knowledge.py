@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import errno
 from typing import Any
+
+from loguru import logger
 
 from tools.base import Tool
 
@@ -61,10 +65,12 @@ class WriteKnowledgeTool(Tool):
         }
 
     async def execute(self, title: str, body: str, category: str, tags: list[str] | None = None, **kwargs: Any) -> str:
-        from memory.knowledge_base import write_entry
+        from memory.knowledge_base import entry_target, write_entry
 
         try:
-            result = write_entry(title=title, body=body, category=category, tags=tags or [])
+            # Judging a link reads the database, so it runs off the event loop.
+            target = await asyncio.to_thread(entry_target, title, category, kwargs.get("_thread_id"))
+            result = write_entry(title=title, body=body, category=category, tags=tags or [], target=target)
             action = result["action"]
             return (
                 f"Knowledge entry {action} (id: {result['id']})\n"
@@ -73,6 +79,16 @@ class WriteKnowledgeTool(Tool):
             )
         except ValueError as e:
             return f"Error: {e}"
+        except OSError as e:  # its text can name the place a linked folder leads to, so only the reason is given
+            cause = e if e.strerror else e.__cause__  # the file helpers put their own error around the real one
+            known = cause if isinstance(cause, OSError) and cause.strerror else None
+            logger.warning(f"KB entry save failed in {category}: {known.strerror if known else type(e).__name__}")
+            if known and known.errno not in (errno.ELOOP, errno.ENOTDIR):  # those two mean a link or a file is in the way
+                return f"Error writing knowledge entry: {known.strerror}, at the entry's file or its folder under memory/kb."
+            return (
+                "Error writing knowledge entry: its file or folder isn't an ordinary one, or was changed just now. "
+                "Try again, or save under another title."
+            )
         except Exception as e:
             return f"Error writing knowledge entry: {e}"
 
@@ -125,7 +141,12 @@ class SearchKnowledgeTool(Tool):
     async def execute(self, query: str, category: str | None = None, limit: int = 10, **kwargs: Any) -> str:
         from memory.knowledge_base import search_entries
 
-        results = search_entries(query=query, category=category, limit=limit)
+        try:
+            results = await asyncio.to_thread(
+                search_entries, query=query, category=category, limit=limit, thread_id=kwargs.get("_thread_id"),
+            )
+        except ValueError as e:
+            return f"Error: {e}"
 
         if not results:
             scope = f" in category '{category}'" if category else ""
@@ -177,7 +198,10 @@ class ListKnowledgeTool(Tool):
     async def execute(self, category: str | None = None, **kwargs: Any) -> str:
         from memory.knowledge_base import list_entries
 
-        entries = list_entries(category=category)
+        try:
+            entries = await asyncio.to_thread(list_entries, category=category, thread_id=kwargs.get("_thread_id"))
+        except ValueError as refused:
+            return f"Error: {refused}"
 
         if not entries:
             scope = f" in category '{category}'" if category else ""

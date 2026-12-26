@@ -78,7 +78,8 @@ AUTHOR_NOTE = (
 class Step:
     """The plan task a worker will take over, or already took on a send retry.
 
-    ``brief`` is a reviewer step's own brief, set only on its first hand-over.
+    ``brief`` is a reviewer step's own brief, set on every hand-over of it and left out
+    of a send to the worker already on it.
     """
 
     plan_id: str

@@ -20,13 +20,13 @@
 		padding: var(--space-3) calc(var(--space-3) + var(--canvas-pad-inline, 0px));
 		border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
 		background: var(--bg-secondary); box-shadow: var(--glass-elevation-1);
-		color: var(--text-primary); font-size: var(--text-subhead);
+		color: var(--text-primary); font-size: var(--text-subhead); overflow-wrap: anywhere;
 		/* Closed, the clip covers it from the top down; opening uncovers it upward from the bar. The clip's top and sides
 		   leave room for the shadow; its bottom edge cuts the shadow, so none falls on the bar. */
 		visibility: hidden; clip-path: inset(100% -40px 0 -40px);
 		transition: clip-path calc(var(--dur-standard) * 0.7) var(--ease-snap), visibility 0s linear calc(var(--dur-standard) * 0.7);
 	}
 	.rb-dock-details.open { visibility: visible; clip-path: inset(-40px -40px 0 -40px); transition: clip-path var(--dur-standard) var(--ease-entrance), visibility 0s; }
-	.rb-details-heading { margin: 0 0 var(--space-2); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+	.rb-details-heading { margin: 0 0 var(--space-2); font-weight: var(--fw-semibold); }
 	@media (prefers-reduced-motion: reduce) { .rb-dock-details, .rb-dock-details.open { transition: none; } }
 </style>

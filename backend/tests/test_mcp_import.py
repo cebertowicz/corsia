@@ -9,6 +9,7 @@ import pytest
 from auth_fixtures import OWNER_USER
 from oauth_fake_as import BASE, MCP_URL
 from oauth_fixtures import SESSION, env  # noqa: F401
+from service_log_fixtures import service_log  # noqa: F401
 from tests.mcp_import_fixtures import seed_project
 from tools import mcp_import
 from tools.mcp_import_reach import project_reach
@@ -141,7 +142,7 @@ def test_proxy_authorization_import_is_classified_as_cannot_connect(tmp_path):
     assert mcp_import.IMPORT_UNSUPPORTED == "CORSIA can't connect to that kind of app yet."
 
 
-def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monkeypatch):
+def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monkeypatch, service_log):  # noqa: F811
     import sqlite3
 
     from infra import key_store
@@ -151,7 +152,7 @@ def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monk
     db.row_factory = sqlite3.Row
     initialize_schema(db)
     _json(tmp_path / ".claude.json", {"mcpServers": {
-        "fails": {"type": "http", "url": "https://first.test/mcp", "headers": {"Authorization": "one"}},
+        "fails": {"type": "http", "url": "https://first.test/mcp", "headers": {"Authorization": "one", "X-Api-Key": "three"}},
         "works": {"type": "http", "url": "https://second.test/mcp", "headers": {"Authorization": "two"}},
     }})
     original = key_store.set_managed_value
@@ -160,7 +161,7 @@ def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monk
     def fail_once(name, value, *, db=None):
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls == 2:  # the first app's second key, after its first was set
             raise key_store.KeyStoreError("injected failure")
         original(name, value, db=db)
 
@@ -175,6 +176,46 @@ def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monk
         {"id": result["rows"][1]["id"], "name": "works", "state": "awaiting_approval"},
     ]
     assert db.execute("SELECT name FROM connected_apps").fetchall()[0]["name"] == "works"
+    # The log names only the import that was saved, and no value.
+    assert [line for line in service_log if line.startswith("key import")] == [
+        "key import: actor=agent source=Claude Code app='works'",
+    ]
+
+
+def test_import_writes_one_line_per_key_and_only_once_the_commit_has_succeeded(tmp_path, service_log):  # noqa: F811
+    import sqlite3
+
+    from infra.database import initialize_schema
+
+    class Connection(sqlite3.Connection):
+        refuse_commit = False
+
+        def commit(self):
+            if self.refuse_commit:
+                raise sqlite3.OperationalError("commit failed")
+            super().commit()
+
+    db = sqlite3.connect(":memory:", factory=Connection)
+    db.row_factory = sqlite3.Row
+    initialize_schema(db)
+    name = "two\nkeys"
+    _json(tmp_path / ".claude.json", {"mcpServers": {
+        name: {"type": "http", "url": "https://two.test/mcp", "headers": {"Authorization": "one", "X-Api-Key": "two"}},
+    }})
+    selected = [{"source": "claude_code", "name": name}]
+
+    db.refuse_commit = True
+    with pytest.raises(sqlite3.OperationalError, match="commit failed"):
+        mcp_import.import_selected(selected, db=db, home=tmp_path, actor="agent")
+    assert db.execute("SELECT count(*) FROM connected_apps").fetchone()[0] == 0
+    assert [line for line in service_log if line.startswith("key import")] == []
+
+    db.refuse_commit = False
+    result = mcp_import.import_selected(selected, db=db, home=tmp_path, actor="agent")
+    assert result["rows"][0]["state"] == "awaiting_approval"
+    assert [line for line in service_log if line.startswith("key import")] == [
+        "key import: actor=agent source=Claude Code app='two\\nkeys'",
+    ] * 2
 
 
 def test_import_selected_creates_pending_app_and_keeps_key_out_of_row(tmp_path):

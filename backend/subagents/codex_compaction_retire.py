@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from core import side_run_after_summary
 from subagents.codex_runtime_support import async_method
 
 # A liveness backstop, not a latency target: the adoption waits for a required
@@ -24,6 +25,7 @@ async def retire_compacting_handle(thread_id: str, live, session) -> None:
     from subagents.harness_checkpoint_resume import maintain_external_tool_boundary
 
     live.exit_owned_by_compaction_retire = True
+    identity = live.corsia_turn
     bound = asyncio.timeout(ADOPTION_TIMEOUT_SECONDS)
     try:
         terminate = async_method(session, "terminate")
@@ -36,6 +38,7 @@ async def retire_compacting_handle(thread_id: str, live, session) -> None:
             )
         if not resumed:
             raise RuntimeError("Codex compaction boundary produced no continuation")
+        side_run_after_summary.step_settled(thread_id, identity, summarized=True)
     except BaseException as error:
         live.provider_context_untrusted = True
         await settle_dead_live_generation_if_observed(
