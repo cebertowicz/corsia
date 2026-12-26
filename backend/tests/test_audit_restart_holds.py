@@ -272,15 +272,36 @@ def test_checkpoints_from_before_the_first_save_are_not_called_unsaved(db, isola
     assert (row["checkpoints"], row["not_saved"], row["counts_from"]) == (1, 0, "2026-12-11T00:00:00")
 
 
-def test_running_out_of_time_for_the_count_keeps_the_sizes(db, isolated_db, monkeypatch):
-    import api.audit_restart_holds as module
+def _save_one(db, cid: str) -> None:
+    from core.checkpoint_sizes import measure_checkpoint
+    from infra.checkpoint_sizes import save_sizes
 
-    _install(db, "agent-1", cid="cp-1")
-    _save_all(db)
-    monkeypatch.setattr(module, "_COUNT_TIME_SHARE", 0)
-    row = _rows(isolated_db)["persistent_agent"]
-    assert row["not_saved"] is None
-    assert row["all"]["parts"]["summary"][0] > 0
+    db.commit()
+    assert save_sizes(cid, measure_checkpoint(db, cid))
+
+
+def test_installs_before_the_first_save_are_not_counted_whatever_their_number(db, isolated_db):
+    """The first one saved can carry a lower number than checkpoints installed before it."""
+    _install_at(db, "agent-1", cid="cp-first-saved", at="2026-12-11T00:00:00")
+    _install_at(db, "worker-1", cid="cp-before-1", at="2026-12-10T00:00:00")
+    _install_at(db, "chat-1", cid="cp-before-2", at="2026-12-10T12:00:00")
+    _install_at(db, "chat-1", cid="cp-after", at="2026-12-12T00:00:00")
+    _save_one(db, "cp-first-saved")
+    assert {kind: row["not_saved"] for kind, row in _rows(isolated_db).items()} == {
+        "persistent_agent": 0, "temporary_worker": 0, "other_chat": 1}
+
+
+def test_an_unsaved_checkpoint_that_ran_for_days_is_still_counted(db, isolated_db):
+    """It is numbered long before the window and installs inside it, with no saved size."""
+    _install_at(db, "agent-1", cid="cp-first", at="2026-11-20T00:00:00")
+    _install_at(db, "worker-1", cid="cp-older", at="2026-11-21T00:00:00")
+    _install_at(db, "worker-1", cid="cp-slow", at="2026-12-10T00:00:00")
+    for day in range(1, 9):
+        _install_at(db, "agent-1", cid=f"cp-{day}", at=f"2026-12-0{day}T00:00:00")
+        _save_one(db, f"cp-{day}")
+    _save_one(db, "cp-first")
+    rows = _rows(isolated_db)
+    assert (rows["temporary_worker"]["not_saved"], rows["persistent_agent"]["not_saved"]) == (1, 0)
 
 
 def _seed_plain_checkpoints(db, thread_id: str, count: int) -> None:
@@ -324,6 +345,7 @@ def test_statements_are_index_led(db):
     assert "USING INDEX checkpoint_sizes_installed" in plan(module._SAVED_SQL, ("a", "b"))
     unsaved = plan(module._NOT_SAVED_SQL, ("[]", 1, "a", "b"))
     assert "SEARCH c USING COVERING INDEX checkpoints_listing (thread_id=? AND generation_order>?)" in unsaved
+    assert "SEARCH b USING COVERING INDEX checkpoints_listing (thread_id=? AND generation_order<?)" in unsaved
     assert "SEARCH c USING INTEGER PRIMARY KEY" in unsaved
     assert "SCAN c" not in unsaved
 

@@ -57,9 +57,11 @@ class KindSizes(NamedTuple):
     carried: list[int]
 
 
-#: Time since an entry was last changed or reviewed, whichever is later. An
-#: entry untouched for 14 days counts as overdue for upkeep; 30 is the review
-#: queue's month. Unknown: the live entry is no longer the revision saved here.
+#: Time since an entry was last changed or reviewed, whichever is later. The
+#: edges are the requirement this record was agreed on: upkeep of saved entries
+#: aims for under 5% untouched for 14 days or more, and 30 days splits those by
+#: how late they are. They only sort the numbers; nothing is stopped or dropped
+#: by them. Unknown: the live entry is no longer the revision saved here.
 AGE_BANDS = ("under_14d", "14_to_30d", "over_30d", "age_unknown")
 
 
