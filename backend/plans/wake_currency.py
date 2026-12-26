@@ -25,7 +25,10 @@ in the plan waits on it to be selected again.
 
 from __future__ import annotations
 
-from plans.plan_wake import CONDUCTOR_TASK_SETTLED, LATER_REVIEW, REVIEW_PASSED, TASK_CLOSED
+from plans.plan_wake import (
+    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
+    PREREQUISITE_SETTLED, REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED, TASK_CLOSED,
+)
 
 #: The continuation kind a result-bearing plan wake carries.
 PLAN_WAKE = "plan_wake"
@@ -34,11 +37,31 @@ PAUSE_STEER = "plan_pause_steer"
 #: Every kind whose currency Plans answers.
 KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 #: Wakes that report an outcome the recipient asked to hear about another
-#: plan's task (#488), ask it to review its own pile of set-aside work, or
-#: report that a review it handed out passed (its run may have just ended). They
-#: are the recipient's reason to act, so they stay current while its plan is
-#: active even when it holds no open work a leaf projection would list.
-_NEWS_WAKES = frozenset({CONDUCTOR_TASK_SETTLED, LATER_REVIEW, REVIEW_PASSED})
+#: plan's task (#488), ask it to review its own pile of set-aside work, report
+#: that a review it handed out passed (its run may have just ended), or report
+#: that a question it asked went away with its source task (#3504). They are the
+#: recipient's reason to act, so they stay current while its plan is active even
+#: when it holds no open work a leaf projection would list.
+_NEWS_WAKES = frozenset({
+    CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
+})
+#: News of an outcome already recorded when its wake is written, which nothing sends
+#: again: a question withdrawn from the person's queue, what the person decided or
+#: wrote on a review, how a review ended, how a task added to another agent's plan
+#: ended, or how a task one of its own waited on did. With the end of a step the
+#: system opened for the person, it stays current while the owner's plan is paused,
+#: whether it was sent before the pause or during it, so it is queued, starts no Turn
+#: and ends as one line in the agent's digest (pause contract rule 2,
+#: ``pause_authority.set_aside_while_paused``). Every other kind reports a state the
+#: plan still shows when it resumes.
+_KEPT_WHILE_PAUSED = frozenset({
+    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, PREREQUISITE_SETTLED,
+    REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED,
+})
+#: What a parent hears about its worker (``delegation_notice._wake_parent``) is kept
+#: the same way, all but these: a question for the parent is the step's own shown
+#: cause, and resuming the parent resumes a paused worker.
+_WORKER_NEWS_SHOWN_AT_RESUME = frozenset({"child_needs_input", "child_paused_itself"})
 
 
 def condition(
@@ -97,18 +120,24 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
     if condition.get("kind") == PAUSE_STEER:
         return _pause_heard(db, thread_id, plan_id)
     plan = db.execute(
-        "SELECT * FROM plans WHERE id=? AND state='active'", (plan_id,),
+        "SELECT * FROM plans WHERE id=? AND state IN ('active','paused')", (plan_id,),
     ).fetchone()
     if plan is None:
         return False
     kind = str(condition.get("transition") or "").partition(":")[0]
-    if kind in _NEWS_WAKES:
+    if plan["state"] == "paused":
+        # Only the plan's own agent is paused with it: for anyone else the news
+        # would start a Turn about work that is stopped.
+        return (
+            plan["owner_kind"] == "thread" and plan["owner_id"] == thread_id
+            and (
+                kind in _KEPT_WHILE_PAUSED
+                or (is_worker_news(kind) and kind not in _WORKER_NEWS_SHOWN_AT_RESUME)
+                or _person_step_ended(db, plan_id, kind, condition)
+            )
+        )
+    if kind in _NEWS_WAKES or _person_step_ended(db, plan_id, kind, condition):
         return True
-    if kind == TASK_CLOSED:
-        from plans import system_user_steps
-
-        if system_user_steps.is_person_step(db, plan_id, str(condition.get("subject_id") or "")):
-            return True
     step_id = details.get("delegated_step_id")
     worker = details.get("delegated_worker")
     if (
@@ -126,6 +155,20 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
         db, plan, executor=thread_id,
     )
     return bool(actionable)
+
+
+def is_worker_news(kind: str) -> bool:
+    """Whether the wake tells a parent about a worker it delegated a step to."""
+    return kind.startswith("child_")
+
+
+def _person_step_ended(db, plan_id: str, kind: str, condition: dict) -> bool:
+    """Whether the wake reports the end of a step the system opened for the person."""
+    from plans import system_user_steps
+
+    return kind == TASK_CLOSED and system_user_steps.is_person_step(
+        db, plan_id, str(condition.get("subject_id") or ""),
+    )
 
 
 def step_news_queued(db, thread_id: str, step_id: str) -> bool:

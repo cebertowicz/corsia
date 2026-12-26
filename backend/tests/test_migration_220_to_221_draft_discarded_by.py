@@ -33,7 +33,7 @@ def _version_220() -> sqlite3.Connection:
 
 def test_the_step_is_registered_and_the_version_is_current():
     assert MIGRATIONS[220] is migrate_220_to_221
-    assert SCHEMA_VERSION == 234
+    assert SCHEMA_VERSION == 236
 
 
 def test_column_added_old_discarded_rows_read_person_and_others_stay_null():

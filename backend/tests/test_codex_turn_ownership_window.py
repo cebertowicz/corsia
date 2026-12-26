@@ -189,7 +189,7 @@ async def _drive(route: str, thread_id: str, live) -> None:
             thread_id, live, live.corsia_turn, "provider rejected", _silent,
         )
     elif route == "unverified_input_delivery":
-        await codex_runtime._finish_unverified_input_delivery(
+        await codex_turn_settlement._finish_unverified_input_delivery(
             thread_id, live, live.corsia_turn, _silent,
         )
     elif route == "stop":

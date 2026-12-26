@@ -658,10 +658,6 @@ def _install_common_mocks(monkeypatch):
         AsyncMock(side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
     )
     monkeypatch.setattr("llm.capabilities.get_model_context_window", lambda m: 128000)
-    monkeypatch.setattr(
-        "core.thread_history.compute_memory_window",
-        lambda model, sid, fallback: 250,
-    )
 
 
 def test_native_owner_map_rides_prefix_not_tail(monkeypatch):

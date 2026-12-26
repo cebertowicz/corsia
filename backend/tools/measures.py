@@ -135,14 +135,14 @@ class MeasureSyncTool(Tool):
                 "whose own skill it is, or the `owner:` under `workflow:` in its corsia.yaml. Agent-level "
                 "measures go in your own thread folder. `path` is relative to the CORSIA workspace root, so a "
                 "project agent passes projects/<project>/.threads/<id>/measures.yaml. Validates names, "
-                "attributes, KPIs and views, then returns each item as added, changed, unchanged or removed, "
+                "attributes, KPIs and views, then returns each item as added, changed, moved, unchanged or removed, "
                 "plus a namespace_takeover list when it retired a departed holder's live events. For a duration, "
                 "an event may declare since: {event: <start event>, on: <shared attribute or map>, "
                 "as: <declared num or count attribute>}. Both join attributes must be declared; a map uses "
                 "end-to-start names, for example on: {introduced_by: pr}. Intake stamps whole minutes from "
                 "the newest matching earlier start, or leaves it absent if none has arrived; later starts do not "
                 "backfill it. KPI operands may declare latest or first "
-                "with one or two id/enum attributes to keep one row per value: latest keeps the newest row, "
+                "with one or more id/enum attributes to keep one row per value: latest keeps the newest row, "
                 "then applies where; first applies where, then keeps the earliest row. "
                 "Run it after every change; nothing takes effect until sync succeeds.")
 

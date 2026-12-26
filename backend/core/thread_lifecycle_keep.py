@@ -36,7 +36,7 @@ from loguru import logger
 from core.thread_lifecycle_paths import remove_tree
 from registry import keep_state as reader
 from registry.entry_index import EntryIndex
-from registry.keep_areas import WorkAreas
+from registry.keep_areas import AGENT_WORK_FOLDERS, WorkAreas
 
 #: The reader holds this entry: its Keep period has not ended.
 KEPT = "kept"
@@ -55,9 +55,6 @@ WHY_LEFT = {
 
 #: Reads that fail leave the answer unknown rather than raising into a deleter.
 _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
-
-#: A purged thread's own working folder, whose children cleanup may reach.
-_WORKING = "working"
 
 
 def keep_verdicts(db, workspace: Path, now: datetime,
@@ -179,7 +176,7 @@ def _purge_one(thread_root: Path, candidates: list[Path], verdicts: dict[Path, s
             logger.warning("purge kept {}: the Keep reader could not say", path)
         else:
             logger.info("purge kept {}: {}", path, WHY_LEFT[verdict])
-    _drop_empty_working(thread_root)
+    _drop_empty_work_folders(thread_root)
 
 
 def _unknown(paths: list[Path]) -> dict[Path, str]:
@@ -188,10 +185,10 @@ def _unknown(paths: list[Path]) -> dict[Path, str]:
 
 def _purge_candidates(thread_root: Path) -> list[Path]:
     """What taking the whole folder would take: its own children, with a real
-    ``working/`` answered by its children in place of itself."""
+    ``working/`` or ``scratch/`` answered by its children in place of itself."""
     candidates: list[Path] = []
     for child in sorted(thread_root.iterdir()):
-        if child.name == _WORKING and _is_directory(child):
+        if child.name in AGENT_WORK_FOLDERS and _is_directory(child):
             candidates.extend(sorted(child.iterdir()))
         else:
             candidates.append(child)
@@ -210,17 +207,18 @@ def _remove_candidate(path: Path, report) -> None:
         logger.warning("purge kept {} after a filesystem error: {}", path, exc)
 
 
-def _drop_empty_working(thread_root: Path) -> None:
-    """Drop ``working/`` once nothing is left in it; a folder still holding an entry
-    is the normal case, and either way the thread folder stays."""
-    working = thread_root / _WORKING
-    if not _is_directory(working):
-        return
-    try:
-        working.rmdir()
-    except OSError as exc:
-        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-            raise
+def _drop_empty_work_folders(thread_root: Path) -> None:
+    """Drop ``working/`` and ``scratch/`` once nothing is left in them; a folder still
+    holding an entry is the normal case, and either way the thread folder stays."""
+    for name in AGENT_WORK_FOLDERS:
+        folder = thread_root / name
+        if not _is_directory(folder):
+            continue
+        try:
+            folder.rmdir()
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
 
 
 def _is_directory(path: Path) -> bool:

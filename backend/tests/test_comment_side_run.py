@@ -476,30 +476,30 @@ def test_the_instruction_holds_the_task_its_open_items_and_says_never_change_the
         "without re-reading the page. "
         f'Add a follow-up with plan_update: plan_id "{node.plan_id}", operation "add_follow_up", and params '
         f'holding exactly node_id "{page}", expected_revision {node.revision}, title, size, intent and '
-        "acceptance_criteria, with no other keys. Keep intent to at most 600 bytes. If the call is refused as "
+        "acceptance_criteria, with no other keys. Keep intent to at most 600 characters. If the call is refused as "
         "stale, read the task with plan_read and use its revision. "
         'End your last message with a section headed "For the agent:" that lists anything else this page leaves '
         "for your main run. Don't check your main run's other work, and don't tell it what to do next on that "
         "work. If you can't read the page, change nothing and say so there. Leave the section out if there is none.")
 
 
-def test_the_follow_up_call_names_exactly_the_keys_add_follow_up_accepts_and_the_intent_byte_limit():
-    """The call's keys and byte limit are the validator's own, so the text can't drift from what it accepts."""
+def test_the_follow_up_call_names_exactly_the_keys_add_follow_up_accepts_and_the_intent_limit():
+    """The call's keys and length limit are the validator's own, so the text can't drift from what it accepts."""
     import re
 
     from plans.boundary_fields import OPERATION_FIELDS
-    from plans.intent_creation import MAX_INTENT_BYTES
+    from plans.intent_creation import MAX_INTENT_CHARS
 
     call = text.follow_up_call(node_id="n-1", plan_id="p-1", revision=4)
     held = call.split("params holding exactly ", 1)[1].split(", with no other keys", 1)[0]
     named = {re.match(r"\w+", part).group(0) for part in re.split(r", | and ", held)}
     assert named == OPERATION_FIELDS["add_follow_up"]
-    assert f"Keep intent to at most {MAX_INTENT_BYTES} bytes." in call
+    assert f"Keep intent to at most {MAX_INTENT_CHARS} characters." in call
     assert text.FOLLOW_UP_CALL in text.INSTRUCTION
     assert call == (
         'Add a follow-up with plan_update: plan_id "p-1", operation "add_follow_up", and params holding exactly '
         'node_id "n-1", expected_revision 4, title, size, intent and acceptance_criteria, with no other keys. '
-        f"Keep intent to at most {MAX_INTENT_BYTES} bytes. If the call is refused as stale, read the task with "
+        f"Keep intent to at most {MAX_INTENT_CHARS} characters. If the call is refused as stale, read the task with "
         "plan_read and use its revision.")
 
 

@@ -19,11 +19,13 @@ def test_declined_steer_defers_explicitly_instead_of_returning_none():
 
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_feed
+    from subagents import codex_runtime_state
 
     _reset_runtime()
     app_session = _make_mock_app_session()
     app_session.steer = AsyncMock(return_value=False)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="t1",
         session=app_session,
         parent_thread_id=None,
@@ -38,7 +40,7 @@ def test_declined_steer_defers_explicitly_instead_of_returning_none():
         return None
 
     with pytest.raises(codex_runtime.CodexLiveTurnBusy):
-        asyncio.run(codex_runtime._feed_live(
+        asyncio.run(codex_live_feed._feed_live(
             "s1",
             "more input",
             successor_turn_id="turn-successor",

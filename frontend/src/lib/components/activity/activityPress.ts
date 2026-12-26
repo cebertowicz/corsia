@@ -1,14 +1,28 @@
 import { tick } from 'svelte';
-import type { ActivityTaskDetail } from '$lib/api/activityQueue';
+import { markDocumentsRead, type ActivityDocumentDetail, type ActivityTaskDetail } from '$lib/api/activityQueue';
 import type { AnswerOutcome } from '$lib/api/attentionQueue';
 import { decideHeldReply, type HeldOutcome, type HeldVerb } from '$lib/api/heldReplies';
 import { decideHostAccessLease, type FillChoice, type HostAccessFill, type HostAccessLeaseDecision } from '$lib/api/hostAccess';
 import { decisionFailure } from '$lib/hostAccess/decisionFailure';
 import { mutateUserTask, type PlanLifecycleMutationOutcome } from '$lib/api/plans';
 import { clearExpiredSession } from '$lib/stores/auth';
+import { emitProductEvent } from '$lib/product_events';
 
 /** The presses in Activity's band; a failed one's button reads Try again. */
-export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'approve' | 'reject';
+export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'approve' | 'reject';
+
+/** Why a press could not go: the words its own button's Try again replaces. */
+export const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
+export const CLOSED_FAILED = 'Couldn’t close this task. Try again.';
+
+/** What that item's band, or its row's menu, did with it, wherever its controls are. */
+export function emitActed(
+	surface: 'activity' | 'lane', kind: string, action: PressAction | 'dismiss_comments', outcome: 'succeeded' | 'refused' | 'failed', reason?: string,
+) {
+	emitProductEvent('activity', 'acted', {
+		surface, kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
+	});
+}
 
 /**
  * What a press came to, in Activity's terms. `refused`: the server answered and pressing again can't change it, so it
@@ -62,6 +76,22 @@ export async function markTaskDonePress(task: ActivityTaskDetail): Promise<Press
 	return taskPressed(await mutateUserTask(task.plan_id, 'mark_done', task.node_id, task.revision, key));
 }
 
+/** Done on a document: read up to the latest reply its row showed, so one that lands after stays unread. */
+export async function markDocumentsReadPress(document: ActivityDocumentDetail): Promise<Pressed> {
+	await markDocumentsRead([{ artifact_id: document.artifact_id, through_reply_id: document.latest_reply_id }]);
+	return SUCCEEDED;
+}
+
+/**
+ * Won't do on a task the person was asked to do, in one tap: no reason is sent, so the server records its own
+ * (`plans.user_settle.CLOSE_REASON`). The task stays on its plan as closed, not done.
+ */
+export async function wontDoTaskPress(task: Pick<ActivityTaskDetail, 'plan_id' | 'node_id' | 'revision'>): Promise<Pressed> {
+	const key = `close_node:${task.node_id}:${task.revision}`;
+	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key);
+	return taskPressed(outcome, CLOSED_FAILED);
+}
+
 /** A decision's answer. */
 export function answerPressed(outcome: AnswerOutcome): Pressed {
 	switch (outcome.status) {
@@ -95,8 +125,11 @@ export function heldPressed(outcome: HeldOutcome, approve: boolean): Pressed {
 	}
 }
 
-/** Done on a task only the person can do. */
-export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
+/**
+ * How a task the person settles came out. `failedText` names the press that did not go, so Won't do
+ * does not report Done's failure. A failure of the server's own comes with the reference it was logged under.
+ */
+export function taskPressed(outcome: PlanLifecycleMutationOutcome, failedText = DONE_FAILED): Pressed {
 	switch (outcome.status) {
 		case 'success': return { outcome: 'succeeded' };
 		case 'conflict': return { outcome: 'refused', reason: 'changed', text: 'This task changed. Showing the latest.' };
@@ -106,7 +139,7 @@ export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
 		// The server's own reason for refusing: pressing again won't change it.
 		default: return outcome.refused
 			? { outcome: 'refused', reason: 'rejected', text: outcome.message }
-			: { outcome: 'failed', text: 'Couldn’t mark this task done. Try again.' };
+			: { outcome: 'failed', text: failedText, ...(outcome.reference ? { reference: outcome.reference } : {}) };
 	}
 }
 

@@ -19,7 +19,19 @@ from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
 
-PLATFORM_ENTRIES = frozenset({"context", "skills", "working", "uploads", "confined", "measures.yaml", "time-to-agent.md"})
+#: The folders of an agent whose direct contents are each an entry of their own; the folders themselves are none.
+AGENT_WORK_FOLDERS = ("working", "scratch")
+PLATFORM_ENTRIES = frozenset({
+    "context", "skills", "uploads", "confined", "measures.yaml", "time-to-agent.md", *AGENT_WORK_FOLDERS,
+})
+#: Also the platform's, so the nightly cleanup never removes them and the Files list gives them no date. They
+#: stay entries, because the cleanup of an already purged agent's folder removes them and must honor a Keep in them.
+PURGE_ONLY_ENTRIES = frozenset({"shared", "workers"})
+
+
+def is_purge_only(entry: Path) -> bool:
+    """Whether this cleanup entry is one of an agent's own folder that goes only once the agent is purged."""
+    return entry.name in PURGE_ONLY_ENTRIES and entry.parent.parent.name == ".threads"
 
 
 def _raise(error: OSError) -> None:
@@ -176,10 +188,8 @@ class WorkAreas:
                 return root, root / parts[1]
             if len(parts) >= 3 and parts[0] == ".threads":
                 thread_root = scope / ".threads" / parts[1]
-                if parts[2] == "working":
-                    if len(parts) < 4:
-                        return None
-                    root = thread_root / "working"
+                if parts[2] in AGENT_WORK_FOLDERS and len(parts) >= 4:
+                    root = thread_root / parts[2]
                     return root, root / parts[3]
                 if platform or parts[2] not in PLATFORM_ENTRIES:
                     return thread_root, thread_root / parts[2]

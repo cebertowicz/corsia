@@ -26,6 +26,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tests.provider_stream_fixtures import StreamFixture, normalize
 
@@ -61,17 +62,19 @@ def seed_thread(db, thread_id: str, *, model: str = "claude-code/sonnet",
     )
     db.commit()
     exact_turn_id = turn_id or f"{thread_id}-turn"
-    admission = admit_input(
-        thread_id,
-        role="user",
-        content=content,
-        intent="apply_now",
-        message_id=f"{thread_id}-input",
-        turn_id=exact_turn_id,
-        boot_epoch="replay",
-        admitted_at="t",
-        db=db,
-    )
+    # The first input brings the current time to the minute, so two replays across a minute differed.
+    with patch("infra.passive_changes.utc_now_iso", return_value="2026-01-01T12:00:00+00:00"):
+        admission = admit_input(
+            thread_id,
+            role="user",
+            content=content,
+            intent="apply_now",
+            message_id=f"{thread_id}-input",
+            turn_id=exact_turn_id,
+            boot_epoch="replay",
+            admitted_at="t",
+            db=db,
+        )
     assert admission.batch is not None
     identity = persist_turn_start(
         exact_turn_id, thread_id, model, content, db=db,

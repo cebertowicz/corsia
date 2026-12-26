@@ -10,6 +10,8 @@ watchfiles==1.2.0
 # uvloop + httptools + watchfiles: uvicorn[standard] extras for fast async
 # event loop and HTTP parsing in production (auto-detected by uvicorn).
 websockets==16.0
+# Tries a host's addresses side by side, which uvloop's connect does not (infra/relay_client.py).
+aiohappyeyeballs==2.6.2
 python-multipart==0.0.32
 # Runtime image validation and provider-safe media projection.
 pillow==13.0.0
@@ -66,5 +68,6 @@ opentelemetry-sdk==1.42.1
 # Product analytics uses a local DuckDB store behind the thin emit wrapper in
 # backend/infra/product_events.py.
 duckdb==1.5.3
-# scipy.stats.ttest_ind drives analytics.before_after / distribution_compare.
+# scipy.stats drives analytics.before_after (through infra/analytics_stats.py)
+# and core/workflow_verdicts.py.
 scipy==1.17.1

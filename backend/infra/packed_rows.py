@@ -18,9 +18,9 @@ rename, and a connection wrapper whose ``execute`` does not return SQLite
 cursors (a test's row-counting proxy).
 
 A zero REAL always arrives as ``0.0``, because ``printf`` drops its sign. The
-ordinary fetch can return ``-0.0`` from a column with no REAL affinity or from
-an expression; the two compare equal. No cost column can hold ``-0.0``, since
-REAL affinity stores it as ``0.0``.
+ordinary fetch can return ``-0.0`` from an expression, from a column with no
+REAL affinity, and from SQLite 3.55 on from a REAL column too (before, REAL
+affinity stored it as ``0.0``). The two compare equal.
 """
 
 import json

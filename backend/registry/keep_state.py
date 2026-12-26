@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -10,6 +12,7 @@ from registry.entry_index import EntryIndex
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.keep_areas import WorkAreas, entry_ancestors
 from registry.keep_walk import entry_facts
+from registry.script_holds import SCRIPT, registered_scripts, script_marks
 from registry.waiting_drafts import waiting_draft_marks, waiting_drafts
 
 
@@ -44,7 +47,7 @@ def _keep_rows(db, unique: list[tuple[Path, Path]], *, every: bool) -> list:
 
 def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
                   index: EntryIndex | None = None) -> dict[Path, list[tuple[datetime | None, str]]]:
-    """Read marks, durable registrations and waiting drafts once per bounded batch of entries.
+    """Read marks, durable registrations, waiting drafts and registered scripts once per bounded batch of entries.
 
     A caller that compares other spellings, or reads again for the same entries, passes its ``index``.
     """
@@ -64,27 +67,45 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
     ).fetchall()
     records = [(row[0], row[1], row[2]) for row in keep_rows]
     records += [(row[0], row[1], 'registration') for row in registration_rows]
-    records += waiting_draft_marks(waiting_drafts(db), areas.workspace, index.memo)
+    records += _live_records(live_holds(db), areas, index)
     return _marks_by_entry(unique, records, areas, index)
 
 
-def collect_draft_marks(drafts: list[dict], locations: list[tuple[Path, Path]], *, areas: WorkAreas,
-                        index: EntryIndex) -> dict[Path, list[tuple[datetime | None, str]]]:
-    """The waiting drafts' part of ``collect_marks``, for a caller that holds the rest already."""
-    marks = waiting_draft_marks(drafts, areas.workspace, index.memo)
-    return _marks_by_entry(list(dict.fromkeys(locations)), marks, areas, index)
+@dataclass(frozen=True)
+class LiveHolds:
+    """What holds an entry without being counted by the Keep generation, as the database has it now."""
+
+    drafts: list[dict]
+    scripts: list[tuple[str, str | None]]
 
 
-def _marks_by_entry(unique: list[tuple[Path, Path]], marks: list[tuple[str | Path, str | None, str]],
+def live_holds(db) -> LiveHolds:
+    return LiveHolds(waiting_drafts(db), registered_scripts(db))
+
+
+def _live_records(holds: LiveHolds, areas: WorkAreas, index: EntryIndex) -> list[tuple[Path, str | None, str]]:
+    return [*waiting_draft_marks(holds.drafts, areas.workspace, index.memo), *script_marks(holds.scripts, index.memo)]
+
+
+def collect_live_marks(holds: LiveHolds, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
+                       index: EntryIndex) -> dict[Path, list[tuple[datetime | None, str]]]:
+    """The live holds' part of ``collect_marks``, for a caller that holds the rest already."""
+    return _marks_by_entry(list(dict.fromkeys(locations)), _live_records(holds, areas, index), areas, index)
+
+
+def _marks_by_entry(unique: list[tuple[Path, Path]], marks: Sequence[tuple[str | Path, str | None, str]],
                     areas: WorkAreas, index: EntryIndex) -> dict[Path, list[tuple[datetime | None, str]]]:
-    """The marks that hold each entry: at it, under it, or on a folder above it in its work area."""
+    """The marks that hold each entry: at it, under it, or on a folder above it in its work area.
+
+    A script's folder holds every entry below it, in whatever work area.
+    """
     index.include(unique)
     asked = set(unique)
     result: dict[Path, list[tuple[datetime | None, str]]] = {entry: [] for _, entry in unique}
     working_roots = {root: areas.is_working_root(root) for root in dict.fromkeys(root for root, _ in unique)}
     for path, at, source in marks:
         registered = source == 'registration'
-        for location in index.touched(path, follow=registered):
+        for location in index.touched(path, follow=registered, beyond=source == SCRIPT):
             # Only a work-area root that is itself a working folder excludes its
             # registrations; a nested directory named working is ordinary content.
             if location in asked and not (registered and working_roots[location[0]]):
@@ -103,7 +124,8 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     root, entry = location
     if cache is not None and entry in cache:
         return cache[entry]
-    newest, marker = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
+    walked = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
+    newest, marker = walked[:2]
     ancestors = entry_ancestors(root, entry) - {str(entry)}
     for parent_path in ancestors:
         parent = Path(parent_path)
@@ -150,5 +172,7 @@ def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) ->
         rollout = rollout_date(db)
     # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
     # under the same approved design and project owner's decision above.
+    # The floor holds for every entry: a creation time can't show that one is new,
+    # because a save can replace a file and an old file can be moved into a new folder.
     leave = max(leave, _date(rollout) + timedelta(days=14))
     return leave, not state["kept"] or leave <= now + timedelta(days=14)

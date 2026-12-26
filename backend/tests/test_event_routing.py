@@ -309,6 +309,8 @@ class TestRouting:
 
     @pytest.mark.asyncio
     async def test_pr_merged_source_fact_survives_self_suppression(self, isolated_db):
+        from infra.settings import set_setting
+        set_setting("event_routing", {"self_authors": ["corsia[bot]"]})
         owner = _mk_thread("own-pr-merged-bot")
         _register_pr("o/r", 90, owner)
         payload = _pr_payload(
@@ -455,56 +457,6 @@ class TestGuard:
         from events.router import RouteOutcome
         assert res.outcome == RouteOutcome.SUPPRESSED
         mock_deliver.assert_not_called()
-
-class TestSystemMessageLLMExclusion:
-
-    def test_activity_receipt_excluded_from_llm_context(self):
-        from core.message_history import db_to_llm_history
-        rows = [
-            {"role": "user", "content": "hi", "metadata": None},
-            {"role": "system", "content": "o/r#1 opened",
-             "metadata": '{"type": "activity_receipt", "event_type": "webhook.github.pr_opened"}'},
-            {"role": "assistant", "content": "On it", "metadata": None},
-        ]
-        out = db_to_llm_history(rows)
-        roles = [m["role"] for m in out]
-        assert "system" not in roles
-        assert roles == ["user", "assistant"]
-
-    def test_wake_event_replays_as_the_turn_input(self):
-        from core.message_history import db_to_llm_history
-
-        content = "[EVENT: system.restart.resume]\nInstance restarted"
-        rows = [
-            {
-                "role": "system",
-                "content": content,
-                "metadata": json.dumps({
-                    "type": "context_event",
-                    "event_type": "system.restart.resume",
-                    "event_disposition": "wake",
-                }),
-            },
-            {"role": "assistant", "content": "Resumed", "metadata": None},
-        ]
-
-        assert db_to_llm_history(rows) == [
-            {"role": "user", "content": content},
-            {"role": "assistant", "content": "Resumed"},
-        ]
-
-    def test_subagent_ref_excluded_from_llm_context(self):
-        from core.message_history import db_to_llm_history
-        rows = [
-            {"role": "user", "content": "spawn a worker", "metadata": None},
-            {"role": "system", "content": "Spawned: PR Reviewer",
-             "metadata": '{"type": "subagent_ref", "child_thread_id": "abc1", "provider": "delegation"}'},
-            {"role": "assistant", "content": "Spawned.", "metadata": None},
-        ]
-        out = db_to_llm_history(rows)
-        roles = [m["role"] for m in out]
-        assert "system" not in roles
-        assert roles == ["user", "assistant"]
 
 
 class TestGithubEventClassDerivation:

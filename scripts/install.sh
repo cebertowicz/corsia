@@ -232,20 +232,26 @@ link_points_into_corsia() {
     case "$resolved_target" in "$CORSIA_HOME"/*) return 0 ;; *) return 1 ;; esac
 }
 
-link_corsia_command() {
-    local brew="$1" command_path
-    command_path="$("$brew" --prefix)/bin/corsia"
+link_corsia_command_at() {
+    local command_path="$1" existing_message="$2" failure_message="$3"
     if [ -e "$command_path" ] || [ -L "$command_path" ]; then
         if link_points_into_corsia "$command_path"; then
             rm "$command_path"
         else
-            say "     A different corsia command already exists at $command_path; leaving it unchanged."
+            say "$existing_message"
             return 1
         fi
     fi
-    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" \
-        || stop "Could not link the corsia command. Check Homebrew, then run this again."
+    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" || stop "$failure_message"
     CORSIA_COMMAND_READY=1
+}
+
+link_corsia_command() {
+    local brew="$1" command_path
+    command_path="$("$brew" --prefix)/bin/corsia"
+    link_corsia_command_at "$command_path" \
+        "     A different corsia command already exists at $command_path; leaving it unchanged." \
+        "Could not link the corsia command. Check Homebrew, then run this again."
 }
 
 add_homebrew_shellenv() {
@@ -278,14 +284,14 @@ ensure_python_env() {
     run_with_update_mutex "$CORSIA_HOME" "Install refused" ensure_python_env_locked
 }
 
-# The shared mutex wrapper reports failures through fail().
+# The shared mutex wrapper passes its failure reason as the second argument.
 fail() {
-    case "$*" in
-        *"another Update is already preparing this checkout"*)
+    case "${2:-}" in
+        busy)
             printf '%s\n' "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again." >&2 ;;
-        *"is not a git checkout"*|*"could not resolve the serving checkout Git directory"*)
+        not-checkout|no-git-dir)
             printf '%s\n' "Couldn’t find the CORSIA folder. Run the installer again." >&2 ;;
-        *"could not open the Update mutex"*)
+        no-lock)
             printf '%s\n' "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again." >&2 ;;
         *) printf '%s\n' "Couldn’t prepare CORSIA for installation. Run the installer again." >&2 ;;
     esac
@@ -488,13 +494,16 @@ as_admin() {
     if [ "$(id -u)" -eq 0 ]; then "$@"; else "$SUDO_COMMAND" "$@"; fi
 }
 
+ask_admin_linux() {
+    [ "$(id -u)" -ne 0 ] || return 0
+    say "     This needs administrator access (sudo); you may be asked for your password."
+    "$SUDO_COMMAND" -v < "$PROMPT_INPUT" \
+        || stop "Installing system packages needs an administrator account. Sign in with one, then run this again."
+}
+
 install_apt_linux() {
     say "     Installing with apt: $*"
-    if [ "$(id -u)" -ne 0 ]; then
-        say "     This needs administrator access (sudo); you may be asked for your password."
-        "$SUDO_COMMAND" -v < "$PROMPT_INPUT" \
-            || stop "Installing system packages needs an administrator account. Sign in with one, then run this again."
-    fi
+    ask_admin_linux
     as_admin env DEBIAN_FRONTEND=noninteractive apt-get update -qq \
         || stop "apt couldn’t refresh its package lists. Run: sudo apt-get update"
     as_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" \
@@ -527,7 +536,6 @@ install_python_linux() {
     "$UV_BIN" python install 3.11 || stop "uv couldn’t install Python 3.11. Run: uv python install 3.11"
     python="$(UV_PYTHON_PREFERENCE=only-managed "$UV_BIN" python find 3.11)" \
         || stop "uv installed Python 3.11 but couldn’t find it. Run: uv python find 3.11"
-    mkdir -p "$LINUX_LOCAL_BIN"
     ln -sfn "$python" "$LINUX_LOCAL_BIN/python3.11"
 }
 
@@ -568,15 +576,20 @@ linux_install_needed() {
 }
 
 linux_browser_deps() {
-    local distro packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
+    local distro version package missing=() packages=(libnss3 libxkbcommon0 libcairo2 libgbm1 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 fonts-liberation)
     distro="$( (. "$LINUX_OS_RELEASE"; printf '%s' "${ID:-}") )"
-    if [ "$distro" = ubuntu ]; then
+    version="$( (. "$LINUX_OS_RELEASE"; printf '%s' "${VERSION_ID:-}") )"
+    # Debian 13 renamed these five as Ubuntu 24.04 did, and dpkg-query finds a package only by its real name.
+    if [ "$distro" = ubuntu ] || version_at_least "$version" 13 0 0; then
         packages+=(libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64)
     else
         packages+=(libasound2 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2)
     fi
     if linux_userns_restricted; then packages+=(apparmor); fi
-    install_apt_linux "${packages[@]}"
+    for package in "${packages[@]}"; do
+        if apt_package_missing "$package"; then missing+=("$package"); fi
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then install_apt_linux "${missing[@]}"; fi
 }
 
 # Ubuntu's AppArmor blocks unprivileged user namespaces, which Chromium's sandbox needs;
@@ -585,8 +598,26 @@ linux_userns_restricted() {
     [ "$(cat "$LINUX_USERNS_RESTRICT" 2> /dev/null)" = 1 ]
 }
 
+linux_browser_rule() {
+    printf '%s\n' '#include <tunables/global>' 'profile corsia-chromium /opt/corsia/chromium/chrome flags=(unconfined) {' '  userns,' '}'
+}
+
+# Runs before a browser install and whenever one ends, finished or stopped: puts back a browser
+# that was moved aside and not replaced, then removes the working folders.
+linux_browser_tidy() {
+    local folder
+    for folder in /opt/corsia/.browser-*; do
+        [ -d "$folder" ] || continue
+        if [ ! -e /opt/corsia/chromium ]; then
+            # Look and move in one command: a refused password must not read as "nothing was moved aside".
+            as_admin sh -c '[ ! -d "$1/previous" ] || mv "$1/previous" /opt/corsia/chromium' _ "$folder" || return 1
+        fi
+        as_admin rm -rf "$folder" || return 1
+    done
+}
+
 linux_install_chromium() {
-    local arch url digest archive_dir staging parent owner mode
+    local arch url digest archive_dir staging parent owner mode want_browser=1 want_rule=0
     arch="$(linux_arch)"
     if [ "$arch" = arm64 ]; then
         url='https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-linux-arm64.zip'
@@ -607,27 +638,51 @@ linux_install_chromium() {
         owner="$(stat -c %u /opt/corsia)"; mode="$(stat -c %a /opt/corsia)"
         [ "$owner" = 0 ] && (( (8#$mode & 0022) == 0 )) || stop "The browser install path is not safe. Check /opt/corsia, then run this again."
     fi
-    as_admin install -d -m 0755 /opt/corsia
-    staging="$(as_admin mktemp -d /opt/corsia/.browser-XXXXXXXX)"
-    as_admin curl -fsSL "$url" -o "$staging/chrome.zip" || stop "Couldn’t download the browser. Check your connection, then run this again."
-    as_admin sh -c 'printf "%s  %s\n" "$1" "$2" | sha256sum -c -' _ "$digest" "$staging/chrome.zip" \
-        || stop "Couldn’t verify the browser download. Run the installer again."
-    as_admin unzip -q "$staging/chrome.zip" -d "$staging"
-    as_admin chmod -R go-w "$staging/$archive_dir"
-    if [ -e /opt/corsia/chromium ]; then as_admin mv /opt/corsia/chromium "$staging/previous"; fi
-    as_admin mv "$staging/$archive_dir" /opt/corsia/chromium
-    if ! linux_userns_restricted; then
-        as_admin rm -rf "$staging"
+    # The browser folder names the archive it came from.
+    if [ -x /opt/corsia/chromium/chrome ] && [ "$(cat /opt/corsia/chromium/.corsia-archive 2> /dev/null)" = "$digest" ]; then
+        want_browser=0
+    fi
+    if linux_userns_restricted; then
+        [ ! -L /etc/apparmor.d/corsia-chromium ] || stop "The browser rule path is not safe. Check /etc/apparmor.d/corsia-chromium, then run this again."
+        # A rule file from an earlier installer doesn't prove the rule loaded, so a browser install always loads it.
+        [ "$want_browser" -eq 0 ] && [ "$(cat /etc/apparmor.d/corsia-chromium 2> /dev/null)" = "$(linux_browser_rule)" ] || want_rule=1
+    fi
+    if [ "$want_browser" -eq 0 ] && [ "$want_rule" -eq 0 ]; then
         say '     The browser is ready.'
         return
     fi
-    [ ! -L /etc/apparmor.d/corsia-chromium ] || stop "The browser rule path is not safe. Check /etc/apparmor.d/corsia-chromium, then run this again."
-    printf '%s\n' '#include <tunables/global>' 'profile corsia-chromium /opt/corsia/chromium/chrome flags=(unconfined) {' '  userns,' '}' \
-        | as_admin tee "$staging/corsia-chromium" > /dev/null
-    as_admin install -m 0644 "$staging/corsia-chromium" /etc/apparmor.d/corsia-chromium
-    as_admin apparmor_parser -r /etc/apparmor.d/corsia-chromium \
-        || stop "Couldn’t enable the browser sandbox. Check AppArmor, then run the installer again."
-    as_admin rm -rf "$staging"
+    # apt usually asked a moment ago; ask again only when that no longer counts.
+    "$SUDO_COMMAND" -n true 2> /dev/null || ask_admin_linux
+    # Left to end the script itself, a signal can also end the tidy step it sets off. Caught here, it
+    # becomes an ordinary exit, and a second one can't cut the tidy step short.
+    trap 'trap "" HUP INT TERM; linux_browser_tidy' EXIT
+    trap 'exit 1' HUP INT TERM
+    linux_browser_tidy
+    as_admin install -d -m 0755 /opt/corsia
+    staging="$(as_admin mktemp -d /opt/corsia/.browser-XXXXXXXX)"
+    if [ "$want_rule" -eq 1 ]; then
+        linux_browser_rule | as_admin tee "$staging/corsia-chromium" > /dev/null
+        as_admin apparmor_parser -r "$staging/corsia-chromium" \
+            || stop "Couldn’t enable the browser sandbox. Check AppArmor, then run the installer again."
+        as_admin install -m 0644 "$staging/corsia-chromium" /etc/apparmor.d/corsia-chromium
+    fi
+    if [ "$want_browser" -eq 1 ]; then
+        as_admin curl -fsSL "$url" -o "$staging/chrome.zip" || stop "Couldn’t download the browser. Check your connection, then run this again."
+        as_admin sh -c 'printf "%s  %s\n" "$1" "$2" | sha256sum -c -' _ "$digest" "$staging/chrome.zip" \
+            || stop "Couldn’t verify the browser download. Run the installer again."
+        as_admin unzip -q "$staging/chrome.zip" -d "$staging"
+        as_admin chmod -R go-w "$staging/$archive_dir"
+        printf '%s\n' "$digest" | as_admin tee "$staging/$archive_dir/.corsia-archive" > /dev/null
+        # Only now, with the new browser complete, is the working one replaced.
+        if [ -e /opt/corsia/chromium ]; then as_admin mv /opt/corsia/chromium "$staging/previous"; fi
+        as_admin mv "$staging/$archive_dir" /opt/corsia/chromium
+    fi
+    linux_browser_tidy
+    trap - EXIT HUP INT TERM
+    if ! linux_userns_restricted; then
+        say '     The browser is ready.'
+        return
+    fi
     say '     The browser is ready. Remove its AppArmor rule with sudo apparmor_parser -R /etc/apparmor.d/corsia-chromium && sudo rm /etc/apparmor.d/corsia-chromium.'
 }
 
@@ -682,17 +737,9 @@ linux_ensure_prereqs() {
 link_corsia_command_linux() {
     local command_path="$LINUX_LOCAL_BIN/corsia"
     mkdir -p "$LINUX_LOCAL_BIN"
-    if [ -e "$command_path" ] || [ -L "$command_path" ]; then
-        if link_points_into_corsia "$command_path"; then
-            rm "$command_path"
-        else
-            say "     A different corsia command is already at $command_path."
-            return 1
-        fi
-    fi
-    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" \
-        || stop "Couldn’t link the corsia command in $LINUX_LOCAL_BIN."
-    CORSIA_COMMAND_READY=1
+    link_corsia_command_at "$command_path" \
+        "     A different corsia command is already at $command_path." \
+        "Couldn’t link the corsia command in $LINUX_LOCAL_BIN."
 }
 
 open_browser_linux() {

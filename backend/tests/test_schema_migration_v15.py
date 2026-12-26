@@ -36,7 +36,7 @@ def _registration(db, registration_id, artifact_id, thread_id, relationship_stat
 def test_fresh_schema_is_current_version() -> None:
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 234
+    assert SCHEMA_VERSION == 236
 
 
 def test_an_archived_handle_is_not_found_for_resume() -> None:

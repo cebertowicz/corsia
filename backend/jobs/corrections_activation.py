@@ -118,7 +118,7 @@ async def tell_conductor_about_activation(version: ClassifierVersion) -> None:
     sent = await deliver_to_thread(
         str(contact["id"]), "system.corrections_classifier_activated", detail,
         {"classifier_version": version.version, "head": version.head},
-        delivery_id=f"corrections-classifier-activation:{key}",
+        delivery_id=f"corrections-classifier-activation:{key}", resend_failed=True,
     )
     if not sent:
         logger.warning("corrections activation conductor notice could not be delivered")
