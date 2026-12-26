@@ -178,6 +178,8 @@ let otherLaneId: string | null = null;
 
 export async function seed(page: Page, request: APIRequestContext) {
 	async function open(target: Page, state: string = states[0]) {
+		// The config sets no limit on a press, so one on something that never shows would hang until the whole test ends.
+		target.setDefaultTimeout(30_000);
 		threadId ??= await createThread(request, LANE);
 		const lane = threadId;
 		const long = state === 'tab-open-long';
@@ -320,11 +322,12 @@ export async function seed(page: Page, request: APIRequestContext) {
 			}
 			if (narrow) {
 				// A phone keeps the tab after Back but offers no way to reopen it, so the person comes back through the
-				// plan: the row is still listed until the next queue read, and pressing it says the decision is gone.
+				// plan. It reads the queue as it appears, so the settled decision is no longer listed there.
+				envelope.attention = { awaiting_count: 0 };
 				await target.getByRole('button', { name: 'Chat', exact: true }).click();
-				await reveal(row);
-				await row.click();
-				await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
+				await target.getByRole('button', { name: /^Open plan —/ }).click();
+				await expect(target.getByText('Book the room').first()).toBeVisible({ timeout: 20_000 });
+				await expect(row).toHaveCount(0);
 				return;
 			}
 			otherLaneId ??= await createThread(request, OTHER_LANE);
