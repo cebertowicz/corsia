@@ -112,6 +112,8 @@ beforeEach(async () => {
 	component = mount(PlanDrawerControl, { target: host, props });
 	await settle();
 	await openSheet();
+	// The pane reads the queue when it appears: answer that read, so a press drives its own.
+	await answerReads();
 });
 
 afterEach(() => {
