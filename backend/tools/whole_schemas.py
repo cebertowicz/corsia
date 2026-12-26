@@ -28,19 +28,27 @@ def _reply(schemas: list[dict[str, Any]], count: int, note: str) -> str:
         lines.append(
             "Not loaded yet, because this reply has no room for them whole: " + ", ".join(left)
             + ". Load the ones you need with tools_load(names=[...])."
+            + ("" if count else f" Load {left[0]} in a call of its own: it fits only without this text.")
         )
     if note:
         lines.append(note)
     return "\n".join(lines)
 
 
+def _fits(reply: str) -> bool:
+    return _estimate_tokens(reply) <= HARNESS_TOOL_RESULT_BUDGET_TOKENS
+
+
 def whole_schemas_reply(schemas: list[dict[str, Any]], *, note: str = "") -> str:
     """As many of ``schemas`` as reach the model whole, in order, naming the rest; ``note`` ends the reply.
 
-    One schema always goes out. A connected app's can be over the limit on its own;
-    it is then cut like any other result, with the marker that says where the rest is.
+    When the first fits only without the text around it, none goes out and the reply says
+    to load it by itself. A connected app's schema can be over the limit even so: it goes
+    out and is cut like any other result, with the marker that says where the rest is.
     """
     count = len(schemas)
-    while count > 1 and _estimate_tokens(_reply(schemas, count, note)) > HARNESS_TOOL_RESULT_BUDGET_TOKENS:
+    while count and not _fits(_reply(schemas, count, note)):
         count -= 1
+    if not count and not _fits(_reply(schemas[:1], 1, "")):
+        count = 1
     return _reply(schemas, count, note)
