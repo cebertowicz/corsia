@@ -131,10 +131,13 @@ def _one_line(db, row) -> str:
 
     A worker's completion names the worker, the first line of its result and
     where the whole result is: its row is cancelled, so this line is all the
-    agent gets of it (#1971 review).
+    agent gets of it (#1971 review). Plan news is kept whole for the same reason.
     """
     metadata = json.loads(row["metadata"] or "{}")
     metadata = metadata if isinstance(metadata, dict) else {}
+    news = _plan_news(metadata, str(row["content"] or ""))
+    if news is not None:
+        return news
     lines = [line.strip() for line in str(row["content"] or "").splitlines() if line.strip()]
     if metadata.get("completion") and metadata.get("from_thread"):
         from infra.thread_driver import PARENT_COMPLETION_HEADING
@@ -150,6 +153,39 @@ def _one_line(db, row) -> str:
         return (f"worker {name} finished: {result[:160]}"
                 f" (whole result: delegate_status(thread_id='{worker}'))")
     return (str(metadata.get("summary") or "").strip() or (lines or [""])[0])[:200]
+
+
+def _plan_news(metadata: dict, content: str) -> str | None:
+    """What a held plan wake told the agent, uncut, or ``None`` for any other input (#4487).
+
+    The wake is the agent's sentence, then one line of plan facts
+    (``plan_wake.with_next``). Those are out of date by the time the agent reads
+    this, all but the reason a task closed. The person's transcript line stands in
+    for a sentence another plan's rule withheld. The task is named by id where
+    the sentence does not name it. News of a worker keeps its facts, which are what
+    the worker said (a drafted decision, its last message) and not the plan's state.
+    """
+    from plans import plan_wake, wake_currency
+    from prompts.plan_wakes import WAKE_ASK_RELEASED
+
+    kind = str(metadata.get("event_type") or "").removeprefix("plan.")
+    of_worker = wake_currency.is_worker_news(kind)
+    if not of_worker and kind not in {
+        plan_wake.ASK_RELEASED, plan_wake.CONDUCTOR_TASK_SETTLED, plan_wake.INTENT_REVISED,
+        plan_wake.PREREQUISITE_SETTLED, plan_wake.TASK_CLOSED,
+    }:
+        return None
+    sentence, _, facts = content.rpartition("\n")
+    prefix = WAKE_ASK_RELEASED.format(summary="")
+    line = sentence.removeprefix(prefix) if sentence.startswith(prefix) else str(metadata["summary"])
+    if of_worker:
+        return " ".join(f"{line} {facts}".split())
+    if str(metadata["node_id"]) not in line:
+        line += f" (node {metadata['node_id']})"
+    reason = json.loads(facts).get("reason")
+    if reason:
+        line += f" Reason: {reason}"
+    return " ".join(line.split())
 
 
 def require(operation: str, params, actor, *, provenance: str) -> None:
