@@ -140,6 +140,8 @@ async def use_db_context(context, /):
     cancellation before it propagates. The caller's in-flight exception is read here,
     on the loop, before the exit job is submitted; a true exit result suppresses it
     and a failure inside the manager's own exit replaces it, as an inline ``with`` does.
+    Enter and exit each run in their own copy of the caller's context, so the manager
+    must not set a context variable in one and reset it in the other.
     """
     entered = []
 
