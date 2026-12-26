@@ -13,6 +13,7 @@
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
 	import { finishOf, type FinishAction } from './activityFinish';
+	import type { StillRows } from './listHold';
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
@@ -36,6 +37,7 @@
 		failure = null,
 		stale = false,
 		today = () => '',
+		still,
 		onSetAside = () => {},
 		onFinish = () => {},
 		onTab,
@@ -65,6 +67,8 @@
 		stale?: boolean;
 		/** The person's day now, `YYYY-MM-DD` in their zone. */
 		today?: () => string;
+		/** Rows above the one the list holds in place: they come and go without motion. */
+		still?: StillRows;
 		/** Sends a move; settles once the list has been read again. */
 		onSetAside?: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
 		onFinish?: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
@@ -222,8 +226,9 @@
 		class="row"
 		class:open
 		id={idOf(item.key)}
-		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
-		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
+		data-key={item.key}
+		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) || still?.in.has(item.key) }}
+		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) || still?.out.has(item.key) }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}

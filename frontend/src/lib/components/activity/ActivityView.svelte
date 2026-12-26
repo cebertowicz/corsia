@@ -20,6 +20,7 @@
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
 	import { createFinish } from './activityFinish';
+	import { createListHold } from './listHold';
 	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
@@ -64,6 +65,7 @@
 	let arrived = false;
 	let list = $state<ActivityList | undefined>(undefined);
 	let listScroll: HTMLElement;
+	const hold = createListHold(() => listScroll);
 	let paneInstance = $state(0);
 	let lastOpen: ActivityQueueItem | null = null;
 	let refusedKeep = false, holdOpen = false; // holdOpen: after an approval is answered nothing opens until a row is picked
@@ -131,8 +133,6 @@
 		const request = $activityOpenRequest;
 		if (store.status !== 'ready' || !queue) return;
 		untrack(() => {
-			const row = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
-			const top = row?.getBoundingClientRect().top;
 			const instance = paneInstance;
 			const lists = { tasks: queue.items, notifications: queue.notifications.items };
 			const current = [...queue.items, ...queue.notifications.items];
@@ -160,17 +160,14 @@
 			} else if (!openKey && !holdOpen) openKey = (lists[tab].find((item) => !isLater(item)) ?? null)?.key ?? null;
 			else if (openKey && keys.includes(openKey)) kept = null;
 			const keptFor = (list: ActivityTab) => (kept && tabOf(kept) === list ? kept : null);
+			const drawn = keepInPlace(lists.tasks, keptFor('tasks'), seen.tasks);
 			seen = {
-				tasks: keepInPlace(lists.tasks, keptFor('tasks'), seen.tasks).map((item) => item.key),
+				tasks: drawn.map((item) => item.key),
 				notifications: keepInPlace(lists.notifications, keptFor('notifications'), seen.notifications).map((item) => item.key),
 			};
 			const listed = new Set(keys);
 			notes.keepListed(listed);
-			if (row && top !== undefined && row.getClientRects().length) void tick().then(() => {
-				if (paneInstance !== instance) return;
-				const updated = listScroll?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
-				if (updated) listScroll.scrollTop += updated.getBoundingClientRect().top - top;
-			});
+			hold.take(drawn, tab === 'tasks', () => paneInstance === instance);
 		});
 	});
 
@@ -214,6 +211,7 @@
 	async function acted(instance: number) {
 		if (instance !== paneInstance) return;
 		const key = openKey;
+		if (key) hold.own(key);
 		const keep = refusedKeep;
 		refusedKeep = false;
 		// A send claim can remove the draft before its review settles. Read the final lists first,
@@ -302,7 +300,7 @@
 	});
 </script>
 
-{#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
+{#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => { hold.own(item.key); void placing.choose(item, choice); }} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
 		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
@@ -313,8 +311,9 @@
 				{notifications}
 				taskCount={todayCount}
 				today={placing.today}
-				onSetAside={(item, choice) => placing.choose(item, choice)}
-				onFinish={finish}
+				still={hold.still}
+				onSetAside={(item, choice) => { hold.own(item.key); return placing.choose(item, choice); }}
+				onFinish={(item, action) => { hold.own(item.key); return finish(item, action); }}
 				notificationCount={store.queue?.notifications.count ?? 0}
 				ranker={store.queue?.ranker ?? null}
 				{openKey}
