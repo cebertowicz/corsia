@@ -1782,8 +1782,9 @@ def test_tool_result_naming_a_call_its_step_never_made_is_refused() -> None:
 
     db = _db()
     _turn(db, "turn-1", "completed")
+    _message(db, "u1", 1, "user", "hi", turn_id="turn-1")
     _message(
-        db, "a1", 1, "assistant", "", turn_id="turn-1",
+        db, "a1", 2, "assistant", "", turn_id="turn-1",
         metadata={
             "llm_tool_calls": [{
                 "id": "other-call",
@@ -1793,7 +1794,7 @@ def test_tool_result_naming_a_call_its_step_never_made_is_refused() -> None:
         },
     )
     _message(
-        db, "r1", 2, "tool", "contents", turn_id="turn-1",
+        db, "r1", 3, "tool", "contents", turn_id="turn-1",
         metadata={
             "tool_call_id": "call-1", "assistant_step_id": "a1", "name": "Read",
         },
