@@ -9,6 +9,7 @@ from doceditor import review_feedback
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
+from infra.tool_result_errors import ToolResultText
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
@@ -126,4 +127,4 @@ class DocFeedbackSendTool(Tool):
             from plans import public
 
             await public.drive_threads(result["woken"])
-        return _json(result)
+        return ToolResultText(_json(result), failed=bool(result["undelivered_batches"]))
