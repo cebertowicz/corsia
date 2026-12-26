@@ -234,10 +234,10 @@ async def _frames_written(runtime: Any, domain: str) -> bool:
 
 async def _tabs_shown(runtime: Any, profile: str, domain: str) -> frozenset[str] | None:
     """The open tabs a watched browser showed the site in, or None if the watch may have missed one."""
-    if not await _frames_written(runtime, domain) or not (await asyncio.to_thread(records.frames, profile, domain))[1]:
+    if not await _frames_written(runtime, domain):
         return None
-    shown: frozenset[str] | None = runtime.chrome.frames.tabs.of(domain)
-    return shown
+    shown: frozenset[str] | None = runtime.chrome.frames.tabs.of(domain)  # before the read: a lost connection empties it
+    return shown if (await asyncio.to_thread(records.frames, profile, domain))[1] else None
 
 
 async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> bool:

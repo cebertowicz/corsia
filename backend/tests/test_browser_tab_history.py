@@ -332,6 +332,22 @@ async def test_a_key_still_unanswered_makes_it_unknown_which_tabs(world, monkeyp
     assert await cleanup._tabs_shown(item, world.profile, DOMAIN) is None
 
 
+async def test_the_tabs_stay_known_when_the_connection_ends_as_the_record_is_read(world, monkeypatch):
+    await tab(world, "one")
+    await world.shows("one", "ONE", SITE)
+    await world.answer(key=f"{SITE}/")
+    item = runtime(world.profile)
+    item.chrome.frames = world.watch
+    read, loop = records.frames, asyncio.get_running_loop()
+
+    def then_lost(*args):
+        answer = read(*args)
+        loop.call_soon_threadsafe(world.watch.lost)
+        return answer
+    monkeypatch.setattr(records, "frames", then_lost)
+    assert await cleanup._tabs_shown(item, world.profile, DOMAIN) == {"ONE"}
+
+
 async def test_a_clear_at_launch_is_told_no_tabs_so_every_one_forgets(profile, monkeypatch):
     records.end(profile, SITE)
     given = []
