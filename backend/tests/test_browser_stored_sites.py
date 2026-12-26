@@ -39,8 +39,8 @@ class ListingCdp(FramedCdp):
             return {"targetId": "settings"}
         if method == "Runtime.evaluate" and session == "settings":
             self.calls.append((method, params))
-            if "readyState" in params["expression"]:
-                return {"result": {"value": "chrome:loading" if self.rows is None else "chrome:complete"}}
+            if params["expression"] == "location.protocol":
+                return {"result": {"value": "about:" if self.rows is None else "chrome:"}}
             if isinstance(self.rows, Exception):
                 raise self.rows
             return self.rows if isinstance(self.rows, dict) else {"result": {"value": self.rows}}
@@ -95,7 +95,7 @@ async def test_not_asked_the_clear_never_opens_the_page(chrome):
 @pytest.mark.parametrize("answer", [
     refused("gone wrong"), None, {"exceptionDetails": {"text": "about outer.org"}}, {"result": {"value": {"found": []}}},
     [{"origin": OWN, "around": "outer.org"}], [row(framed=True, around="")], [row(origin=None)], ["outer.org"],
-], ids=["refused", "never loads", "script failed", "not a list", "no framed", "empty around", "no origin", "not an entry"])
+], ids=["refused", "never opens", "script failed", "not a list", "no framed", "empty around", "no origin", "not an entry"])
 async def test_a_list_that_cannot_be_read_leaves_the_rest_of_the_clear_and_says_so(chrome, caplog, answer):
     cdp = chrome(ListingCdp(answer))
     with caplog.at_level(logging.DEBUG):
@@ -173,7 +173,7 @@ async def test_the_domain_is_a_string_in_the_page_whatever_it_holds():
 
     async def call_in(_session, _method, *, expression, **_params):
         ran.append(expression)
-        return {"result": {"value": "chrome:complete" if "readyState" in expression else []}}
+        return {"result": {"value": "chrome:" if expression == "location.protocol" else []}}
     await browser_stored_sites.read(SimpleNamespace(call_in=call_in), "s", 'a"+alert(1)+"')
     assert json.dumps('a"+alert(1)+"') in ran[-1] and "DOMAIN" not in ran[-1]
 

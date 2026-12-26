@@ -57,7 +57,8 @@ def _keys(origin: str, around: str) -> set[str]:
 
 async def read(cdp: Any, session: str, domain: str) -> Stored:
     """What Chrome lists for the domain, read in the settings page ``session`` is on. The caller bounds the time."""
-    while await _run(cdp, session, "location.protocol + document.readyState") != "chrome:complete":
+    # The list comes from Chrome, not from the page's own scripts, so it needs the page open but not finished loading.
+    while await _run(cdp, session, "location.protocol") != "chrome:":
         await asyncio.sleep(0.02)
     rows = await _run(cdp, session, _LIST.replace("DOMAIN", json.dumps(domain)))
     if not isinstance(rows, list):
