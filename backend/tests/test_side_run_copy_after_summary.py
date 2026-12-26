@@ -211,11 +211,15 @@ async def _cc_full_chat(monkeypatch, tmp_path, forks):
 
     monkeypatch.setattr(CCStreamSession, "start", start)
 
-    async def summarize():
+    async def summarize(hook=None):
+        """``hook``, when given, is the caller's own way to the boundary, handed the old handle."""
         release, _waiting, installed = await _start_checkpoint(monkeypatch, target, tmp_path, identity)
         release.set()
-        assert await asyncio.wait_for(maintain_external_tool_boundary(
-            old, THREAD, "claude-code", complete_input_tokens=WINDOW + 20), _HANG_GUARD_SECONDS)
+        if hook is not None:
+            await asyncio.wait_for(hook(old), _HANG_GUARD_SECONDS)
+        else:
+            assert await asyncio.wait_for(maintain_external_tool_boundary(
+                old, THREAD, "claude-code", complete_input_tokens=WINDOW + 20), _HANG_GUARD_SECONDS)
         assert (await installed("new-checkpoint")).status == "installed"
         live = _LIVE.get(THREAD)
         assert live is not old and live.corsia_turn == identity
@@ -383,11 +387,15 @@ async def _codex_full_chat(monkeypatch, tmp_path):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
 
-    async def summarize():
+    async def summarize(hook=None):
+        """``hook``, when given, is the caller's own way to the boundary, handed the old handle."""
         release, _waiting, installed = await _start_checkpoint(monkeypatch, target, tmp_path, identity)
         release.set()
-        assert await asyncio.wait_for(maintain_external_tool_boundary(
-            old, THREAD, "codex", complete_input_tokens=WINDOW + 20), _HANG_GUARD_SECONDS)
+        if hook is not None:
+            await asyncio.wait_for(hook(old), _HANG_GUARD_SECONDS)
+        else:
+            assert await asyncio.wait_for(maintain_external_tool_boundary(
+                old, THREAD, "codex", complete_input_tokens=WINDOW + 20), _HANG_GUARD_SECONDS)
         assert (await installed("new-checkpoint")).status == "installed"
         live = _LIVE.get(THREAD)
         assert live is not old and live.corsia_turn == identity
@@ -511,17 +519,15 @@ async def test_a_codex_chat_too_full_to_copy_can_be_copied_after_its_summary(
 
 # ---- Native ----
 
-@pytest.mark.asyncio
-async def test_a_native_chat_too_full_to_copy_can_be_copied_from_the_first_reply_after_its_summary(
-    isolated_db, monkeypatch, tmp_path, record_property,
-):
-    from core import checkpoint_runtime as runtime, fork_last_send, native_last_send, turn_iteration
+async def _native_full_chat(monkeypatch, tmp_path, look) -> list[list[dict]]:
+    """Run a native turn whose chat is over the window through its summary, a step of one call and a step of two.
+
+    ``look(target, moment)`` is called with the full chat, at each send and while each tool runs. Returns the sends."""
+    from core import checkpoint_runtime as runtime, native_last_send, turn_iteration
     from core._tool_result_delivery_support import ToolExecutionResult
     from core.checkpoint_resume import installed_replay
-    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
     from core.context_builder import ContextBuilder
     from core.destination_preflight import attach_native_provider_fit_ledger
-    from core.fork_native_tools import input_room
     from core.native_context_prefix import build_real_send_prefix
     from core.native_turn_control import TurnCancelEvent
     from infra import state as runtime_state
@@ -540,25 +546,8 @@ async def test_a_native_chat_too_full_to_copy_can_be_copied_from_the_first_reply
     selection = installed_replay(current_installed(THREAD, db=db))
     db.close()
 
-    copies = {}
-
-    async def look(moment: str) -> None:
-        """What a side run started at this moment would get: its copy, and its size test's count or refusal."""
-        request = ProviderForkRequest(fork_id="side-run", thread_id=THREAD, target=target, instruction=INSTRUCTION,
-                                      reasoning_effort=None, working_dir=str(tmp_path))
-        source = await fork_last_send.last_send(THREAD, target=target, binary=None)
-        warm = replace(request, warm_source=source)
-        room = input_room(warm, [*source.prefix_messages, {"role": "user", "content": INSTRUCTION}],
-                          list(source.tool_definitions), FORK_TOOL_ROUND_TRIP_TOKENS)
-        try:
-            await fork_last_send.fork_request(request, COMMENT_SIDE_RUN_KIND)
-            refused = None
-        except WarmForkUnusable as refusal:
-            refused = refusal.reason
-        copies[moment] = SimpleNamespace(messages=list(source.prefix_messages), room=room, refused=refused)
-
     async def execute(_name, arguments):
-        await look(f"during_{arguments['call']}")
+        await look(target, f"during_{arguments['call']}")
         return f"RESULT_OF_{arguments['call']}"
 
     agent = SimpleNamespace(
@@ -583,15 +572,14 @@ async def test_a_native_chat_too_full_to_copy_can_be_copied_from_the_first_reply
         last_measured_call_usage={"prompt_tokens": fit.rendered_input_tokens, "completion_tokens": 1},
         last_measured_rendered_input_tokens=fit.rendered_input_tokens)
     native_last_send.hold_results(state, THREAD, turn=cancel)  # the full chat's step has settled
-    # 1. The full chat has an exact copy, and it is refused for size alone.
-    await look("full")
+    await look(target, "full")
 
     replies = iter([["next-call"], ["pair-1", "pair-2"], []])
     sent = []
 
     async def completion(messages, tools, **_kwargs):
         sent.append(deepcopy(messages))  # the loop goes on adding to its own list
-        await look(f"send_{len(sent)}")
+        await look(target, f"send_{len(sent)}")
         calls = [ToolCallRequest(id=call, name="test", arguments={"call": call}) for call in next(replies)]
         return LLMResponse("done", tool_calls=calls, usage={
             "prompt_tokens": state.fit_ledger.rendered_input_tokens, "completion_tokens": 1})
@@ -624,6 +612,36 @@ async def test_a_native_chat_too_full_to_copy_can_be_copied_from_the_first_reply
         await fork_runtime.shutdown_forks()
         await runtime.shutdown_checkpoint_wakes()
         native_last_send.forget_last_send(THREAD)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_native_chat_too_full_to_copy_can_be_copied_from_the_first_reply_after_its_summary(
+    isolated_db, monkeypatch, tmp_path, record_property,
+):
+    from core import fork_last_send
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_native_tools import input_room
+
+    copies = {}
+
+    async def look(target, moment: str) -> None:
+        """What a side run started at this moment would get: its copy, and its size test's count or refusal."""
+        request = ProviderForkRequest(fork_id="side-run", thread_id=THREAD, target=target, instruction=INSTRUCTION,
+                                      reasoning_effort=None, working_dir=str(tmp_path))
+        source = await fork_last_send.last_send(THREAD, target=target, binary=None)
+        warm = replace(request, warm_source=source)
+        room = input_room(warm, [*source.prefix_messages, {"role": "user", "content": INSTRUCTION}],
+                          list(source.tool_definitions), FORK_TOOL_ROUND_TRIP_TOKENS)
+        try:
+            await fork_last_send.fork_request(request, COMMENT_SIDE_RUN_KIND)
+            refused = None
+        except WarmForkUnusable as refusal:
+            refused = refusal.reason
+        copies[moment] = SimpleNamespace(messages=list(source.prefix_messages), room=room, refused=refused)
+
+    sent = await _native_full_chat(monkeypatch, tmp_path, look)
+    # 1. The full chat has an exact copy, and it is refused for size alone.
     figures = {name: (copy.room.counted, copy.room.bound, copy.room.unusable, copy.refused, len(copy.messages))
                for name, copy in copies.items()}
     record_property("tokens", f"(counted, limit, unusable, refused, messages) {figures} window={WINDOW}")
