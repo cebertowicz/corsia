@@ -95,7 +95,7 @@ def _dated(item: Leaving, zone: tzinfo | None) -> str:
 def _from(agent: str | None) -> str:
     if agent is None:
         return "Yours:"
-    return f"From {_agent_name(agent)}, not active now:"
+    return f"From {_agent_name(agent)}, not active there now:"
 
 
 def _agent_name(agent: str) -> str:
@@ -119,7 +119,7 @@ def _rest(items: Sequence[Leaving]) -> str:
 
 def _agents(folders: Iterable[str]) -> str:
     count = len(set(folders))
-    return "1 agent not active now" if count == 1 else f"{count} agents not active now"
+    return "1 agent not active there now" if count == 1 else f"{count} agents not active there now"
 
 
 def _shared_folder(items: Sequence[Leaving]) -> str:
