@@ -312,10 +312,10 @@ class FrameWatch:
             self._removed(inner)
 
     def _replaced(self, session: str, frame: str) -> None:
-        """The page or frame shows a new document: the frames that were in its last one won't be attached again."""
+        """A new document: its last one's frames won't be attached again. One that had shown nothing may be the new one's."""
         own = self._sessions.get(session, _Attached())
         for inner, away in list(self._away.items()):
-            if away.inside == frame or (away.around == session and frame in (own.frame, own.tab)):
+            if away.shown and (away.inside == frame or (away.around == session and frame in (own.frame, own.tab))):
                 self._removed(inner)
 
     def _left(self, frame: str) -> None:

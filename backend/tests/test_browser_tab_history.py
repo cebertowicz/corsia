@@ -255,14 +255,24 @@ async def test_a_frame_that_moves_on_leaves_only_its_own_frames(world):
     assert await world.recorded() == ((KEY,), True)
 
 
-async def test_a_frame_that_had_shown_nothing_counts_as_missed_when_its_page_moves_on(world):
+async def test_a_frame_that_had_shown_nothing_is_waited_for_when_its_page_moves_on_and_missed_when_the_tab_ends(world):
     await _framed_and_gone(world, shown=False)
     await world.shows("page", "PAGE", "https://b.org/")
     await world.answer()
+    assert not await world.watch.written(DOMAIN)
+    await world.tells("Target.detachedFromTarget", sessionId="page")
     assert await world.watch.written(DOMAIN)
     assert records.frames(world.profile, DOMAIN)[1] is False
-    await world.tells("Target.detachedFromTarget", sessionId="page")  # nor does the tab's end settle what it held
-    assert records.frames(world.profile, DOMAIN)[1] is False
+
+
+async def test_a_page_reported_only_after_its_frame_was_let_go_does_not_make_that_frame_missed(world):
+    """The frame is the new document's own: Chrome attaches it again, and it is read then."""
+    await _framed_and_gone(world, shown=False)
+    await world.shows("page", "PAGE", OUTER)
+    await world.frame("again", SITE)
+    await world.shows("again", "F", SITE, parent="PAGE")
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
 
 
 async def test_a_note_goes_with_its_tab_with_the_record_and_with_the_connection(world):

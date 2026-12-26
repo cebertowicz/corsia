@@ -50,6 +50,9 @@ class Watched:
             return len(records.frames(self.profile, self.domain)[0])
         await until(recorded, count)
 
+    async def unanswered(self):
+        return len(self.watch._steps)
+
     async def clear(self):
         runtime = SimpleNamespace(
             # show_window: these tests are about the keys the watch recorded, so the clear goes by those and not by Chrome's
@@ -60,6 +63,9 @@ class Watched:
             chrome=SimpleNamespace(endpoint=self.endpoint, closed=False, frames=self.watch))
         owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})
         await self.attached()
+        # Chrome's own new-tab page is open too, and can take seconds to answer the watch. Until it has, the watch says it
+        # may have missed something, whatever the site's frames did.
+        await until(self.unanswered, 0)
         self.saw_all = await self.watch.written(self.domain) and records.frames(self.profile, self.domain)[1]
         records.end(self.profile, self.site)
         await cleanup.clear_running(owner, self.profile, self.domain, "revoked")
