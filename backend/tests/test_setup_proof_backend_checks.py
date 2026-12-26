@@ -1,13 +1,13 @@
 """The setup proof backend's start checks are real checks, not ``assert`` statements.
 
 Python strips ``assert`` under ``-O``, so a start check written as one does not run on an
-interpreter started that way. The sibling harness ``scripts/saved-login-fill-proof-backend.py``
-already uses an explicit check for the same job; this keeps this script in line with it.
+interpreter started that way. The checks live in ``scripts/proof_start_checks.py``, which
+``scripts/saved-login-fill-proof-backend.py`` uses too.
 
-The first two tests only read the script's source, so they are safe on any version of it. The
-others run the script under ``-O`` and rely on its checks to stop it before it imports the backend
-or binds a port. Written with ``assert``, the same script under ``-O`` refuses nothing and starts
-a server, so ``_run`` refuses to start a script that still holds one.
+The first test only reads source, so it is safe on any version of it. The others run the script
+under ``-O`` and rely on its checks to stop it before it binds a port. Written with ``assert``,
+the same checks under ``-O`` refuse nothing and a server starts, so ``_run`` refuses to start a
+script while it or the shared module still holds one.
 """
 
 from __future__ import annotations
@@ -23,41 +23,30 @@ import pytest
 BACKEND = Path(__file__).resolve().parents[1]
 REPO = BACKEND.parent
 SCRIPT = REPO / "scripts" / "setup-proof-backend.py"
+CHECKS = REPO / "scripts" / "proof_start_checks.py"
 LIVE_PORTS = {1956, 3000, 3001}
 
 
-def _tree() -> ast.Module:
-    return ast.parse(SCRIPT.read_text())
-
-
-def _assert_lines() -> list[int]:
-    return [node.lineno for node in ast.walk(_tree()) if isinstance(node, ast.Assert)]
+def _assert_lines() -> list[str]:
+    return [
+        f"{source.name}:{node.lineno}"
+        for source in (SCRIPT, CHECKS)
+        for node in ast.walk(ast.parse(source.read_text()))
+        if isinstance(node, ast.Assert)
+    ]
 
 
 def test_source_holds_no_assert_node() -> None:
-    """No ``assert`` in the script: every check survives ``python -O``."""
+    """No ``assert`` in the script or its checks: every check survives ``python -O``."""
     asserts = _assert_lines()
-    assert not asserts, f"{SCRIPT.name} still uses assert at line(s) {asserts}"
+    assert not asserts, f"assert still used at {asserts}"
 
 
-def test_live_ports_include_the_web_port() -> None:
-    """The refused ports are named in one set, and 3000 is in it."""
-    for node in ast.walk(_tree()):
-        if not isinstance(node, ast.Assign) or not any(
-            isinstance(target, ast.Name) and target.id == "_LIVE_PORTS" for target in node.targets
-        ):
-            continue
-        values = {element.value for element in node.value.elts if isinstance(element, ast.Constant)}
-        assert values == LIVE_PORTS, f"_LIVE_PORTS is {sorted(values)}, expected {sorted(LIVE_PORTS)}"
-        break
-    else:
-        raise AssertionError(f"{SCRIPT.name} names no _LIVE_PORTS set of refused ports")
-
-
-def _run(*argv: str) -> subprocess.CompletedProcess[str]:
+def _run(*argv: str, **extra_env: str) -> subprocess.CompletedProcess[str]:
     """Run the script with -O, so a check that only exists as an assert would not run."""
     assert not _assert_lines(), f"not running {SCRIPT.name}: under -O its assert checks would not stop it"
-    env = {**os.environ, 'CORSIA_TEST_MODE': '1', 'CORSIA_ANALYTICS_DISABLE': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+    env = {**os.environ, 'CORSIA_TEST_MODE': '1', 'CORSIA_ANALYTICS_DISABLE': '1', 'PYTHONDONTWRITEBYTECODE': '1',
+           **extra_env}
     return subprocess.run([sys.executable, '-O', str(SCRIPT), *argv], capture_output=True, text=True,
                           timeout=60, cwd=str(REPO), env=env)
 
@@ -79,3 +68,16 @@ def test_live_port_is_refused(port: int) -> None:
     result = _run('--root', str(Path('/tmp').resolve() / f'corsia-setup-proof-check-{port}'), '--port', str(port))
     assert result.returncode != 0, result.stdout
     assert 'SETUP_PROOF_REFUSED live port refused' in result.stderr
+
+
+def test_runtime_outside_the_root_is_refused(tmp_path: Path) -> None:
+    """A workspace and state outside --root stop the run after the backend resolves them."""
+    home, workspace, state = tmp_path / 'home', tmp_path / 'workspace', tmp_path / 'state'
+    for folder in (home, workspace, state):
+        folder.mkdir()
+    # Not created, and never a parent of tmp_path even where tmp_path itself sits under /tmp.
+    root = Path('/tmp').resolve() / 'corsia-setup-proof-check-isolation'
+    result = _run('--root', str(root), '--port', '0', HOME=str(home), CORSIA_WORKSPACE=str(workspace),
+                  CORSIA_STATE_DIR=str(state))
+    assert result.returncode != 0, result.stdout
+    assert 'SETUP_PROOF_REFUSED runtime isolation failed' in result.stderr
