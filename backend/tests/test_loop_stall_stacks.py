@@ -227,8 +227,7 @@ async def test_a_stall_missed_during_a_slow_memory_reading_says_so(tmp_path, mon
     assert "no stack dump: the watcher was still reading memory and disk by program for an earlier stall" in stalls[1]
 
 
-@pytest.mark.asyncio
-async def test_a_failed_memory_write_keeps_the_dump_and_the_recorder(tmp_path, monkeypatch):
+def test_a_failed_memory_write_keeps_the_dump_and_the_recorder(tmp_path, monkeypatch):
     real_write = stall.os.write
 
     def refuse_memory(fd, data):
@@ -238,14 +237,13 @@ async def test_a_failed_memory_write_keeps_the_dump_and_the_recorder(tmp_path, m
 
     monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
     monkeypatch.setattr(stall, "os", SimpleNamespace(write=refuse_memory, path=stall.os.path))
-    path = tmp_path / "stderr.txt"
-    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
-    assert path.read_text().count("event loop stuck") == 2
-    stalls = [line for line in lines if "event loop stalled" in line]
-    assert len(stalls) == 2
-    for number, line in enumerate(stalls, 1):
-        assert f"dump {number} of 50 above" in line
-        assert "the last memory block could not be written (OSError: [Errno 28] No space left on device)" in line
+    notes: list[str] = []
+    text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(105.5, 100.0), (205.5, 200.0)], notes=notes)
+    assert text.count("event loop stuck") == 2
+    assert len(notes) == 2
+    for number, note in enumerate(notes, 1):
+        assert f"dump {number} of 50 above" in note
+        assert "the last memory block could not be written (OSError: [Errno 28] No space left on device)" in note
 
 
 @pytest.mark.asyncio
@@ -536,6 +534,7 @@ async def test_no_answer_is_said_before_the_all_threads_dump_starts(tmp_path, mo
 
 def _disk_readings(monkeypatch, *readings: dict) -> None:
     """Answer each call for a pid's disk counters from the next of ``readings`` that names that pid."""
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes_available", lambda: True)  # CI also runs this on Linux.
     queues: dict[int, list] = {}
     for reading in readings:
         for pid, counters in reading.items():
@@ -559,10 +558,20 @@ def test_the_disk_block_names_who_read_and_wrote_and_counts_who_could_not_be_com
     monkeypatch.setattr(stall, "psutil", _FakePsutil([*staying, _FakeProc(5, "new", 0)]))
     after = stall._disk_sample()
     assert stall._disk_block((10.0, before[1]), (10.5, after[1])).decode() == (
-        "disk by program at this stall, over 0.50 s (3 read, 2 not readable):\n"
+        "disk by program at this stall, over 0.50 s "
+        "(3 compared, 1 started in the window, 0 refused, 1 ended or changed name):\n"
         "  read 12.0 MB  pid 1  'reader'\n"
+        "  read 9.0 MB  pid 5  'new' (started in this window)\n"
+        "  written 9.0 MB  pid 5  'new' (started in this window)\n"
         "  written 4.0 MB  pid 2  'writer --token='\n"
     )
+
+
+def test_a_program_that_started_inside_the_window_is_listed_with_all_it_moved():
+    idle = ("idle", (7, 7))
+    block = stall._disk_block((0.0, {1: idle}), (1.0, {1: idle, 2: ("new", (0, 900 * MB))})).decode()
+    assert "(1 compared, 1 started in the window, 0 refused, 0 ended or changed name)" in block
+    assert block.splitlines()[1:] == ["  written 900.0 MB  pid 2  'new' (started in this window)"]
 
 
 def test_the_disk_block_lists_at_most_five_each_largest_first():
@@ -577,23 +586,28 @@ def test_the_disk_block_says_in_one_line_that_nothing_moved_or_could_be_compared
     assert stall._disk_block((0.0, still), (1.0, still)).decode().splitlines()[1:] == ["  no program read or wrote"]
     refused = {1: ("other", None)}
     assert stall._disk_block((0.0, refused), (1.0, refused)).decode().splitlines() == [
-        "disk by program at this stall, over 1.00 s (0 read, 1 not readable):",
+        "disk by program at this stall, over 1.00 s "
+        "(0 compared, 0 started in the window, 1 refused, 0 ended or changed name):",
         "  no program could be compared",
     ]
 
 
-def _drive_watch(monkeypatch, path, ticks: list[tuple[float, float]]) -> str:
+def _drive_watch(monkeypatch, path, ticks: list[tuple[float, float]], *, beat=None, now=None, notes=None) -> str:
     """Run ``_watch`` on this thread, one tick per (clock, loop's stamp) pair, and return what it wrote.
 
     The clock stands still between ticks and the bars are the shipped ones, so the machine's load changes nothing.
+    ``now`` is the clock, for a fake that takes time; ``notes`` gets the resume line's note after each tick
+    that follows a dump.
     """
-    now = [100.0]
+    now = [100.0] if now is None else now
     clock = SimpleNamespace(monotonic=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime)
     monkeypatch.setattr(stall, "time", clock)
-    beat = stall._Beat()
+    beat = stall._Beat() if beat is None else beat
     pending = list(ticks)
 
     def wait(_timeout) -> bool:
+        if notes is not None and beat.dumps:
+            notes.append(stall._dump_note(beat, beat.at))
         if not pending:
             return True
         now[0], beat.at = pending.pop(0)
@@ -609,7 +623,7 @@ def test_the_disk_window_starts_at_the_first_late_tick_and_ends_at_the_dump(tmp_
     _disk_readings(monkeypatch, {1: (0, 0)}, {1: (3 * MB, 0)})
     ticks = [(101.5, 100.0), (102.5, 100.0), (103.5, 100.0), (104.5, 100.0), (105.5, 100.0)]
     text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", ticks)
-    block = "disk by program at this stall, over 3.00 s (1 read, 0 not readable):\n  read 3.0 MB  pid 1  'node'\n"
+    block = "disk by program at this stall, over 3.00 s (1 compared, 0 started in the window, 0 refused, 0 ended or changed name):\n  read 3.0 MB  pid 1  'node'\n"
     assert text.endswith(block)
     assert text.index("memory by program at this stall") < text.index(block)
 
@@ -641,6 +655,7 @@ def test_a_disk_reader_that_raises_keeps_the_stacks_and_the_memory_block(tmp_pat
     def refuse(pid):
         raise RuntimeError("/a/private/path")
 
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes_available", lambda: True)
     monkeypatch.setattr(stall.proc_rusage, "disk_bytes", refuse)
     monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
     text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0), (105.5, 100.0)])
@@ -651,8 +666,7 @@ def test_a_disk_reader_that_raises_keeps_the_stacks_and_the_memory_block(tmp_pat
     assert "/a/private/path" not in text
 
 
-@pytest.mark.asyncio
-async def test_the_disk_block_follows_the_memory_block_and_a_failed_write_is_said(tmp_path, monkeypatch):
+def test_the_disk_block_follows_the_memory_block_and_a_failed_write_is_said(tmp_path, monkeypatch):
     real_write = stall.os.write
     attempted: list[bytes] = []
 
@@ -664,8 +678,40 @@ async def test_the_disk_block_follows_the_memory_block_and_a_failed_write_is_sai
 
     monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
     monkeypatch.setattr(stall, "os", SimpleNamespace(write=refuse_disk, path=stall.os.path))
-    path = tmp_path / "stderr.txt"
-    lines = await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    _disk_readings(monkeypatch, {1: (0, 0)}, {1: (0, 0)})
+    beat = stall._Beat()
+    _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0), (105.5, 100.0)], beat=beat)
     blocks = [data.split(b" by program")[0] for data in attempted if b" by program at this stall" in data]
     assert blocks == [b"memory", b"disk"]
-    assert "the last disk block could not be written (OSError: [Errno 28] No space left on device)" in "".join(lines)
+    assert beat.disk_error == "OSError: [Errno 28] No space left on device"
+    note = stall._dump_note(beat, 100.0)
+    assert "the last disk block could not be written (OSError: [Errno 28] No space left on device)" in note
+
+
+def test_a_dump_lost_to_the_first_disk_reading_is_said_on_the_stall_line(tmp_path, monkeypatch):
+    now, beat = [100.0], stall._Beat()
+    during: list[str] = []
+
+    def slow(_pid):
+        now[0] += 8.0  # The walk ends 10.5 s into a stall the loop left at 10 s.
+        during.append(stall._stack_note(beat, 100.0))
+        return (0, 0)
+
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes_available", lambda: True)
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes", slow)
+    assert _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0)], beat=beat, now=now) == ""
+    line = "no stack dump: the watcher was still taking this stall's first disk reading"
+    assert during == [line]  # The loop resumes while the walk is still running,
+    assert stall._stack_note(beat, 100.0) == line  # or after it.
+
+
+def test_without_disk_counters_a_stall_record_has_no_disk_reading_or_line(tmp_path, monkeypatch):
+    fake = _FakePsutil([_FakeProc(1, "node", MB)])
+    monkeypatch.setattr(stall, "psutil", fake)
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes_available", lambda: False)
+    text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0), (105.5, 100.0)])
+    assert "most recent call first" in text
+    assert "memory by program at this stall (1 read, 0 not readable):" in text
+    assert "disk by program" not in text
+    assert len(fake.iter_idents) == 1  # The memory block's walk only.

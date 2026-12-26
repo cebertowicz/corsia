@@ -16,8 +16,8 @@ the all-threads dump goes ahead and a later tick writes the block; a short silen
 (``OWN_STACK_QUIET_SECONDS``) is taken as its end and a later tick writes any rest. Where the handler cannot be
 set up or signalled, one line says so and the rest of the recorder works without it.
 When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
-written and, if not, why (resumed before the watcher's check, the watcher was still reading memory and disk
-for an earlier stall, dumps used up, or the write failed).
+written and, if not, why (resumed before the watcher's check, the watcher was still taking this stall's first
+disk reading or still reading memory and disk for an earlier stall, dumps used up, or the write failed).
 Right after each dump the same watcher writes a second block on the same fd: the ``TOP_MEMORY_LINES``
 programs holding the most resident memory, largest first, each with its memory in MB, its process id and
 the start of its name (never a command line, path, environment or user), and a header saying how many
@@ -26,19 +26,18 @@ alone: the error goes on one line and the recorder keeps running. The reading ha
 one can cost a stall that begins during it its dump; that stall's line says so. Every dump is bounded, the block being at most
 ``TOP_MEMORY_LINES`` lines plus one header, so ``MAX_DUMPS`` dumps add at most that much per launch and the
 service log rotates on top of it (infra.service_log_rotation). No database, no lock, no new process.
-A third block follows (macOS only, see infra.proc_rusage): the ``TOP_DISK_LINES`` programs that read the most
-from the disk and as many that wrote the most, named as in the memory block, under a header giving the window's
-length and how many processes could and could not be compared. The first reading of every process's counters is
-taken on the first tick that finds the stamp ``DISK_BASELINE_SECONDS`` old, while a freeze is only suspected,
-and the second after the dump's memory block. So the window lies inside the freeze up to the dump, and can run
-past its end when the all-threads dump waits. A process that refuses either reading or appears in only one
-counts as not readable. Where the watcher first sees a stall already ``STALL_SECONDS`` old, one line says there
-is no earlier reading. Cost, all on the watcher thread: one walk of the process list each time the loop is two
-ticks late, whether or not a dump follows, plus one per dump; a first walk that lasts past ``STALL_SECONDS``
-delays that stall's dump, or loses it if the loop resumes first. The block is at most one header plus
-``2 * TOP_DISK_LINES`` lines per dump. A failure costs the disk block alone and is said in the record. To remove
-it: ``_disk_sample``, ``_disk_block``, the first reading and the block's write in ``_watch``, ``disk_error``,
-``DISK_BASELINE_SECONDS``, ``TOP_DISK_LINES`` and ``proc_rusage.disk_bytes``.
+A third block follows (macOS only, see infra.proc_rusage): the ``TOP_DISK_LINES`` programs that read the most from the
+disk and as many that wrote the most, under a header with the window's length and four counts: compared (in both
+readings), started in the window (only in the second: listed with its whole counters, and marked), refused (counters
+not read in a reading that had it) and ended or changed name. The first reading is taken on the first tick that finds
+the stamp ``DISK_BASELINE_SECONDS`` old, the second after the dump's memory block, so the window lies inside the
+freeze and can run past its end when the all-threads dump waits. A stall first seen already ``STALL_SECONDS`` old gets
+one line saying there is no earlier reading; a platform without the counters, no reading and no line. Cost, on the
+watcher thread: one walk of the process list each time the loop is two ticks late, dump or not, plus one per dump; a
+first walk lasting past ``STALL_SECONDS`` delays that stall's dump, or loses it if the loop resumes first. At most one
+header plus ``2 * TOP_DISK_LINES`` lines per dump. To remove it: ``_disk_sample``, ``_disk_block``, the first reading
+and the block's write in ``_watch``, ``disk_error``, ``disk_first_for``, ``DISK_BASELINE_SECONDS``,
+``TOP_DISK_LINES``, ``proc_rusage.disk_bytes`` and ``proc_rusage.disk_bytes_available``.
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
 shutdown-scope count bump once the stall cause is named; the memory block goes with the module, since it
@@ -115,10 +114,10 @@ class _Beat:
     """Shared between the loop and the watcher; plain attribute writes, no lock.
 
     ``at`` is the loop's last stamp, ``dumped_for`` the stamp of the stall last dumped, and ``error``
-    why writing a dump failed, which stops the watcher; the loop reports it on resume. ``memory_until`` is
-    when the last memory and disk reading ended (infinite while one runs), and ``memory_error`` and
-    ``disk_error`` why that block could not be written, which stops nothing. ``own_reader`` is the pipe the
-    loop thread's own stack arrives on
+    why writing a dump failed, which stops the watcher; the loop reports it on resume. ``readings_until`` is
+    when the watcher's last memory or disk reading ended (infinite while one runs), ``disk_first_for`` the stamp
+    the last first disk reading was taken under, and ``memory_error`` and ``disk_error`` why that block could not
+    be written, which stops nothing. ``own_reader`` is the pipe the loop thread's own stack arrives on
     (None when unavailable) and ``own_dump`` the number of the last dump that asked for it.
     """
 
@@ -127,7 +126,8 @@ class _Beat:
         self.dumps = 0
         self.dumped_for = -1.0
         self.error: str | None = None
-        self.memory_until = -math.inf
+        self.readings_until = -math.inf
+        self.disk_first_for = -1.0
         self.memory_error: str | None = None
         self.disk_error: str | None = None
         self.own_reader: int | None = None
@@ -260,24 +260,31 @@ def _disk_block(before: _DiskSample, after: _DiskSample) -> bytes:
         if isinstance(first, str) or isinstance(second, str):
             error = first if isinstance(first, str) else second
             return f"disk by program at this stall could not be read ({error})\n".encode()
-        rows: list[tuple[tuple[int, int], int, str]] = []  # (bytes read, bytes written), pid, name
-        unreadable = 0
+        rows: list[tuple[tuple[int, int], int, str, str]] = []  # (bytes read, bytes written), pid, name, mark
+        compared = new = refused = gone = 0
         for pid in first.keys() | second.keys():
-            name, start = first.get(pid, ("", None))
-            end_name, end = second.get(pid, ("", None))
-            if start is None or end is None or name != end_name:
-                unreadable += 1
+            # A program the first reading did not list counts from its own start, which is inside the window.
+            name, start = first.get(pid, ("", (0, 0)))
+            end_name, end = second.get(pid, ("", (0, 0)))
+            # Refused is tested first: a refused reading may carry no name, so it cannot show a change of name.
+            if start is None or end is None:
+                refused += 1
+            elif pid not in second or (pid in first and name != end_name):
+                gone += 1
             else:
-                rows.append(((end[0] - start[0], end[1] - start[1]), pid, name))
+                compared += pid in first
+                new += pid not in first
+                mark = "" if pid in first else " (started in this window)"
+                rows.append(((end[0] - start[0], end[1] - start[1]), pid, end_name, mark))
         lines = [
-            f"disk by program at this stall, over {ended - started:.2f} s "
-            f"({len(rows)} read, {unreadable} not readable):\n"
+            f"disk by program at this stall, over {ended - started:.2f} s ({compared} compared, "
+            f"{new} started in the window, {refused} refused, {gone} ended or changed name):\n"
         ]
         for column, label in enumerate(("read", "written")):
             top = sorted((row for row in rows if row[0][column] > 0), key=lambda row: row[0][column], reverse=True)
             lines += [
-                f"  {label} {moved[column] / 1024 / 1024:.1f} MB  pid {pid}  {name!r}\n"
-                for moved, pid, name in top[:TOP_DISK_LINES]
+                f"  {label} {moved[column] / 1024 / 1024:.1f} MB  pid {pid}  {name!r}{mark}\n"
+                for moved, pid, name, mark in top[:TOP_DISK_LINES]
             ]
         if len(lines) == 1:
             lines.append("  no program read or wrote\n" if rows else "  no program could be compared\n")
@@ -287,18 +294,19 @@ def _disk_block(before: _DiskSample, after: _DiskSample) -> bytes:
 
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
-    first_disk: tuple[float, _DiskSample] | None = None  # A first disk reading and the stamp it was taken under.
+    has_disk = proc_rusage.disk_bytes_available()
+    first_disk: _DiskSample | None = None  # The reading taken under the stamp beat.disk_first_for.
     while not stop.wait(TICK_SECONDS):
         _write_own_stack(beat, fd)  # A late answer to an earlier dump.
         at = beat.at
         stuck = time.monotonic() - at
         # Below STALL_SECONDS only: on the tick that writes a dump, no walk goes ahead of the stacks.
-        if (
-            DISK_BASELINE_SECONDS <= stuck < STALL_SECONDS
-            and beat.dumps < MAX_DUMPS
-            and (first_disk is None or first_disk[0] != at)
-        ):
-            first_disk = (at, _disk_sample())
+        due = has_disk and DISK_BASELINE_SECONDS <= stuck < STALL_SECONDS and beat.dumps < MAX_DUMPS
+        if due and beat.disk_first_for != at:
+            # Both set before the walk: the loop can resume, and read them, while it is still running.
+            beat.disk_first_for, beat.readings_until = at, math.inf
+            first_disk = _disk_sample()
+            beat.readings_until = time.monotonic()
         if stuck < STALL_SECONDS or at == beat.dumped_for or beat.dumps >= MAX_DUMPS or stop.is_set():
             continue
         beat.dumped_for = at
@@ -317,22 +325,23 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
             beat.error = f"{type(exc).__name__}: {exc}"
             return
         # After the stacks and on this thread, so neither reading below can delay them.
-        beat.memory_until = math.inf
+        beat.readings_until = math.inf
         try:
             os.write(fd, _memory_block())
             beat.memory_error = None
         except OSError as exc:
             beat.memory_error = f"{type(exc).__name__}: {exc}"
         # The second reading follows the memory block's write, so it cannot delay that block.
-        try:
-            if first_disk is not None and first_disk[0] == at:
-                os.write(fd, _disk_block(first_disk[1], _disk_sample()))
-            else:
-                os.write(fd, b"disk by program at this stall: no earlier reading to compare with\n")
-            beat.disk_error = None
-        except OSError as exc:
-            beat.disk_error = f"{type(exc).__name__}: {exc}"
-        beat.memory_until = time.monotonic()
+        if has_disk:
+            try:
+                if first_disk is not None and beat.disk_first_for == at:
+                    os.write(fd, _disk_block(first_disk, _disk_sample()))
+                else:
+                    os.write(fd, b"disk by program at this stall: no earlier reading to compare with\n")
+                beat.disk_error = None
+            except OSError as exc:
+                beat.disk_error = f"{type(exc).__name__}: {exc}"
+        beat.readings_until = time.monotonic()
 
 
 def _dump_note(beat: _Beat, stamp: float) -> str:
@@ -352,7 +361,9 @@ def _stack_note(beat: _Beat, stamp: float) -> str:
         return f"'event loop stuck' dump {beat.dumps} of {MAX_DUMPS} above shows every thread's stack"
     if beat.dumps >= MAX_DUMPS:
         return f"no stack dump: all {MAX_DUMPS} dumps for this process are used"
-    if beat.memory_until > stamp + STALL_SECONDS:
+    if beat.readings_until > stamp + STALL_SECONDS:
+        if beat.disk_first_for == stamp:
+            return "no stack dump: the watcher was still taking this stall's first disk reading"
         return "no stack dump: the watcher was still reading memory and disk by program for an earlier stall"
     return "no stack dump: the loop resumed before the watcher's next check"
 

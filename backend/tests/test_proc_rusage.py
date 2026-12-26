@@ -254,3 +254,10 @@ def test_each_disk_figure_is_read_from_its_own_field(monkeypatch):
 def test_a_system_without_the_call_has_no_disk_bytes(monkeypatch):
     monkeypatch.setattr(proc_rusage, "_CALL", None)
     assert proc_rusage.disk_bytes(os.getpid()) is None
+
+
+def test_disk_bytes_are_available_only_where_there_is_a_call(monkeypatch):
+    monkeypatch.setattr(proc_rusage, "_CALL", None)
+    assert proc_rusage.disk_bytes_available() is False
+    monkeypatch.setattr(proc_rusage, "_CALL", object())
+    assert proc_rusage.disk_bytes_available() is True

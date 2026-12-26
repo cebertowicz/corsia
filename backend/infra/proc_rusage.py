@@ -157,6 +157,11 @@ _READ: _Reader | None = _bind_darwin() if os.uname().sysname == "Darwin" else No
 _CALL: Any | None = None if _READ is None else _bind_call(ctypes.CDLL(None, use_errno=True))
 
 
+def disk_bytes_available() -> bool:
+    """Whether this platform can answer :func:`disk_bytes` at all."""
+    return _CALL is not None
+
+
 def disk_bytes(pid: int) -> tuple[int, int] | None:
     """``(bytes read, bytes written)`` on the device by process ``pid`` since it started.
 
