@@ -40,8 +40,7 @@ def _seed_threads(db: sqlite3.Connection) -> None:
 
 
 def _install(db, thread_id: str, *, cid: str, narrative: str = "the story",
-             continuity=None, artifact=None, plan=None, through_seq: int = 100,
-             source_harness: str = "native") -> None:
+             continuity=None, artifact=None, plan=None, through_seq: int = 100) -> None:
     _install_checkpoint(
         db, thread_id=thread_id, narrative=narrative,
         continuity=continuity if continuity is not None else [],
@@ -49,36 +48,9 @@ def _install(db, thread_id: str, *, cid: str, narrative: str = "the story",
     )
     db.execute(
         "UPDATE checkpoints SET started_at=?, installed_at=?, captured_at=?,"
-        " through_seq=?, source_harness=?, artifact_snapshot_json=?,"
+        " through_seq=?, artifact_snapshot_json=?,"
         " plan_status_snapshot_json=? WHERE id=?",
-        (STARTED, INSTALLED, INSTALLED, through_seq, source_harness, artifact, plan, cid),
-    )
-    db.commit()
-
-
-def _add_receipt(db, thread_id: str, *, seq: int, receipt: dict) -> None:
-    db.execute(
-        "INSERT INTO messages (id,thread_id,role,content,created_at,seq,metadata) "
-        "VALUES (?,?,'assistant','x','t',?,?)",
-        (f"msg-{thread_id}-{seq}", thread_id, seq,
-         json.dumps({"turn_id": f"turn-{seq}", "context_usage": receipt})),
-    )
-    db.commit()
-
-
-def _add_manifest_turn(db, thread_id: str, *, tokens: int, started_at: str = INSTALLED) -> None:
-    db.execute(
-        "INSERT INTO context_manifests (id,harness,selector,resolved_model,"
-        "resolved_model_source,entries_json,entry_count,created_at) "
-        "VALUES (?, 'claude-code', NULL, NULL, NULL, ?, 1, 't')",
-        (f"gm-{thread_id}", json.dumps(
-            [{"source_id": "s", "prompt_tokens": tokens, "inclusion": "included"}])),
-    )
-    db.execute(
-        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,"
-        "ended_at,boot_epoch,context_manifest_id,context_manifest_status) "
-        "VALUES (?,? ,0,'m','completed',?,?, 'b', ?, 'recorded')",
-        (f"turn-{thread_id}", thread_id, started_at, started_at, f"gm-{thread_id}"),
+        (STARTED, INSTALLED, INSTALLED, through_seq, artifact, plan, cid),
     )
     db.commit()
 
@@ -152,17 +124,13 @@ def test_each_part_per_kind(db, isolated_db):
                            "omitted_count": 2})
     plan = json.dumps({"state": "active"})
     for thread_id, cid in (("agent-1", "cp-a"), ("worker-1", "cp-w"), ("chat-1", "cp-c")):
-        _install(db, thread_id, cid=cid, continuity=entries, artifact=artifact, plan=plan,
-                 source_harness="claude-code")
+        _install(db, thread_id, cid=cid, continuity=entries, artifact=artifact, plan=plan)
         for seq in (101, 102):
             db.execute(
                 "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
                 "VALUES (?,?,'user',?,'2026-12-10T00:03:00',?)",
                 (f"m-{thread_id}-{seq}", thread_id, "y" * 40, seq))
         _save_all(db)
-        _add_receipt(db, thread_id, seq=103, receipt={
-            "tool_def_tokens": 777, "token_usage_available": True, "token_source": "measured"})
-        _add_manifest_turn(db, thread_id, tokens=4321)
 
     result = _read(isolated_db)
     assert result["scope"] == "caller_user_and_project"
@@ -185,11 +153,6 @@ def test_each_part_per_kind(db, isolated_db):
             assert basis["counts"] == {
                 "kept_messages": [2, 2, 2], "files_shown": [1, 1, 1], "files_left_out": [2, 2, 2]}
             assert basis["no_size"] == {}
-        estimates = row["latest"]["estimates_not_from_checkpoint"]
-        assert estimates["instructions"] == {
-            "tokens": [4321] * 3, "chats_measured": 1, "not_measured": {}}
-        assert estimates["tool_definitions"] == {
-            "tokens": [777] * 3, "chats_measured": 1, "not_measured": {}}
 
 
 def test_latest_uses_one_checkpoint_per_chat_and_all_uses_every_one(db, isolated_db):
@@ -274,7 +237,6 @@ def test_a_chat_whose_last_checkpoint_is_unsaved_is_left_out_of_latest(db, isola
     _leave_unsaved(db, "cp-2")
     row = _rows(isolated_db)["persistent_agent"]
     assert (row["checkpoints"], row["not_saved"], row["latest"]["chats"]) == (1, 1, 0)
-    assert row["latest"]["estimates_not_from_checkpoint"]["instructions"]["chats_measured"] == 0
     _install_at(db, "agent-1", cid="cp-3", at="2026-12-12T00:00:00")
     _leave_unsaved(db, "cp-3")
     _save_one(db, "cp-3")
@@ -305,44 +267,45 @@ def _seed_plain_checkpoints(db, thread_id: str, count: int) -> None:
         _install(db, thread_id, cid=f"{thread_id}-{index}")
 
 
-def test_the_report_never_reads_a_checkpoints_text(db, isolated_db):
-    """Sizes come from the saved rows: every large column is refused to the read."""
+def test_the_report_reads_only_saved_rows_and_costs_no_query_per_chat(db):
+    """Checkpoints, turns and messages are never opened: that is what made the read outlast its limit."""
     from api.audit_restart_holds import read_restart_holds
 
     _seed_plain_checkpoints(db, "agent-1", 3)
+    for thread_id in ("worker-1", "chat-1"):
+        _install(db, thread_id, cid=f"cp-{thread_id}")
     _save_all(db)
     _install(db, "agent-1", cid="cp-unsaved")
     _leave_unsaved(db, "cp-unsaved")
-    large = {"raw_result", "continuity_snapshot_json", "continuity_base_snapshot_json",
-             "artifact_snapshot_json", "plan_status_snapshot_json"}
+    grown = {"checkpoints", "active_turns", "messages", "context_manifests"}
 
-    def refuse(action, table, column, *_):
-        reads_text = action == sqlite3.SQLITE_READ and table == "checkpoints" and column in large
-        return sqlite3.SQLITE_DENY if reads_text else sqlite3.SQLITE_OK
+    def refuse(action, table, *_):
+        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table in grown else sqlite3.SQLITE_OK
 
+    statements: list[str] = []
     db.set_authorizer(refuse)
+    db.set_trace_callback(statements.append)
     try:
         rows = read_restart_holds(db, "steve", "p1", "2026-12-09T00:00:00+00:00",
                                   "2026-12-16T00:00:00+00:00", 51)
+        assert len(statements) == 2
         with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
             db.execute("SELECT raw_result FROM checkpoints").fetchall()
     finally:
+        db.set_trace_callback(None)
         db.set_authorizer(None)
     agent = next(row for row in rows if row["kind"] == "persistent_agent")
     assert (agent["checkpoints"], agent["not_saved"]) == (3, 1)
 
 
 def test_statements_are_index_led(db):
-    """The window goes through the install-time index; the next install never opens a checkpoint."""
+    """The window goes through the install-time index, and only its own chats are looked up."""
     import api.audit_restart_holds as module
 
-    def plan(sql: str, args: tuple) -> str:
-        return "; ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, args))
-
-    assert "USING INDEX checkpoint_sizes_installed" in plan(module._SAVED_SQL, ("a", "b"))
-    following = plan(module._NEXT_INSTALL_SQL, ("agent-1", 1))
-    assert "SEARCH c USING COVERING INDEX checkpoints_listing (thread_id=? AND generation_order>?)" in following
-    assert "SEARCH s USING INTEGER PRIMARY KEY" in following and "TEMP B-TREE" not in following
+    steps = [row[3] for row in db.execute(
+        "EXPLAIN QUERY PLAN " + module._SAVED_SQL, ("a", "b", "steve", "p1")).fetchall()]
+    assert steps[0].startswith("SEARCH s USING INDEX checkpoint_sizes_installed")
+    assert steps[1].startswith("SEARCH t USING INDEX sqlite_autoindex_threads_1 (id=?)")
 
 
 def test_other_users_and_projects_are_excluded(db, isolated_db):
@@ -388,26 +351,6 @@ def test_a_full_answer_stays_under_the_byte_limit(db, isolated_db):
     size = len(json.dumps(result, separators=(",", ":")).encode("utf-8"))
     assert all(len(row["all"]["entries"]) == len(ENTRY_FIELDS) for row in result["rows"])
     assert size <= audit_reads.MAX_BYTES
-
-
-def test_a_chat_with_no_turn_since_its_latest_checkpoint_is_counted_as_that(db, isolated_db):
-    """Never 0, and never answered from the older checkpoint, which has both values."""
-    _install_at(db, "agent-1", cid="cp-1", at="2026-12-10T00:00:00", source_harness="codex")
-    _add_manifest_turn(db, "agent-1", tokens=77, started_at="2026-12-10T01:00:00")
-    _add_receipt(db, "agent-1", seq=101, receipt={
-        "tool_def_tokens": 42, "token_usage_available": True, "token_source": "measured"})
-    _install_at(db, "agent-1", cid="cp-2", at="2026-12-10T02:00:00", through_seq=101,
-                source_harness="codex")
-    _install(db, "chat-1", cid="cp-native", source_harness="native")
-    _save_all(db)
-    rows = _rows(isolated_db)
-    estimates = rows["persistent_agent"]["latest"]["estimates_not_from_checkpoint"]
-    assert estimates == {
-        "instructions": {"tokens": [None] * 3, "chats_measured": 0, "not_measured": {"no_turn_since": 1}},
-        "tool_definitions": {"tokens": [None] * 3, "chats_measured": 0,
-                             "not_measured": {"no_finished_turn_since": 1}}}
-    native = rows["other_chat"]["latest"]["estimates_not_from_checkpoint"]["tool_definitions"]
-    assert native["not_measured"] == {"native_unmeasured": 1}
 
 
 @pytest.mark.asyncio

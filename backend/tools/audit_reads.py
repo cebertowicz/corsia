@@ -197,10 +197,8 @@ _RESTART_HOLDS = (
     "time since the entry was last changed or reviewed (age_unknown: it changed again or was retired "
     "before the save); never_reviewed is a separate count, and those entries are in the bands too. "
     "carried is how many of the chat's checkpoints an entry has been in, edits included. "
-    "estimates_not_from_checkpoint are tokens every call carries, read from the first turn after each "
-    "chat's latest checkpoint: instructions, and tool_definitions, which for claude-code and codex "
-    "count only CORSIA's own tools. not_measured says why a chat has none, never 0. No entry text or "
-    "ids leave the read. "
+    "Instructions and tool definitions are not in a checkpoint and not included, so the parts do not "
+    "add up to a whole restart. No entry text or ids leave the read. "
 )
 
 _SCOPE_AND_LIMITS = (
@@ -211,9 +209,9 @@ _SCOPE_AND_LIMITS = (
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
     "For stored_message_pressure, omit both for the full current scope or supply both to rank threads "
     "whose updated_at is in that window. On a timeout: for stored_message_pressure, supply or narrow "
-    "its activity window; for agent_hours, agent_day_levels and usage_by_kind, narrow the window or "
-    "call again in a few minutes; for other metrics, narrow the window once. A scope denial is final "
-    "for this identity."
+    "its activity window; for agent_hours, agent_day_levels, usage_by_kind and restart_holds, narrow the "
+    "window or call again in a few minutes; for other metrics, narrow the window once. A scope denial is "
+    "final for this identity."
 )
 
 #: The blocks in the order the description reads.

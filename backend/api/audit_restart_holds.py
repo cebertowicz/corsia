@@ -7,11 +7,10 @@ those rows up by install time, so its cost follows the window and it never
 opens a checkpoint's own text.
 
 Per kind of thread it gives every part twice: over ``all`` checkpoints in the
-window, and over the ``latest`` one of each chat, the basis for comparing weeks
-and for each part's share of a restart. Instructions and tool definitions are
-not in a checkpoint; they are estimates read from the chat's first turn after
-its latest checkpoint, and only there, because finding them walks the chat's
-turns and messages.
+window, and over the ``latest`` one of each chat, the basis for comparing weeks.
+Instructions and tool definitions are not in a checkpoint, so they are not here:
+finding them walks each chat's turns and messages, which on a busy install takes
+longer than an audit read may.
 
 A part with no measured value reads null and never 0, with the count of why
 beside it. An installed checkpoint whose sizes were never saved counts under
@@ -28,8 +27,7 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime
 
-from api.audit_agent_hours import THREAD_KIND_SQL
-from api.audit_restart_attribution import _measure_instructions, _measure_tools
+from api.audit_agent_hours import THREAD_KIND_SQL, THREAD_KINDS
 from infra.checkpoint_sizes import AGE_BANDS, FilesSize, KindSizes, unpack
 from infra.queries import thread_available_sql
 
@@ -42,26 +40,16 @@ _COLUMNS = {
                 "carried_median", "carried_p90", "carried_max"],
 }
 
-_KIND_THREADS_SQL = (
-    "SELECT t.id, " + THREAD_KIND_SQL + " AS kind FROM threads t "
-    "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t")
-)
+#: CROSS JOIN starts from the window's rows, so only their chats are looked up,
+#: not every chat in the project. Another project's rows, and those of a chat
+#: this read may not show, drop out here.
 _SAVED_SQL = (
-    "SELECT generation_order,thread_id,installed_at,sizes_json FROM checkpoint_sizes "
-    "WHERE installed_at>=? AND installed_at<? ORDER BY generation_order"
+    "SELECT s.generation_order,s.thread_id,s.sizes_json," + THREAD_KIND_SQL + " AS kind "
+    "FROM checkpoint_sizes s CROSS JOIN threads t ON t.id=s.thread_id "
+    "WHERE s.installed_at>=? AND s.installed_at<? AND t.user_id=? AND t.project_id=? "
+    "AND " + thread_available_sql("t") + " ORDER BY s.generation_order"
 )
 _COUNTS_FROM_SQL = "SELECT installed_at FROM checkpoint_sizes ORDER BY installed_at LIMIT 1"
-#: These columns come before a checkpoint's large text, so reading them opens
-#: only the row's first page.
-_CHECKPOINT_SQL = "SELECT source_harness,through_seq FROM checkpoints WHERE generation_order=?"
-#: The chat's next installed checkpoint ends this one's life for the two
-#: estimates. It has a size row, because this one has: a chat's checkpoints are
-#: installed one at a time. CROSS JOIN starts from the chat's few later numbers.
-_NEXT_INSTALL_SQL = (
-    "SELECT s.installed_at FROM checkpoints c "
-    "CROSS JOIN checkpoint_sizes s ON s.generation_order=c.generation_order "
-    "WHERE c.thread_id=? AND c.generation_order>? ORDER BY c.generation_order LIMIT 1"
-)
 
 
 def _stats(values: list[int]) -> list[int | None]:
@@ -130,28 +118,6 @@ def _summarize(saves: Iterable[dict]) -> dict:
     }
 
 
-def _estimates(db: sqlite3.Connection, latest: dict[str, int], installed: dict[int, str]) -> dict:
-    """Instruction and tool-definition tokens of each chat's first turn after its latest checkpoint."""
-    found: dict[str, list[int]] = {"instructions": [], "tool_definitions": []}
-    missing: dict[str, Counter[str]] = {name: Counter() for name in found}
-    for thread_id, order in latest.items():
-        checkpoint = db.execute(_CHECKPOINT_SQL, (order,)).fetchone()
-        after = db.execute(_NEXT_INSTALL_SQL, (thread_id, order)).fetchone()
-        next_install = after[0] if after else None
-        measured = {
-            "instructions": _measure_instructions(db, thread_id, installed[order], next_install),
-            "tool_definitions": _measure_tools(
-                db, checkpoint["source_harness"], thread_id, checkpoint["through_seq"], next_install),
-        }
-        for name, value in measured.items():
-            if isinstance(value, str):
-                missing[name][value] += 1
-            else:
-                found[name].append(value)
-    return {name: {"tokens": _stats(values), "chats_measured": len(values), "not_measured": missing[name]}
-            for name, values in found.items()}
-
-
 def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                        since: str, until: str, limit: int) -> list[dict]:
     """One row per kind of thread, over checkpoints installed in the window.
@@ -160,27 +126,19 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
     """
     # Install times are stored as naive UTC text, and the index compares text.
     since, until = (datetime.fromisoformat(at).replace(tzinfo=None).isoformat() for at in (since, until))
-    kinds = {str(row["id"]): str(row["kind"])
-             for row in db.execute(_KIND_THREADS_SQL, (user_id, project_id))}
     first = db.execute(_COUNTS_FROM_SQL).fetchone()
     saves: dict[str, dict[int, dict]] = {}
-    installed: dict[int, str] = {}
     latest: dict[str, dict[str, int]] = {}
     not_saved: Counter[str] = Counter()
-    for order, thread_id, installed_at, sizes_json in db.execute(_SAVED_SQL, (since, until)):
-        kind = kinds.get(thread_id)
-        if kind is None:  # another project's, or a chat this read may not show
-            continue
+    for order, thread_id, sizes_json, kind in db.execute(_SAVED_SQL, (since, until, user_id, project_id)):
         if sizes_json is None:
             not_saved[kind] += 1
             latest.setdefault(kind, {}).pop(thread_id, None)  # never an older one in its place
             continue
         saves.setdefault(kind, {})[order] = unpack(sizes_json)
-        installed[order] = installed_at
         latest.setdefault(kind, {})[thread_id] = order
-    estimates = {kind: _estimates(db, chats, installed) for kind, chats in latest.items()}
     rows = []
-    for kind in sorted(set(kinds.values())):
+    for kind in THREAD_KINDS:
         row = {
             "kind": kind, "checkpoints": len(saves.get(kind, {})),
             "not_saved": not_saved[kind] if first else None,
@@ -191,8 +149,7 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                 "columns": _COLUMNS,
                 "all": _summarize(saves[kind].values()),
                 "latest": {"chats": len(latest[kind]),
-                           **_summarize(saves[kind][order] for order in latest[kind].values()),
-                           "estimates_not_from_checkpoint": estimates[kind]},
+                           **_summarize(saves[kind][order] for order in latest[kind].values())},
             }
         rows.append(row)
     return rows
