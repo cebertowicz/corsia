@@ -42,10 +42,10 @@ _WAKE_NEXT = (
     "new file with automation_schedule."
 )
 _RULES_NEXT = (
-    " Event rules that start this script by its id: {}. The new registration has a "
-    "new id, so they won't start it. Right after you register, create each rule again "
-    "with event_rules, giving the new id as script_id (its list shows each rule's "
-    "fields), then disable the old one."
+    " Event rules that start this script by its id: {}. If you register the script "
+    "again it gets a new id, so they won't start it. Right after you register, create "
+    "each rule again with event_rules, giving the new id as script_id (its list shows "
+    "each rule's fields), then disable the old one."
 )
 
 
@@ -274,13 +274,13 @@ def wake_owner(
     return True
 
 
-def _next_step(db: sqlite3.Connection, schedule: Schedule) -> str:
-    """The general next step, naming the rules that registering the script again would leave behind.
+def _next_step(db: sqlite3.Connection, schedule: Schedule, signal: Signal) -> str:
+    """The general next step; for a whole run's signal, with the rules a new registration leaves behind.
 
-    Every failure says it, not only a changed file: the fix changes the file, and a second wake
-    the same day is a note with no next step.
+    Every such signal says it, not only a changed file: the day's later ones are notes with no next
+    step. One about a series is not: a file changed after it still sends its own wake.
     """
-    rules = rules_left_behind(schedule.id, db)
+    rules = rules_left_behind(schedule, db) if signal.series is None else []
     return _WAKE_NEXT + (_RULES_NEXT.format(", ".join(rules)) if rules else "")
 
 
@@ -292,7 +292,7 @@ def _wake(db: sqlite3.Connection, schedule: Schedule, signal: Signal, now: str) 
         return False
     # A signal whose cause is not the script carries its own next step; the general one says to fix it.
     payload = {**signal.details, "schedule_id": schedule.id,
-               "next": signal.details.get("next") or _next_step(db, schedule)}
+               "next": signal.details.get("next") or _next_step(db, schedule, signal)}
     sent = wake_owner(
         db, schedule.thread_id, f"script.{signal.kind}", signal.summary, payload, message_id=message_id,
         chip=f"Script {signal.kind.replace('_', ' ')}: {_script_name(schedule)}", park_key=schedule.id,
