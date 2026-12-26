@@ -423,8 +423,8 @@ def test_room_is_not_made_in_an_overflow_file_the_agent_cannot_open(folders):
         _stage(folders, _answer("skill_file"))
 
 
-def _work(monkeypatch, placement: dict) -> list[tuple]:
-    """Run the worker on a stored answer; return how it settled the entry."""
+def _work(monkeypatch, placement: dict, write=None) -> list[tuple]:
+    """Run the worker on a stored answer; return how it settled the entry. ``write`` is the real one, if wanted."""
     import asyncio
 
     from core import placement_worker
@@ -439,7 +439,7 @@ def _work(monkeypatch, placement: dict) -> list[tuple]:
     settled = []
     monkeypatch.setattr(placement_marks, "current_entry", lambda *_a: live)
     monkeypatch.setattr(placement_worker.outcomes, "settle", lambda _entry, *how, **_k: settled.append(how))
-    monkeypatch.setattr(placement_worker.outcomes, "write", lambda *_a: settled.append(("write",)))
+    monkeypatch.setattr(placement_worker.outcomes, "write", write or (lambda *_a: settled.append(("write",))))
     asyncio.run(placement_worker._place(entry))
     return settled
 
@@ -694,10 +694,11 @@ READ_ONLY = ["managed", "checkout"]
 
 
 @pytest.fixture
-def read_only(folders):
+def read_only(folders, monkeypatch):
     """The folders, plus one CORSIA manages and one inside a protected repository checkout."""
     import subprocess
 
+    monkeypatch.setattr("tools.sandbox_config.WORKSPACE", folders.workspace)
     checkout = folders.workspace / "projects" / "alpha" / "source" / "repo"
     folders.targets = {
         "managed": folders.workspace / ".corsia" / "context" / "doc.md",
@@ -709,7 +710,7 @@ def read_only(folders):
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     folders.db.execute(
         "INSERT INTO project_repo_policies(project_id,repo_name,repo_path,protect_base_checkout) "
-        "VALUES ('id-alpha','repo',?,1)", (str(checkout),))
+        "VALUES ('id-alpha','repo',?,1)", (str(checkout.resolve()),))
     folders.db.commit()
     return folders
 
@@ -732,6 +733,31 @@ def test_a_lesson_is_not_placed_where_the_agent_may_only_read(read_only, monkeyp
     with pytest.raises(ContinuityError, match="can't change; choose another"):
         _stage(read_only, _answer(shape))
     assert _work(monkeypatch, _answer(shape)) == [("unplaced", "closed-link")]
+    assert file.read_bytes() == before
+
+
+def test_a_lesson_is_placed_in_a_checkout_that_is_not_protected(read_only):
+    read_only.db.execute("UPDATE project_repo_policies SET protect_base_checkout=0")
+    read_only.db.commit()
+    _linked_destination(read_only, "context_folder", "checkout", "short\n")
+
+    assert _stage(read_only, _answer("context_folder"))
+
+
+@pytest.mark.parametrize("shape", ["context_folder", "skill_folder"])
+def test_the_worker_saves_no_lesson_in_a_folder_linked_outside_the_workspace(
+    folders, monkeypatch, tmp_path_factory, shape,
+):
+    from core import placement_worker
+
+    write = placement_worker.outcomes.write
+    folders.targets["outside"] = tmp_path_factory.mktemp("elsewhere") / "doc.md"
+    file = _linked_destination(folders, shape, "outside", "short\n")
+    before = file.read_bytes()
+
+    settled = _work(monkeypatch, _answer(shape), write=write)
+
+    assert [how[0] for how in settled] == ["unplaced"]
     assert file.read_bytes() == before
 
 
