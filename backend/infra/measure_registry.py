@@ -309,11 +309,11 @@ def _claim_namespace(connection: sqlite3.Connection, namespace: str, owner: str,
     return retire, taken
 
 
-def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None, workflows: Mapping[str, WorkflowOwner]) -> dict[str, Any]:
+def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None = None, workflows: Mapping[str, WorkflowOwner] | None = None) -> dict[str, Any]:
     """Plan from one read outside the transaction, then write the finished rows in one short transaction."""
     now = datetime.now(timezone.utc).isoformat()
     latest = _latest(db.execute(_OWNER_ROWS, (owner,)))
-    inserts, changes = _plan(latest, owner, path, items, sha, now, workflows)
+    inserts, changes = _plan(latest, owner, path, items, sha, now, workflows or {})
     held = sorted({name.split(".", 1)[0] for (kind, name), row in latest.items() if kind == "event" and not row[2]} - {namespace})
     # Holding a namespace comes from live event rows, so a file that declares no event (KPIs over the events
     # CORSIA records) holds none: it neither claims its namespace nor takes it over from a departed holder.
@@ -357,7 +357,7 @@ def sync(
     normalized = [(kind, name, json.dumps(spec, sort_keys=True, separators=(",", ":"))) for kind, name, spec in items]
     for attempt in (1, 2):
         try:
-            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"), workflows or {})
+            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"), workflows)
             break
         except sqlite3.IntegrityError:
             if attempt == 2:
