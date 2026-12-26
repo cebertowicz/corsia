@@ -78,7 +78,8 @@ type Variant = { widths: number[]; apply: (page: Page) => Promise<void> };
 async function expectNoResidue(page: Page) {
   await expect(page.locator('.version-overlay')).toHaveCount(0);
   await expect(page.getByText('Mock Test Model', { exact: true })).toHaveCount(0);
-  await expect(page.locator('body')).not.toContainText(/\be2e\b|\d{13}/i);
+  // Read as shown, with a break between separate labels: a chart's numbers joined end to end look like a seeded id.
+  await expect(page.locator('body')).not.toContainText(/\be2e\b|\d{13}/i, { useInnerText: true });
 }
 
 async function capture(page: Page, request: APIRequestContext, name: string, output: string, selectedWidths?: number[]) {
