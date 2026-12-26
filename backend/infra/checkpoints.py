@@ -378,7 +378,6 @@ def reconcile_startup(
     raised, and so is an error that ended this whole transaction.
     """
     from core.checkpoint_capture import failure_text  # that module imports this one
-
     with write_transaction(db, scope="checkpoint_reconcile") as connection:
         rows = connection.execute(
             "SELECT id,status FROM checkpoints WHERE status IN ('running','captured') "
