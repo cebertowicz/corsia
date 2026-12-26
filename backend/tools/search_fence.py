@@ -47,16 +47,19 @@ class SearchFence:
 
     def excludes(self, path: Path) -> bool:
         """Refuse paths in an excluded root, in written or resolved form, and a link whose end can't be found."""
-        if not self._root_keys:
-            return False
+        return bool(self._root_keys) and self._allowed_name(path.expanduser()) is None
+
+    def _allowed_name(self, path: Path) -> Path | None:
+        """The system's name for a path this search may read, or None, which the notice then reports."""
         try:
-            keys = tuple(containment_key(form) for form in _forms(path.expanduser()))
+            named = canonical(path)
         except (OSError, RuntimeError):
             self.pruned = True
-            return True
+            return None
+        keys = tuple(containment_key(form) for form in (Path(os.path.abspath(path)), named))
         excluded = any(key_contains(root, key) for key in keys for root in self._root_keys)
         self.pruned |= excluded
-        return excluded
+        return None if excluded else named
 
     def excludes_directory(self, path: Path) -> bool:
         """Prune a real directory using its lexical key."""
@@ -69,8 +72,8 @@ class SearchFence:
 
     def follow_symlink(self, path: Path) -> Path | None:
         """Resolve a link before traversal and activate any roots below its target."""
-        resolved = path.resolve(strict=False)
-        if self.excludes(path):
+        resolved = self._allowed_name(path)
+        if resolved is None:
             return None
         key = containment_key(resolved)
         self.has_exclusions |= any(key_contains(key, root) for root in self._root_keys)

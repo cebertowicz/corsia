@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from tools.host_path_resolution import canonical, contains
 from tools.sandbox_git import sandbox_any_case, sandbox_literal
 
 
@@ -28,13 +29,13 @@ def _git_pointer(path: Path, base: Path, prefix: str = "") -> Path | None:
 
 def _workspace_git_locations(workspace: Path, *, invalid_marker: Path) -> tuple[Path, Path, Path]:
     """Resolve Git locations once; an invalid pointer resolves to ``invalid_marker``."""
-    marker = workspace.resolve(strict=False) / ".git"
+    marker = canonical(workspace) / ".git"
     if marker.is_file():
         git_dir = _git_pointer(marker, marker.parent, "gitdir:")
         git_dir = git_dir if git_dir is not None else invalid_marker
     else:
         git_dir = marker
-    resolved_git_dir = git_dir.resolve(strict=False)
+    resolved_git_dir = canonical(git_dir)
     common_file = resolved_git_dir / "commondir"
     common = _git_pointer(common_file, resolved_git_dir) if common_file.is_file() else None
     return marker, git_dir, common if common is not None else resolved_git_dir
@@ -51,16 +52,14 @@ def workspace_git_history_paths(workspace: Path | None) -> tuple[Path, ...]:
         return ()
     lexical_marker = Path(os.path.abspath(workspace)) / ".git"
     marker, git_dir, common = _workspace_git_locations(workspace, invalid_marker=lexical_marker)
-    return tuple(dict.fromkeys((lexical_marker, marker, marker.resolve(strict=False),
-                               Path(os.path.abspath(git_dir)), git_dir.resolve(strict=False),
-                               Path(os.path.abspath(common)), common.resolve(strict=False))))
+    return tuple(dict.fromkeys((lexical_marker, marker, canonical(marker),
+                               Path(os.path.abspath(git_dir)), canonical(git_dir),
+                               Path(os.path.abspath(common)), canonical(common))))
 
 
 def is_workspace_git_metadata(workspace: Path | None, path: Path) -> bool:
     """Return whether a path is in workspace Git metadata, ignoring case."""
-    paths = [str(item).casefold() for item in workspace_git_history_paths(workspace)]
-    name = str(path).casefold()
-    return any(name == root or name.startswith(f"{root}/") for root in paths)
+    return any(contains(root, path) for root in workspace_git_history_paths(workspace))
 
 
 def workspace_git_history_rules(workspace: Path | None) -> list[str]:

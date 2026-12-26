@@ -18,7 +18,7 @@ from tools.host_path_policy import ProtectedHostPathPolicy
 from tools.host_path_resolution import canonical, containment_key, resolution_touches
 from tools.macos_path_names import system_name, without_prefix
 from tools.project_fence import Fence, FencedRoot
-from tools.search_fence import SearchFence
+from tools.search_fence import NOTICE, SearchFence
 
 FORMS = ("plain", "data volume", "file number", "folder number", "no-follow", "resolve flags", "double slash", "other case")
 PLACES = ("keys", "browser-profile", "state", "token", "local only")
@@ -131,6 +131,24 @@ def test_links_behind_a_new_name_are_followed_too(tmp_path, length):
     written = links / str(length) / "note.txt"
     assert canonical(written) == folder / "note.txt"
     assert resolution_touches(folder, written)
+
+
+def test_every_chain_of_links_the_system_opens_is_named(tmp_path):
+    """The bound reaches the system's own limit, so it never cuts short a path that opens."""
+    links, opened = tmp_path.resolve(), 0
+    (links / "0").write_text("fixture")
+    for number in range(1, 60):
+        link = links / str(number)
+        link.symlink_to(f"/System/Volumes/Data{links}/{number - 1}")
+        try:
+            link.read_text()
+        except OSError:
+            break
+        opened = number
+        for written in (link, _written(link.parent, "data volume") / link.name):
+            assert canonical(written) == links / "0", number
+            assert resolution_touches(links / "0", written, loop_touches=False), number
+    assert opened >= 32
 
 
 def test_a_link_keeps_its_own_name(tmp_path):
@@ -280,9 +298,12 @@ def test_a_leased_search_from_above_leaves_the_closed_places_out(places, monkeyp
     assert grep.pruned
 
 
-def _endless_link(folder: Path) -> Path:
-    """The first of more links than are followed, each naming the next in another form."""
+def _endless_link(folder: Path, kind: str = "renamed") -> Path:
+    """A link that names itself, or the first of more links than are followed, each naming the next in another form."""
     links = folder.resolve()
+    if kind == "loop":
+        (links / "link-0").symlink_to("link-0")
+        return links / "link-0"
     for number in range(45):
         (links / f"link-{number}").symlink_to(f"/x/../.resolve/999{links}/link-{number + 1}")
     return links / "link-0"
@@ -291,18 +312,49 @@ def _endless_link(folder: Path) -> Path:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_type", [GrepTool, GlobTool])
 @pytest.mark.parametrize("ripgrep", [True, False], ids=["ripgrep", "no ripgrep"])
-async def test_a_link_with_no_end_costs_a_search_only_that_link(places, tmp_path, monkeypatch, tool_type, ripgrep):
+@pytest.mark.parametrize("kind", ["renamed", "loop"])
+async def test_a_link_with_no_end_costs_a_search_only_that_link(places, tmp_path, monkeypatch, tool_type, ripgrep, kind):
     folder = tmp_path / "work"
     (folder / "sub").mkdir(parents=True)
     for file in (folder / "a.txt", folder / "sub" / "b.txt"):
         file.write_text("fixture words")
-    _endless_link(folder)
+    _endless_link(folder, kind)
     monkeypatch.setattr("tools.grep._RG_AVAILABLE", ripgrep)
     monkeypatch.setattr("tools.sandbox_config._STATIC_ALLOWED_RW", [tmp_path])
     monkeypatch.setattr("tools.sandbox_config._list_authoritative_repo_policies", lambda: [])
     pattern = "fixture" if tool_type is GrepTool else "**/*"
     said = str(await tool_type(workspace=tmp_path).execute(pattern=pattern, path=str(folder), _thread_id="caller"))
     assert "a.txt" in said and "sub/b.txt" in said, said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_type", [GrepTool, GlobTool])
+async def test_a_search_through_a_link_leaves_the_closed_places_out(places, tmp_path, monkeypatch, tool_type):
+    """A link to a folder above the closed places leaves them out and says so, however it is written."""
+    monkeypatch.setattr("tools.grep._RG_AVAILABLE", False)
+    monkeypatch.setattr("tools.sandbox_config._STATIC_ALLOWED_RW", [tmp_path])
+    monkeypatch.setattr("tools.sandbox_config._list_authoritative_repo_policies", lambda: [])
+    folder = tmp_path / "work"
+    folder.mkdir()
+    entered: list[str] = []
+    scandir = os.scandir
+    monkeypatch.setattr("tools.glob_walk.os.scandir", lambda path: (entered.append(str(path)), scandir(path))[1])
+    said = {}
+    for form in ("plain", "data volume"):
+        (folder / "way").symlink_to(_written(places["top"], form))
+        params = {"pattern": "way/**/*.txt"} if tool_type is GlobTool else {"pattern": "fixture", "glob": "way/**/*.txt"}
+        said[form] = str(await tool_type(workspace=tmp_path).execute(path=str(folder), _thread_id="caller", **params))
+        (folder / "way").unlink()
+    assert "way/open/note.txt" in said["plain"]
+    assert all(NOTICE in text for text in said.values()), said
+    closed = [str(places[place].parent.resolve()) for place in PLACES]
+    assert entered and not [path for path in entered if os.path.realpath(path) in closed]
+
+
+def test_a_link_with_no_end_is_reported_as_left_out(places, tmp_path):
+    fence = SearchFence(tmp_path, "caller", Fence())
+    assert fence.follow_symlink(_endless_link(tmp_path)) is None
+    assert fence.pruned
 
 
 def test_a_link_with_no_end_beside_the_projects_leaves_their_fence_standing(tmp_path):
@@ -337,3 +389,67 @@ def test_corsia_api_refuses_a_closed_place_in_any_form(places, place, form):
     from tools.conductor_api_paths import forbidden_path
 
     assert forbidden_path({"path": str(_written(places[place], form))}, for_write=False)
+
+
+@pytest.fixture(params=["link", "gitdir", "commondir", "both"])
+def workspace_git(request, tmp_path, monkeypatch) -> tuple[Path, Path]:
+    """A workspace whose Git folder is named through the data volume, and that folder."""
+    from infra import config
+
+    workspace, target = tmp_path / "workspace", tmp_path / "Actual" / "git"
+    workspace.mkdir()
+    target.mkdir(parents=True)
+    (target / "config").write_text("fixture words\n")
+    written = _written(target, "data volume")
+    if request.param == "link":
+        (workspace / ".git").symlink_to(written)
+    elif request.param in ("gitdir", "both"):
+        (workspace / ".git").write_text(f"gitdir: {written}\n")
+        if request.param == "both":
+            (tmp_path / "common").mkdir()
+            (target / "commondir").write_text(f"{_written(tmp_path / 'common', 'data volume')}\n")
+    else:
+        admin = tmp_path / "admin"
+        admin.mkdir()
+        (workspace / ".git").write_text(f"gitdir: {admin}\n")
+        (admin / "commondir").write_text(f"{written}\n")
+    monkeypatch.setattr(config, "WORKSPACE", workspace)
+    return workspace, target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_type", [ReadFileTool, WriteFileTool])
+async def test_workspace_git_is_closed_in_every_form(places, reviews, workspace_git, tool_type):
+    workspace, target = workspace_git
+    paths = [_written(target / "config", form) for form in FORMS]
+    if (workspace / ".git").is_symlink():
+        paths.append(workspace / ".git" / "config")
+    for path in paths:
+        params = {"path": str(path), **({"content": "changed"} if tool_type is WriteFileTool else {})}
+        with pytest.raises(gate.HostAccessBlocked):
+            await _leased(tool_type(workspace=workspace), params)
+        assert SearchFence(target.parent.parent, "caller", Fence()).excludes(path), path
+    assert not reviews
+    assert (target / "config").read_text() == "fixture words\n"
+
+
+def test_workspace_git_rules_name_the_folder_as_the_system_does(workspace_git):
+    from tools.workspace_git_paths import workspace_git_history_rules
+
+    workspace, target = workspace_git
+    for form in ("plain", "data volume"):
+        rules = workspace_git_history_rules(_written(workspace, form))
+        for folder in (target.resolve(), workspace.resolve() / ".git"):
+            assert f'(deny file-read* file-write* (subpath "{folder}"))' in rules, (form, folder)
+
+
+def test_a_stored_credential_folder_is_closed_to_searches_too(tmp_path, monkeypatch):
+    """Both search checks read the one list of credential folders."""
+    from tools import host_sandbox_floor as floor
+
+    added = tmp_path / "top" / "added"
+    added.mkdir(parents=True)
+    listed = floor.stored_credential_roots
+    monkeypatch.setattr(floor, "stored_credential_roots", lambda state, home: (*listed(state, home), added))
+    assert SearchFence(tmp_path / "top", "caller", Fence()).excludes(added / "note.txt")
+    assert floor.skip_credential_roots(tmp_path / "top", lambda _relative: False)(Path("added"))

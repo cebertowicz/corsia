@@ -19,7 +19,7 @@ def closed_roots() -> tuple[Path, ...]:
     """The folders no agent file tool reads, a reviewed one included, wherever a search starts."""
     from infra.config import STATE_ROOT
 
-    roots = (STATE_ROOT, api_token_folder(canonical(Path.home())))
+    roots = (STATE_ROOT, *stored_credential_roots(STATE_ROOT, Path.home()))
     return (*roots, *NUMBERED_PLACES) if sys.platform == "darwin" else roots
 
 

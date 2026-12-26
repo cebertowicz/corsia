@@ -9,6 +9,9 @@ from pathlib import Path
 
 from tools.macos_path_names import system_name, without_prefix
 
+# The most links a system follows in one path before it refuses to open it: 40 on Linux
+# (path_resolution(7)), 32 on macOS (MAXSYMLINKS in sys/param.h). A round of naming follows
+# at least one link, so a path that needs more rounds than this opens nothing.
 _MAX_LINKS = 40
 
 
