@@ -3,8 +3,7 @@
 Evaluation runs inside the event's write transaction, and a script run is
 async and capacity-limited, so the rule's row in ``event_route_decisions`` is
 the run's durable queue. Evaluation records it ``queued`` with the run's input,
-or ``skipped: queue full`` once its rule already has ``QUEUE_CAP`` runs waiting;
-the script runner claims it (``running``, input cleared) and settles it
+however many of its rule's runs already wait; the script runner claims it (``running``, input cleared) and settles it
 (``ran`` or ``failed``, the failure's text as the reason). ``explain`` and
 ``list`` read that same row. A run the backend lost before it settled ends
 ``failed``, is never replayed, and its claim wakes the rule's owner with it. A run that can't start (a paused writer, a
@@ -35,8 +34,8 @@ OWNER_PAUSED = "owner paused"
 OWNER_GONE = "its owner is no longer available"
 LOOP = "loop"
 QUEUE_FULL = "queue full"
-#: Runs or worker starts one rule may have waiting; a match past it is skipped, so a
-#: looping script or a burst of requests stays bounded.
+#: Worker starts one rule may have waiting; a match past it is skipped, so a burst of
+#: requests stays bounded (``events.worker_starts``). Script runs have no bound.
 # No reading yet: needs the peak number of waiting runs per rule.
 QUEUE_CAP = 50
 INTERRUPTED = "the run stopped before it settled; it is not replayed"
@@ -45,7 +44,7 @@ _REASON_LIMIT = 500
 
 
 def waiting(db: sqlite3.Connection, rule_id: str, writer: str) -> int:
-    """The rule's queued runs or starts, at most ``QUEUE_CAP`` read
+    """The rule's queued worker starts, at most ``QUEUE_CAP`` read
     (``idx_event_route_decisions_rule``)."""
     return db.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM event_route_decisions "
@@ -68,8 +67,7 @@ def queue(
     dropped_by: Mapping[str, str],
 ) -> list[Outcome]:
     """Each matching ``run_script`` rule's outcome: queued with its input, dropped by
-    its writer's own drop, or skipped because it is already in the event's chain or
-    its queue is full."""
+    its writer's own drop, or skipped because it is already in the event's chain."""
     outcomes = []
     for rule in (rule for rule in matched if rule.action == RUN_SCRIPT):
         writer = rule.created_by
@@ -78,8 +76,6 @@ def queue(
                                     reason=f"dropped by rule {dropped_by[writer]}"))
         elif rule.id in event.trace:
             outcomes.append(Outcome(rule.id, writer, SKIPPED, reason=LOOP))
-        elif waiting(db, rule.id, writer) >= QUEUE_CAP:
-            outcomes.append(Outcome(rule.id, writer, SKIPPED, reason=QUEUE_FULL))
         else:
             outcomes.append(Outcome(rule.id, writer, QUEUED, run_input=json.dumps({
                 "event": labelled_event({"type": f"{event.connector}.{event.event_type}", "id": event.event_id,

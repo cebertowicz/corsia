@@ -604,16 +604,40 @@ def test_a_scheduled_run_gets_no_repository(world, spawned):
     assert "CORSIA_SCRIPT_GITHUB_SOCKET" not in spawned["envs"][0]
 
 
-def test_a_rules_queue_is_capped_and_a_skip_shows_in_explain_and_list(runs, monkeypatch):
+def test_every_match_is_queued_past_the_worker_bound_and_runs_oldest_first(runs):
     from events import rule_runs
 
-    monkeypatch.setattr(rule_runs, "QUEUE_CAP", 2)
-    rule = _rule(_script(runs, "capped.sh"))
-    events = [_emit(code=f"c{i}") for i in range(3)]
-    assert _outcomes(rule["id"]) == [("queued", None), ("queued", None), ("skipped", "queue full")]
-    assert _explained(events[2]) == [("skipped", f"rule {rule['id']} did not run {OWNER}'s script: queue full")]
+    rule = _rule(_script(runs, "burst.sh"))
+    codes = [f"c{i}" for i in range(rule_runs.QUEUE_CAP + 3)]
+    events = [_emit(code=code) for code in codes]
+    assert _outcomes(rule["id"]) == [("queued", None)] * len(codes)
+    assert _explained(events[-1])[0][0] == "queued"
     [listed] = json.loads(_tool(OWNER, operation="list"))["rules"]
-    assert (listed["starts_24h"], listed["skips_24h"]) == (2, 1)
+    assert (listed["starts_24h"], listed["skips_24h"]) == (len(codes), 0)
+    _sweep()
+    assert [event["facts"]["code"] for _, event in runs["calls"]] == codes
+    assert _outcomes(rule["id"]) == [("ran", None)] * len(codes)
+
+
+def test_an_unsettled_run_outlives_retention_and_a_settled_one_does_not(runs):
+    from events import rule_runs, rules
+
+    rule = _rule(_script(runs, "old.sh"))
+    for code in ("waits", "runs", "settled"):
+        _emit(code=code)
+    db = get_db()
+    try:
+        _, running, settled = [row["id"] for row in db.execute(
+            "SELECT id FROM event_route_decisions WHERE rule_id=? ORDER BY id", (rule["id"],))]
+        assert rule_runs.start(db, running) is not None
+        rule_runs.finish(db, settled)
+        old = (datetime.now(timezone.utc) - rules.RETENTION - timedelta(days=1)).isoformat()
+        db.execute("UPDATE event_route_decisions SET at=? WHERE rule_id=?", (old, rule["id"]))
+        db.commit()
+    finally:
+        db.close()
+    _emit(code="new")  # the next write of outcomes runs the delete
+    assert _outcomes(rule["id"]) == [("queued", None), ("running", None), ("queued", None)]
 
 
 def test_a_sweep_reads_only_its_free_capacity_of_the_queue(runs, monkeypatch):
