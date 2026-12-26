@@ -15,6 +15,7 @@ Where CORSIA's code and its dependencies come from, what is pinned or signed, ho
 | Sandbox (macOS, source install) | Agent Safehouse from Homebrew; CORSIA refuses to run shells with a version older than 0.11.1 | `scripts/install.sh`, `backend/tools/shell_guard.py` |
 | Linux runtimes | Downloaded by CORSIA (at install time) and checked against fixed checksums | `backend/tools/managed_runtime.py` |
 | Google Workspace CLI | `gws` 0.22.5 from the maker's GitHub release, checked against a fixed SHA-256: bundled in the Mac app at build time, installed by `scripts/install.sh` on a Mac source checkout and on Linux, fetched when a source install starts without it, never downloaded when the tool runs | `backend/tools/gws_release.py` (version and Mac digest, shared with the bundle script), `backend/tools/managed_runtime.py` |
+| ripgrep (agents' file and knowledge searches) | The Mac app builds ripgrep 16.0.0 from its published source, checked against a fixed SHA-256, with every dependency fixed by checksum in the source's own lock file. The server starts that copy by full path, never an `rg` on the `PATH`. A source install, on a Mac or on Linux, uses the `rg` on the `PATH` if there is one, whatever its version, and otherwise searches in Python | `desktop/scripts/build-macos-bundle.sh`, `backend/tools/ripgrep_program.py` |
 | Homebrew (macOS, if missing) | Homebrew's own installer from its `HEAD` | `scripts/install.sh` |
 
 No automated dependency-update service (Dependabot or Renovate) is configured.

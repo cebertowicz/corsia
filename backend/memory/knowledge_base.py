@@ -156,12 +156,15 @@ def search_entries(
 
 def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] | None:
     """Search using ripgrep. Returns None if rg not available."""
-    # Text that begins with a dash, such as a list item, is matched as written, not as a pattern.
-    as_written = ["--fixed-strings"] if query.startswith("-") else []
+    from tools.ripgrep_program import ripgrep_program
+
+    if (program := ripgrep_program()) is None:
+        return None
     try:
         proc = subprocess.run(
-            ["rg", "--ignore-case", "--with-filename", "--line-number",
-             "--max-count=5", "--glob=*.md", *as_written, "-e", query, "--", str(root)],
+            [program, "--ignore-case", "--with-filename", "--line-number",
+             # The query is text, not a pattern, and README.md is no entry: the same as _search_python.
+             "--max-count=5", "--glob=*.md", "--glob=!README.md", "--fixed-strings", "-e", query, "--", str(root)],
             capture_output=True, text=True, timeout=10,
         )
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)

@@ -58,7 +58,8 @@ REQUIRED_PYTHON_TREES = ('python314t/backend-packages', 'python/omlx-packages',
                          'python/classifier-packages')
 # Each tool the app bundles, with its licence and the file that holds its text.
 BUNDLED_TOOLS = {'agent-browser': ('Apache-2.0', 'LICENSE'), 'git': ('GPL-2.0-only', 'COPYING'),
-                 'gws': ('Apache-2.0', 'LICENSE'), 'safehouse': ('Apache-2.0', 'LICENSE')}
+                 'gws': ('Apache-2.0', 'LICENSE'), 'ripgrep': ('Unlicense OR MIT', 'LICENSE-MIT'),
+                 'safehouse': ('Apache-2.0', 'LICENSE')}
 
 
 def valid_expression(value):

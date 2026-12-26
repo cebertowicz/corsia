@@ -196,6 +196,21 @@ done < <(sed -n 's/.*trace: resolved executable dir: //p' "$TEMP_ROOT/service-gi
 "$RESOURCES/bin/omlx" --version
 "$RESOURCES/bin/agent-browser" --version
 "$RESOURCES/libexec/gws" --version | head -1
+# The server's searches start the app's own ripgrep by full path, never an rg found first on the PATH.
+readonly RIPGREP="$RESOURCES/libexec/rg"
+[ -f "$RESOURCES/licenses/ripgrep/LICENSE-MIT" ] || { echo "error: bundled ripgrep license is missing" >&2; exit 1; }
+"$RIPGREP" --version | head -1
+assert_system_libraries "$RIPGREP"
+if "$RIPGREP" --pcre2-version >/dev/null 2>&1; then echo "error: bundled ripgrep carries PCRE2" >&2; exit 1; fi
+printf 'bundled-ripgrep-uncompressed-kib=%s\n' "$(du -sk "$RIPGREP" | awk '{print $1}')"
+mkdir -p "$TEMP_ROOT/path-rg"
+printf '#!/bin/sh\necho "rg $*" >> "%s"\nexit 99\n' "$TEMP_ROOT/path-rg-calls" > "$TEMP_ROOT/path-rg/rg"
+chmod 0755 "$TEMP_ROOT/path-rg/rg"
+env -i HOME="$TEMP_ROOT/home" TMPDIR="$TEMP_ROOT" PATH="$TEMP_ROOT/path-rg:/usr/bin:/bin" \
+  CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$RESOURCES/backend:$PACKAGES" \
+  CORSIA_WORKSPACE="$TEMP_ROOT/workspace" CORSIA_STATE_DIR="$TEMP_ROOT/state" \
+  "$PYTHON" -P "$ROOT/desktop/scripts/smoke_bundled_ripgrep.py" "$RIPGREP" "$TEMP_ROOT/workspace"
+[ ! -e "$TEMP_ROOT/path-rg-calls" ] || { echo "error: a search ran the rg on the PATH:" >&2; cat "$TEMP_ROOT/path-rg-calls" >&2; exit 1; }
 # The bundled sandbox really confines a shell that reaches the bundled Python read-only. This
 # runner is not itself inside a sandbox, so the nested run is real; it is what every agent shell is.
 "$RESOURCES/bin/safehouse" --version
