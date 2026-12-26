@@ -35,8 +35,8 @@ def _metadata(raw: Any, *, message_id: str, role: str) -> dict[str, Any]:
     """Read one row's metadata. Only a TOOL row's is allowed to refuse.
 
     A tool row's metadata IS its binding — which call it answers, under which
-    Step — so an unreadable one is a row that cannot be placed, and the strict
-    failure is what drives the established quarantine repair. Every other role's
+    Step — so an unreadable one is a row that cannot be placed, and replay
+    refuses the history rather than guess. Every other role's
     metadata is descriptive: an unreadable one costs its own annotations, not
     the thread's ability to be replayed, switched, or folded. Raising there
     made one corrupt blob permanently fatal to a whole thread, with no repair

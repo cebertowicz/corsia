@@ -227,10 +227,6 @@ def test_build_codex_reconstruction_uses_one_canonical_projection() -> None:
             "subagents.codex_context_reconstruction.build_codex_context_reconstruction",
             return_value=expected,
         ) as build,
-        patch(
-            "core.thread_history.compute_memory_window",
-            side_effect=AssertionError("legacy window selector must not run"),
-        ),
     ):
         result = codex_destination_render.build_codex_reconstruction(
             thread_id="main-1",

@@ -635,8 +635,7 @@ class TestCollapseInteraction:
         conn.commit()
 
         # Display paging must render the page rather than 500 the thread; the
-        # corrupt result simply loses its linkage. Model replay retains the
-        # loud failure (see test_thread_history_tool_lineage).
+        # corrupt result simply loses its linkage.
         display, has_more, oldest = page_messages(conn, _SID, limit=1, before=None)
         assert display, "page renders despite the corrupt tool row"
 
