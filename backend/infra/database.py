@@ -347,31 +347,31 @@ def initialize_schema(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def init_db():
-    """Create the current schema, or migrate an older database forward to it."""
+def init_db() -> str:
+    """Create or migrate the schema, then return each step's seconds for the start-up log (#3978)."""
+    step = startup_progress.StepTimes()
     conn = get_db()
-    initialize_schema(conn)
+    step("upgrade", initialize_schema, conn)
     # Before serving, where the migrations ran: never inside a request.
     from core.node_usage_groups import ensure as ensure_node_usage_groups
-    ensure_node_usage_groups(conn)
-
-    conn.close()
+    step("usage_groups", ensure_node_usage_groups, conn)
+    step("close", conn.close)
 
     from connections import seed_builtin_connections
-    seed_builtin_connections()
-
+    step("connections", seed_builtin_connections)
     from events.observe_rules import sync_shipped_rules
-    sync_shipped_rules(get_db())
+    step("observe_rules", sync_shipped_rules, get_db())
     from events.connectors.github_screen.install import sync as sync_github_screen
-    sync_github_screen(get_db())
+    step("github_screen", sync_github_screen, get_db())
 
     from infra.subagent_caps import seed_subagent_caps
-    seed_subagent_caps()
+    step("subagent_caps", seed_subagent_caps)
 
     from infra.config import WORKSPACE
     from infra.corsia_agent_role_files import carry_workspace_conductor_role_files
-    carry_workspace_conductor_role_files(WORKSPACE)
-    startup_progress.mark("recovering")
+    step("role_files", carry_workspace_conductor_role_files, WORKSPACE)
+    step("progress", startup_progress.mark, "recovering")
+    return str(step)
 
 
 def _init_fts(conn: sqlite3.Connection) -> None:

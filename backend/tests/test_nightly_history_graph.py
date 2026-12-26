@@ -49,7 +49,7 @@ async def test_history_graph_preserves_versions_and_truncation(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_history_off_skips_and_git_failure_is_logged(tmp_path, monkeypatch):
+async def test_history_off_skips_and_a_git_failure_logs_what_git_said(tmp_path, monkeypatch):
     from infra import config
     from jobs.history_graph import update_history_graph
 
@@ -67,9 +67,14 @@ async def test_history_off_skips_and_git_failure_is_logged(tmp_path, monkeypatch
     sink = logger.add(lambda message: records.append(str(message)))
     try:
         await update_history_graph()
+        (repo / ".git/refs/heads/broken").write_text("1" * 40 + "\n")
+        await update_history_graph()
     finally:
         logger.remove(sink)
-    assert any("history graph outcome=failed commits=1" in record for record in records)
+    locked, broken = records
+    assert "history graph outcome=failed commits=1 " in locked and "commit-graph-chain.lock': File exists" in locked
+    assert '"event"' not in locked  # Git's trace shares the error output
+    assert "history graph outcome=failed commits=unknown " in broken and "refs/heads/broken" in broken
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,8 @@ set -euo pipefail
 
 export CORSIA_ANALYTICS_DISABLE="${CORSIA_ANALYTICS_DISABLE:-1}"
 
-# The workspace profile is automatic; a token file is an explicit override.
+# The workspace profile is automatic and the only source of the owner's name.
+# A token file replaces it: its lines are scanned as exact text, never as a name.
 # All three resolve before CORSIA_WORKSPACE becomes a scratch directory.
 OWNER_WORKSPACE="${CORSIA_WORKSPACE:-$HOME/corsia}"
 OWNER_IDENTITY_FILE="${CORSIA_OWNER_IDENTITY_FILE:-}"
@@ -85,10 +86,10 @@ if [ "$FULL_BACKEND" = "1" ] && [ "${CI:-}" != "true" ]; then
 fi
 
 # One notice for the retired implicit default: a token file left at the old
-# location is NOT read any more, so say where to point it instead of silently
-# scanning a narrower token set. The file's contents are never read here.
+# location is NOT read any more, so say what is read instead and what naming
+# the file would change. The file's contents are never read here.
 if [ -z "$OWNER_IDENTITY_FILE" ] && [ -f "$RETIRED_TOKEN_FILE" ]; then
-  yellow "Note: ${RETIRED_TOKEN_FILE} is no longer read automatically. To keep using it: CORSIA_OWNER_IDENTITY_FILE=${RETIRED_TOKEN_FILE} bash scripts/check-pr"
+  yellow "Note: ${RETIRED_TOKEN_FILE} is no longer read. The owner's name, email and phone come from ${OWNER_PROFILE}. To scan the old file's exact lines instead, without the owner-name scan, set CORSIA_OWNER_IDENTITY_FILE to its path."
 fi
 
 header "0/7 actionlint (GHA workflow validation)"
@@ -233,17 +234,17 @@ report_owner_identity_scan() {
     if [ -n "$OWNER_IDENTITY_PERSON_REASON" ]; then
       yellow "$OWNER_IDENTITY_PERSON_REASON"
     fi
-    if [ -f "$OWNER_PROFILE" ]; then
-      yellow "Fix USER.md so its Name field is a plain person-name phrase (one to five name words), or pass the name explicitly with CORSIA_OWNER_IDENTITY_FILE."
+    if [ -n "$OWNER_IDENTITY_FILE" ]; then
+      yellow "CORSIA_OWNER_IDENTITY_FILE replaces the profile and never supplies the name. Unset it, and give ${OWNER_PROFILE} a Name field if it has none."
     else
-      yellow 'Provide USER.md in ${CORSIA_WORKSPACE:-$HOME/corsia}, or set CORSIA_OWNER_IDENTITY_FILE.'
+      yellow "Fix ${OWNER_PROFILE} so its Name field is a plain person-name phrase (one to five name words)."
     fi
   else
     red "Local gates passed WITHOUT the owner-identity scan: nothing checked the public files for the owner's name, email, or phone."
     if [ -f "$OWNER_PROFILE" ]; then
-      yellow "Fix USER.md so its Name field or Contact email/phone yields tokens."
+      yellow "Fix ${OWNER_PROFILE} so its Name field is a plain person-name phrase (one to five name words)."
     else
-      yellow 'Provide USER.md in ${CORSIA_WORKSPACE:-$HOME/corsia}, or set CORSIA_OWNER_IDENTITY_FILE.'
+      yellow "No profile at ${OWNER_PROFILE}. Create it with a Name field, or set CORSIA_OWNER_PROFILE to the path of your USER.md."
     fi
   fi
 }

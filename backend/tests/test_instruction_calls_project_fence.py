@@ -6,9 +6,11 @@ The same real tool, routes and two-project workspace as ``test_document_calls_pr
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from infra.database import get_db
 from tests.event_routing_helpers import mk_thread
 from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup helpers and fixtures
     REFUSED,
@@ -164,3 +166,50 @@ async def test_the_corsia_agent_adds_a_file_from_any_project_but_a_local_only_on
         result = await _call(actor, "POST", "/api/context/bootloader/attach", body={**target, "path": str(path)})
         assert result.startswith("Error: ") and "Local only" in result, (target, result[:300])
     assert (_listed("beta-agent"), _workspace_list()) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["thread", "project"])
+async def test_a_skill_linked_to_a_file_the_agent_cannot_open_is_listed_without_its_words(two_projects, scope):  # noqa: F811
+    """The person's own list of the same folder still shows the whole row."""
+    from core.skill_resolution import local_skill_inventory
+
+    def skill(slug, name):
+        folder = _file(two_projects, slug, f"shared/{name}")
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Words of {slug}.\n---\n\nBody.\n")
+        return folder
+
+    where = {"project_id": "alpha"} | ({"thread_id": "alpha-lead"} if scope == "thread" else {})
+    empty = json.loads(await _call("alpha-lead", "GET", "/api/skills", query={"scope": scope, **where}))
+    skills = Path(empty["data"]["root"]) / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    (skills / "theirs").symlink_to(skill("beta", "theirs"))
+    (skills / "ours").symlink_to(skill("alpha", "ours"))
+
+    said = await _call("alpha-lead", "GET", "/api/skills", query={"scope": scope, **where})
+    rows = {row["name"]: row for row in json.loads(said)["data"]["skills"]}
+
+    assert rows["ours"]["description"] == "Words of alpha."
+    assert "Words of beta" not in said and str(two_projects / "projects" / "beta") not in said
+    assert (rows["theirs"]["status"], rows["theirs"]["description"]) == ("omitted", "")
+    db = get_db()
+    try:
+        own = local_skill_inventory(scope=scope, workspace=two_projects, db=db, **where)
+    finally:
+        db.close()
+    assert {row.name: row.description for row in own}["theirs"] == "Words of beta."
+
+
+@pytest.mark.asyncio
+async def test_a_skill_is_not_created_behind_a_link_into_another_project(two_projects):  # noqa: F811
+    beta = two_projects / "projects" / "beta"
+    where = {"scope": "project", "project_id": "alpha"}
+    empty = json.loads(await _call("alpha-lead", "GET", "/api/skills", query=where))
+    (Path(empty["data"]["root"]) / "skills").symlink_to(beta / "shared")
+    before = sorted(beta.rglob("*"))
+
+    result = await _call("alpha-lead", "POST", "/api/skills", body={**where, "name": "new", "description": "New."})
+
+    assert sorted(beta.rglob("*")) == before
+    assert result.startswith("Error: ") and REFUSED in result, result[:300]
