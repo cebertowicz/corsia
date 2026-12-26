@@ -1,4 +1,4 @@
-"""Crash-stranded provisional tool results must heal, not poison the thread.
+"""Once a crash-stranded provisional tool result is quarantined, history renders again.
 
 Incident shape: a mid-turn failure between canonical tool persistence and
 provider echo binding leaves a role='tool' row in binding state
@@ -92,7 +92,7 @@ def test_quarantine_targets_only_terminal_turn_rows(isolated_db):
         db.close()
 
 
-def test_replay_heals_stranded_row_and_stubs_the_call(isolated_db):
+def test_after_the_repair_replay_stubs_the_stranded_call(isolated_db):
     from core.thread_history import repair_stranded_tool_lineage
     from core.turns_steps import USER_INTERRUPTION_TOOL_RESULT
     from history.adapters import to_native_history
