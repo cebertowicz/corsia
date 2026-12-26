@@ -59,17 +59,18 @@ def entries(tmp_path, monkeypatch):
     (tmp_path / "kb" / "README.md").write_text("The cost (2026) is explained here.\n", encoding="utf-8")
 
 
-def test_a_source_install_uses_the_ripgrep_on_the_path(monkeypatch):
+def test_a_source_install_uses_the_ripgrep_on_the_path_if_there_is_one(path_rg_calls, tmp_path, monkeypatch):
     monkeypatch.setattr(program_module, "app_bundle_root", lambda: None)
 
-    assert program_module.ripgrep_program() == "rg"
+    assert program_module.ripgrep_program() == str(tmp_path / "path-first" / "rg")
+    assert not path_rg_calls.exists(), "finding ripgrep must not run it: a slow start would count as none"
+
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    assert program_module.ripgrep_program() is None
 
 
 def test_the_app_names_its_own_copy_by_full_path(app):
-    app.write_text("", encoding="utf-8")
-
     assert program_module.ripgrep_program() == str(app)
-    assert program_module.has_ripgrep()
 
 
 @needs_ripgrep
@@ -85,16 +86,28 @@ async def test_the_apps_searches_run_its_own_copy(
     assert not path_rg_calls.exists()
 
 
-async def test_an_app_without_its_copy_never_starts_the_one_on_the_path(app, path_rg_calls, workspace, entries, monkeypatch):
-    assert not program_module.has_ripgrep()
-    assert [e["title"] for e in knowledge_base.search_entries("cost")] == ["Budget"]
-
-    # The copy can also go missing while the server runs: the search says so.
-    monkeypatch.setattr(grep_module, "_RG_AVAILABLE", True)
+async def test_an_app_without_its_copy_says_so_and_never_starts_the_one_on_the_path(
+    app, path_rg_calls, workspace, entries, monkeypatch,
+):
+    monkeypatch.setattr(grep_module, "_RG_AVAILABLE", program_module.ripgrep_program() is not None)
     found = await GrepTool(workspace=workspace).execute(pattern="needle")
 
-    assert "the app's own ripgrep is missing" in found
+    assert found.startswith("Error") and str(app) in found
+    with pytest.raises(FileNotFoundError, match=str(app)):
+        knowledge_base.search_entries("cost")
     assert not path_rg_calls.exists()
+
+
+@needs_ripgrep
+async def test_a_users_ripgrep_settings_change_no_search(workspace, entries, tmp_path, monkeypatch):
+    (tmp_path / "ripgreprc").write_text("--max-columns=5\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(tmp_path / "ripgreprc"))
+    monkeypatch.setattr(grep_module, "_RG_AVAILABLE", True)
+
+    found = await GrepTool(workspace=workspace).execute(pattern="needle", output_mode="content")
+
+    assert "the needle" in found
+    assert [e["title"] for e in knowledge_base.search_entries("cost (2026)")] == ["Budget"]
 
 
 @pytest.fixture(params=["_search_ripgrep", "_search_python"])
@@ -109,6 +122,23 @@ def titles(request, entries):
 @pytest.mark.parametrize("query", ["cost (2026)", "$5 per seat", "now? Ask", "[legal]", "COST"])
 def test_knowledge_search_reads_its_query_as_text(titles, query):
     assert titles(query) == ["Budget"]
+
+
+@pytest.mark.parametrize("query", ["cost.*2026", "foo|bar"])
+def test_knowledge_search_gives_pattern_characters_no_meaning(titles, query):
+    knowledge_base.write_entry("Near", "cost 2026, foo, bar", "facts")
+    assert titles(query) == []
+
+    knowledge_base.write_entry("Exact", f"It says {query} here.", "facts")
+    assert titles(query) == ["Exact"]
+
+
+@pytest.mark.parametrize("folder", [".archive", "facts/.archive"])
+def test_knowledge_search_finds_an_entry_in_a_hidden_folder(titles, tmp_path, folder):
+    (tmp_path / "kb" / folder).mkdir()
+    (tmp_path / "kb" / folder / "old.md").write_text("# Old\n\nA retired rate.\n", encoding="utf-8")
+
+    assert titles("retired rate") == ["Old"]
 
 
 def test_knowledge_search_finds_an_entry_by_its_tag(titles):

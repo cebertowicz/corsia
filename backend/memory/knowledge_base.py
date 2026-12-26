@@ -236,15 +236,15 @@ def search_entries(
 def _search_ripgrep(
     query: str, root: tuple[Path, Path], limit: int, thread_id: str | None,
 ) -> list[dict[str, Any]] | None:
-    """Search using ripgrep. Returns None if rg not available."""
-    from tools.ripgrep_program import ripgrep_program
+    """Search using ripgrep. Returns None if this install has none."""
+    from tools.ripgrep_program import ripgrep_command, ripgrep_program
 
-    if (program := ripgrep_program()) is None:
+    if ripgrep_program() is None:
         return None
     folder, target = root
     try:
         proc = subprocess.run(
-            [program, "--ignore-case", "--with-filename", "--line-number", "--null",
+            [*ripgrep_command(), "--ignore-case", "--with-filename", "--line-number", "--null",
              # As _search_python: the query is text, README.md is no entry, and what Git ignores is still searched.
              "--max-count=5", "--glob=*.md", "--glob=!README.md", "--no-ignore",
              "--fixed-strings", "-e", query, "--", str(target)],
@@ -286,7 +286,7 @@ def _search_ripgrep(
 
         return results
 
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return None
 
 

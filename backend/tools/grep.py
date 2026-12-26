@@ -17,7 +17,7 @@ from tools.grep_content import SEPARATOR, GrepLine, SourceLines, context_ranges,
 from tools.grep_python import iter_python_files
 from tools.grep_ripgrep import search_ripgrep
 from tools.grep_schema import DESCRIPTION, PARAMETERS
-from tools.ripgrep_program import has_ripgrep
+from tools.ripgrep_program import ripgrep_program
 from tools.search_fence import SearchFence
 from tools.search_scope import (
     THREADS_NOTICE, SearchScope, included_filter, keep_path, pattern_components,
@@ -25,7 +25,7 @@ from tools.search_scope import (
 )
 
 
-_RG_AVAILABLE = has_ripgrep()
+_RG_AVAILABLE = ripgrep_program() is not None
 _MAX_SEARCH_FILE_BYTES = 10 * 1024 * 1024
 
 

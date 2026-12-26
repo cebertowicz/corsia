@@ -55,7 +55,7 @@ Checkpoints are retained. An agent can search checkpoints and message history wi
 
 ### Knowledge base
 
-`write_knowledge`, `search_knowledge` and `list_knowledge` read and write Markdown files with front matter under a `memory/kb` folder in the workspace. Entries sit in one of four categories: facts, entities, decisions, preferences. Search uses ripgrep when it is installed (`backend/memory/knowledge_base.py`, `backend/tools/knowledge.py`).
+`write_knowledge`, `search_knowledge` and `list_knowledge` read and write Markdown files with front matter under a `memory/kb` folder in the workspace. Entries sit in one of four categories: facts, entities, decisions, preferences. Search uses ripgrep: the Mac app's own copy or, on a source install, the one on the `PATH` if there is one (`backend/memory/knowledge_base.py`, `backend/tools/knowledge.py`).
 
 ### Lessons
 

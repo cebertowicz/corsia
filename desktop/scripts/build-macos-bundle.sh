@@ -106,10 +106,14 @@ build_ripgrep() {
   local source="$BUILD_ROOT/ripgrep-${RIPGREP_VERSION}" target="$BUILD_ROOT/ripgrep-target" name
   fetch_verified "$RIPGREP_URL" "$archive" "$RIPGREP_SHA256"
   tar -xzf "$archive" -C "$BUILD_ROOT"
-  cargo build --manifest-path "$source/Cargo.toml" --profile release-lto --locked --target-dir "$target"
+  # ripgrep's build script writes the commit of the Git checkout around it into its version;
+  # the ceiling stops Git from finding this repository, which is not ripgrep's.
+  GIT_CEILING_DIRECTORIES="$BUILD_ROOT" \
+    cargo build --manifest-path "$source/Cargo.toml" --profile release-lto --locked --target-dir "$target"
   mkdir -p "$BUNDLE_ROOT/libexec" "$BUNDLE_ROOT/licenses/ripgrep"
   install -m 0755 "$target/release-lto/rg" "$BUNDLE_ROOT/libexec/rg"
-  for name in COPYING LICENSE-MIT UNLICENSE; do
+  # Cargo.lock names the crates compiled in, for scripts/third_party_notices.py.
+  for name in COPYING LICENSE-MIT UNLICENSE Cargo.lock; do
     install -m 0644 "$source/$name" "$BUNDLE_ROOT/licenses/ripgrep/$name"
   done
   printf 'ripgrep %s\n%s\nsha256 %s\n' "$RIPGREP_VERSION" "$RIPGREP_URL" "$RIPGREP_SHA256" > "$BUNDLE_ROOT/licenses/ripgrep/SOURCE"
