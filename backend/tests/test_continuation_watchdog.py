@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +10,9 @@ import pytest
 
 from automation.continuation import recovery, runner, triggers
 from automation.continuation.sources.watchdog import WatchdogSource
+from core.thread_lifecycle import set_user_archive_state
+from core.thread_lifecycle_workers import archive_stopped_worker, reactivate_retired_worker
+from infra.database import write_transaction
 from infra.schema import SCHEMA_SQL
 from plans import admission, service
 
@@ -251,3 +255,79 @@ async def test_watchdog_keeps_waking_past_three_cycles_with_one_trigger_each():
     assert db.execute(
         "SELECT COUNT(*) FROM plan_node_events WHERE event='watchdog_wake'"
     ).fetchone()[0] == 4
+
+
+def _stop_worker(db) -> None:
+    """Make the owner a worker, then archive it as ``delegate_stop`` does."""
+    db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('parent','user','t','t')")
+    db.execute("UPDATE threads SET spawned_by='parent' WHERE id='owner'")
+    assert archive_stopped_worker(db, "owner")
+    db.commit()
+
+
+def _restart_worker(db) -> None:
+    assert reactivate_retired_worker(db, "owner")
+    db.commit()
+
+
+def _archive_by_person(db) -> None:
+    with write_transaction(db, scope="test_archive") as connection:
+        assert set_user_archive_state(connection, "owner", archived=True)
+
+
+def _unarchive_by_person(db) -> None:
+    with write_transaction(db, scope="test_archive") as connection:
+        assert set_user_archive_state(connection, "owner", archived=False)
+
+
+ARCHIVES = [
+    pytest.param(_stop_worker, _restart_worker, id="stopped-by-delegator"),
+    pytest.param(_archive_by_person, _unarchive_by_person, id="archived-by-person"),
+]
+
+
+@pytest.mark.parametrize(("archive", "bring_back"), ARCHIVES)
+def test_an_archived_owner_is_not_woken_until_it_is_back(archive, bring_back):
+    db = _db()
+    _active_node(db)
+    delivery = _LandedDelivery()
+    archive(db)
+
+    asyncio.run(runner.sweep(
+        "2099-01-01T00:00:00+00:00", db=db, sources=[WatchdogSource()], deliver=delivery,
+    ))
+
+    assert delivery.calls == 0
+    assert db.execute("SELECT COUNT(*) FROM continuation_triggers").fetchone()[0] == 0
+
+    bring_back(db)
+    asyncio.run(runner.sweep(
+        "2099-01-01T00:01:00+00:00", db=db, sources=[WatchdogSource()], deliver=delivery,
+    ))
+
+    assert delivery.calls == 1
+
+
+@pytest.mark.parametrize("archive", [_stop_worker, _archive_by_person])
+def test_a_collected_wake_is_dropped_when_its_owner_is_archived_first(archive):
+    db = _db()
+    _active_node(db)
+    source = WatchdogSource()
+    (request,) = source.due("2099-01-01T00:00:00+00:00", db=db)
+    assert source.still_actionable("owner", request.details, db=db)
+
+    archive(db)
+
+    assert not source.still_actionable("owner", request.details, db=db)
+    assert not source.is_current(
+        "owner", request.subject_id, request.transition, request.details, db=db,
+    )
+
+
+def test_an_owner_archived_for_inactivity_is_still_woken():
+    db = _db()
+    _active_node(db)
+    db.execute("UPDATE threads SET lifecycle_state='archived', archived_reason='dormancy' WHERE id='owner'")
+    db.commit()
+
+    assert len(WatchdogSource().due("2099-01-01T00:00:00+00:00", db=db)) == 1

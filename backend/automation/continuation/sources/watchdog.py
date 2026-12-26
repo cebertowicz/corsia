@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from automation.continuation.triggers import Trigger, TriggerRequest
+from infra.queries import thread_available_sql
 from plans import public
 
 T1_DEFAULT_BUDGET_SECONDS = int(
@@ -22,7 +23,8 @@ def _active_rows(db, node_id: str | None = None):
     node_filter = " AND n.id=?" if node_id is not None else ""
     return db.execute(
         # The watchdog measures from selection: a task active for hours but
-        # selected just now has had no time to run.
+        # selected just now has had no time to run. An owner whose chat was
+        # archived on purpose or purged refuses every wake, so it is no candidate.
         """SELECT n.id, n.revision, n.watchdog_budget_seconds,
                   a.id AS attempt_id, a.executor_thread_id,
                   a.selected_at AS active_since
@@ -30,9 +32,9 @@ def _active_rows(db, node_id: str | None = None):
            JOIN plan_node_attempts a ON a.node_id=n.id
              AND a.released_at IS NULL
              AND a.requirements_revision=n.requirements_revision
+           JOIN threads t ON t.id=a.executor_thread_id
            WHERE n.state='active' AND n.archived_at IS NULL
-             AND p.state='active'
-        """ + node_filter,
+             AND p.state='active' AND """ + thread_available_sql("t") + node_filter,
         (node_id,) if node_id is not None else (),
     ).fetchall()
 
