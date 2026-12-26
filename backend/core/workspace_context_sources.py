@@ -152,10 +152,25 @@ def is_workspace_context_file(path: Path, workspace: Path, *, db=None) -> bool:
     return any(resolved == row.path for row in workspace_context_files(workspace, db=db))
 
 
-def workspace_context_source_entries(workspace: Path, *, db=None) -> list[ContextSourceEntry]:
-    """Return CTX source rows for the workspace bootstrap file layer."""
+def workspace_context_source_entries(
+    workspace: Path, *, db=None, thread_id: str | None = None,
+) -> list[ContextSourceEntry]:
+    """Return CTX source rows for the workspace bootstrap file layer, as ``thread_id`` may read it."""
+    from core.context_links import closed_links, left_out_source
+
+    rows = workspace_context_files(workspace, db=db)
+    base = workspace.expanduser().resolve(strict=False)
+    closed = closed_links(
+        (base / Path(row.name).expanduser() for row in rows), root=base, thread_id=thread_id, db=db,
+    )
     entries: list[ContextSourceEntry] = []
-    for row in workspace_context_files(workspace, db=db):
+    for row in rows:
+        if (written := base / Path(row.name).expanduser()) in closed:
+            entries.append(left_out_source(
+                written, source_id=row.source_id, origin_section="workspace",
+                label=f"Workspace context: {row.name}", metadata={"name": row.name},
+            ))
+            continue
         content = row.path.read_text(encoding="utf-8") if row.exists else None
         entries.append(
             ContextSourceEntry(

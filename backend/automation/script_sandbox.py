@@ -150,18 +150,30 @@ async def run_script(
     if stdin is None:
         return await _run(thread_id, project_id, script, run_id, timeout_seconds, None, trace,
                           rule_id, github_repo, authenticated, saved_items)
-    try:
+    staged: list[Path] = []
+
+    def stage() -> None:
         fd, name = tempfile.mkstemp(prefix="rule-input-", suffix=".json",
                                     dir=corsia_temp_root_for_bind(thread_id))
-    except (OSError, RuntimeError) as exc:
-        raise ScriptSandboxError(f"the event input could not be staged: {exc}") from exc
-    try:
+        # Recorded before the write, so a failed or cancelled run still removes the file.
+        staged.append(Path(name))
         with os.fdopen(fd, "wb") as handle:
             handle.write(stdin)
-        return await _run(thread_id, project_id, script, run_id, timeout_seconds, Path(name), trace,
+
+    try:
+        # Off the loop: a disk can stall a file create for seconds. run_off_db waits for the
+        # worker even when cancelled, so the file cannot appear after the delete below.
+        try:
+            await run_off_db(stage)
+        except (OSError, RuntimeError) as exc:
+            if staged:
+                raise
+            raise ScriptSandboxError(f"the event input could not be staged: {exc}") from exc
+        return await _run(thread_id, project_id, script, run_id, timeout_seconds, staged[0], trace,
                           rule_id, github_repo, authenticated, saved_items)
     finally:
-        await run_off_db(Path(name).unlink, missing_ok=True)
+        if staged:
+            await run_off_db(staged[0].unlink, missing_ok=True)
 
 
 async def _run(

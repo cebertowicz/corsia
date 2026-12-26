@@ -130,7 +130,7 @@ def admit(
     effective = lesson_case.revised(previous.lesson.case_metadata if previous is not None else {}, pending)
     target_decision = replace(decision, case_metadata=effective)
     has_target = bool(effective.get("target_file") or effective.get("new_target_path"))
-    opened, retired = target_trials(place, target_decision) if has_target else ([], [])
+    opened, retired = target_trials(db, place, target_decision) if has_target else ([], [])
     retired_match = next(((path, item) for path, item in retired if same_case(item, target_decision)), None)
     if "new_evidence" in decision.case_metadata and not (revising or retired_match):
         raise TrialRefused("invalid-output", "new_evidence is only for revising your own watch or trial lesson, or replacing a matching retired lesson")
