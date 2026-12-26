@@ -117,6 +117,16 @@ def fences_thread(
     return project_id in withheld
 
 
+def _owning_chat(plan_id: str | None, *, db) -> str | None:
+    """The chat whose plan this is, archived or not, or None for a project's or the workspace's own plan.
+
+    ``fences_thread`` reads None as not withheld. That is right for a plan with no chat: ``boundary`` refuses
+    every edit of one, a person's included, and an agent's plan read names a chat.
+    """
+    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    return str(row["owner_id"]) if row is not None and row["owner_kind"] == "thread" else None
+
+
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
     """Project plan content if its owner is across the recipient's fence."""
     return project(value) if fences_thread(db, recipient, owner) else value
@@ -340,8 +350,7 @@ def wake_next(
     from plans import admission
     from plans.close_next_refusals import NOT_READY
 
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
+    if fences_thread(db, recipient, _owning_chat(plan_id, db=db)):
         return block  # The wake writer projects the entire source plan.
     waits = [(item, "wait", admission.project(item["id"], db=db)) for item in block.get("open_tasks", [])
              if item.get("id") and item.get("wait")]
@@ -361,11 +370,9 @@ def wake_next(
 
 def notice(summary: str, details: dict, *, parent_plan_id: str, db) -> tuple[str, dict]:
     """Project a worker notice at its receiving parent's boundary."""
-    parent = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (parent_plan_id,)).fetchone()
+    parent = _owning_chat(parent_plan_id, db=db)
     worker = details.get("worker_thread_id")
-    if parent is None or parent["owner_kind"] != "thread" or not worker:
-        return summary, details
-    if fences_thread(db, str(parent["owner_id"]), worker):
+    if parent is not None and worker and fences_thread(db, parent, worker):
         return project(summary), project(details)
     return summary, details
 
@@ -376,18 +383,12 @@ def for_plan(value: Any, *, recipient: str | None, plan_id: str | None, db, node
         node = db.execute("SELECT plan_id FROM plan_nodes WHERE id=?", (node_id,)).fetchone()
         if node is not None:
             plan_id = node["plan_id"]
-    if plan_id is None:
-        return value
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is None or row["owner_kind"] != "thread":
-        return value
-    return for_thread(value, recipient=recipient, owner=row["owner_id"], db=db)
+    return for_thread(value, recipient=recipient, owner=_owning_chat(plan_id, db=db), db=db)
 
 
 def wake_content(content: str, *, recipient: str, plan_id: str, db) -> str:
     """Project a wake's prose and structured JSON tail, retaining actionable IDs."""
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if row is None or row["owner_kind"] != "thread" or not fences_thread(db, recipient, row["owner_id"]):
+    if not fences_thread(db, recipient, _owning_chat(plan_id, db=db)):
         return content
     lines = content.splitlines()
     try:
