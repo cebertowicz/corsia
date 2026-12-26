@@ -11,7 +11,7 @@ from tools.mcp_stamp import result_stamp, restamp
 from tools.shell_output import registration_warning as build_registration_warning
 
 async def observe_in_db(result: object, args: dict) -> object:
-    """Observe on the DB pool, which doesn't carry context variables, so read the turn first."""
+    """Observe on the DB pool, for the thread and turn that are current here."""
     from infra import state
     from infra.db_async import run_in_db
 

@@ -94,7 +94,6 @@ allow_calls = [
     ["backend/host_access/processes.py", "ProcessOwner._terminate_owned_marker_processes", "self._signal_owned_marker_process"],
     ["backend/infra/host_resources.py", "check_can_load", "model_room_bytes"],
     ["backend/infra/host_resources.py", "get_host_resources", "psutil.virtual_memory"],
-    ["backend/subagents/cc_event_tool_settlement.py", "settle_committed_tool_result", "get_db"],
     ["backend/subagents/cc_feed_transition.py", "replace_if_required", "_replacement_reason"],
     ["backend/subagents/cc_runtime_resume.py", "start_cc_for_row", "get_db"],
     ["backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"],
