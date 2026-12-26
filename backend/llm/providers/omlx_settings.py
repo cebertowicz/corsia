@@ -142,21 +142,65 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
-# The two refusals for an agent's server-wide settings write: a credential, and where oMLX listens.
+# Not changed through this route by anyone: where oMLX listens (every tls_ setting included),
+# and its sign-in switches.
 _LISTENER_FIELDS = {"host", "port"}
+_SIGN_IN_FIELDS = {SKIP_AUTH_SETTING, "allow_unauthenticated_inference"}
+# What an agent may change: how much the server caches, how it takes requests, uses memory and
+# samples by default. Any other name takes the signed-in person: the folder the cache is written
+# to, and any setting a later oMLX adds.
+_AGENT_FIELDS = {
+    "cache_enabled", "ssd_cache_max_size", "hot_cache_only", "hot_cache_write_through",
+    "hot_cache_max_size", "initial_cache_blocks",
+    "max_concurrent_requests", "embedding_batch_size", "chunked_prefill", "prefill_priority",
+    "concurrent_priority", "decode_fairness", "burst_decode_mode",
+    "memory_prefill_memory_guard", "memory_guard_tier", "memory_guard_custom_ceiling_gb", "idle_timeout_seconds",
+    "sampling_max_context_window", "sampling_max_context_window_policy", "sampling_max_tokens",
+    "sampling_temperature", "sampling_top_p", "sampling_top_k", "sampling_repetition_penalty",
+}
 
 
 def refused_setting(value: Any) -> str | None:
-    """A short reason when a settings body names a credential or the listener, else None; checks nested fields."""
+    """A short reason when a settings body names a field nobody may change here, else None; checks nested fields."""
     if not isinstance(value, dict):
         return None
     for name, item in value.items():
         if _holds_key(name, item):
             return "Settings can't carry keys, tokens or passwords."
-        if str(name).casefold() in _LISTENER_FIELDS:
-            return "Where oMLX listens (host and port) can't be changed here."
+        if str(name).casefold() in _LISTENER_FIELDS or str(name).casefold().startswith("tls_"):
+            return "Where oMLX listens (host, port and TLS) can't be changed here."
+        if str(name).casefold() in _SIGN_IN_FIELDS:
+            return "oMLX's sign-in check can't be changed here."
         if (reason := refused_setting(item)) is not None:
             return reason
+    return None
+
+
+def person_only_setting(body: dict) -> tuple[str, str] | None:
+    """The first server-wide setting in ``body`` only the person may change, with what to tell an agent, else None."""
+    name = next((name for name in body if name not in _AGENT_FIELDS), None)
+    if name is None:
+        return None
+    return name, (
+        f"Only the signed-in person can change {name} on this server, and CORSIA has no screen for it. "
+        f"An agent can change {', '.join(sorted(_AGENT_FIELDS))}."
+    )
+
+
+def person_only_model_setting(value: Any) -> tuple[str, str] | None:
+    """The setting that lets a model run its own code, with what to tell an agent, else None; checks nested values."""
+    if isinstance(value, list):
+        return next((refused for item in value if (refused := person_only_model_setting(item))), None)
+    if not isinstance(value, dict):
+        return None
+    for name, item in value.items():
+        if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
+            return name, (
+                "Only the signed-in person can let a model run its own code. "
+                "CORSIA has no button for it, so use a model that doesn't need it."
+            )
+        if (refused := person_only_model_setting(item)) is not None:
+            return refused
     return None
 
 
