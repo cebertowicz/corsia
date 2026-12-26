@@ -93,7 +93,7 @@ def _sentence(item: LeftOut, recipient, reachable: bool) -> str:
     if item.reason == "local_only":
         stays = f"{'They stay' if several else 'It stays'} on the document, unread by {name}."
         step = (f' Send {them} to "{item.recipient_id}" with delegate_send, which holds {them} for the person\'s '
-                f"approval, or send {them} to a local agent.") if reachable else ""
+                f"approval, or send {them} to a local agent.") if reachable else f" A later send won't deliver {them}."
         return f"{said}{send_held_reason(name)}. {stays}{step}"
     # Delivery reports these one reply at a time: each is about its own thread.
     step = f' If {name} needs to see it, send it to "{item.recipient_id}" with delegate_send.' if reachable else ""

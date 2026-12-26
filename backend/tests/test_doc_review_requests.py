@@ -100,11 +100,11 @@ def test_submit_settles_node_less_request_and_leaves_reviewer_unselected(review_
     fork_comment(db, artifact_id, result["id"])
 
     with write_transaction(db, scope="test_submit_fork_feedback"):
-        pending, woken, undelivered = review_feedback.submit_fork_feedback(
+        woken, undelivered = review_feedback.submit_fork_feedback(
             db, result["id"], "reviewer", artifact_id,
         )
 
-    assert pending and not undelivered
+    assert not undelivered
     assert stored(db, result["id"])["state"] == "submitted"
     assert "reviewer" not in woken
     assert db.execute("SELECT COUNT(*) FROM plan_nodes WHERE owner_thread_id='reviewer'").fetchone()[0] == 0
@@ -307,11 +307,11 @@ def test_clean_submit_ends_without_comments_and_never_escalates(review_env):
     result = request(db, artifact_id)
 
     with write_transaction(db, scope="test_clean_submit"):
-        pending, _woken, undelivered = review_feedback.submit_fork_feedback(
+        _woken, undelivered = review_feedback.submit_fork_feedback(
             db, result["id"], "reviewer", artifact_id,
         )
 
-    assert not pending and not undelivered
+    assert not undelivered
     row = stored(db, result["id"])
     assert row["state"] == "submitted"
     assert artifact_review_capture.fork_ended(result["id"])

@@ -61,11 +61,11 @@ def _send_feedback(
         with (feedback_withheld.reporting() as report,
               write_transaction(db, scope="send_agent_doc_feedback") as connection):
             if review_request_id is not None:
-                _pending, woken, undelivered = review_feedback.submit_fork_feedback(
+                woken, undelivered = review_feedback.submit_fork_feedback(
                     connection, review_request_id, actor_thread_id, resolved_id,
                 )
             else:
-                _pending, woken, undelivered = review_feedback.send_document_feedback(
+                woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
         left_out = feedback_withheld.told(db, actor_thread_id, report, in_fork=review_request_id is not None)

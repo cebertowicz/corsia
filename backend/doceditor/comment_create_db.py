@@ -145,7 +145,7 @@ def _merge_fork_feedback(connection, request: CommentInput, artifact_id: str | N
     """
     if request.review_request_id is None or not request.submit:
         return
-    _pending, woken, undelivered = review_feedback.submit_fork_feedback(
+    woken, undelivered = review_feedback.submit_fork_feedback(
         connection, request.review_request_id, request.author_thread_id, artifact_id,
     )
     feedback["woken"].extend(woken)
