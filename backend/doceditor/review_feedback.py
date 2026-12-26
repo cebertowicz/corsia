@@ -23,20 +23,28 @@ def send_document_feedback(db, reviewer_id: str, artifact_id: str) -> tuple[bool
     return pending, woken, undelivered
 
 
-def waiting_comments(db, reviewer_id: str, artifact_id: str) -> dict[str, set[str]]:
-    """The comments in each batch a send would take, read before it; a batch of edits alone has none."""
-    waiting: dict[str, set[str]] = defaultdict(set)
+def waiting_comments(db, reviewer_id: str, artifact_id: str) -> dict[str, dict[str, bool]]:
+    """The comments in each batch a send would take, and whether its recipient has stopped that thread.
+
+    Read before the send, since delivering a tagged reply puts its recipient back on the thread. A batch of
+    edits alone has none.
+    """
+    batches: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for row in db.execute(
-        """SELECT b.id,i.comment_id FROM doc_feedback_batches b
-             LEFT JOIN doc_feedback_batch_items i ON i.batch_id=b.id
+        """SELECT b.id AS batch_id,b.recipient_id,c.id,c.parent_id,i.event FROM doc_feedback_batches b
+             LEFT JOIN doc_feedback_batch_items i ON i.batch_id=b.id LEFT JOIN doc_comments c ON c.id=i.comment_id
             WHERE b.state IN ('open','undelivered') AND b.author_kind='agent' AND b.author_id=? AND b.artifact_id=?""",
         (reviewer_id, artifact_id),
     ):
-        waiting[row["id"]].update([row["comment_id"]] if row["comment_id"] else [])
-    return dict(waiting)
+        batches[row["batch_id"], row["recipient_id"]].extend([{**dict(row), "kind": "comment"}] if row["id"] else [])
+    waiting = {}
+    for (batch_id, recipient_id), items in batches.items():
+        kept = comment_recipients.filter_stopped_replies(db, items, recipient_id, person_owner=False)
+        waiting[batch_id] = {item["id"]: item not in kept for item in items}
+    return waiting
 
 
-def held_back(db, reviewer_id: str, waiting: dict[str, set[str]]) -> tuple[bool, list[str]]:
+def held_back(db, reviewer_id: str, waiting: dict[str, dict[str, bool]]) -> tuple[bool, list[str]]:
     """Whether a send delivered anything `waiting_comments` read, and what it dropped: one sentence per reason.
 
     Delivery takes a comment it won't deliver out of its batch and keeps the ones it delivered.
@@ -50,17 +58,19 @@ def held_back(db, reviewer_id: str, waiting: dict[str, set[str]]) -> tuple[bool,
     sender = db.execute("SELECT id,local_only,project_id FROM threads WHERE id=?", (reviewer_id,)).fetchone()
     by_reason: dict[str, list[str]] = defaultdict(list)
     for batch in after:
-        for comment_id in sorted(waiting[batch["id"]] - set(json.loads(batch["kept"]))):
-            by_reason[_drop_reason(db, comment_id, batch["recipient_id"], sender)].append(comment_id)
+        for comment_id in sorted(waiting[batch["id"]].keys() - set(json.loads(batch["kept"]))):
+            stopped = waiting[batch["id"]][comment_id]
+            by_reason[_drop_reason(db, comment_id, batch["recipient_id"], sender, stopped)].append(comment_id)
     delivered = any(batch["delivery_outcome"] in ("node", "ui") for batch in after)
     return delivered, [f"Comment{'s' if len(ids) > 1 else ''} {', '.join(ids)}: {reason}" for reason, ids in by_reason.items()]
 
 
-def _drop_reason(db, comment_id: str, recipient_id: str, sender) -> str:
-    comment = db.execute("SELECT id,parent_id FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
-    refusal = comment_recipients.locality_disposition(db, dict(comment), recipient_id, sender, emit=False)
-    if refusal:
-        return refusal
+def _drop_reason(db, comment_id: str, recipient_id: str, sender, stopped: bool) -> str:
+    """In delivery's order: a stopped thread's reply is dropped before its Local only setting is checked."""
+    if not stopped:
+        refusal = comment_recipients.locality_disposition(db, {"id": comment_id}, recipient_id, sender, emit=False)
+        if refusal:
+            return refusal
     recipient = db.execute("SELECT title FROM threads WHERE id=?", (recipient_id,)).fetchone()
     name = (recipient["title"] if recipient else None) or recipient_id
     return f"{name} has left or acknowledged that comment thread, so the reply wasn't delivered."

@@ -102,6 +102,33 @@ async def test_a_reply_its_only_recipient_left_is_not_called_delivered(db):
     assert failed and answer["woken"] == []
 
 
+async def test_a_left_thread_is_the_reason_given_when_the_author_is_local_only_too(db):
+    artifact_id = seed_document(db, "owner")
+    reply_id = await _reply_to_a_thread_the_owner_left(db, artifact_id, author_id="owner")
+    _make_author_local_only(db)
+
+    answer, failed = await _send(artifact_id)
+
+    assert f"Comment {reply_id}: owner has left or acknowledged" in answer["result"]
+    assert "cloud-bound" not in answer["result"] and "delegate_send" not in answer["result"]
+    assert failed
+
+
+async def test_a_tagged_reply_beside_a_dropped_one_does_not_hide_why_it_was_dropped(db):
+    artifact_id = seed_document(db, "owner")
+    root, _ = add_comment(db, artifact_id, author_id="owner")
+    dropped, _ = add_comment(db, artifact_id, parent_id=root["id"])
+    tagged, _ = add_comment(db, artifact_id, parent_id=root["id"])
+    with write_transaction(db, scope="test_leave") as connection:
+        comment_recipients.leave(connection, root, "owner")
+        comment_recipients.save_tags(connection, tagged, ["owner"])
+
+    answer, failed = await _send(artifact_id)
+
+    assert answer["result"].startswith(f"Part of the feedback was delivered. Comment {dropped['id']}: owner has left")
+    assert tagged["id"] not in answer["result"] and not failed
+
+
 async def test_a_reply_the_person_still_gets_is_partly_delivered(db):
     artifact_id = seed_document(db, "owner")
     reply_id = await _reply_to_a_thread_the_owner_left(db, artifact_id, author_kind="user", author_id=None)
