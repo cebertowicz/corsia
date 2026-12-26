@@ -16,20 +16,18 @@ from tools.delegation import _require_context, _tool_schema
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 
-def _delivery_text(
-    pending: bool, undelivered: list[dict], reached: bool, withheld: list[feedback_withheld.Withheld],
-) -> str:
-    left_out = " ".join(item.text for item in withheld)
+def _delivery_text(undelivered: list[dict], reached: bool, left_out: str) -> str:
     if undelivered:
         reason = undelivered[0]["undelivered_reason"].replace("_", " ")
-        what = f"{left_out} Other feedback" if withheld else "Feedback"
+        what = f"{left_out} Other feedback" if left_out else "Feedback"
         return (
             f"{what} is still undelivered: {reason}. Retry with "
             "doc_feedback_send once the owner can receive it."
         )
-    if withheld:
+    if left_out:
         return f"{left_out} The rest of your feedback was delivered." if reached else f"Nothing was delivered. {left_out}"
-    return "Feedback was delivered to the owner." if pending else "Nothing was pending for this document."
+    # An edit that was put back before the send leaves a batch with nothing in it to deliver.
+    return "Feedback was delivered to the owner." if reached else "Nothing was pending for this document."
 
 
 def _send_feedback(
@@ -60,26 +58,26 @@ def _send_feedback(
             raise ValueError(
                 "doc_path is not registered; register it first or retry with its artifact_id"
             )
-        with write_transaction(db, scope="send_agent_doc_feedback") as connection:
-            before = feedback_withheld.waiting(connection, actor_thread_id, resolved_id)
+        with (feedback_withheld.reporting() as report,
+              write_transaction(db, scope="send_agent_doc_feedback") as connection):
             if review_request_id is not None:
-                pending, woken, undelivered = review_feedback.submit_fork_feedback(
+                _pending, woken, undelivered = review_feedback.submit_fork_feedback(
                     connection, review_request_id, actor_thread_id, resolved_id,
                 )
             else:
-                pending, woken, undelivered = review_feedback.send_document_feedback(
+                _pending, woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
-        reached, withheld = feedback_withheld.after_send(db, actor_thread_id, before)
+        left_out = feedback_withheld.told(db, actor_thread_id, report, in_fork=review_request_id is not None)
         answer = {
             "artifact_id": resolved_id,
             "woken": woken,
             "undelivered_batches": undelivered,
-            "result": _delivery_text(pending, undelivered, reached, withheld),
+            "result": _delivery_text(undelivered, report.reached, left_out),
         }
-        if withheld:
-            answer["withheld_comments"] = [comment_id for item in withheld for comment_id in item.comment_ids]
-            answer["nothing_delivered"] = not reached
+        if report.left_out:
+            answer["withheld_comments"] = [comment_id for item in report.left_out for comment_id in item.comment_ids]
+            answer["nothing_delivered"] = not report.reached
         return answer
     finally:
         db.close()

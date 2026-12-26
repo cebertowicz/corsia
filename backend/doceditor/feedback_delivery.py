@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from doceditor import comment_recipients, image_regions, page_claims
+from doceditor.feedback_withheld import LeftOut
 from infra.passive_changes import append_thread_context_note
 from infra.send_types import SendRejected
 from infra.thread_inputs import thread_admission_state
@@ -29,6 +30,7 @@ class DeliveryResult:
     node_id: str | None = None
     reason: str | None = None
     woken_threads: tuple[str, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
 
 def _value(batch: Any, key: str) -> Any:
@@ -141,23 +143,23 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
         return unreachable
     if recipient == "ui":
         return DeliveryResult(outcome="ui")
-    before_filter = items
-    items = comment_recipients.filter_stopped_replies(
+    stopped = comment_recipients.stopped_replies(
         db, items, recipient,
         person_owner=_value(batch, "author_kind") == "user" and bool(artifact)
         and artifact.get("parent_thread_id") == recipient,
     )
-    removed = [item for item in before_filter if item not in items]
-    for item in removed:
+    left_out = tuple(LeftOut(recipient, (comment_id,), reason) for comment_id, reason in stopped.items())
+    for comment_id in stopped:
         db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
-                   (_value(batch, "id"), item["id"]))
-    if removed:
+                   (_value(batch, "id"), comment_id))
+    if stopped:
+        items = [item for item in items if item.get("kind") != "comment" or item["id"] not in stopped]
         db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
-                   (len(removed), _value(batch, "id")))
+                   (len(stopped), _value(batch, "id")))
     if not items:
         # Every item was a reply to a thread the recipient left; their item rows are deleted above,
         # so the batch settles as empty, the same as a batch that never had items.
-        return DeliveryResult(outcome="empty")
+        return DeliveryResult(outcome="empty", left_out=left_out)
     problem = recipient_problem(db, recipient)
     refused: list[dict[str, Any]] = []
     if problem is None and _value(batch, "author_kind") == "agent":
@@ -184,12 +186,13 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
                            (_value(batch, "id"), item["id"]))
             db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
                        (len(refused), _value(batch, "id")))
+            left_out += (LeftOut(recipient, tuple(str(item["id"]) for item in refused), "local_only"),)
             if not remaining:
-                return DeliveryResult(outcome="empty")
+                return DeliveryResult(outcome="empty", left_out=left_out)
             items = remaining
     if problem is not None:
         undelivered_note(db, batch, problem, items=items)
-        return DeliveryResult(reason=problem)
+        return DeliveryResult(reason=problem, left_out=left_out)
     image_regions.annotate_delivery(
         db, items, path=artifact["path"] if artifact else None, reader_thread_id=recipient,
         batch_id=str(_value(batch, "id")),
@@ -208,4 +211,5 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
         outcome="node",
         node_id=created.node_id,
         woken_threads=tuple(woken),
+        left_out=left_out,
     )
