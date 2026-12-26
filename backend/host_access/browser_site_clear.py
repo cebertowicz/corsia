@@ -298,8 +298,7 @@ async def _stored(cdp, domain: str) -> browser_stored_sites.Stored | None:
     if not isinstance(page, str):
         raise RuntimeError("the page with Chrome's list has no id")
     try:
-        async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
-            return await browser_stored_sites.read(cdp, await _attach(cdp, page), domain)
+        return await browser_stored_sites.read(cdp, await _attach(cdp, page), domain)
     except (CdpCallError, TimeoutError, browser_stored_sites.Unreadable) as exc:
         log.warning("Chrome's list of saved data could not be read (%s)", type(exc).__name__)
         return None

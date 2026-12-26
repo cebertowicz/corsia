@@ -6,13 +6,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records, browser_site_clear, browser_stored_sites
+from host_access import browser_cdp, browser_grant_cleanup as cleanup, browser_grant_records as records
+from host_access import browser_site_clear, browser_stored_sites
 from host_access.browser_cdp_targets import SETTINGS_PAGE
+from host_access.browser_session_state import BrowserSessionError
 from tests.test_browser_grant_cleanup import outcomes, owner, reset_records, runtime  # noqa: F401  reset_records is a fixture
 from tests.test_browser_site_clear_frames import KEY, SITE, FramedCdp, refused
 
 pytestmark = pytest.mark.asyncio
 OWN, FRAMED = "https://login.example.com", {"framed": True, "around": "outer.org"}
+LOAD = browser_stored_sites._LOAD_DATABASES
+LIST = browser_stored_sites._LIST.replace("DOMAIN", '"example.com"')
 LISTED = {"https://login.example.com/^0http://outer.org", "https://login.example.com/^0https://outer.org"}
 
 
@@ -21,14 +25,16 @@ def row(origin=OWN + "/", framed=False, around="example.com"):
 
 
 class ListingCdp(FramedCdp):
-    """FramedCdp whose settings page answers with ``rows``: a list, or an exception to raise. None never finishes loading."""
+    """FramedCdp whose settings page answers with ``rows``: a list, or an exception to raise. None never finishes loading.
+    ``databases`` is its answer to the question that comes first, or an exception to raise."""
 
-    def __init__(self, rows=()):
+    def __init__(self, rows=(), databases=None):
         super().__init__()
+        self.databases = databases or {"result": {"value": None}}
         self.rows, self.silent = rows if rows is None or isinstance(rows, Exception) else list(rows), set()
 
     async def call_in(self, session, method, **params):
-        if {params.get("storageKey"), params.get("url")} & self.silent:
+        if {params.get("storageKey"), params.get("url"), params.get("expression")} & self.silent:
             await asyncio.Event().wait()
         return await super().call_in(session, method, **params)
 
@@ -41,6 +47,10 @@ class ListingCdp(FramedCdp):
             self.calls.append((method, params))
             if params["expression"] == "location.protocol":
                 return {"result": {"value": "about:" if self.rows is None else "chrome:"}}
+            if params["expression"] == LOAD:
+                if isinstance(self.databases, Exception):
+                    raise self.databases
+                return self.databases
             if isinstance(self.rows, Exception):
                 raise self.rows
             return self.rows if isinstance(self.rows, dict) else {"result": {"value": self.rows}}
@@ -102,6 +112,37 @@ async def test_a_list_that_cannot_be_read_leaves_the_rest_of_the_clear_and_says_
         assert await browser_site_clear.clear("ws://test", SITE, recorded_keys=(KEY,), ask_chrome=True) is False
     assert cdp.deleted() == [KEY] and OWN in cdp.deleted("origin") and not cdp.open()
     assert "list of saved data could not be read" in caplog.text and "outer.org" not in caplog.text
+
+
+@pytest.mark.parametrize("answer", [refused("gone wrong"), None, {"exceptionDetails": {"text": "about outer.org"}}],
+                         ids=["refused", "never answers", "script failed"])
+async def test_with_no_record_of_databases_the_rest_of_the_list_is_still_deleted(chrome, caplog, answer):
+    cdp = chrome(ListingCdp([row(**FRAMED), row("https://deep.example.com/")], databases=answer))
+    if answer is None:
+        cdp.silent.add(LOAD)
+    with caplog.at_level(logging.DEBUG):
+        assert await browser_site_clear.clear("ws://test", SITE, ask_chrome=True) is False
+    assert set(cdp.deleted()) == LISTED and "https://deep.example.com" in cdp.deleted("origin") and not cdp.open()
+    assert "record of saved databases could not be loaded" in caplog.text and "outer.org" not in caplog.text
+
+
+async def test_an_answer_about_databases_that_comes_too_late_changes_nothing(chrome, caplog):
+    """On the real connection, where it arrives while the list is being waited for."""
+    cdp, replies = browser_cdp.CdpClient("ws://test"), asyncio.Queue()
+
+    async def send(message):
+        asked = json.loads(message)
+        if (expression := asked["params"]["expression"]) == LOAD:
+            return
+        if expression == LIST:
+            late = {"id": asked["id"] - 1, "result": {"result": {"value": ["outer.org"]}}}
+            replies.put_nowait(json.dumps(late))
+        value = [row(**FRAMED)] if expression == LIST else "chrome:"
+        replies.put_nowait(json.dumps({"id": asked["id"], "result": {"result": {"value": value}}}))
+    cdp.socket = SimpleNamespace(send=send, recv=replies.get)
+    with caplog.at_level(logging.DEBUG):
+        stored = await browser_stored_sites.read(cdp, "s", "example.com")
+    assert (stored.keys, stored.whole) == (LISTED, False) and replies.empty() and "outer.org" not in caplog.text
 
 
 async def test_an_entry_with_no_site_around_it_is_left_out_and_the_rest_is_deleted(chrome):
@@ -231,6 +272,31 @@ async def test_a_frame_the_watch_could_not_read_during_the_clear_is_said_though_
     item.record.show_window = False
     await _clear("running", item, profile)
     assert outcomes(reset_records) == ["cleared"] and reset_records[0][1]["properties"]["frames"] == "partly_watched"
+
+
+async def test_while_the_page_gives_no_answer_agents_stay_out_and_then_it_is_closed(tmp_path, chrome, reset_records):  # noqa: F811
+    profile, waited = str(tmp_path / "profile"), []
+    records.end(profile, OWN)
+    item = runtime(profile)
+    item.record.show_window = False
+    cdp = chrome(ListingCdp([row(**FRAMED)]))
+    cdp.silent |= {LOAD, LIST}
+    answer = cdp.call_in
+
+    async def call_in(session, method, **params):
+        try:
+            return await answer(session, method, **params)
+        except asyncio.CancelledError:  # its time is up
+            waited.append(params["expression"])
+            assert cdp.open() and item.action_lock.locked() and item.command_lock.locked()
+            with pytest.raises(BrowserSessionError, match="browser session unavailable"):
+                cleanup.require_unfenced(item)
+            raise
+    cdp.call_in = call_in
+    await _clear("running", item, profile)
+    assert waited == [LOAD, LIST] and not cdp.open() and not cdp.deleted() and OWN in cdp.deleted("origin")
+    assert outcomes(reset_records) == ["cleared"] and reset_records[0][1]["properties"]["frames"] == "partly_watched"
+    cleanup.require_unfenced(item)
 
 
 @pytest.mark.parametrize("how", ["running", "at launch"])

@@ -11,17 +11,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from host_access import browser_cdp
 from host_access.browser_domain import registrable_domain, url_domain
+from host_access.browser_session_state import CdpCallError
 
-# The cut to the site's own domain happens in the page, so the other sites' names stay there.
+log = logging.getLogger(__name__)
+
 # Chrome loads its record of saved databases (IndexedDB) when something first uses one after it starts, and until then its
 # list leaves them all out. The page asking for its own databases, of which it has none, is such a use.
+_LOAD_DATABASES = "indexedDB.databases().then(() => null)"
+# The cut to the site's own domain happens in the page, so the other sites' names stay there.
 _LIST = """(async () => {
-  await indexedDB.databases();
   const cr = await import('chrome://resources/js/cr.js');
   const listed = new Promise(done => cr.addWebUiListener('onStorageListFetched', done));
   await cr.sendWithPromise('getAllSites');
@@ -40,7 +45,7 @@ class Unreadable(RuntimeError):
 class Stored:
     origins: frozenset[str]  # saved in the site's own pages
     keys: frozenset[str]  # the storage keys of what its frames saved inside other pages
-    whole: bool  # no entry was left out
+    whole: bool  # no entry was left out, and Chrome had loaded its record of databases before it made the list
 
 
 async def _run(cdp: Any, session: str, expression: str) -> object:
@@ -59,14 +64,22 @@ def _keys(origin: str, around: str) -> set[str]:
 
 
 async def read(cdp: Any, session: str, domain: str) -> Stored:
-    """What Chrome lists for the domain, read in the settings page ``session`` is on. The caller bounds the time."""
+    """What Chrome lists for the domain, read in the settings page ``session`` is on. Each step has one browser call's time."""
     # The list comes from Chrome, not from the page's own scripts, so it needs the page open but not finished loading.
-    while await _run(cdp, session, "location.protocol") != "chrome:":
-        await asyncio.sleep(0.02)
-    rows = await _run(cdp, session, _LIST.replace("DOMAIN", json.dumps(domain)))
+    async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+        while await _run(cdp, session, "location.protocol") != "chrome:":
+            await asyncio.sleep(0.02)
+    origins, keys, whole = set(), set(), True
+    try:
+        async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+            await _run(cdp, session, _LOAD_DATABASES)
+    except (CdpCallError, TimeoutError, Unreadable) as exc:
+        log.warning("Chrome's record of saved databases could not be loaded (%s)", type(exc).__name__)
+        whole = False  # the list may lack them, but not what else is saved
+    async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+        rows = await _run(cdp, session, _LIST.replace("DOMAIN", json.dumps(domain)))
     if not isinstance(rows, list):
         raise Unreadable("not a list")
-    origins, keys, whole = set(), set(), True
     for row in rows:
         origin, framed, around = (row.get(name) for name in ("origin", "framed", "around")) if isinstance(row, dict) else (None,) * 3
         if not isinstance(origin, str) or not isinstance(framed, bool) or not isinstance(around, str | None) or around == "":

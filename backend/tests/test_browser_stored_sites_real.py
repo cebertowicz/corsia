@@ -34,6 +34,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(
 SAVE = "localStorage.setItem('mark', 'yes')"
 SAVE_DATABASE = """new Promise((done, failed) => { const asked = indexedDB.open('mark', 1); asked.onerror = failed;
     asked.onsuccess = () => { asked.result.close(); done('yes') } })"""
+NEVER = "new Promise(() => {})"
 READ_DATABASE = "indexedDB.databases().then(all => all.length ? 'yes' : 'null')"
 
 
@@ -172,6 +173,20 @@ async def test_a_database_saved_before_a_restart_is_deleted_with_no_page_opened_
             assert await site.show(site.only_reads, READ_DATABASE) == ("null", "yes")
 
 
+async def test_what_else_is_listed_is_deleted_when_chrome_does_not_say_its_databases_are_loaded(
+        tmp_path, reset_records, monkeypatch):  # noqa: F811
+    profile = tmp_path / "chrome-profile"
+    monkeypatch.setattr(browser_stored_sites, "_LOAD_DATABASES", NEVER)
+    with _pages() as port:
+        async with _chrome(tmp_path, profile, 1, site_profile=str(profile)) as (chrome, browser):
+            site = Site(browser, port, own_page=False)
+            assert await site.show(site.signs_in) == ("yes", "yes")
+            records.end(str(profile), site.site)
+            await cleanup.clear_running(owner(_session(profile, chrome)), str(profile), "127.0.0.1", "revoked")
+            assert _said(reset_records) == (["cleared"], ["partly_watched"])
+            assert await site.show(site.only_reads) == ("null", "yes")
+
+
 async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset_records, monkeypatch):  # noqa: F811
     """Read over and over from before the page is made until after it closed. Chrome's own list does show it."""
     profile, stop, seen = tmp_path / "chrome-profile", Event(), Event()
@@ -215,14 +230,19 @@ async def test_a_browser_that_ended_with_the_page_open_starts_without_it(tmp_pat
         await until(kept, True)  # Chrome would open it again from here
         chrome.process.kill()
         await chrome.process.wait()
+        chrome.saved_profile = None  # CORSIA ended with it: its own close, which deletes this record, never ran
     assert await kept()
     async with _chrome(tmp_path, profile, 2) as (_, browser):
         assert not [row["url"] for row in await targets(browser, "page") if row["url"].startswith("chrome://settings")]
 
 
 @pytest.mark.skipif(os.environ.get("CORSIA_BROWSER_E2E") != "1", reason="requires isolated host browser environment")
-@pytest.mark.parametrize("pane", [False, True], ids=["no pane", "pane open"])
-async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane):
+@pytest.mark.parametrize(("pane", "answers"), [(False, True), (True, True), (True, False)],
+                         ids=["no pane", "pane open", "pane open, no answer from Chrome's page"])
+async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane, answers):
+    if not answers:  # the page then stays open for the whole time a read can take
+        monkeypatch.setattr(browser_stored_sites, "_LOAD_DATABASES", NEVER)
+        monkeypatch.setattr(browser_stored_sites, "_LIST", NEVER)
     with _pages() as port:
         around = f"http://localhost:{port}"
         async with running_browser() as (endpoint, command), browser_cdp.CdpClient(endpoint) as browser:
@@ -251,7 +271,7 @@ async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane)
                 await until(showing, True)
             earlier = len(frames)
 
-            assert await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}", ask_chrome=True) is True
+            assert await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}", ask_chrome=True) is answers
 
             assert (await command("tab", "list"), await command("get", "url")) == before
             if pane:
