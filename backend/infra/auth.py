@@ -84,10 +84,14 @@ def token_from_request(token: str | None, authorization: str | None) -> str | No
     return None
 
 
-def request_token(
+async def request_token(
     token: str | None = Query(None), authorization: str | None = Header(None),
 ) -> str:
-    """FastAPI dependency: the request's credential, from the address or the header, for a handler that signs in itself."""
+    """FastAPI dependency: the request's credential, from the address or the header, for a handler that signs in itself.
+
+    ``async`` so that it runs on the event loop: FastAPI runs a plain function on the
+    worker threads page reads use, and a restart's own calls must not wait behind those.
+    """
     return token_from_request(token, authorization) or ""
 
 

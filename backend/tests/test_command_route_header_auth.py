@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import sys
 
+import anyio
+import httpx
 import pytest
 from auth_fixtures import seed_account
 from fastapi import FastAPI
@@ -97,6 +99,28 @@ def test_the_address_is_still_read_and_wins(app, given, method, path, params, bo
 def test_no_credential_is_refused_by_the_sign_in(app, given, method, path, params, body):
     response = TestClient(app).request(method, path, params=params, json=body)
     assert (response.status_code, given) == (401, [""]), response.text
+
+
+@_every_route
+def test_the_credential_is_read_with_every_worker_thread_busy(app, given, method, path, params, body):
+    """A restart's own calls must not wait behind page reads, which hold these threads."""
+
+    async def call():
+        threads = anyio.to_thread.current_default_thread_limiter()
+        held = [object() for _ in range(int(threads.total_tokens))]
+        for holder in held:
+            threads.acquire_on_behalf_of_nowait(holder)
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                with anyio.fail_after(5):
+                    return await client.request(method, path, params=params, json=body, headers=_HEADERS)
+        finally:
+            for holder in held:
+                threads.release_on_behalf_of(holder)
+
+    response = anyio.run(call)
+    assert (response.status_code, given) == (401, [_IN_HEADER]), response.text
 
 
 def test_a_real_credential_in_the_header_signs_in(app):
