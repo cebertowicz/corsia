@@ -570,7 +570,10 @@ corrections; `verification_result` is non-null on the accepting transition.
 #### stalled duration
 
 From `fired_at`, which `plan_liveness._claim_fire` writes at the moment of the
-stall. Only a failed delivery stalls a wake: no cycle or rate cap ends one.
+stall. Two things stall a wake: a delivery that failed, and a chat that can't be
+woken because it was archived on purpose or purged. The second sends nothing, and
+its row in `continuation_triggers` has the reason `owner_unavailable`. No cycle or
+rate cap ends a wake.
 
 ```sql
 SELECT thread_id,

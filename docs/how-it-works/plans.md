@@ -67,7 +67,7 @@ An agent's decision goes through draft, parent review, raised, then answered, or
 
 ### Liveness
 
-A thread with actionable plan work can receive a liveness wake. The initial idle interval is 180 seconds; subsequent idle intervals double while there is no structured progress. A wake delivered to an already running turn uses a 600-second interval instead (`backend/automation/plan_liveness.py`, `backend/automation/continuation/sources/liveness.py`). The wake is stored durably and checked against current plan state before delivery. A failed delivery marks it stalled; unchanged work does not automatically re-arm that stalled wake.
+A thread with actionable plan work can receive a liveness wake. The initial idle interval is 180 seconds; subsequent idle intervals double while there is no structured progress. A wake delivered to an already running turn uses a 600-second interval instead (`backend/automation/plan_liveness.py`, `backend/automation/continuation/sources/liveness.py`). The wake is stored durably and checked against current plan state before delivery. A failed delivery marks it stalled. So does a chat that was archived on purpose or purged, and then nothing is sent. Unchanged work does not automatically re-arm a stalled wake.
 
 ## What can go wrong
 
