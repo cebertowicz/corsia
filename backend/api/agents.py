@@ -11,7 +11,7 @@ from core.agent_roster_mutations import RosterChangeError, change_agent
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.project_fence import HistoryFence
+from infra.project_fence import HistoryFence, withhold
 from infra.queries import thread_available_sql
 from infra.thread_confinement import Reader
 
@@ -61,9 +61,8 @@ async def list_agents(project_id: str | None = None, user: dict = Depends(requir
                 sql += " AND project_id IS NULL"
             sql += " ORDER BY updated_at DESC, id ASC"
             agents = [_agent_row(row) for row in db.execute(sql, params).fetchall()]
-            if HistoryFence.for_reader(Reader.from_user(user), db=db).fences_project(project_id or None):
-                agents = [{**agent, **dict.fromkeys(_WORDS)} for agent in agents]
-            return agents
+            line = HistoryFence.for_reader(Reader.from_user(user), db=db).withheld_line(project_id or None)
+            return [withhold(agent, line, *_WORDS) for agent in agents]
         finally:
             db.close()
 

@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from infra.project_fence import WITHHELD_LEFT_LOCAL_ONLY, WITHHELD_LOCAL_ONLY, WITHHELD_PROJECT
 from tests.event_routing_helpers import mk_thread
 from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup helpers and fixtures
     REFUSED,
@@ -56,6 +57,8 @@ def _history_calls(thread_id):
         ("GET", f"{chat}/updates"),
         ("GET", f"{chat}/context-snapshot/next-turn"),
         ("GET", f"/api/doc-feedback/thread/{thread_id}"),
+        ("POST", f"{chat}/chat-comment-threads"),
+        ("POST", f"{chat}/chat-comments"),
     ]
 
 
@@ -73,8 +76,6 @@ async def test_a_lead_is_refused_every_chat_route_for_another_project(two_projec
         ("POST", f"{chat}/checkpoints"),
         ("POST", f"{chat}/checkpoints/any/cancel"),
         ("POST", f"{chat}/system-message"),
-        ("POST", f"{chat}/chat-comments"),
-        ("POST", f"{chat}/chat-comment-threads"),
         ("POST", f"{chat}/messages/beta-agent-m1/comments/c1/viewed"),
     ):
         result = await _call("alpha-lead", method, route)
@@ -146,44 +147,139 @@ async def _listed(caller):
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("caller, local_only, shown", [
-    ("alpha-lead", False, False), ("beta-lead", False, True), ("corsia-agent", False, True), ("corsia-agent", True, False),
+#: Who reads beta's chats, whether beta is Local only, and what stands in for the words.
+_READERS = pytest.mark.parametrize("caller, local_only, withheld", [
+    ("alpha-lead", False, WITHHELD_PROJECT), ("alpha-lead", True, WITHHELD_LOCAL_ONLY),
+    ("beta-lead", False, None), ("corsia-agent", False, None), ("corsia-agent", True, WITHHELD_LOCAL_ONLY),
 ])
-async def test_a_list_shows_another_projects_chat_without_its_words(two_projects, caller, local_only, shown):  # noqa: F811
+
+#: What a chat row says that nobody wrote: ids, times, states and settings.
+_ROW_FACTS = {
+    "agent_enabled", "agent_status", "archived", "archived_at", "archived_reason", "created_at", "dormant_at", "id",
+    "lifecycle_state", "local_only", "local_only_cause", "local_only_effective",
+    "local_only_inherited_from_thread_id", "model", "parent_thread_id", "pending_model", "pinned", "profile",
+    "project_id", "purged_at", "reasoning_effort", "runtime_context_epoch", "spawned_by", "switch_operation_id",
+    "switch_status", "updated_at", "user_id",
+}
+_ROW_WORDS = {
+    "agent_domains", "agent_notes", "agent_paths", "agent_responsibility", "bootloader_files", "last_message",
+    "switch_error", "title",
+}
+
+
+def _write_every_word(thread_id="beta-agent"):
+    """Words in every field of a chat's row that an agent or the person writes."""
+    said = json.dumps([SAID])
+    _write("UPDATE threads SET title=?, agent_enabled=1, agent_responsibility=?, agent_notes=?, switch_error=?,"
+           " agent_paths=?, agent_domains=?, bootloader_files=? WHERE id=?", *[SAID] * 4, *[said] * 3, thread_id)
+
+
+@pytest.mark.asyncio
+@_READERS
+async def test_a_list_shows_another_projects_chat_without_its_words(two_projects, caller, local_only, withheld):  # noqa: F811
     _corsia_agent()
     _say("beta-agent")
     _running("beta-agent")
+    _write_every_word()
     if local_only:
         _local_only()
 
     thread, turn = await _listed(caller)
 
-    assert (thread["project_id"], turn["status"]) == ("beta", "running")
-    words = [thread["last_message"], turn["user_content_preview"], turn["error"]]
-    assert words == ([SAID] * 3 if shown else [None] * 3)
-    assert (thread["title"] is not None) is shown
+    assert (thread["project_id"], thread["model"] is not None, turn["status"]) == ("beta", True, "running")
+    words = {key: thread[key] for key in _ROW_WORDS}
+    if withheld:
+        assert words == dict.fromkeys(_ROW_WORDS, withheld)
+        assert SAID not in json.dumps([thread, turn])
+    else:
+        assert all(SAID in value for value in words.values()), words
+    assert [turn["user_content_preview"], turn["error"]] == [withheld or SAID] * 2
+
+
+@pytest.mark.asyncio
+async def test_every_field_of_a_listed_chat_is_a_fact_or_words(two_projects):  # noqa: F811
+    """A new column joins the list on its own. Until it is named a fact, another project's agent doesn't get it."""
+    _say("beta-agent")
+    _running("beta-agent")
+
+    thread, _turn = await _listed("beta-lead")
+
+    assert set(thread) == _ROW_FACTS | _ROW_WORDS | {"local_only_inherited_from_title"}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_nothing_written_is_not_shown_as_withheld(two_projects):  # noqa: F811
+    _say("beta-agent")
+    _running("beta-agent")
+
+    thread, _turn = await _listed("alpha-lead")
+
+    assert [thread[key] for key in ("agent_responsibility", "agent_notes", "switch_error")] == [None] * 3
+
+
+@pytest.mark.asyncio
+@_READERS
+async def test_a_chat_kept_local_by_another_projects_chat_hides_that_ones_title(
+        two_projects, caller, local_only, withheld):  # noqa: F811
+    _corsia_agent()
+    mk_thread("loose-chat")
+    _write("UPDATE threads SET title=?, local_only=1 WHERE id='beta-agent'", SAID)
+    _write("UPDATE threads SET parent_thread_id='beta-agent', local_only=1 WHERE id='loose-chat'")
+    if local_only:
+        _local_only()
+
+    rows = json.loads(await _call(caller, "GET", "/api/threads"))["data"]["threads"]
+
+    row = next(row for row in rows if row["id"] == "loose-chat")
+    assert row["local_only_inherited_from_thread_id"] == "beta-agent"
+    assert row["local_only_inherited_from_title"] == (withheld or SAID)
 
 
 @pytest.mark.asyncio
 async def test_a_list_leaves_out_the_words_of_a_chat_that_left_a_local_only_project(two_projects):  # noqa: F811
     _say("beta-agent")
     _running("beta-agent")
+    _write_every_word()
     _write("UPDATE threads SET local_only_cut_seq=1 WHERE id='beta-agent'")
 
     thread, turn = await _listed("beta-lead")
 
-    assert [thread["last_message"], turn["user_content_preview"], turn["error"]] == [None] * 3
-    assert thread["title"] is not None
+    words = [thread["last_message"], thread["switch_error"], turn["user_content_preview"], turn["error"]]
+    assert words == [WITHHELD_LEFT_LOCAL_ONLY] * 4
+    assert [thread["title"], thread["agent_responsibility"]] == [SAID] * 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caller, shown", [("alpha-lead", False), ("beta-lead", True), ("corsia-agent", True)])
-async def test_a_running_turn_shows_that_it_runs_without_its_words(two_projects, monkeypatch, caller, shown):  # noqa: F811
+@_READERS
+async def test_the_spending_summary_names_another_projects_chats_without_their_titles(
+        two_projects, caller, local_only, withheld):  # noqa: F811
+    from infra.time import utc_now_iso
+
+    _corsia_agent()
+    _write_every_word()
+    _write("INSERT INTO llm_usage (id,thread_id,model,total_tokens,cost_usd,source,created_at)"
+           " VALUES ('spent','beta-agent','test-model',10,1.5,'turn',?)", utc_now_iso())
+    if local_only:
+        _local_only()
+
+    result = json.loads(await _call(caller, "GET", "/api/costs/summary", query={"project": "beta", "days": "7"}))
+
+    assert result["status"] == 200, result
+    [row] = result["data"]["top_threads"]
+    assert (row["thread_id"], row["project_id"], row["cost_usd"]) == ("beta-agent", "beta", 1.5)
+    assert row["title"] == (withheld or SAID)
+
+
+@pytest.mark.asyncio
+@_READERS
+async def test_a_running_turn_shows_that_it_runs_without_its_words(
+        two_projects, monkeypatch, caller, local_only, withheld):  # noqa: F811
     from api import thread_runtime
     from infra.state import turn_buffers
 
     _corsia_agent()
+    if local_only:
+        _local_only()
     monkeypatch.setattr(thread_runtime, "active_turns_for_owner",
                         lambda _user, thread_id: [{"turn_id": f"{thread_id}-turn", "turn_order": 1}])
     monkeypatch.setattr(turn_buffers, "snapshot", lambda thread_id, _identity: {
@@ -194,20 +290,18 @@ async def test_a_running_turn_shows_that_it_runs_without_its_words(two_projects,
 
     assert (data["active"], data["state"]["started_at"]) == (True, "2026-11-01T00:00:00")
     words = [data["state"][key] for key in ("reasoning", "content", "active_tools")]
-    assert words == ([SAID, SAID, [SAID]] if shown else [None] * 3)
+    assert words == [withheld or SAID, withheld or SAID, [withheld or SAID]]
 
 
 # --- a project's agents ----------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caller, local_only, shown", [
-    ("alpha-lead", False, False), ("beta-lead", False, True), ("corsia-agent", False, True), ("corsia-agent", True, False),
-])
-async def test_a_project_shows_its_agents_and_chats_without_their_words(two_projects, caller, local_only, shown):  # noqa: F811
+@_READERS
+async def test_a_project_shows_its_agents_and_chats_without_their_words(
+        two_projects, caller, local_only, withheld):  # noqa: F811
     _corsia_agent()
-    _write("UPDATE threads SET agent_enabled=1, agent_responsibility=?, agent_paths=?, agent_domains=?, agent_notes=?"
-           " WHERE id='beta-agent'", SAID, json.dumps([SAID]), json.dumps([SAID]), SAID)
+    _write_every_word()
     if local_only:
         _local_only()
 
@@ -215,12 +309,13 @@ async def test_a_project_shows_its_agents_and_chats_without_their_words(two_proj
     agents = json.loads(await _call(caller, "GET", "/api/agents", query={"project_id": "beta"}))["data"]["agents"]
 
     chat = next(row for row in project["conversations"] if row["id"] == "beta-agent")
-    assert (chat["title"] is not None) is shown
+    assert chat["title"] == (withheld or SAID)
     agent = next(row for row in agents if row["thread_id"] == "beta-agent")
-    assert (agent["display_name"] is not None, agent["active"]) == (True, True)
+    assert (agent["display_name"], agent["active"]) == (SAID, True)
     words = [agent[key] for key in
              ("responsibility", "responsibility_paths", "responsibility_domains", "coordination_notes")]
-    assert words == ([SAID, [SAID], [SAID], SAID] if shown else [None] * 4)
+    said = withheld or SAID
+    assert words == [said, [said], [said], said]
 
 
 @pytest.mark.asyncio
@@ -326,7 +421,17 @@ _NOT_ASKED = {
         "POST /api/threads/{thread_id}/corsia-agent-account", "POST /api/threads/{thread_id}/warm",
         "PUT /api/threads/{thread_id}/local-only", "PUT /api/threads/{thread_id}/vendor-account",
     },
-    "leaves out the words itself": {"GET /api/threads/{thread_id}/active-turn-state"},
+    "leaves out the words itself": {"GET /api/costs/summary", "GET /api/threads/{thread_id}/active-turn-state"},
+    "answers as ``conductor_api_words`` lets this agent read it": {
+        "GET /api/measurement/agent-kpis", "GET /api/measurement/agents", "GET /api/measurement/lessons",
+        "GET /api/measurement/no-task-calls", "GET /api/measurement/where-to-look", "GET /api/measurement/workflows",
+    },
+    "answers with figures and no chat's words": {
+        "GET /api/measurement/corrected-mistakes", "GET /api/measurement/cost", "GET /api/measurement/key-figures",
+        "GET /api/measurement/limits", "GET /api/measurement/models", "GET /api/measurement/series",
+        "GET /api/measurement/series/index",
+    },
+    "refuses an agent": {"GET /api/measurement/corrected-mistakes/list"},
     "asks about the project itself": {"GET /api/delegation/threads/{thread_id}/status"},
     "starts a chat or sends a message": {
         "POST /api/delegation/threads", "POST /api/delegation/threads/{thread_id}/send", "POST /api/threads",
@@ -342,7 +447,7 @@ _NOT_ASKED = {
     },
     "takes a file's bytes, not its path": {"POST /api/upload"},
     "the install, its devices, models and connected apps": {
-        "PUT /api/devices", "POST /api/devices/identity", "POST /api/devices/pair/finish", "POST /api/devices/pair/start",
+        "GET /api/mcp/servers", "PUT /api/devices", "POST /api/devices/identity", "POST /api/devices/pair/finish", "POST /api/devices/pair/start",
         "PUT /api/mcp/accounts/{account_id}/reach", "POST /api/mcp/import", "POST /api/mcp/servers",
         "PATCH /api/mcp/servers/{app_id}", "PUT /api/mcp/servers/{app_id}/reach", "PATCH /api/models/{model_id:path}/profile",
         "POST /api/providers/local/downloads", "POST /api/providers/local/setup", "PUT /api/relay/connection",
@@ -356,7 +461,7 @@ _NOT_ASKED = {
 
 
 def _names_a_chat_or_project(field: str) -> bool:
-    return field in {"target_id"} or field.endswith(("thread_id", "project_id"))
+    return field in {"target_id", "scope_id", "project", "agent"} or field.endswith(("thread_id", "project_id"))
 
 
 def test_every_call_that_names_a_chat_or_project_is_asked_or_listed_with_a_reason():

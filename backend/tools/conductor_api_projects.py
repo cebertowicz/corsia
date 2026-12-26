@@ -52,14 +52,15 @@ _CHAT_HISTORY = frozenset({
     ("GET", f"{_CHAT}/updates"),
     ("GET", f"{_CHAT}/context-snapshot/next-turn"),
     ("GET", "/api/doc-feedback/thread/{thread_id}"),
+    # Both answer with the chat's comment threads, whatever else they do.
+    ("POST", f"{_CHAT}/chat-comments"),
+    ("POST", f"{_CHAT}/chat-comment-threads"),
 })
-#: Routes that add to a chat's history or comments, or change what its agent is for.
+#: Routes that add to a chat's history, or change what its agent is for.
 _CHAT_CHANGES = frozenset({
     ("POST", f"{_CHAT}/checkpoints"),
     ("POST", f"{_CHAT}/checkpoints/{{checkpoint_id}}/cancel"),
     ("POST", f"{_CHAT}/system-message"),
-    ("POST", f"{_CHAT}/chat-comments"),
-    ("POST", f"{_CHAT}/chat-comment-threads"),
     ("POST", f"{_CHAT}/messages/{{message_id}}/comments/{{cid}}/viewed"),
     ("PATCH", "/api/agents/{thread_id}"),
     ("DELETE", "/api/agents/{thread_id}"),

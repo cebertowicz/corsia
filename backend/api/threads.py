@@ -8,6 +8,7 @@ thread_runtime.py.
 
 from __future__ import annotations
 
+import json
 import uuid
 from infra.time import utc_now_iso
 
@@ -61,6 +62,15 @@ _LIST_INTERNAL_COLUMNS = (
     "switch_requested_at",
 )
 
+#: The listed fields that nobody writes words in. An agent outside a chat's project gets only these
+#: as they are, so a column added later is withheld from it until it is named here.
+_LIST_FACTS = frozenset({
+    "agent_enabled", "agent_status", "archived_at", "archived_reason", "created_at", "dormant_at", "id",
+    "lifecycle_state", "local_only", "model", "parent_thread_id", "pending_model", "pinned", "profile", "project_id",
+    "purged_at", "reasoning_effort", "runtime_context_epoch", "spawned_by", "switch_operation_id", "switch_status",
+    "updated_at", "user_id",
+})
+
 
 @router.get("/threads")
 async def list_threads(token: str, archived: int = 0):
@@ -79,7 +89,7 @@ async def list_threads(token: str, archived: int = 0):
         # sets it, because every child it creates is a hidden subagent.
         # AP2 forbids re-introducing a semantic classification column that
         # could resurrect the old divergence.
-        from infra.project_fence import HistoryFence
+        from infra.project_fence import HistoryFence, withhold
         from infra.thread_confinement import Reader, hidden_clause, project_thread
 
         reader = Reader.from_user(user)
@@ -103,10 +113,10 @@ async def list_threads(token: str, archived: int = 0):
             coordination = []
             for row in rows:
                 item = fence.without_words(project_thread(reader, row), "switch_error", "last_message")
-                if fence.fences_project(item["project_id"]):  # search_history still titles a chat with a cut
-                    item["title"] = None
                 for column in _LIST_INTERNAL_COLUMNS:
                     item.pop(column, None)
+                # A chat with a cut keeps its title and what its agent is for, as search_history shows them.
+                item = withhold(item, fence.withheld_line(item["project_id"]), *item.keys() - _LIST_FACTS)
                 item['last_message'] = strip_answer_tags(item['last_message'])
                 item['archived'] = 1 if thread_is_explicitly_archived(row) else 0
                 if row['id'] in conductor_ids:
@@ -115,6 +125,15 @@ async def list_threads(token: str, archived: int = 0):
                 else:
                     projected.append(item)
             add_local_only_payload_fields([*projected, *coordination], db=db)
+            if fence.any_walled:  # the chat that keeps one of these local may be in another project
+                kept = [item for item in (*projected, *coordination) if item["local_only_inherited_from_thread_id"]]
+                homes = dict(db.execute(
+                    "SELECT id, project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps([item["local_only_inherited_from_thread_id"] for item in kept]),),
+                ).fetchall()) if kept else {}
+                for item in kept:
+                    line = fence.withheld_line(homes.get(item["local_only_inherited_from_thread_id"]))
+                    item.update(withhold(item, line, "local_only_inherited_from_title"))
             return projected, coordination
         finally:
             db.close()

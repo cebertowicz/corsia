@@ -13,7 +13,7 @@ from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
 from infra.conductor import conductor_title
-from infra.project_fence import HistoryFence
+from infra.project_fence import HistoryFence, withhold
 from infra.thread_confinement import Reader
 from infra.thread_titles import retitle_thread
 from infra.queries import get_project as _get_project
@@ -108,7 +108,7 @@ async def get_project(token: str, project_id: str):
         context_files = project_context_filenames(workspace_dir) if workspace_dir else []
         projected = _project_api_projection(project, db=db)
         # An agent of another project sees which chats there are, not what they are about.
-        fenced = HistoryFence.for_reader(Reader.from_user(user), db=db).fences_project(project_id)
+        line = HistoryFence.for_reader(Reader.from_user(user), db=db).withheld_line(project_id)
 
         db.close()
 
@@ -118,7 +118,7 @@ async def get_project(token: str, project_id: str):
                 (config.WORKSPACE / "projects").resolve(strict=False)
             ),
             "context_files": context_files,
-            "conversations": [{**dict(c), **({"title": None} if fenced else {})} for c in conversations],
+            "conversations": [withhold(dict(c), line, "title") for c in conversations],
         }
 
     result = await run_in_db(_query)
