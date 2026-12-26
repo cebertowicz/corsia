@@ -23,7 +23,7 @@ class DownloadedNotListed(RuntimeError):
     """The bytes are on disk but CORSIA could not finish listing the model."""
 
 
-async def _note_reachable(server_id: str) -> None:
+async def note_reachable(server_id: str) -> None:
     """Report the just-reached server as online before refreshing its catalog."""
     from infra.db_async import run_in_db
     from llm import network_discovery as nd
@@ -97,7 +97,7 @@ async def run(report: Callable[..., None], model: LocalModel) -> dict:
     server_id = await _managed_download(stage, model)
     # From here the bytes are on disk: a failure is "downloaded, not listed", never "couldn't download".
     try:
-        await _note_reachable(server_id)
+        await note_reachable(server_id)
         # An applied benchmark owns the one settings PUT and carries CORSIA's
         # required fields first. A missing/offline benchmark falls back to the
         # ordinary per-model writer without treating that best-effort step as a

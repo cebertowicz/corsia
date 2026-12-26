@@ -20,15 +20,16 @@ def is_managed_server(server_id: str) -> bool:
 
 
 def resolve_settings(cfg: dict) -> dict:
-    """Merge row metadata and stored credentials, with explicit configuration winning."""
+    """A launch's settings: row metadata and the stored key, with explicit configuration winning."""
     sid = cfg.get("server_id")
     base: dict = {}
     if sid:
         try:
-            from infra.key_store_servers import resolve_server
+            from infra.key_store_servers import ensure_server_key, resolve_server
             from llm.network_discovery import get_server_metadata
             base = get_server_metadata(sid) or {}
-            if stored_key := resolve_server(sid):
+            # Started with no saved key, CORSIA's own server would refuse CORSIA's sign-in.
+            if stored_key := ensure_server_key(sid) if is_managed_server(sid) else resolve_server(sid):
                 base["api_key"] = stored_key
         except Exception as e:
             log.warning("server metadata lookup failed for %s: %s", sid, e)

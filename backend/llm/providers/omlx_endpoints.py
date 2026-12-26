@@ -83,6 +83,10 @@ class OmlxAdminError(RuntimeError):
     """An admin call could not be made; the message is fixed and safe to show."""
 
 
+class OmlxSignInError(OmlxAdminError):
+    """oMLX has no use for the saved key, or none is saved: asking again fails the same way."""
+
+
 # oMLX 0.4.1 admin routes (``require_admin``, omlx/admin/auth.py) accept only the
 # ``omlx_admin_session`` cookie that ``POST /admin/api/login`` sets; they never
 # accept the Bearer key. The cookie is a secret like the key: it lives here, in
@@ -117,10 +121,10 @@ async def _login(admin: str, key: str) -> str:
     except Exception:
         raise OmlxAdminError("oMLX is unreachable") from None
     if response.status_code != 200:
-        raise OmlxAdminError(f"oMLX admin sign-in failed (oMLX HTTP {response.status_code})")
+        raise OmlxSignInError(f"oMLX admin sign-in failed (oMLX HTTP {response.status_code})")
     cookie = response.cookies.get(_SESSION_COOKIE)
     if not cookie:
-        raise OmlxAdminError("oMLX admin sign-in failed")
+        raise OmlxSignInError("oMLX admin sign-in failed")
     return cookie
 
 
@@ -152,7 +156,7 @@ async def admin_request(
         raise OmlxAdminError(NO_ENDPOINT)
     key = await _admin_key(cfg)
     if not key:
-        raise OmlxAdminError(ADMIN_KEY_NEEDED)
+        raise OmlxSignInError(ADMIN_KEY_NEEDED)
     slot = (str(cfg.get("server_id") or admin), _key_digest(key))
     stale: str | None = None
     for _attempt in range(2):
