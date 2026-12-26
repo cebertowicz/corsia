@@ -75,13 +75,14 @@ def reaches_paused_agent(row) -> bool:
 
 
 def waits_on_resume(db, plan) -> bool:
-    """Whether a paused worker's stop is left to its resume, not told to its parent.
+    """Whether a paused worker's stop is kept from its parent until someone resumes it.
 
-    A resume restarts a worker that still has work it can do, so that worker has
-    not stopped. A pause on the worker alone is not lifted by its parent: the
-    news would start a Turn of a parent still running. Paused together, a worker
-    left with only work it set aside has stopped, and its parent reads that in
-    its next digest (#5025).
+    Paused together, a worker left with only work it set aside has stopped, and
+    its parent reads that in its next digest (#5025). One that still has work it
+    can do has not stopped: the resume restarts it, unless it was idle when the
+    pause arrived (#5104). A pause on the worker alone is not lifted by its
+    parent, and the news would start a Turn of a parent still running, so that
+    parent is not told, then or at the resume (#5105).
     """
     from plans import projections
 
