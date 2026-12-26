@@ -28,7 +28,7 @@ from infra.failure_reference import new_reference
 from infra.https_context import certificate_list, client_context
 from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
-from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
+from tools.private_runtime_files import CLI_INSTALLER_DIR, write_private_file
 
 router = APIRouter(prefix="/api/providers/cli", tags=["providers"])
 log = logging.getLogger(__name__)
@@ -147,18 +147,11 @@ def _download_script(vendor: str) -> Path:
 
 def _private_file(data: bytes, suffix: str) -> Path:
     """Write one file the installer run needs where only this user can read it."""
-    path: Path | None = None
     try:
-        descriptor, raw_path = private_mkstemp(CLI_INSTALLER_DIR, prefix="corsia-cli-install-", suffix=suffix)
-        path = Path(raw_path)
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(data)
+        return write_private_file(CLI_INSTALLER_DIR, data, prefix="corsia-cli-install-", suffix=suffix)
     except OSError as exc:
         log.exception("CLI installer file could not be written to a temp file")
-        if path is not None:
-            path.unlink(missing_ok=True)
         raise InstallerFailure(INSTALLER_STOPPED) from exc
-    return path
 
 
 def _installer_env(certificates: Path | None = None) -> dict[str, str]:

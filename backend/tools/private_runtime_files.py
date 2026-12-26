@@ -60,6 +60,19 @@ def private_mkstemp(name: str, *, prefix: str, suffix: str) -> tuple[int, str]:
     return tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=private_runtime_dir(name))
 
 
+def write_private_file(name: str, data: bytes, *, prefix: str, suffix: str) -> Path:
+    """Write ``data`` to a new 0600 file inside the private directory ``name``; a failure leaves no file."""
+    descriptor, raw_path = private_mkstemp(name, prefix=prefix, suffix=suffix)
+    path = Path(raw_path)
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def private_mkdtemp(name: str, *, prefix: str) -> tempfile.TemporaryDirectory[str]:
     """Create a self-cleaning 0700 staging directory inside the private directory ``name``."""
     return tempfile.TemporaryDirectory(prefix=prefix, dir=private_runtime_dir(name))
