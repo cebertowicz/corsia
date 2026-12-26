@@ -24,7 +24,7 @@ def _iter_comments(source: str):
         for tok in tokens:
             if tok.type == tokenize.COMMENT:
                 yield tok.start[0], tok.start[1] + 1, tok.string
-    except (tokenize.TokenizeError, IndentationError):
+    except (tokenize.TokenError, IndentationError):
         return
 
 

@@ -307,28 +307,28 @@
 			}
 			if (!open) openHighlight(ids, hit, row);
 		};
+		// In the column the thread is already on screen, so the first Escape no layer above has used lets the picked card go, as in a document's margin, and
+		// focus in the card goes back to its highlight. An unsent reply stays in the card. On the window, as the composer's sheet takes its Escape on the document.
+		const releaseOnEscape = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape' || event.defaultPrevented || !marginComments || open || !selectedCommentId) return;
+			const released = selectedCommentId, inCard = !!document.querySelector(`.chat-margin [data-comment-uuid="${CSS.escape(released)}"]`)?.contains(document.activeElement);
+			selectedCommentId = null; returnFocus = null;
+			if (inCard) commentHighlight(messageRoot(), released)?.focus({ preventScroll: true });
+		};
 		const keydown = (event: KeyboardEvent) => {
-			// In the column the thread is already on screen, so the first Escape lets the picked card go, as it does in a document's margin,
-			// and focus in the card goes back to the text it came from: its highlight. An unsent reply stays in the card.
-			if (event.key === 'Escape' && marginComments && !open && selectedCommentId) {
-				const released = selectedCommentId, inCard = !!document.querySelector(`.chat-margin [data-comment-uuid="${CSS.escape(released)}"]`)?.contains(document.activeElement);
-				selectedCommentId = null; returnFocus = null;
-				if (inCard) commentHighlight(messageRoot(), released)?.focus({ preventScroll: true });
-				return;
-			}
 			if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement | null)?.matches('[data-comment-ids][role="button"]')) {
 				event.preventDefault(); (event.target as HTMLElement).click();
 			}
 		};
 		document.addEventListener('pointerdown', press, true); document.addEventListener('click', click);
-		document.addEventListener('keydown', keydown);
+		document.addEventListener('keydown', keydown); window.addEventListener('keydown', releaseOnEscape);
 		document.addEventListener('chat-comment-reply', replyClick);
 		observer = new MutationObserver(records => {
 			if (!painting && transcriptTextChanged(records)) schedule();
 		});
 		const root = messageRoot();
 		if (root) observer.observe(root, { childList: true, subtree: true, characterData: true });
-		return () => { for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); document.removeEventListener('chat-comment-reply', replyClick); };
+		return () => { for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); window.removeEventListener('keydown', releaseOnEscape); document.removeEventListener('chat-comment-reply', replyClick); };
 	});
 	function replyInThread(note: string, inputId: string): Promise<void> {
 		// The row this thread opened on may have been replaced or removed while the reply was being typed.

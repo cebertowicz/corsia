@@ -11,11 +11,6 @@ this schema or a current pre-commit/CI gate.
 | File | Owner | Role |
 |------|-------|------|
 | `tools/antipatterns/default-config.toml` | the package | shipped defaults; edit only via PR |
-| `.antipatterns.toml` (repo root) | the repo | per-repo overrides (optional) |
-
-Per-repo overrides shallow-merge over defaults. Per-rule subsections deep-merge:
-a repo can override one rule's `severity` without redeclaring all its other
-fields.
 
 ## Top-level shape
 
@@ -39,10 +34,10 @@ exclude_globs = [...]          # rule-specific exclusions, layered on global
 
 1. Rule's hardcoded default (in `rules/<rule>.py`).
 2. `tools/antipatterns/default-config.toml` `[rules.<rule>].severity`.
-3. `.antipatterns.toml` `[rules.<rule>].severity`.
 
-The engine canonicalizes severity per-finding to whatever the merged config
-resolves to.
+The engine canonicalizes severity per-finding to whatever the config
+resolves to. A rule that raises is reported as an `error` finding, whatever its
+own severity, so the gate fails until the rule is fixed.
 
 ## Per-rule fields
 

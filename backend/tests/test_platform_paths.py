@@ -59,6 +59,11 @@ def test_app_folder_name_is_one_value_across_the_app_launcher_and_backend():
     launcher_folder = re.findall(r"^CORSIA_APP_FOLDER=(\S+)$", launcher, re.M)
 
     assert rust_folder == launcher_folder == [paths.APP_FOLDER] == ["CORSIA"]
+    # Start fresh moves a source install's data from the folder the backend gives it.
+    rust_source_state = re.findall(
+        r'^pub\(crate\) const SOURCE_STATE_DIRECTORY: &str = "([^"]*)";$', rust, re.M
+    )
+    assert rust_source_state == [paths.SOURCE_STATE_DIRECTORY]
     # The bundled lifecycle script asks the backend for every app path rather
     # than spelling the folder a fourth time.
     assert "Application Support" not in app_mode

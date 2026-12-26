@@ -396,10 +396,15 @@ async def _wait_child_launch(world, child: str) -> list[str] | None:
     return None
 
 
-async def _exit_process(world) -> None:
-    """End the worker's Claude Code process, as a crash or an idle close would, and forget the argv."""
+async def _exit_process(world, child: str) -> None:
+    """End the worker's Claude Code process once its first turn is over, as an idle close would, and forget the argv.
+
+    This drops the live entry itself, so nothing would close a turn still open here, and a follow-up
+    would stay queued behind it.
+    """
     from subagents.cc_runtime_state import _LIVE
 
+    assert await _wait(lambda: _answers(child) == 1 and _all_done()), "the worker's first turn never finished"
     for thread_id in _LIVE.ids():
         live = _LIVE.pop(thread_id, None)
         terminate = getattr(getattr(live, "session", None), "terminate", None)
@@ -442,7 +447,7 @@ def _all_done() -> bool:
 async def test_a_follow_up_after_the_process_exited_starts_it_at_the_saved_level(world, level):
     child = json.loads(await _task(effort=level))["thread_id"]
     assert await _wait_argv(world)
-    await _exit_process(world)
+    await _exit_process(world, child)
 
     assert not (await _follow_up(child)).startswith("Error")
     argv = await _wait_child_launch(world, child)
@@ -456,7 +461,7 @@ async def test_a_follow_up_to_a_worker_with_no_level_starts_its_process_as_today
     child = json.loads(await _task())["thread_id"]
     first = await _wait_argv(world)
     assert "--effort" not in first
-    await _exit_process(world)
+    await _exit_process(world, child)
 
     assert not (await _follow_up(child)).startswith("Error")
     argv = await _wait_child_launch(world, child)

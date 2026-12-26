@@ -237,8 +237,10 @@ async def test_reminder_skips_an_error_result_and_waits_for_a_plain_one(deleg_db
 @pytest.mark.asyncio
 async def test_replayed_reminder_renders_unchanged(deleg_db):
     """The stored reminded result is what every later render returns, byte for byte."""
-    from core.message_history import _tool_history_message
+    from history.adapters import to_native_history
+    from history.messages import _portable_message
     from infra.queries import insert_message
+    from test_tool_result_projection import _projection
 
     identity = _start_human_turn(deleg_db)
     _settle(deleg_db, identity.turn_id, 4)
@@ -253,8 +255,10 @@ async def test_replayed_reminder_renders_unchanged(deleg_db):
     deleg_db.commit()
     row = dict(deleg_db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone())
 
-    first = _tool_history_message(row, tool_result_budget_tokens=None)["content"]
-    again = _tool_history_message(row, tool_result_budget_tokens=None)["content"]
+    row["_meta"] = json.loads(row["metadata"])
+    projection = _projection(_portable_message(row, identity.turn_id))
+    first = to_native_history(projection)[-1]["content"]
+    again = to_native_history(projection)[-1]["content"]
     assert first == again == reminded
 
 

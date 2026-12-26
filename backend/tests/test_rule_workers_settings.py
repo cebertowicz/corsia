@@ -114,7 +114,6 @@ async def test_base_settings_reach_the_worker_and_are_recorded(world, spawned):
     settings = _kept(rule)["settings"]
     assert (settings["model"], settings["effort"], settings["max_turns"], settings["time_limit_minutes"],
             settings["profile"]) == ("claude-code/sonnet", "high", 200, 30, None)
-    assert settings["started_at"]
 
 
 @pytest.mark.asyncio
@@ -360,14 +359,14 @@ async def test_a_harness_with_no_turn_cap_gets_none_and_the_record_says_so(world
 
 
 def _backdate(rule: str, minutes: int) -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import timedelta
 
     from infra.database import write_transaction
+    from infra.time import utc_now
 
-    kept = _kept(rule)
-    kept["settings"]["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
     with write_transaction(None, scope="rule_worker_backdate") as db:
-        db.execute("UPDATE event_route_decisions SET run_input=? WHERE rule_id=?", (json.dumps(kept), rule))
+        db.execute("UPDATE active_turns SET started_at=? WHERE thread_id=?",
+                   ((utc_now() - timedelta(minutes=minutes)).isoformat(), starts(rule)[0][3]))
 
 
 @pytest.mark.asyncio

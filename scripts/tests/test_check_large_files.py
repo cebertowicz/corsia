@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from check_large_files import MAX_BYTES, main  # noqa: E402
+from check_large_files import ALLOWLIST, MAX_BYTES, is_allowlisted, main  # noqa: E402
 
 
 def _write(path: Path, size: int) -> str:
@@ -29,7 +29,19 @@ def test_file_at_limit_passes(tmp_path):
 
 def test_allowlisted_file_passes(tmp_path):
     big = _write(tmp_path / "icon.png", MAX_BYTES + 1)
-    assert main([big], allowlist={"*/icon.png": "shipped asset"}) == 0
+    assert main([big], allowlist={f"{tmp_path}/*.png": "shipped asset"}) == 0
+
+
+def test_entry_covers_its_own_folder_only():
+    entry = {"docs/*.png": "screenshots"}
+    assert is_allowlisted("docs/activity.png", entry)
+    assert not is_allowlisted("docs/guides/activity.png", entry)
+    assert not is_allowlisted("other/docs/activity.png", entry)
+
+
+def test_shipped_subfolders_have_their_own_entries():
+    assert is_allowlisted("docs/readme/measurement-dashboard.png", ALLOWLIST)
+    assert is_allowlisted("desktop/src-tauri/icons/light/icon.png", ALLOWLIST)
 
 
 def test_base_mode_flags_added_file(tmp_path, monkeypatch):

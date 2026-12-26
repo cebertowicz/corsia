@@ -34,20 +34,13 @@ from tools.google_email import GATE as EMAIL_GATE
 from tools.messages_draft_tools import MessagesDraftTool
 
 
-def _refusal(path: str) -> str:
-    """The one refusal a save over an unread change gets, exactly."""
-    return (
-        f"Not saved: this draft changed since you last read it, maybe by the person. "
-        f"Read it with read_file ({path}), keep what they changed, then save again with this draft_id."
-    )
-
-
-def _changed_while_saving(path: str) -> str:
-    """What a save of an open draft says when the draft changed under it, exactly."""
-    return (
-        f"The draft changed while it was being saved, so it is not recorded. "
-        f"Read it with read_file ({path}), keep what changed, then save again with this draft_id."
-    )
+#: The one refusal a save over an unread change gets, exactly.
+REFUSAL = (
+    "Not saved: this draft changed since you last read it, maybe by the person. "
+    "Read it, keep what they changed, then save again with this draft_id."
+)
+#: What a save says when the draft changed under it, exactly. Saving again then gets ``REFUSAL``.
+CHANGED_WHILE_SAVING = "The draft changed while it was being saved, so it is not recorded. Save it again."
 
 
 def _row_state(draft_id: str) -> dict:
@@ -86,7 +79,7 @@ async def test_1_email_an_agent_save_over_the_persons_edit_is_refused(mail):
     out = await EmailDraftTool().execute(
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="The agent's stale text.", draft_id=first["draft_id"])
-    assert out == f"Error: {_refusal(first['path'])}"
+    assert out == f"Error: {REFUSAL}"
     assert "stale text" not in path.read_text()
     assert "Changed by the person." in path.read_text()
     assert _row_state(first["draft_id"]) == before
@@ -102,7 +95,7 @@ async def test_1_invite_an_agent_save_over_the_persons_edit_is_refused(mail):
     again = await CalendarDraftInviteTool().execute(
         _thread_id=mail.thread, account_id=mail.account, description="Bring a sandwich.",
         draft_id=first["draft_id"], **INVITE)
-    assert again == f"Error: {_refusal(first['path'])}"
+    assert again == f"Error: {REFUSAL}"
     assert "Changed by the person." in path.read_text()
     assert _row_state(first["draft_id"]) == before
 
@@ -115,7 +108,7 @@ async def test_1_message_an_agent_save_over_the_persons_edit_is_refused(env, wor
     path.write_text(path.read_text().replace("hello there", "hello there Changed by the person."))
     again = await MessagesDraftTool().execute(
         _thread_id=THREAD, chat_id="1", body="the agent's stale text", draft_id=first["draft_id"])
-    assert again == f"Error: {_refusal(first['path'])}"
+    assert again == f"Error: {REFUSAL}"
     assert "stale text" not in path.read_text()
     assert "Changed by the person." in path.read_text()
     assert _row_state(first["draft_id"]) == before
@@ -207,7 +200,7 @@ async def test_3_a_draft_open_in_the_live_editor_keeps_what_the_person_typed(mai
         out = await EmailDraftTool().execute(
             _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
             subject="Lunch", body="The agent's stale text.", draft_id=first["draft_id"])
-        assert out == f"Error: {_refusal(first['path'])}"
+        assert out == f"Error: {REFUSAL}"
         assert "Typed by the person." in entry.live.text
         assert "stale text" not in entry.live.text
     finally:
@@ -236,12 +229,19 @@ async def test_3_typing_between_the_comparison_and_the_write_still_survives(mail
         out = await EmailDraftTool().execute(
             _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
             subject="Lunch", body="Noon works? Plus a line.", draft_id=first["draft_id"])
-        assert out == f"Error: {_changed_while_saving(first['path'])}", out
+        assert out == f"Error: {CHANGED_WHILE_SAVING}", out
         # The live lane merges or refuses the write; either way the person's words stay and
         # the merge is not recorded as the agent's save.
         text = entry.live.text
         assert "Raced by the person." in text
         assert _row(first["draft_id"])["recorded_revision"] == first["revision"]
+        # Saving again as told, without a read, is refused and says to read it.
+        monkeypatch.setattr(reviewed_drafts, "WriteFileTool", real)
+        again = await EmailDraftTool().execute(
+            _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
+            subject="Lunch", body="Noon works? Plus a line.", draft_id=first["draft_id"])
+        assert again == f"Error: {REFUSAL}", again
+        assert "Raced by the person." in entry.live.text
     finally:
         await manager.close()
 
@@ -265,14 +265,14 @@ async def test_4_after_a_failed_send_the_agent_cannot_save_its_old_text_over_the
     out = await EmailDraftTool().execute(
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
-    assert out == f"Error: {_refusal(first['path'])}"
+    assert out == f"Error: {REFUSAL}"
     assert "Changed by the person." in path.read_text()
     # As after a restart, with the in-memory reads emptied, the same refusal.
     draft_reads.clear_all()
     again = await EmailDraftTool().execute(
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
-    assert again == f"Error: {_refusal(first['path'])}"
+    assert again == f"Error: {REFUSAL}"
 
 
 async def test_5_after_a_failed_send_the_person_sends_their_version(mail, monkeypatch):
@@ -302,7 +302,7 @@ async def test_6_an_agent_that_read_before_the_person_edited_again_is_refused(ma
     out = await EmailDraftTool().execute(
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
-    assert out == f"Error: {_refusal(first['path'])}"
+    assert out == f"Error: {REFUSAL}"
     assert "Changed by the person." in path.read_text()
 
 
@@ -320,7 +320,7 @@ async def test_6_reading_some_of_a_draft_is_not_reading_it(mail):
     for part in ({"limit": 1}, {"offset": 3}):  # line 2 is never shown
         read = await reader.execute(path=str(path), _thread_id=mail.thread, **part)
         assert not read.startswith("Error"), read
-        assert await save() == f"Error: {_refusal(first['path'])}"
+        assert await save() == f"Error: {REFUSAL}"
     # The one line left makes it a read of the whole draft.
     await reader.execute(path=str(path), _thread_id=mail.thread, offset=2, limit=1)
     out = await save()
@@ -339,11 +339,7 @@ async def test_6_a_long_draft_is_read_only_once_every_part_of_it_was_shown(mail,
     first = json.loads(await save())
     path = mail.workspace / first["path"]
     path.write_text(path.read_text().replace("Noon works?", "Noon works? Changed by the person."))
-    refused = (
-        f"Error: Not saved: this draft changed since you last read it, maybe by the person. It is too long for one read: "
-        f"read all of it with read_file ({first['path']}), using offset and limit, in parts small enough to come back uncut, "
-        f"keep what they changed, then save again with this draft_id."
-    )
+    refused = f"Error: {REFUSAL}"
     await _read_now(path, mail.thread)
     assert await save(draft_id=first["draft_id"]) == refused
     assert "Changed by the person." in path.read_text()
@@ -368,7 +364,7 @@ async def test_6_parts_of_two_versions_are_not_a_read_of_either(mail):
     out = await EmailDraftTool().execute(
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
-    assert out == f"Error: {_refusal(first['path'])}"
+    assert out == f"Error: {REFUSAL}"
 
 
 @pytest.mark.parametrize("edited", [True, False])
@@ -385,7 +381,7 @@ async def test_6_converting_an_old_draft_never_counts_the_persons_edit_as_the_ag
         _thread_id=mail.thread, account_id=mail.account, to=["sam@example.com"],
         subject="Lunch", body="Noon works?", draft_id=first["draft_id"])
     if edited:
-        assert out == f"Error: {_refusal(first['path'])}"
+        assert out == f"Error: {REFUSAL}"
         assert "Changed by the person." in path.read_text()
     else:
         assert not out.startswith("Error"), out
@@ -483,7 +479,16 @@ async def test_9_a_target_only_change_also_stops_the_checked_send(mail):
 # --- 10. two sends of one version --------------------------------------------------------------
 
 
-async def test_10_two_sends_of_one_version_send_once(mail):
+async def test_10_two_sends_of_one_version_send_once(mail, monkeypatch):
+    """Both sends pass the check on the open draft before either takes it, so only taking it can stop one."""
+    prepare, both_checked = EmailSendTool._prepare, asyncio.Barrier(2)
+
+    async def check_together(self, *args):
+        prepared = await prepare(self, *args)
+        await both_checked.wait()
+        return prepared
+
+    monkeypatch.setattr(EmailSendTool, "_prepare", check_together)
     _no_turn(mail.thread)
     first = await _draft(mail)
     results = await asyncio.gather(

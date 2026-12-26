@@ -99,7 +99,7 @@ def _operation_schema(
                 "description": "Stable retry key for this one logical action.",
             },
             "operation": _operation_field(
-                operations, required_fields, operation_preamble,
+                operations, required_fields, operation_fields, operation_preamble,
             ),
             "params": {
                 "type": "object",
@@ -125,14 +125,17 @@ def _operation_schema(
 
 
 def _operation_field(
-    operations: list[str], required_fields: dict[str, set[str]], preamble: str,
+    operations: list[str],
+    required_fields: dict[str, set[str]],
+    accepted_fields: dict[str, set[str]],
+    preamble: str,
 ) -> dict[str, Any]:
     """Publish the operation enum with each operation's required keys."""
     return {
         "type": "string",
         "enum": operations,
         "description": operation_description(
-            operations, required_fields, preamble=preamble,
+            operations, required_fields, accepted_fields, preamble=preamble,
         ),
     }
 

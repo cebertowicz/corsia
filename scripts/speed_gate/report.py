@@ -45,6 +45,10 @@ def render(current: dict, verdict: ratchet.Verdict, baseline: dict, *, report_on
         lines += ["### Required action", "",
                   "Fix a regression, or re-record the changed cost in this PR with a reason:", "",
                   f"`{UPDATE_BASELINE_COMMAND}`", ""]
+        if any(item.kind == "ceiling" for item in failing):
+            lines += ["Re-recording does not clear a ceiling: bring the route under it. If a cost over a global ceiling "
+                      "is intended, re-record, then add the route to `grandfathered` in the baseline file by hand and "
+                      "say why in the file's `reason`.", ""]
     removed = [item for item in verdict.findings if item.kind == "removed"]
     if removed:
         lines += ["### Routes no longer in the application (drop them from the baseline)", ""]

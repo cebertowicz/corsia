@@ -117,8 +117,9 @@ class PasswordReadGuard:
 
 
 # A document stays read-guarded independently of whether any step is open, and a thread keeps one guard
-# per document it has guarded: leaving a tab never lifts it, and a loader id never recurs, so a new
-# document is never over-refused. Cleared when the thread's browser closes.
+# per document it has guarded: leaving a tab never lifts it. A new document always has a new loader id, so it is
+# never over-refused; a loader id recurs only when the same document is shown again.
+# Cleared when the thread's browser closes.
 _guarded_visits: dict[str, dict[str, PasswordReadGuard]] = {}
 
 

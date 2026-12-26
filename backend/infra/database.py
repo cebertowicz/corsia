@@ -37,13 +37,13 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # CORSIA_ADMISSION_* (errorcode=None) apart. _log_database_lock, write_admission.sqlite_errorname_tag
 # and write_admission._log_slow_wait, plus write_lock_window, are that fix's acceptance evidence: delete them in the change
 # that settles it (24 h of production with zero in-process lock refusals), and no later than
-# 2026-12-14.
+# 2027-01-15.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
 # holding callers (hold_callers), inclusive timings and process CPU, page-ins and block I/O (db_hold_spans).
-# Spans: digest, status, commit, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched, and an upgrade's backup_sync, backup_clone, backup_open, backup_fold, step_<from version> and validate; status can nest in digest.
+# Spans: digest, status, commit, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched, account_holds, and an upgrade's backup_sync, backup_clone, backup_open, backup_fold, step_<from version> and validate; status can nest in digest.
 # Delete them together once production logs show no hold over
 # WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2027-01-15.
-# Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one: (2) moved from 2026-12-14 to 2027-01-15: write holds of 1 to 4.4 s with no CPU were still logged on Dec 20, 2026, and their cause is not yet named.
+# Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one: (2) moved from 2026-12-14 to 2027-01-15: write holds of 1 to 4.4 s with no CPU were still logged on Dec 20, 2026, and their cause is not yet named. (1) moved from 2026-12-14 to 2027-01-15: in-process admission refusals still occurred on Dec 25, 2026 (one 38 s hold refused four callers), so its settle condition is not met, and the per-minute window line is read together with the slow-hold warning.
 WRITE_TRANSACTION_SLOW_SECONDS = 1.0
 
 
@@ -59,7 +59,7 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
         cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
                if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
         log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s", scope, held_for,
-                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_usage(started_usage))
+                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage))
 
 
 def is_lock_refusal(error: BaseException) -> bool:
@@ -347,31 +347,31 @@ def initialize_schema(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def init_db():
-    """Create the current schema, or migrate an older database forward to it."""
+def init_db() -> str:
+    """Create or migrate the schema, then return each step's seconds for the start-up log (#3978)."""
+    step = startup_progress.StepTimes()
     conn = get_db()
-    initialize_schema(conn)
+    step("upgrade", initialize_schema, conn)
     # Before serving, where the migrations ran: never inside a request.
     from core.node_usage_groups import ensure as ensure_node_usage_groups
-    ensure_node_usage_groups(conn)
-
-    conn.close()
+    step("usage_groups", ensure_node_usage_groups, conn)
+    step("close", conn.close)
 
     from connections import seed_builtin_connections
-    seed_builtin_connections()
-
+    step("connections", seed_builtin_connections)
     from events.observe_rules import sync_shipped_rules
-    sync_shipped_rules(get_db())
+    step("observe_rules", sync_shipped_rules, get_db())
     from events.connectors.github_screen.install import sync as sync_github_screen
-    sync_github_screen(get_db())
+    step("github_screen", sync_github_screen, get_db())
 
     from infra.subagent_caps import seed_subagent_caps
-    seed_subagent_caps()
+    step("subagent_caps", seed_subagent_caps)
 
     from infra.config import WORKSPACE
     from infra.corsia_agent_role_files import carry_workspace_conductor_role_files
-    carry_workspace_conductor_role_files(WORKSPACE)
-    startup_progress.mark("recovering")
+    step("role_files", carry_workspace_conductor_role_files, WORKSPACE)
+    step("progress", startup_progress.mark, "recovering")
+    return str(step)
 
 
 def _init_fts(conn: sqlite3.Connection) -> None:

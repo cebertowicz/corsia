@@ -68,11 +68,12 @@ def test_codex_terminal_calls_the_shared_hook_unless_interrupted(
     parent (F1), matching the Claude Code seam. Only an interrupt skips it."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread(f"codex-plan-{expected_calls}-{event['kind']}")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -122,11 +123,12 @@ def test_codex_turn_failed_carries_the_error_text_to_plan_liveness(isolated_db):
     """
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread("codex-plan-auth-error")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -166,11 +168,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
     """A plan-side failure must never hide the user-visible failure marker."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime, codex_runtime_events
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread(f"codex-plan-order-{event['kind']}")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -227,11 +230,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 def test_codex_terminal_surfaces_plan_completion_failure(isolated_db):
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = mk_thread("codex-plan-write-failure")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,

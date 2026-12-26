@@ -295,6 +295,7 @@ WAKE_CHIPS = {
     "plan.revision_requested": "Returned work was rejected",
     "plan.review_passed": "A review passed",
     "plan.review_failed": "A review failed; its revision is yours",
+    "plan.review_moved_on": "Delegated worker stopped and is waiting on you",
     "plan.intent_revised": "A task’s goal changed",
     "plan.intent_input": "You commented on or changed a page being worked on",
     "plan.page_input": "Another agent commented on or changed a page being worked on",

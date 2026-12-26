@@ -42,6 +42,11 @@ def _version_208() -> sqlite3.Connection:
 _FIXTURES = {208: _version_208}
 # The guard and body-pin proof share this mapping so neither can drift.
 _PINNED_BODIES = {
+    235: '''
+    def step(conn):
+        conn.execute(CREATE_TABLE)
+        conn.execute(CREATE_INDEX)
+    ''',
     209: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -184,7 +189,7 @@ _PINNED_BODIES = {
             return
         conn.execute(CREATE_NOTE_INDEX)
     ''',
-    235: '''
+    236: '''
     def step(conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "activity_rank_nudges" not in tables:
@@ -439,7 +444,7 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "ON dead_letter_events(internal_event, external_id)"
     )
 
-    from infra.migration_235_to_236_activity_reviews import COLUMNS as REVIEW_COLUMNS
+    from infra.migration_236_to_237_activity_reviews import COLUMNS as REVIEW_COLUMNS
     assert REVIEW_COLUMNS == (
         ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
         ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),
