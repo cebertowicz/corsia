@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from tools.base import Tool
@@ -61,10 +62,12 @@ class WriteKnowledgeTool(Tool):
         }
 
     async def execute(self, title: str, body: str, category: str, tags: list[str] | None = None, **kwargs: Any) -> str:
-        from memory.knowledge_base import write_entry
+        from memory.knowledge_base import entry_target, write_entry
 
         try:
-            result = write_entry(title=title, body=body, category=category, tags=tags or [])
+            # Judging a link reads the database, so it runs off the event loop.
+            target = await asyncio.to_thread(entry_target, title, category, kwargs.get("_thread_id"))
+            result = write_entry(title=title, body=body, category=category, tags=tags or [], target=target)
             action = result["action"]
             return (
                 f"Knowledge entry {action} (id: {result['id']})\n"
@@ -125,7 +128,9 @@ class SearchKnowledgeTool(Tool):
     async def execute(self, query: str, category: str | None = None, limit: int = 10, **kwargs: Any) -> str:
         from memory.knowledge_base import search_entries
 
-        results = search_entries(query=query, category=category, limit=limit)
+        results = await asyncio.to_thread(
+            search_entries, query=query, category=category, limit=limit, thread_id=kwargs.get("_thread_id"),
+        )
 
         if not results:
             scope = f" in category '{category}'" if category else ""
@@ -177,7 +182,7 @@ class ListKnowledgeTool(Tool):
     async def execute(self, category: str | None = None, **kwargs: Any) -> str:
         from memory.knowledge_base import list_entries
 
-        entries = list_entries(category=category)
+        entries = await asyncio.to_thread(list_entries, category=category, thread_id=kwargs.get("_thread_id"))
 
         if not entries:
             scope = f" in category '{category}'" if category else ""

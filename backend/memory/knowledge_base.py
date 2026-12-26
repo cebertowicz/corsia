@@ -24,6 +24,14 @@ def _kb_dir(category: str) -> Path:
     return d
 
 
+def _open_paths(paths: list[Path], thread_id: str | None) -> list[Path]:
+    """The ``paths`` this thread's own file tools could open; links lead some elsewhere."""
+    from core.context_links import judged_targets
+
+    judged = judged_targets(paths, root=KB_ROOT, thread_id=thread_id, db=None)
+    return [path for path in paths if judged[path] is not None]
+
+
 def _slugify(text: str) -> str:
     """Convert a title to a filesystem-safe slug."""
     slug = text.lower().strip()
@@ -85,26 +93,45 @@ def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         return {}, content
 
 
+def entry_target(title: str, category: str, thread_id: str | None) -> Path:
+    """Where this entry is saved, or a ValueError when ``thread_id`` could not write there itself."""
+    from core.context_links import NOT_WRITABLE, judged_targets
+
+    if category not in VALID_CATEGORIES:
+        raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
+    file_path = KB_ROOT / category / f"{_slugify(title)}.md"
+    target = judged_targets(
+        [file_path], root=KB_ROOT, thread_id=thread_id, db=None, for_write=True,
+    )[file_path]
+    if target is None:
+        raise ValueError(
+            f"the entry this would save {NOT_WRITABLE}; use another title, "
+            "or another category if that is refused too"
+        )
+    return target
+
+
 def write_entry(
     title: str,
     body: str,
     category: str,
     tags: list[str] | None = None,
+    target: Path | None = None,
 ) -> dict[str, str]:
-    """Write a knowledge entry to the filesystem."""
-    if category not in VALID_CATEGORIES:
-        raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
+    """Write a knowledge entry to ``target``, from ``entry_target``. Without one, no link is followed."""
+    # Written where it was judged, before anything is created, and not through the link again.
+    target = target or entry_target(title, category, None)
 
     tags = [str(tag) for tag in (tags or [])]
     now = utc_now_iso()
     entry_id = str(uuid.uuid4())[:8]
     slug = _slugify(title)
-    category_dir = _kb_dir(category)
-    file_path = category_dir / f"{slug}.md"
+    file_path = KB_ROOT / category / f"{slug}.md"
+    _kb_dir(category)
 
     action = "created"
-    if file_path.exists():
-        existing_content = file_path.read_text(encoding="utf-8")
+    if target.exists():
+        existing_content = target.read_text(encoding="utf-8")
         existing_meta, _ = _parse_frontmatter(existing_content)
         entry_id = existing_meta.get("id", entry_id)
         created_at = existing_meta.get("created_at", now)
@@ -126,7 +153,7 @@ def write_entry(
     if action == "updated":
         from doceditor.comment_snapshots import adopt_before_write
         adopt_before_write(file_path, before=existing_content)
-    file_path.write_text(frontmatter + f"# {title}\n\n{body}\n", encoding="utf-8")
+    target.write_text(frontmatter + f"# {title}\n\n{body}\n", encoding="utf-8")
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
@@ -141,20 +168,21 @@ def search_entries(
     query: str,
     category: str | None = None,
     limit: int = 10,
+    thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Search knowledge entries by keyword."""
+    """Search by keyword the knowledge entries ``thread_id`` could open itself."""
     search_root = KB_ROOT / category if category else KB_ROOT
-    if not search_root.exists():
+    if not search_root.exists() or not _open_paths([search_root], thread_id):
         return []
 
-    results = _search_ripgrep(query, search_root, limit)
+    results = _search_ripgrep(query, search_root, limit, thread_id)
     if results is None:
-        results = _search_python(query, search_root, limit)
+        results = _search_python(query, search_root, limit, thread_id)
 
     return results
 
 
-def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] | None:
+def _search_ripgrep(query: str, root: Path, limit: int, thread_id: str | None) -> list[dict[str, Any]] | None:
     """Search using ripgrep. Returns None if rg not available."""
     try:
         proc = subprocess.run(
@@ -176,10 +204,10 @@ def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] 
                 file_matches.setdefault(filepath, []).append(stripped)
 
         results = []
-        for filepath, snippets in list(file_matches.items())[:limit]:
-            entry = _load_entry_meta(Path(filepath))
+        for path in _open_paths([Path(filepath) for filepath in file_matches], thread_id)[:limit]:
+            entry = _load_entry_meta(path)
             if entry:
-                clean = [s for s in snippets if s and not s.startswith("#")]
+                clean = [s for s in file_matches[str(path)] if s and not s.startswith("#")]
                 entry["snippet"] = " … ".join(clean[:2]) if clean else ""
                 results.append(entry)
 
@@ -189,12 +217,12 @@ def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] 
         return None
 
 
-def _search_python(query: str, root: Path, limit: int) -> list[dict[str, Any]]:
+def _search_python(query: str, root: Path, limit: int, thread_id: str | None) -> list[dict[str, Any]]:
     """Pure-Python fallback search."""
     pattern = re.compile(re.escape(query), re.IGNORECASE)
     results = []
 
-    for md_file in sorted(root.rglob("*.md")):
+    for md_file in _open_paths(sorted(root.rglob("*.md")), thread_id):
         if md_file.name == "README.md":
             continue
         try:
@@ -248,14 +276,14 @@ def _load_entry_meta(file_path: Path) -> dict[str, Any] | None:
         return None
 
 
-def list_entries(category: str | None = None) -> list[dict[str, Any]]:
-    """List all knowledge entries, optionally filtered by category."""
+def list_entries(category: str | None = None, thread_id: str | None = None) -> list[dict[str, Any]]:
+    """List the knowledge entries ``thread_id`` could open itself, optionally filtered by category."""
     search_root = KB_ROOT / category if category else KB_ROOT
-    if not search_root.exists():
+    if not search_root.exists() or not _open_paths([search_root], thread_id):
         return []
 
     results = []
-    for md_file in sorted(search_root.rglob("*.md")):
+    for md_file in _open_paths(sorted(search_root.rglob("*.md")), thread_id):
         if md_file.name == "README.md":
             continue
         entry = _load_entry_meta(md_file)
