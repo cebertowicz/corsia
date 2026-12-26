@@ -2,7 +2,7 @@
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { token } from "$lib/stores/auth";
-import { __reset, checkDecision, queue, reload } from "$lib/stores/attentionQueueState.svelte";
+import { __reset, checkDecision, followQueue, queue, reload } from "$lib/stores/attentionQueueState.svelte";
 import { decisionItem, queueBody } from "../__tests__/fixtures/attentionQueue";
 
 vi.mock("$lib/ws", () => ({ on: () => () => {} }));
@@ -83,5 +83,19 @@ describe("attentionQueueState reads", () => {
     await Promise.resolve();
     expect(get(queue).items).toEqual([]);
     expect(net.countFor("/api/attention/queue")).toBe(1);
+  });
+
+  it("a person who signs in while the queue is followed gets their own read, and none after it stops", async () => {
+    const net = deferredQueue();
+    const reads = () => net.countFor("/api/attention/queue");
+    token.set(null);
+    const stop = followQueue();
+    expect(reads()).toBe(0);
+    token.set("next-bearer");
+    expect(reads()).toBe(1);
+    stop();
+    token.set(null);
+    token.set("third-bearer");
+    expect(reads()).toBe(1);
   });
 });

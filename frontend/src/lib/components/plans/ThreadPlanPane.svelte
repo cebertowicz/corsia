@@ -38,7 +38,6 @@
 	const hasPayload = $derived(query.payload != null);
 	const offline = $derived($connectionState !== 'connected' && hasPayload);
 	const plan = $derived(query.payload?.plans[0] ?? null);
-	const decisionCount = $derived(query.payload?.attention.awaiting_count ?? 0);
 	/**
 	 * This thread's own decisions, each a row, once the queue has them. The plan's awaiting count also spans its
 	 * child plans, so whenever it exceeds the rows the indicator below them shows that total ("N decisions in all");
@@ -77,6 +76,7 @@
 	let decisionBusy = $state(false);
 	let paneRoot = $state<HTMLElement>();
 	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot);
+	const decisionCount = $derived(decisionNote.count(query.payload?.attention.awaiting_count ?? 0));
 	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
@@ -175,7 +175,7 @@
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, lane: string, slot: string, index: number): void {
-		if (outcome === 'live' || threadId !== lane) return;
+		if (outcome === 'live' || threadId !== lane) return decisionNote.clear();
 		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.', outcome === 'empty');
 		if (outcome === 'empty') query.retry();
 		void decisionNote.keepFocus(slot);
@@ -189,21 +189,21 @@
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionNote.clear();
-		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
+		const index = Math.max(0, activeDecisionItems.findIndex((row) => row.external_id === item.external_id));
+		decisionNote.press(item.external_id, index, item, 0);
 		const lane = threadId;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
 		if (outcome === 'live') openRow(item, lane, 'row');
-		showDecisionOutcome(outcome, lane, item.external_id, Math.max(0, index));
+		showDecisionOutcome(outcome, lane, item.external_id, index);
 	}
 
 	async function openDecisions(): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionNote.clear();
 		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
 		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
+		decisionNote.press(slot, 0, activeDecisionItems[0] ?? null, countShown ? decisionCount : 0);
 		const lane = threadId;
 		const outcome = await checkDecision();
 		decisionBusy = false;

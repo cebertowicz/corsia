@@ -1,7 +1,9 @@
 /**
  * What a press on a plan's decision row or count found, said in the pressed control's own place so nothing below it
  * moves: its row (`slot` is the row's id, at `index` among the rows) or the decision count (`COUNT_SLOT`). A row whose
- * decision left the queue keeps its place, holding the note. A "couldn't open" note clears with the next read of the
+ * decision left the queue keeps its place, holding the note. The place is kept from the press on (`press`), not only
+ * once the note is known: a read that was already running can land first and drop the pressed row or the count, which
+ * stays as it was until the press has its answer. A "couldn't open" note clears with the next read of the
  * queue the rows come from; a note shown for a decision that no longer needs the person (`show`'s `untilListChanges`)
  * stays until a later read finds a different list of waiting decisions, the next press, or a change of chat. Create
  * it while a component initializes: it watches that queue for as long as the component lives.
@@ -30,12 +32,14 @@ export function createDecisionNote(
 	root: () => HTMLElement | undefined = () => undefined,
 ) {
 	let note = $state<{ slot: string; index: number; text: string; queueRead: AttentionQueue; ids: string[]; hold: boolean } | null>(null);
-	/** The rows, with a row that left the queue on this press held in its place while its note shows. */
+	/** The row or count pressed, as it was drawn, until the press has its answer. */
+	let pressed = $state.raw<{ slot: string; index: number; item: AttentionQueueItem | null; count: number } | null>(null);
+	/** The rows, with a row that left the queue held in its place while its press runs, then while its note shows. */
 	const slots = $derived.by(() => {
 		const out: DecisionSlot[] = rows().map((item) => ({ id: item.external_id, item }));
-		const held = note;
+		const held = pressed ?? note;
 		if (held && held.slot !== COUNT_SLOT && !out.some((slot) => slot.id === held.slot)) {
-			out.splice(Math.min(held.index, out.length), 0, { id: held.slot, item: null });
+			out.splice(Math.min(held.index, out.length), 0, { id: held.slot, item: pressed?.item ?? null });
 		}
 		return out;
 	});
@@ -64,11 +68,19 @@ export function createDecisionNote(
 		get slots() { return slots; },
 		/** The note's text for this slot, if the note is there. */
 		at(slot: string): string | null { return note?.slot === slot ? note.text : null; },
+		/** The plan's decision count to draw: the pressed count, if it was higher, until the press has its answer. */
+		count(live: number): number { return pressed?.slot === COUNT_SLOT ? Math.max(live, pressed.count) : live; },
+		/** A press began: the note goes, and the pressed row or count keeps its place until `show` or `clear`. */
+		press(slot: string, index: number, item: AttentionQueueItem | null, count: number): void {
+			note = null;
+			pressed = { slot, index, item, count };
+		},
 		show(slot: string, index: number, text: string, untilListChanges = false): void {
+			pressed = null;
 			const read = get(queue);
 			note = { slot, index, text, queueRead: read, ids: read.items.map((item) => item.external_id), hold: untilListChanges };
 		},
-		clear(): void { note = null; },
+		clear(): void { note = pressed = null; },
 		/** After a press that opened nothing: focus, if it fell to the page, goes to the pressed slot's place. */
 		async keepFocus(slot: string): Promise<void> {
 			await tick();

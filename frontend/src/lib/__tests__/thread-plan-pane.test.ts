@@ -1023,6 +1023,95 @@ describe("ThreadPlanPane", () => {
     },
   );
 
+  /** The pane with its queue reads held open from the second on: an event's read, then the press's. */
+  async function paneWithHeldReads(first: ReturnType<typeof queueBody>, awaiting: () => number) {
+    const held: ((body: unknown) => void)[] = [];
+    let reads = 0;
+    routedFetch({
+      "/api/plans/operator": () => ok({ ...envelope("t1"), attention: { awaiting_count: awaiting() } }, `"r${awaiting()}"`),
+      "/api/attention/queue": () =>
+        (reads += 1) === 1 ? ok(first) : new Promise((resolve) => held.push((body) => resolve(ok(body)))),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    return held;
+  }
+  const planEvent = {
+    type: "plans_changed",
+    contract_version: 1,
+    plans: [{ plan_id: "plan-t1", revision: 2, owner: { kind: "thread", id: "t1" }, scope: { workspace_id: "w", project_id: null } }],
+  };
+
+  it("keeps a pressed row in its place when a read that was already running no longer lists it", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const source = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+    const gone = decisionItem({ id: "decision-gone", title: "Gone decision", source });
+    const kept = decisionItem({ id: "decision-kept", title: "Kept decision", source });
+    const held = await paneWithHeldReads(queueBody(gone, 2, [gone, kept]), () => 2);
+    const rows = () => [...host.querySelectorAll<HTMLElement>(".decision-row")].map((row) => row.dataset.decisionRow);
+
+    wsListeners.get("plans_changed")?.(planEvent);
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-decision-row="decision-gone"]')!.click();
+    await settle();
+
+    // The event's read lands first, without the pressed decision: its row stays as it was, still loading.
+    held[0](queueBody(kept, 1, [kept]));
+    await settle();
+    expect(rows()).toEqual(["decision-gone", "decision-kept"]);
+    expect(host.querySelector(".decision-row")?.textContent).toContain("Gone decision");
+    expect(host.querySelector(".decision-row")?.textContent).toContain("Loading");
+
+    // The press's own read answers: the note takes the same place.
+    held[1](queueBody(kept, 1, [kept]));
+    await settle();
+    expect(rows()).toEqual(["decision-gone", "decision-kept"]);
+    expect(host.querySelector(".decision-row")?.textContent?.trim()).toBe("That decision no longer needs you.");
+    __reset();
+  });
+
+  it("keeps the pressed count in its place when the plan's count drops during the press", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    let awaiting = 2;
+    const held = await paneWithHeldReads(queueBody(null, 0), () => awaiting);
+    expect(host.querySelector(".decision-indicator")?.textContent).toContain("2 decisions");
+
+    awaiting = 0;
+    wsListeners.get("plans_changed")?.(planEvent);
+    host.querySelector<HTMLButtonElement>(".decision-indicator")!.click();
+    await settle();
+    held[0](queueBody(null, 0));
+    await settle();
+    expect(host.querySelector(".decision-indicator")?.textContent).toContain("2 decisions");
+
+    held[1](queueBody(null, 0));
+    await settle();
+    expect(host.querySelector(".decision-indicator")?.textContent).toContain("That decision no longer needs you.");
+    __reset();
+  });
+
+  it("drops the pressed row at once when the person signs out during the press", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const decision = decisionItem({
+      id: "decision-1", title: "Private decision",
+      source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" },
+    });
+    await paneWithHeldReads(queueBody(decision, 1, [decision]), () => 1);
+    host.querySelector<HTMLButtonElement>(".decision-row")!.click();
+    await settle();
+    expect(host.textContent).toContain("Private decision");
+    token.set(null);
+    await settle();
+    expect(host.textContent).not.toContain("Private decision");
+    __reset();
+  });
+
   it("keeps the 'no longer needs you' note through an event that brings the same list", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();

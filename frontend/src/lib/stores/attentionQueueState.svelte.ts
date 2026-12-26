@@ -126,8 +126,7 @@ export async function reload(): Promise<void> {
  * Keeps the queue current while a plan pane is shown: reads now, reads again
  * after each event that can settle, answer or raise a decision, and reads
  * when the pane is shown to a person who has just signed in. Returns the
- * function that stops all of it. These are the reads the removed attention
- * dock made.
+ * function that stops all of it.
  */
 export function followQueue(): () => void {
   void reload();
