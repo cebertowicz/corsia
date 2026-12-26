@@ -148,16 +148,19 @@ async def test_feedback_refused_as_local_only_is_failed_and_says_so(db, monkeypa
     answer = json.loads(refused)
     assert answer["result"] == (
         f"Nothing was delivered. Comments {', '.join(ids)} to owner were not delivered: {REFUSED} They stay on "
-        "the document, unread by owner. Sending feedback again won't deliver them. "
+        "the document, unread by owner. They won't be delivered later, even if you send feedback again or owner "
+        "changes model. "
         'Send them to "owner" with delegate_send, which holds them for the person\'s '
         "approval, or send them to a local agent.")
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == (ids, True)
     assert answer["undelivered_batches"] == []
     _failed(refused)
-    # The refusal is final, so a second send has nothing left to say.
-    again = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
-    assert json.loads(again)["result"] == "Nothing was pending for this document."
-    _done(again)
+    # The refusal is final: a second send has nothing left, before and after the owner moves to a local model.
+    for cloud in ("owner",), ():
+        _stop_local_only(monkeypatch, *cloud)
+        again = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+        assert json.loads(again)["result"] == "Nothing was pending for this document."
+        _done(again)
 
 
 async def test_a_partly_refused_send_is_done_and_says_first_what_was_left_out(db, monkeypatch):
@@ -171,7 +174,8 @@ async def test_a_partly_refused_send_is_done_and_says_first_what_was_left_out(db
     answer = json.loads(partial)
     assert answer["result"].startswith(f"Comment {reply['id']} to other was not delivered: other is cloud-bound")
     assert answer["result"].endswith(
-        "It stays on the document, unread by other. Sending feedback again won't deliver it. "
+        "It stays on the document, unread by other. It won't be delivered later, even if you send feedback again "
+        "or other changes model. "
         'Send it to "other" with delegate_send, which holds it for the '
         "person's approval, or send it to a local agent. The rest of your feedback was delivered.")
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], False)
@@ -244,7 +248,8 @@ async def test_no_step_is_named_when_a_message_would_be_refused(db, monkeypatch,
         assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why, '')}"
     elif "unread by" in answer["result"]:
         assert answer["result"].endswith(
-            "It stays on the document, unread by other. Sending feedback again won't deliver it.")
+            "It stays on the document, unread by other. It won't be delivered later, even if you send feedback "
+            "again or other changes model.")
 
 
 @pytest.mark.parametrize("why", ["left", "local_only"])
