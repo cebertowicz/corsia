@@ -15,7 +15,7 @@ import pytest
 from doceditor.live_admission import OpenRefused
 from doceditor.live_store import LiveStore, PendingWrite, StoreRefused
 from tests.test_document_live_legacy_save import old_client, save_old
-from tests.test_document_live_refused_store import _closed, _damage, _events, _store_path
+from tests.test_document_live_refused_store import _closed, _damage, _events, _hold_store, _store_path
 from tests.test_document_live_transport import Socket
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope
 
@@ -162,8 +162,7 @@ async def test_ws_open_of_an_unavailable_store_is_still_refused(ownership_scope,
     from ws import document_control
     scope = ownership_scope
     manager, artifact_id, path, _ = await _closed(scope, tmp_path, monkeypatch)
-    holder = sqlite3.connect(_store_path(manager, artifact_id), isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
+    holder = _hold_store(_store_path(manager, artifact_id))
     socket = Socket()
     try:
         await document_control.handle_frame(socket, _user(scope), {"type": "doc_open", "path": str(path),
@@ -171,7 +170,6 @@ async def test_ws_open_of_an_unavailable_store_is_still_refused(ownership_scope,
         refused = await socket.next("doc_error")
         assert refused["kind"] == "store_unavailable" and refused["blocking"]
     finally:
-        holder.rollback()
         holder.close()
         await document_control.disconnect(socket)
         await manager.close()
@@ -264,13 +262,11 @@ async def test_later_open_keeps_non_live_edits_and_acknowledged_history(ownershi
     from doceditor.live_runtime import LiveDocuments
     scope = ownership_scope
     manager, artifact_id, path, _ = await _closed_with_history(scope, tmp_path, monkeypatch)
-    holder = sqlite3.connect(_store_path(manager, artifact_id), isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
+    holder = _hold_store(_store_path(manager, artifact_id))
     try:
         with pytest.raises(OpenRefused):
             await manager.open(artifact_id, path)
     finally:
-        holder.rollback()
         holder.close()
     await manager.close()
     # After a restart the in-process record is empty, so a plain write reaches the file.

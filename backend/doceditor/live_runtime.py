@@ -212,19 +212,16 @@ class LiveDocuments:
                 try:
                     existing.publisher.require_running()
                 except StoreRefused as error:
-                    refusal = await _report_refused("open", existing.live.store.path, error)
-                    raise refusal from error
+                    raise await _report_refused("open", existing.live.store.path, error) from error
                 return existing
             # Artifact identifiers are opaque, so no caller can select a state path.
-            name = hashlib.sha256(artifact_id.encode("utf-8")).hexdigest() + ".sqlite"
-            state_path = self.root / name
+            state_path = self.root / (hashlib.sha256(artifact_id.encode("utf-8")).hexdigest() + ".sqlite")
             self._opening.add(state_path)
             try:
                 live = await LiveDocument.open(path, state_path)
             except StoreRefused as error:
                 # The store's bytes stay as they are: they may hold acknowledged typing.
-                refusal = await self._refused_open(path, state_path, error)
-                raise refusal from error
+                raise await self._refused_open(path, state_path, error) from error
             except BaseException:
                 self._release_opening(state_path)
                 raise
@@ -252,9 +249,12 @@ class LiveDocuments:
                 entry = LiveEntry(live, lane, publisher, artifact_id, policy, owner)
                 from doceditor.live_comments import positions
                 await positions(entry, artifact_id, reload=True)
-            except BaseException:
+            except BaseException as error:
                 owner.closing = asyncio.create_task(self._finish_failed_open(owner, lane, live))
                 await asyncio.shield(owner.closing)
+                # Loading can write too: a store that may still clear is refused as one that failed to open.
+                if isinstance(error, StoreRefused) and not falls_back_to_plain(store_refusal(error).kind):
+                    raise await self._record_refusal(path, state_path, error) from error
                 raise
             self.documents[artifact_id] = entry
             self._release_opening(state_path)
@@ -274,6 +274,9 @@ class LiveDocuments:
                 await publisher.close()
         finally:
             self._release_opening(state_path)
+        return await self._record_refusal(path, state_path, error)
+
+    async def _record_refusal(self, path: Path, state_path: Path, error: StoreRefused) -> OpenRefused:
         refusal = await _report_refused("open", state_path, error)
         self.refused_stores[path] = refusal.detail()
         return refusal
