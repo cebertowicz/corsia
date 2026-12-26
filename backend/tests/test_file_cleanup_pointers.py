@@ -37,7 +37,7 @@ def found(text: str, *, scope: Path = PROJECT, agent: str | None = None) -> set[
 
 
 @pytest.mark.parametrize("before", [
-    "", "./", "projects/garden/", f"{PROJECT}/", "~/Work/projects/garden/", "/Users/another/Work/projects/garden/",
+    "", "./", "projects/garden/", f"{PROJECT}/", "~/Work/projects/garden/", "/Users/alice/Work/projects/garden/",
 ])
 @pytest.mark.parametrize("written", [LONG, LONG[:8], LONG.upper()])
 def test_a_path_counts_from_every_root_and_with_either_id(before, written):
