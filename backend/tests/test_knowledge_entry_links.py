@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -400,7 +401,7 @@ async def test_a_call_with_no_thread_follows_no_link(folders, kb, searcher):  # 
 
 
 def _move(folder: Path, to: Path) -> None:
-    folder.rename(to)
+    shutil.move(folder, to)  # The two may be on different disks, where a rename fails.
     folder.symlink_to(to)
 
 
