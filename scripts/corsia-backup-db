@@ -23,6 +23,8 @@
 # A run exits 1 and keeps no file when the database copy fails, when the key
 # store cannot be checked or is not a regular file, or when its copy fails. So
 # a database copy without a .keys.json means there was no key store to copy.
+# A run killed part way is the exception: it can leave a database copy with no
+# key copy even though there was a key store.
 
 set -euo pipefail
 
