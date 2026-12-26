@@ -53,6 +53,21 @@ describe('Escape over a dialog', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it('keeps Tab in a dialog that ends in a collapsed group', () => {
+		const host = document.body.appendChild(document.createElement('div'));
+		const children = createRawSnippet(() => ({
+			render: () => '<div><button class="inside">First</button><details><summary>More</summary><button>Hidden</button></details></div>',
+		}));
+		mounted.push(mount(Modal, { target: host, props: { ariaLabel: 'Dialog', onClose: vi.fn(), children } }));
+		flushSync();
+		const heading = document.querySelector<HTMLElement>('summary')!;
+		heading.focus();
+		const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+		heading.dispatchEvent(tab);
+		expect(tab.defaultPrevented).toBe(true);
+		expect(document.activeElement?.textContent).toBe('First');
+	});
+
 	it('closes the dialog on an Escape that lands on its scrim', () => {
 		const onClose = vi.fn();
 		openDialog('Dialog', onClose);

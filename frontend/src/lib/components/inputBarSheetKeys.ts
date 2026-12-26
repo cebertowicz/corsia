@@ -20,25 +20,30 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
  * How a sheet open above a composer is left and walked: a press outside it or Escape closes it, and Tab goes round its
  * controls. One place for all four sheets, so none answers the keyboard differently.
  *
- * The keys are read on the document because opening a sheet moves no focus: it stays on the chip, or on the page itself
- * where a click does not focus a button (WebKit). Escape hands focus to the chip, unless the person has moved it.
+ * The keys are read on the document because opening a sheet moves no focus. A key opens it from its chip; a press leaves
+ * focus where it was, which can be the page itself or a field beside the chat. Escape hands focus to the chip, unless it
+ * is still where the person had it.
  */
 export function watchOpenSheet(composer: () => HTMLElement | undefined, close: () => void): () => void {
+	/** What held focus when the sheet opened. Its Escape and Tab are the sheet's until the person types there again. */
+	let openedFrom = document.activeElement;
+	const isOurs = (target: EventTarget | null) =>
+		target === document.body || (target instanceof Node && !!composer()?.contains(target));
 	const onPointerDown = (event: PointerEvent) => {
 		const target = event.target;
 		if (!(target instanceof Element)) return;
-		if (target.closest('.action-sheet') || target.closest('[data-sheet-trigger]')) return;
+		// Another composer's chip is outside: opening its sheet closes this one, so one sheet at a time answers the keys.
+		if (composer()?.contains(target) && target.closest('.action-sheet, [data-sheet-trigger]')) return;
 		close();
 	};
-	const onKeyDown = (event: KeyboardEvent) => {
+	const answer = (event: KeyboardEvent) => {
 		if (event.key !== 'Escape' && event.key !== 'Tab') return;
 		if (event.defaultPrevented || event.isComposing) return;
 		const root = composer();
 		const sheet = root?.querySelector<HTMLElement>('.action-sheet');
 		if (!root || !sheet) return;
-		// A dialog opened from the sheet is the layer on top, and keys pressed elsewhere on the page are not the sheet's.
+		// A dialog opened from the sheet is the layer on top.
 		if (document.querySelector('.modal-layer')) return;
-		if (event.target !== document.body && !(event.target instanceof Node && root.contains(event.target))) return;
 		if (event.key === 'Tab') {
 			if (stepThrough(sheet, event.shiftKey)) event.preventDefault();
 			return;
@@ -49,10 +54,23 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		close();
 		if (handBack) trigger?.focus();
 	};
+	const onKeyDown = (event: KeyboardEvent) => {
+		if (isOurs(event.target)) answer(event);
+	};
+	// Read before the control itself: the sheet is the newer layer, so its Escape must not also cancel a comment being written.
+	const onKeyDownFirst = (event: KeyboardEvent) => {
+		if (event.target !== openedFrom || isOurs(event.target)) return;
+		if (['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) return;
+		if (event.key !== 'Escape' && event.key !== 'Tab') { openedFrom = null; return; }
+		answer(event);
+		if (event.defaultPrevented) event.stopPropagation();
+	};
 	document.addEventListener('pointerdown', onPointerDown, true);
+	document.addEventListener('keydown', onKeyDownFirst, true);
 	document.addEventListener('keydown', onKeyDown);
 	return () => {
 		document.removeEventListener('pointerdown', onPointerDown, true);
+		document.removeEventListener('keydown', onKeyDownFirst, true);
 		document.removeEventListener('keydown', onKeyDown);
 	};
 }

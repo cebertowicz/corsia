@@ -76,6 +76,24 @@ function open(chip: HTMLElement) {
 	expect(sheet()).not.toBeNull();
 }
 
+/** A mouse press as a browser makes it: the button takes focus only when nothing cancels the press. */
+function mousePress(chip: HTMLElement) {
+	const sent = ['pointerdown', 'mousedown'].map((type) =>
+		chip.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })));
+	if (sent.every(Boolean)) chip.focus();
+	chip.click();
+	flushSync();
+}
+
+/** A field beside the chat that has the caret, and cancels what is written in it on Escape, as a comment box does. */
+function fieldWithCaret() {
+	const field = document.body.appendChild(document.createElement('textarea'));
+	const cancelled = vi.fn();
+	field.addEventListener('keydown', (event) => { if (event.key === 'Escape') cancelled(); });
+	field.focus();
+	return { field, cancelled };
+}
+
 function press(key: string, target: EventTarget = document.activeElement ?? document.body, init: KeyboardEventInit = {}) {
 	const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
 	target.dispatchEvent(event);
@@ -193,6 +211,56 @@ describe('a sheet above the composer, by keyboard', () => {
 		press('Escape', document.body);
 		document.body.removeEventListener('keydown', taken);
 		expect(sheet()).not.toBeNull();
+	});
+
+	it.each([0, 1, 2, 3])('Escape closes sheet %i, and nothing else, when it was opened with the caret in a field beside the chat', (index) => {
+		const { field, cancelled } = fieldWithCaret();
+		mousePress(chips()[index]);
+		expect(sheet()).not.toBeNull();
+		expect(document.activeElement).toBe(field);
+		press('Escape');
+		expect(sheet()).toBeNull();
+		expect(cancelled).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(field);
+		press('Escape');
+		expect(cancelled).toHaveBeenCalledTimes(1);
+	});
+
+	it('Tab enters the sheet from the field the caret was in, and Escape then returns to the chip', () => {
+		fieldWithCaret();
+		mousePress(chips()[1]);
+		press('Shift');
+		press('Tab', undefined, { shiftKey: true });
+		expect(document.activeElement).toBe(focusableElements(sheet()!).at(-1));
+		press('Escape');
+		expect(sheet()).toBeNull();
+		expect(document.activeElement).toBe(chips()[1]);
+	});
+
+	it('gives the keys back to that field once the person types in it again', () => {
+		const { field, cancelled } = fieldWithCaret();
+		mousePress(chips()[1]);
+		press('a');
+		expect(press('Tab').defaultPrevented).toBe(false);
+		press('Escape');
+		expect(cancelled).toHaveBeenCalledTimes(1);
+		expect(sheet()).not.toBeNull();
+		expect(document.activeElement).toBe(field);
+	});
+
+	it('opening a sheet in another composer closes this one, so Escape closes the sheet just opened', async () => {
+		const beside = document.body.appendChild(document.createElement('div'));
+		const other = mount(InputBar, { target: beside, props: { onSend: vi.fn(), threadId: 'side-thread' } });
+		flushSync();
+		const otherChip = beside.querySelector<HTMLElement>('[data-sheet-trigger]')!;
+		mousePress(chips()[0]);
+		mousePress(otherChip);
+		expect(sheet()).toBeNull();
+		expect(beside.querySelector('.action-sheet')).not.toBeNull();
+		press('Escape', document.body);
+		expect(beside.querySelector('.action-sheet')).toBeNull();
+		expect(document.activeElement).toBe(otherChip);
+		await unmount(other);
 	});
 
 	it('takes no key once the sheet is closed', () => {
