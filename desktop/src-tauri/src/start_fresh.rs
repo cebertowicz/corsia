@@ -16,7 +16,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::ErrorKind,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -383,7 +383,8 @@ fn local_stamp(now: SystemTime) -> String {
     )
 }
 
-/// A new, empty backup folder; a second run in the same minute gets ` (2)`.
+/// A new, empty backup folder that only the person can open, as `~/Library` was for what
+/// moves out of it; a second run in the same minute gets ` (2)`.
 fn create_backup(home: &Path, now: SystemTime) -> Result<PathBuf, String> {
     let backups = home.join(BACKUPS_FOLDER);
     fs::create_dir_all(&backups).map_err(|error| format!("could not create {}: {error}", backups.display()))?;
@@ -391,7 +392,7 @@ fn create_backup(home: &Path, now: SystemTime) -> Result<PathBuf, String> {
     for attempt in 1..=99 {
         let name = if attempt == 1 { stamp.clone() } else { format!("{stamp} ({attempt})") };
         let backup = backups.join(name);
-        match fs::create_dir(&backup) {
+        match fs::DirBuilder::new().mode(0o700).create(&backup) {
             Ok(()) => return Ok(backup),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("could not create {}: {error}", backup.display())),
@@ -870,7 +871,7 @@ impl<L: adoption::Lifecycle, D: Launchd> OldService for LaunchdService<L, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, os::unix::fs::PermissionsExt, rc::Rc};
 
     #[test]
     fn the_release_check_covers_a_moved_install_s_database() {
@@ -1128,7 +1129,6 @@ mod tests {
         // The legacy folder moves after the shallower items; a read-only parent makes its rename fail.
         fs::create_dir_all(home.app_dir()).unwrap();
         let parent = home.0.join("Library/Application Support");
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
         let result = run(&home, &mut service);
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1685,6 +1685,8 @@ mod tests {
             assert!(!home.0.join(SOURCE_STATE).exists(), "{label}: the data left the app folder");
             assert_eq!(fs::read_to_string(backup.join(SOURCE_STATE).join("corsia.db")).unwrap(), "db", "{label}");
             assert_eq!(fs::read_to_string(backup.join(SOURCE_STATE).join("secrets/key")).unwrap(), "key", "{label}");
+            let mode = fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{label}: only the person can open the backup");
             assert!(home.app_dir().join("window.json").is_file(), "{label}: the app's own file stays");
             assert!(!journal_path(&home.app_dir()).exists(), "{label}");
             assert!(matches!(first_run::plan(&home.0, &home.app_dir()).unwrap(), FirstRun::Fresh { .. }), "{label}");
