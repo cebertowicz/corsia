@@ -310,8 +310,8 @@ def _sign_in_config(app_id: str, source: str, config: dict[str, Any]) -> dict[st
 
 
 def audit_import_key_write(actor: str, source: str, name: str) -> None:
-    """Audit import key writes without emitting the value or generated key name."""
-    logger.info("key import: actor={} source={} app={}", actor, source, name)
+    """Audit import key writes without the value or generated key name; the app's name is escaped onto one line."""
+    logger.info("key import: actor={} source={} app={!r}", actor, source, name)
 
 
 def import_selected(

@@ -1,4 +1,4 @@
-"""What a running service would write: loguru lines at INFO and above, with no level forced lower."""
+"""Lines logged through loguru at INFO or above: the service log and the log capture both keep these."""
 from __future__ import annotations
 
 from collections.abc import Iterator

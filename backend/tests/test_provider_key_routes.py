@@ -76,8 +76,8 @@ def test_a_session_sets_lists_and_clears_a_key_without_touching_settings_or_envi
 
     audit = [line for line in service_log if line.startswith("key ")]
     assert audit == [
-        "key write: kind=provider name=anthropic token_kind=session",
-        "key clear: kind=provider name=anthropic token_kind=session",
+        "key write: kind=provider name='anthropic' token_kind=session",
+        "key clear: kind=provider name='anthropic' token_kind=session",
     ]
     assert all(VALUE not in line for line in service_log)
 

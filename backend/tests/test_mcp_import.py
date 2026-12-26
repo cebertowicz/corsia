@@ -178,8 +178,44 @@ def test_import_rolls_back_pending_app_when_key_store_write_fails(tmp_path, monk
     assert db.execute("SELECT name FROM connected_apps").fetchall()[0]["name"] == "works"
     # The log names only the import that was saved, and no value.
     assert [line for line in service_log if line.startswith("key import")] == [
-        "key import: actor=agent source=Claude Code app=works",
+        "key import: actor=agent source=Claude Code app='works'",
     ]
+
+
+def test_import_writes_one_line_per_key_and_only_once_the_commit_has_succeeded(tmp_path, service_log):  # noqa: F811
+    import sqlite3
+
+    from infra.database import initialize_schema
+
+    class Connection(sqlite3.Connection):
+        refuse_commit = False
+
+        def commit(self):
+            if self.refuse_commit:
+                raise sqlite3.OperationalError("commit failed")
+            super().commit()
+
+    db = sqlite3.connect(":memory:", factory=Connection)
+    db.row_factory = sqlite3.Row
+    initialize_schema(db)
+    name = "two\nkeys"
+    _json(tmp_path / ".claude.json", {"mcpServers": {
+        name: {"type": "http", "url": "https://two.test/mcp", "headers": {"Authorization": "one", "X-Api-Key": "two"}},
+    }})
+    selected = [{"source": "claude_code", "name": name}]
+
+    db.refuse_commit = True
+    with pytest.raises(sqlite3.OperationalError, match="commit failed"):
+        mcp_import.import_selected(selected, db=db, home=tmp_path, actor="agent")
+    assert db.execute("SELECT count(*) FROM connected_apps").fetchone()[0] == 0
+    assert [line for line in service_log if line.startswith("key import")] == []
+
+    db.refuse_commit = False
+    result = mcp_import.import_selected(selected, db=db, home=tmp_path, actor="agent")
+    assert result["rows"][0]["state"] == "awaiting_approval"
+    assert [line for line in service_log if line.startswith("key import")] == [
+        "key import: actor=agent source=Claude Code app='two\\nkeys'",
+    ] * 2
 
 
 def test_import_selected_creates_pending_app_and_keeps_key_out_of_row(tmp_path):
