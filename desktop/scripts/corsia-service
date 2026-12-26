@@ -157,7 +157,7 @@ job_metadata() {
       line=$0; sub(/^[[:space:]]*/, "", line)
       if (line=="}") { if (depth>0) depth--; next }
       if (substr(line, length(line), 1)=="{") { depth++; next }
-      if (depth==1 && line ~ /^(path|program|program identifier|state|pid) = /) print line
+      if (depth==1 && line ~ /^(path|program|program identifier|state|pid|spawn type) = /) print line
     }
   '
 }

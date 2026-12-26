@@ -19,8 +19,7 @@ What it will not do:
 The identity of the input is ``plan-wake:{kind}:{subject}:{revision}``, with
 ``:{about}`` when the result concerns a second node the subject alone does not
 name: the same result appended twice is the same input, and a later result
-about the same subject is a new one. The words come from ``prompts.plan_wakes``; the facts come
-from Plans.
+about the same subject is a new one. The words come from ``prompts.plan_wakes``.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ REVISION_REQUESTED = "revision_requested"
 #: A reviewer's verdict settled a review step this thread authored (``plans.review_settle``).
 REVIEW_PASSED = "review_passed"
 REVIEW_FAILED = "review_failed"
+REVIEW_MOVED_ON = "review_moved_on"  # sent back uncounted: the work changed after it was read
 #: A canonical task's requirements changed while this thread has live work under it.
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).

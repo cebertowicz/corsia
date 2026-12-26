@@ -8,31 +8,35 @@ cap, and the start's record says so. ``min_context_tokens`` is read against the 
 window (``llm.context_window``); a Claude Code model that falls short runs as its ``[1m]`` catalog
 row when that row passes the dispatch gate every delegation passes and its own window meets it.
 Any other shortfall refuses the start, never a silent fallback to the smaller window. What was
-applied is kept on the start's row (``settings``) while it is open, with the time it started: that
-is how the limit is checked (:func:`past_limit`), on the runner's passes, so an overrun is stopped
-on the next pass after its limit, never by a timer of its own. Settling ends that record.
+applied is kept on the start's row (``settings``) while it is open. The time limit counts from the
+worker's first Turn, so a task held or queued before it runs has used none of it. It is checked on
+the runner's passes (:func:`past_limit`), so an overrun is stopped on the next pass after its limit,
+never by a timer of its own. Settling ends that record.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from loguru import logger
 
 from automation import worker_inputs as inputs
 from infra.db_async import run_in_db
+from infra.time import utc_storage_datetime
 
 
-def past_limit(kept: Mapping[str, Any]) -> int | None:
-    """The time limit in minutes when a start's kept check says its worker ran past it, else None."""
-    settings = kept.get("settings") or {}
-    limit, began = settings.get("time_limit_minutes"), settings.get("started_at")
-    if not limit or not began:
+async def past_limit(kept: Mapping[str, Any], worker: str) -> int | None:
+    """The time limit in minutes a start kept when its worker ran past it, else None."""
+    from infra.database import get_db
+
+    limit = (kept.get("settings") or {}).get("time_limit_minutes")
+    if not limit:
         return None
-    if datetime.now(timezone.utc) - datetime.fromisoformat(began) < timedelta(minutes=limit):
+    began = await run_in_db(lambda: _first_turn_began(get_db(), worker))
+    if began is None or datetime.now(UTC) - utc_storage_datetime(began) < timedelta(minutes=limit):
         return None
     return int(limit)
 
@@ -137,6 +141,12 @@ async def stop_worker(worker: str) -> bool:
     except Exception:  # noqa: BLE001 - a stop that failed is tried again, never settled over
         logger.exception("worker {} could not be stopped past its limit", worker)
         return False
+
+
+def _first_turn_began(conn: sqlite3.Connection, worker: str) -> str | None:
+    row = conn.execute("SELECT started_at FROM active_turns WHERE thread_id=? "
+                       "ORDER BY turn_order LIMIT 1", (worker,)).fetchone()
+    return None if row is None else str(row["started_at"])
 
 
 def _running_turn(conn: sqlite3.Connection, worker: str) -> str | None:
