@@ -491,6 +491,10 @@ describe('The person’s place while the lead moves rows', () => {
 	let tabs = 0;
 	/** Whether focus shows, as after a key; a click's doesn't. jsdom can't tell them apart. */
 	let focusShows = true;
+	/** Whether Later's own line takes a row's height, for the cases about it. */
+	let lineRows = false;
+	/** Rows that have arrived and not grown yet, so they take no height. */
+	let growing = new Set<string>();
 	/** The keys of the rows that played a motion since the last look. */
 	let moved: string[] = [];
 	const many = () => Array.from({ length: 14 }, (_, n) => today({ ...activityFrameItems()[0], key: `task:n${n}`, title: `Ask ${n}` }));
@@ -512,6 +516,8 @@ describe('The person’s place while the lead moves rows', () => {
 		moved = [];
 		tabs = 0;
 		focusShows = true;
+		lineRows = false;
+		growing = new Set();
 		const matches = Element.prototype.matches;
 		vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, query: string) {
 			return query === ':focus-visible' ? focusShows && this === document.activeElement : matches.call(this, query);
@@ -520,8 +526,9 @@ describe('The person’s place while the lead moves rows', () => {
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
 			if (this.classList.contains('list-scroll')) return box(0, VIEW);
 			if (this.matches('[role="tablist"]')) return box(0, tabs);
-			const row = this.closest('li[data-key]');
-			const at = [...host.querySelectorAll('li[data-key]')].indexOf(row!);
+			const lines = lineRows ? 'li[data-key], li.later-group' : 'li[data-key]';
+			const row = this.closest<HTMLElement>(lines);
+			const at = [...host.querySelectorAll<HTMLElement>(lines)].filter((el) => el === row || !growing.has(el.dataset.key ?? '')).indexOf(row!);
 			return row ? box(tabs + at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
 		});
 		vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(ROW);
@@ -539,6 +546,7 @@ describe('The person’s place while the lead moves rows', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+		delete (HTMLElement.prototype as Partial<HTMLElement>).inert;
 		document.documentElement.removeAttribute('style');
 	});
 
@@ -751,6 +759,58 @@ describe('The person’s place while the lead moves rows', () => {
 			await push();
 			expect(topOf(`task:n${key}`)).toBe(before);
 		});
+	});
+
+	it('holds Later’s Show button while the keyboard is on it, with a row open above', async () => {
+		lineRows = true;
+		toLater('task:n0', 'task:n1', 'task:n2');
+		render();
+		await settle();
+		const line = () => laterToggle()!.closest('li')!.getBoundingClientRect().top;
+		rows()[8].click();
+		await settle();
+		// Rows 8 to 10 of Today, then Later's line, the last thing in view.
+		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 8 * ROW;
+		laterToggle()!.focus();
+		expect(line()).toBe(3 * ROW);
+		served = [...served.slice(0, 10), today({ ...many()[0] }), today({ ...many()[1] }), ...served.slice(10).filter((item) => item.key === 'task:n2')];
+		await push();
+		expect(line()).toBe(3 * ROW);
+		expect(document.activeElement).toBe(laterToggle());
+	});
+
+	it('gives focus to a row in view when Later’s Show button goes with its last row', async () => {
+		toLater('task:n0');
+		render();
+		await settle();
+		laterToggle()!.focus();
+		served = many();
+		await push();
+		await settle();
+		expect(laterToggle()).toBeNull();
+		expect(document.activeElement?.closest('li')?.dataset.key).toBeDefined();
+	});
+
+	it('keeps the row that focus moves to in view when others arrive in the same read', async () => {
+		// Browsers show `inert` as an attribute; jsdom doesn't have it.
+		Object.defineProperty(HTMLElement.prototype, 'inert', { configurable: true, get(this: HTMLElement) { return this.hasAttribute('inert'); }, set(this: HTMLElement, on: boolean) { this.toggleAttribute('inert', on); } });
+		toLater('task:n0', 'task:n1');
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		// Asks 2 to 5 are in view; the keyboard is on 4, and the row that takes focus from it is below the two that then grow.
+		host.addEventListener('focusin', () => queueMicrotask(() => growing.clear()));
+		keyed('task:n4')!.querySelector<HTMLElement>('[data-activity-row]')!.focus();
+		await settle();
+		growing = new Set(['task:n0', 'task:n1']);
+		served = [many()[2], many()[0], many()[1], many()[3], ...many().slice(5), later(many()[4], { by: 'person', reason: 'set_aside' })];
+		await push();
+		await settle();
+		const on = document.activeElement!.closest('li')!.dataset.key!;
+		expect(on).not.toBe('task:n4');
+		expect(topOf(on)).toBeGreaterThanOrEqual(0);
+		expect(topOf(on) + ROW).toBeLessThanOrEqual(VIEW);
 	});
 
 	it('holds the open row, not the one a click left focus on', async () => {
