@@ -9,8 +9,8 @@ import pytest
 
 from api.measurement_workflow_threads import agents
 from core.skill_resolution import resolve_effective_skills
-from core.skill_scanning import WantedSkills
-from core.skill_validation import plain_name, validate_skill_file
+from core.skill_scanning import WantedSkills, plain_name
+from core.skill_validation import validate_skill_file
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
 from registry import service as registry_service

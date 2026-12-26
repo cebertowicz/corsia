@@ -41,8 +41,6 @@ FRONTMATTER_KEY = "corsia"
 # key it always carries (``handler.kind``, ``workflow.steps``).
 _BLOCK_SIGNATURES = (("handler", "kind"), ("workflow", "steps"))
 _SKILL_DIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
-# A frontmatter ``name`` key with all of its value: the rest of its line and any blank or indented lines after it.
-_NAME_KEY = re.compile(r"""^["']?name["']?[ \t]*:(.*(?:\n(?:[ \t].*)?$)*)""", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -359,22 +357,6 @@ def validate_skill_file(path: Path) -> SkillValidation:
             body="",
             errors=[f"skill file unreadable: {exc}"],
         )
-
-
-def plain_name(path: Path) -> str | None:
-    """The name a ``SKILL.md`` declares in one plain ``name: word`` line, read without parsing its YAML.
-
-    None when it is written any other way (quoted, repeated, over several lines) or can't be read:
-    only :func:`validate_skill_file` can tell then.
-    """
-    try:
-        text = path.read_text(encoding="utf-8")
-        span = frontmatter_span(text)
-    except (OSError, ValueError):
-        return None
-    values = _NAME_KEY.findall(text[span[0]:span[1]]) if span else []
-    value = values[0].strip() if len(values) == 1 else ""
-    return value if _SKILL_DIR_RE.fullmatch(value) else None
 
 
 def validate_skill_dir_name(name: str) -> str:

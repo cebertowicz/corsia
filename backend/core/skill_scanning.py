@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,7 +12,10 @@ from core.context_links import LEFT_OUT
 from core.lesson_files import trial_from_validation
 from core.role_context_sources import RoleName, RoleScopeRoot
 from core.skill_registry_types import SkillRow, SkillScope
-from core.skill_validation import plain_name, validate_skill_file
+from core.skill_validation import _SKILL_DIR_RE, frontmatter_span, validate_skill_file
+
+# A frontmatter ``name`` key with all of its value: the rest of its line and any blank or indented lines after it.
+_NAME_KEY = re.compile(r"""^["']?name["']?[ \t]*:(.*(?:\n(?:[ \t].*)?$)*)""", re.MULTILINE)
 
 
 def skill_files(root: Path) -> list[Path]:
@@ -24,6 +28,22 @@ def skill_files(root: Path) -> list[Path]:
         for path in skills_dir.glob("*/SKILL.md")
         if path.is_file() and path.parent.parent == skills_dir
     )
+
+
+def plain_name(path: Path) -> str | None:
+    """The name a ``SKILL.md`` declares in one plain ``name: word`` line, read without parsing its YAML.
+
+    None when it is written any other way (quoted, repeated, over several lines) or can't be read:
+    only :func:`validate_skill_file` can tell then.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+        span = frontmatter_span(text)
+    except (OSError, ValueError):
+        return None
+    values = _NAME_KEY.findall(text[span[0]:span[1]]) if span else []
+    value = values[0].strip() if len(values) == 1 else ""
+    return value if _SKILL_DIR_RE.fullmatch(value) else None
 
 
 @dataclass(frozen=True, slots=True)

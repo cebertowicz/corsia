@@ -15,9 +15,10 @@
 
  /** Rows per table request; the table reads every page, so this bounds one response, not the table.
   * Every page re-reads the scope's whole workflow history, so fewer pages cost less in all. Measured at 200
-  * workflows x 8 runs by 17 agents, none with a measures file: one 200-row page took 0.66 s, 577 statements and
-  * 125 KB, against 0.42 s, 227 statements and 16 KB for 25 rows. The statements grow with the rows and with the
-  * agents who ran them, because each row's owner is looked up; 200 rows run by 200 agents add 1,804 for owners. */
+  * workflows x 8 runs by 17 agents, none with a measures file, fastest of four reads: one 200-row page took
+  * 0.66 s, 577 statements and 125 KB, against 0.42 s, 227 statements and 16 KB for 25 rows. Each row's owner is
+  * looked up, so the cost grows with the rows and with the agents who ran them: with 200 agents the 200-row page
+  * took 1.38 s and 1,858 statements. */
  const PAGE = 200;
  let response = $state<WorkflowTable | null>(null);
  let loading = $state(true);
