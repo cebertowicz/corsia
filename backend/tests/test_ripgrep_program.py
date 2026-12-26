@@ -92,9 +92,11 @@ async def test_an_app_without_its_copy_says_so_and_never_starts_the_one_on_the_p
     monkeypatch.setattr(grep_module, "_RG_AVAILABLE", program_module.ripgrep_program() is not None)
     found = await GrepTool(workspace=workspace).execute(pattern="needle")
 
-    assert found.startswith("Error") and str(app) in found
-    with pytest.raises(FileNotFoundError, match=str(app)):
+    missing = f"the app's own ripgrep is missing: {app}"
+    assert found == f"Error: {missing}"
+    with pytest.raises(FileNotFoundError) as raised:
         knowledge_base.search_entries("cost")
+    assert str(raised.value) == missing
     assert not path_rg_calls.exists()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 from infra.platform_paths import app_bundle_root
 
@@ -28,4 +29,6 @@ def ripgrep_command() -> tuple[str, ...]:
     """
     if (program := ripgrep_program()) is None:
         raise FileNotFoundError("ripgrep is no longer on the PATH")
+    if not Path(program).is_file():  # in words: a bare "No such file" reads as a wrong search path
+        raise FileNotFoundError(f"the app's own ripgrep is missing: {program}")
     return (program, "--no-config", "--no-follow", "--hidden")
