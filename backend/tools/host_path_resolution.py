@@ -7,9 +7,23 @@ import re
 import unicodedata
 from pathlib import Path
 
+from tools.macos_path_names import system_name, without_prefix
+
+_MAX_LINKS = 40
+
 
 def canonical(path: Path) -> Path:
-    return path.expanduser().resolve(strict=False)
+    """Resolve links and give the path the name the system uses for that place.
+
+    A new name is resolved again, because links in it have not been followed yet.
+    """
+    place = without_prefix(path.expanduser())
+    for _ in range(_MAX_LINKS):
+        resolved = place.resolve(strict=False)
+        place = system_name(resolved)
+        if place == resolved:
+            return place
+    raise RuntimeError(f"Too many links in {path}")
 
 
 def absolute_unresolved(path: Path) -> Path:
@@ -25,12 +39,13 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
 
     An unresolved symlink loop counts as touching unless ``loop_touches`` is false.
     """
-    pending_path = absolute_unresolved(path)
-    current = Path(pending_path.anchor)
-    pending = list(pending_path.parts[1:])
+    current = Path("/")  # two leading slashes name the same place
+    pending = list(absolute_unresolved(path).parts[1:])
     symlink_hops = 0
 
     while pending:
+        if current == Path("/"):
+            pending = [*without_prefix(current.joinpath(*pending)).parts[1:], "."]
         part = pending.pop(0)
         if part in {"", "."}:
             continue
@@ -38,7 +53,7 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
             current = current.parent
             continue
 
-        candidate = current / part
+        candidate = system_name(current / part)
         if contains(root, candidate):
             return True
         try:
@@ -48,14 +63,13 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
             continue
 
         symlink_hops += 1
-        if symlink_hops > 40:
+        if symlink_hops > _MAX_LINKS:
             # An unresolved loop is not an ordinary protected path.
             return loop_touches
         if not target.is_absolute():
             target = candidate.parent / target
-        pending_path = target.joinpath(*pending)
-        current = Path(pending_path.anchor)
-        pending = list(pending_path.parts[1:])
+        current = Path("/")
+        pending = list(target.joinpath(*pending).parts[1:])
 
     return contains(root, current)
 
