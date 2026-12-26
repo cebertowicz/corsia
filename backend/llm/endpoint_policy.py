@@ -15,8 +15,10 @@ def endpoint_agent_use(model_id: str) -> str:
     """Return an External endpoint's agent-use policy.
 
     An endpoint that declared nothing is ``allowed``. Metadata that cannot be read, or a
-    restriction value outside the known set, is ``interactive_only``: an unreadable
-    usage term must not let unattended work run on the endpoint.
+    restriction value outside the known set, is ``interactive_only``.
+
+    The mail screen is the only reader: it never chooses an ``interactive_only``
+    endpoint's models.
     """
     if not model_id.startswith(PREFIX):
         return "allowed"
