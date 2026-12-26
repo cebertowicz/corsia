@@ -143,7 +143,7 @@ async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(
                 assert reset_records == []
                 if how == "running":
                     assert await site.show(site.only_reads) == ("yes", "yes")
-                else:  # recorded only now, with no frame open: the record knows nothing of what is already saved
+                else:  # a new approval starts with an empty record
                     records.arm(str(profile), site.site)
                     assert records.frames(str(profile), "127.0.0.1") == ((), True)
                 records.end(str(profile), site.site)
@@ -185,6 +185,31 @@ async def test_what_else_is_listed_is_deleted_when_chrome_does_not_say_its_datab
             await cleanup.clear_running(owner(_session(profile, chrome)), str(profile), "127.0.0.1", "revoked")
             assert _said(reset_records) == (["cleared"], ["partly_watched"])
             assert await site.show(site.only_reads) == ("null", "yes")
+
+
+async def test_chromes_page_never_asks_for_the_list_itself(tmp_path):
+    """Its answer would look like the clear's own, and could have been put together before the databases were loaded."""
+    noting = """(() => { let real; window.asked = []; window.chrome ??= {};  // Chrome puts send there after this has run
+        const send = (name, ...rest) => { asked.push(name); return real.call(chrome, name, ...rest) };
+        Object.defineProperty(chrome, 'send', {get: () => real && send, set: given => { real = given }}) })()"""
+    async with _chrome(tmp_path, tmp_path / "chrome-profile", 1) as (_, browser):
+        page = (await browser.call("Target.createTarget", url="about:blank"))["targetId"]
+        session = (await browser.call("Target.attachToTarget", targetId=page, flatten=True))["sessionId"]
+
+        async def said(expression):
+            answer = await browser.call_in(session, "Runtime.evaluate", expression=expression, awaitPromise=True, returnByValue=True)
+            return answer["result"].get("value")
+        await browser.call_in(session, "Page.enable")
+        await browser.call_in(session, "Page.addScriptToEvaluateOnNewDocument", source=noting)
+        await browser.call_in(session, "Page.navigate", url=SETTINGS_PAGE)
+
+        async def asks():
+            return bool(await said("location.protocol === 'chrome:' && document.readyState === 'complete' && asked.length"))
+        await until(asks, True)  # so what the page asks for is seen
+        await asyncio.sleep(1)
+        assert "getAllSites" not in await said("asked")
+        assert await said(browser_stored_sites._LIST.replace("DOMAIN", '"127.0.0.1"')) == []
+        assert "getAllSites" in await said("asked")
 
 
 async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset_records, monkeypatch):  # noqa: F811

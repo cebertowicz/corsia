@@ -9,7 +9,8 @@ from host_access.browser_session_state import BrowserSessionError
 
 PAGES_UNREADABLE = "This page couldn't be checked"
 # Chrome's own page that a site clear opens for a moment and reads (browser_stored_sites). It is nobody's tab.
-SETTINGS_PAGE = "chrome://settings/content/all"
+# Not the page that shows the list, /content/all: that one also asks for it itself, and an answer doesn't say to whom.
+SETTINGS_PAGE = "chrome://settings/content"
 
 
 def is_settings_page(target: dict) -> bool:

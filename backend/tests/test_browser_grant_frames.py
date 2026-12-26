@@ -189,7 +189,7 @@ async def test_a_clear_at_launch_gets_the_keys_and_without_chromes_list_says_par
         await cleanup.recover_launch(runtime)
     clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=(KEY,))
     assert events == [{"outcome": "cleared", "cause": "launch", "frames": "partly_watched"}]
-    assert "partial record of its frames" in caplog.text
+    assert "finished as partly watched" in caplog.text
     assert "outer.org" not in caplog.text
     assert not frames._path(profile).exists()
 

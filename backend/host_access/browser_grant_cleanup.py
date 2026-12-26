@@ -33,9 +33,8 @@ def require_unfenced(runtime: Any, *, pane: bool = False) -> None:
 
 
 async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> None:
-    """``watched``, on a finished clear: whether all its frames saved is known. Only Chrome's own list says so, and the
-    frame watch must also have read every frame it saw while a running browser was cleared. The watch alone can't: a
-    saved profile may hold what a frame saved before the site was recorded."""
+    """``watched``, on a finished clear: whether Chrome's own list was read in full and, when a running browser was
+    cleared, the frame watch read every frame it saw."""
     properties = {"outcome": outcome, "cause": cause}
     if watched is not None:
         properties["frames"] = "watched" if watched else "partly_watched"
@@ -60,7 +59,7 @@ async def _clear_site(runtime: Any, endpoint: str, sites: list[str], origins: tu
 
 def _log_frames(domain: str, watched: bool) -> None:
     if not watched:
-        log.warning("site clear for %s ran with a partial record of its frames", domain)  # below WARNING isn't kept
+        log.warning("site clear for %s finished as partly watched", domain)  # below WARNING isn't kept
 
 
 async def recover_launch(runtime: Any) -> None:

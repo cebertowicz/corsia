@@ -137,7 +137,7 @@ def _page(method, target):
 @pytest.mark.parametrize('replayed', [False, True])
 async def test_the_page_a_site_clear_reads_in_chromes_settings_is_no_tab(monkeypatch, replayed):
     opened = {'method': 'Target.targetCreated', 'params': {'targetInfo': {
-        'type': 'page', 'targetId': 'settings', 'url': 'chrome://settings/content/all'}}}
+        'type': 'page', 'targetId': 'settings', 'url': 'chrome://settings/content'}}}
     pages, answered = [{'first'}], {'id': 1, 'result': {}}
     assert await _watch(monkeypatch, [
         _page('Target.targetCreated', 'first'), *([opened, answered] if replayed else [answered, opened]),
