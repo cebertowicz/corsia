@@ -125,9 +125,17 @@ def _load(
             WHERE commitment_id IN ({marks}) ORDER BY commitment_id,created_at,id""",
         params,
     )
+    # Bounded to the commitments' own tasks: a Turn is bound to the attempt's
+    # node, and that node's commitment never changes after the binding, so the
+    # plan_node_id condition removes no row the first one keeps -- it lets the
+    # read seek idx_active_turns_plan_node instead of visiting every Turn.
+    # Numbered parameters name the id list in both places, so the statement
+    # binds each id once, as every other read here does.
+    numbered = ",".join(f"?{position}" for position in range(1, len(params) + 1))
     turns = fetch_all(
         db, f"""SELECT id,status,model,context_manifest_id,plan_commitment_id FROM active_turns
-            WHERE plan_commitment_id IN ({marks})""",
+            WHERE plan_commitment_id IN ({numbered})
+              AND plan_node_id IN (SELECT id FROM plan_nodes WHERE commitment_id IN ({numbered}))""",
         params,
     )
     attempts = fetch_all(
