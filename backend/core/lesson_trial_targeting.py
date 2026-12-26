@@ -107,6 +107,29 @@ def target_trials(
     return open_trials, retired
 
 
+def kept_capture(
+    db: sqlite3.Connection, place: ThreadPlace, capture_id: str,
+) -> lesson_files.CaptureFile | None:
+    """What this entry's capture file holds now, refused when a link leads it where the agent can't write.
+
+    A held trial is written there and an activated one marks it superseded, so the path is
+    judged here, before the first read, for the answer's check and the worker's save alike.
+    """
+    from core.context_links import NOT_WRITABLE, closed_links
+
+    if place.tray is None:
+        return None
+    path = lesson_files.capture_path(place.tray, capture_id)
+    if closed_links(
+        [path], root=place.tray.parent.parent, thread_id=place.thread_id, db=db, for_write=True,
+    ):
+        raise TrialRefused("closed-link", (
+            f"the file kept for this trial {NOT_WRITABLE}; place the lesson without trial, "
+            "or leave this entry as it is"
+        ))
+    return lesson_files.read_capture(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def same_case(current: Any, decision: Decision) -> bool:
     """Whether an existing trial has the same section and correction cause."""
     current_meta, requested = current.lesson.case_metadata, decision.case_metadata
