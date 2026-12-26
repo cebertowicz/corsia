@@ -109,6 +109,7 @@ async def _fail_switch(
     error: BaseException | str,
 ) -> SwitchTransition | SwitchRequest | None:
     from infra.db_async import run_in_db
+    from infra.held_reply_messages import announce_taken_back
     from infra.model_switches import fail_switch, read_switch
     from thread.model_runtime import broadcast_pending_switch
 
@@ -122,6 +123,7 @@ async def _fail_switch(
         raise
     # Publish the cause the database holds; a first failure's cause outranks ours.
     broadcast_pending_switch(request, error=failed.error or detail)
+    await announce_taken_back(failed.held_sends)
     # Inputs the failure returned to the source have no other wake (R16).
     from infra.thread_execution import drive_thread
 

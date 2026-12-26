@@ -25,7 +25,7 @@ from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateToo
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 233
+    assert SCHEMA_VERSION == 235
 
 
 def test_fresh_threads_start_with_a_roster_revision():

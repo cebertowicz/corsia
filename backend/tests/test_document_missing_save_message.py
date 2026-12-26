@@ -15,9 +15,10 @@ async def test_deleted_document_save_explains_refusal(ownership_scope, tmp_path,
         async with old_client(ownership_scope, monkeypatch) as client:
             response = await save_old(client, entry.live.path, "unsaved text")
         assert response.status_code == 404
-        assert response.json()["detail"] == (
-            "Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it."
-        )
+        assert response.json()["detail"] == {
+            "code": "no_such_file",
+            "message": "Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.",
+        }
         assert not entry.live.path.exists()
     finally:
         await manager.close()
@@ -40,3 +41,4 @@ async def test_live_flush_missing_file_uses_save_recovery_copy(monkeypatch):
     monkeypatch.setattr(document_control, 'send_to_client', capture)
     await document_control.handle_frame(object(), {}, {'type': 'doc_flush', 'artifact_id': 'a'})
     assert frames[0]['message'] == MISSING_SAVE_MESSAGE
+    assert frames[0]['kind'] == 'no_such_file'

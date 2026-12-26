@@ -225,13 +225,17 @@ async def _retire_stop_owners(
 def _abandon_stop_owners(sid: str, turn_id: str, broadcast) -> None:
     """Detach every owner still bound to the Turn and kill its process."""
     from subagents.cc_stop import abandon_stalled_stop as abandon_cc
+    from subagents.codex_runtime_retire import stop_abandoned_session
     from subagents.codex_turn_transitions import abandon_stalled_stop as abandon_codex
     from subagents.runtime_guard import ensure_terminated
     from infra.background_tasks import track_background_task
 
-    for session in (abandon_cc(sid, turn_id, broadcast), abandon_codex(sid, turn_id)):
-        if session is not None:
-            track_background_task(asyncio.create_task(ensure_terminated(session)))
+    cc_session = abandon_cc(sid, turn_id, broadcast)
+    if cc_session is not None:
+        track_background_task(asyncio.create_task(ensure_terminated(cc_session)))
+    codex_session = abandon_codex(sid, turn_id)
+    if codex_session is not None:
+        stop_abandoned_session(sid, codex_session)
 
 
 async def retire_after_stop(
