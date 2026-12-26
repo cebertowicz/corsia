@@ -175,14 +175,22 @@ def write_entry(
     target = target or entry_target(title, category, None)
 
     tags = [str(tag) for tag in (tags or [])]
-    now = utc_now_iso()
     entry_id = str(uuid.uuid4())[:8]
     slug = _slugify(title)
     file_path = KB_ROOT / category / f"{slug}.md"
 
+    try:
+        replaced = _read(target)
+    except FileNotFoundError:
+        pass
+    else:
+        # Before the lock: it can wait for its turn to write to the database, and only this entry needs that.
+        from doceditor.comment_snapshots import adopt_before_write
+        adopt_before_write(target, before=replaced)
+
     with _SAVING:
         action = "created"
-        created_at = now
+        created_at = now = utc_now_iso()  # read here, so times follow the order of the saves
         try:
             existing_content = _read(target)
         except FileNotFoundError:
@@ -204,9 +212,6 @@ def write_entry(
             f"---\n\n"
         )
 
-        if action == "updated":
-            from doceditor.comment_snapshots import adopt_before_write
-            adopt_before_write(target, before=existing_content)
         write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
