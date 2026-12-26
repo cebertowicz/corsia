@@ -16,6 +16,33 @@ REPO = Path(__file__).resolve().parents[2]
 INSTALL = REPO / "scripts" / "install.sh"
 
 
+def test_update_mutex_refusal_messages(tmp_path):
+    text = INSTALL.read_text()
+    fail = "fail() {" + text.split("fail() {", 1)[1].split("\n}", 1)[0] + "\n}"
+    lock = REPO / "scripts" / "corsia.d" / "git_lock_recovery.sh"
+    folder = tmp_path / "not-a-checkout"
+    folder.mkdir()
+    script = f'''{fail}
+source "$1"
+run_with_update_mutex "$2" "Install refused" unused || :
+fail "Install refused: could not resolve the serving checkout Git directory" no-git-dir
+fail "Install refused: could not open the Update mutex" no-lock
+fail "Install refused: another Update is already preparing this checkout" busy
+fail "A different diagnostic" busy
+'''
+    result = subprocess.run(
+        ["/bin/bash", "-c", script, "test", str(lock), str(folder)],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stderr.splitlines() == [
+        "Couldn’t find the CORSIA folder. Run the installer again.",
+        "Couldn’t find the CORSIA folder. Run the installer again.",
+        "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again.",
+        "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again.",
+        "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again.",
+    ]
+
+
 BREW = """#!/bin/bash
 set -eu
 echo "brew $*" >> "$STUB_LOG"

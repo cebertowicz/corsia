@@ -6,12 +6,13 @@ import asyncio
 import logging
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from infra import db_async, request_timing
+from infra import db_async, request_timing, state
 from infra.database import get_db, shutdown_pool, write_transaction
-from infra.db_async import run_bulk, run_in_db, run_read
+from infra.db_async import run_bulk, run_in_db, run_off_db, run_read
 from infra.db_connection import LaneWriteError
 
 _LANES = {"read": run_read, "bulk": run_bulk}
@@ -49,6 +50,28 @@ async def test_each_lane_runs_on_its_own_named_threads(isolated_db, lane):
 
     assert name.startswith(f"db-{lane}_") and value == 1
     assert not default_name.startswith(("db-read", "db-bulk"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pool", "run"), [
+    ("_pool", run_in_db), ("_read_pool", run_read), ("_bulk_pool", run_bulk), (None, run_off_db),
+])
+async def test_a_job_sees_its_own_callers_context(monkeypatch, pool, run):
+    """Free-threaded Python starts a thread with a copy of its starter's context, and a pool keeps its threads."""
+    with ThreadPoolExecutor(max_workers=1) as one_thread:
+        if pool is None:
+            asyncio.get_running_loop().set_default_executor(one_thread)
+        else:
+            monkeypatch.setattr(db_async, pool, one_thread)
+
+        async def job_for(agent: str | None) -> tuple[int, str | None]:
+            state._current_thread_id.set(agent)
+            return await run(lambda: (threading.get_ident(), state._current_thread_id.get()))
+
+        seen = [await asyncio.create_task(job_for(agent)) for agent in ("agent-a", "agent-b", None)]
+
+    assert len({worker for worker, _agent in seen}) == 1, "the jobs must share one pool thread"
+    assert [agent for _worker, agent in seen] == ["agent-a", "agent-b", None]
 
 
 @pytest.mark.asyncio
