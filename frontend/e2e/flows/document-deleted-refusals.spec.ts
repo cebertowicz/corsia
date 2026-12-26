@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
 import type { Page } from '@playwright/test';
-import { createThread } from '../support/corsia';
+import { createThread, loginByUrl } from '../support/corsia';
 import { chooseThread, openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
 import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
@@ -149,6 +149,41 @@ test('an open live document stays on screen after a check finds its file gone, a
 	await expect(editor).toContainText('The original sentence is here.');
 	await expect(notice).toBeVisible({ timeout: 20_000 });
 	await page.screenshot({ path: info.outputPath('live-after-return.png') });
+});
+
+test('a tab whose file is reported gone while its text is still loading settles, and stops asking', async ({ page, request }, info) => {
+	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	let reads = 0;
+	let checks = 0;
+	await page.route('**/api/files/revision*', async (route) => {
+		checks += 1;
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...await response.json(), exists: false, revision: null } });
+	});
+	// The text arrives after the check has put the document away.
+	await page.route('**/api/files/content*', async (route) => {
+		reads += 1;
+		const response = await route.fetch();
+		await new Promise((done) => setTimeout(done, 400));
+		await route.fulfill({ response });
+	});
+	const gone = page.getByText(`${path.basename(doc.docPath)} is unavailable.`);
+	for (let open = 1; open <= 3; open += 1) {
+		reads = 0;
+		checks = 0;
+		await loginByUrl(page);
+		await chooseThread(page, doc.ownerTitle);
+		await expect(gone).toBeVisible();
+		// Long enough for the held text to arrive several times over.
+		for (let look = 0; look < 10; look += 1) {
+			await page.waitForTimeout(200);
+			await expect(gone, `open ${open}, look ${look}`).toBeVisible({ timeout: 1 });
+		}
+		expect(reads, `text reads in open ${open}`).toBeLessThanOrEqual(2);
+		expect(checks, `file checks in open ${open}`).toBeLessThanOrEqual(5);
+	}
+	await page.screenshot({ path: info.outputPath('settled-unavailable.png') });
+	await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 /** Where the person closes a document: its tab's own button, or on a phone the list of open files. */

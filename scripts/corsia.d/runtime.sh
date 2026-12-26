@@ -960,8 +960,8 @@ bounce_server() {
 }
 
 # The checkout containing this corsia script = the serving checkout the backend
-# spawned us from (resolved from the running code, no topology guess). Overridable
-# via SELF_CHECKOUT for tests.
+# spawned us from (resolved from the running code, no topology guess). Tests that
+# source this file may override it via SELF_CHECKOUT; scripts/corsia clears it.
 serving_checkout_root() {
     echo "${SELF_CHECKOUT:-$(dirname "$SCRIPT_DIR")}"
 }

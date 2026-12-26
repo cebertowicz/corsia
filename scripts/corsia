@@ -89,6 +89,7 @@ BACKEND_DIR="$CORSIA_DIR/backend"
 PYTHON="${_CORSIA_REQUEST_PYTHON:-$CORSIA_DIR/.venv/bin/python}"
 BOOTSTRAP_CONFIG="$HOME/.corsia/config.json"
 ENV_FILE="${_CORSIA_REQUEST_ENV_FILE:-$CORSIA_DIR/.env}"
+unset SELF_CHECKOUT
 if is_app_mode; then
     [ "$#" -gt 0 ] || set -- help
     app_mode_checkout || exit 1
