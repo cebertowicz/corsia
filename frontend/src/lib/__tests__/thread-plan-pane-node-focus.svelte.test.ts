@@ -13,6 +13,8 @@ import { activeThreadId } from '$lib/stores/threads';
 import { token } from '$lib/stores/auth';
 import { connectionState } from '$lib/stores/connection';
 import type { OperatorEnvelope, OperatorNode } from '$lib/api/plans';
+import { __reset as resetQueue } from '$lib/stores/attentionQueueState.svelte';
+import { decisionItem, queueBody, SOURCE } from './fixtures/attentionQueue';
 import { EMPTY_DISTRIBUTION, operatorNode, planDisplay } from './fixtures/operatorPlan';
 import { planFoldFields } from './fixtures/planFolds';
 
@@ -427,5 +429,31 @@ describe('desktop Pane attention-node focus', () => {
 
 		expect(get(paneOpen)).toBe(false);
 		expect(focusedRowId()).toBeNull();
+	});
+
+	it('drops the "no longer needs you" note when the pane changes chat', async () => {
+		resetQueue();
+		serve();
+		const plans = fetch;
+		const decision = decisionItem({ id: 'decision-gone', title: 'Gone decision', source: { ...SOURCE, thread_id: 't1' } });
+		let reads = 0;
+		vi.stubGlobal('fetch', vi.fn((url: string) => {
+			if (!url.includes('/api/attention/queue')) return plans(url);
+			reads += 1;
+			const body = reads === 1 ? queueBody(decision, 1, [decision]) : queueBody(null, 0);
+			return Promise.resolve({ ok: true, status: 200, json: async () => body, headers: { get: () => null } });
+		}));
+		const props = $state({ threadId: 't1' });
+		await mountPane(props);
+		host.querySelector<HTMLButtonElement>('.decision-row')!.click();
+		await settle();
+		expect(host.textContent).toContain('That decision no longer needs you.');
+
+		props.threadId = 't2';
+		await settle();
+
+		expect(host.textContent).toContain('Now for t2');
+		expect(host.textContent).not.toContain('That decision no longer needs you.');
+		resetQueue();
 	});
 });

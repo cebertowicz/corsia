@@ -1,8 +1,4 @@
 import { flushSync, mount, tick, unmount } from "svelte";
-// The one test here that changes the pane's chat: `mount` propagates a props object only when it is a reactive
-// proxy (what `$state({...})` compiles to), and a plain `.ts` test cannot compile the rune, so it comes from
-// Svelte's own export of the same primitive.
-import { proxy } from "svelte/internal/client";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ThreadPlanPane from "$lib/components/plans/ThreadPlanPane.svelte";
@@ -913,7 +909,7 @@ describe("ThreadPlanPane", () => {
     expect(host.querySelector(".decision-chip")).toBeFalsy();
   });
 
-  it("a decision raised while the pane is open draws its row, with no press", async () => {
+  it("reads the queue once when it appears and draws the decision's row, with no press", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
     activeThreadId.set("t1");
@@ -934,6 +930,30 @@ describe("ThreadPlanPane", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("Raised decision");
     expect(network.calls.filter((url) => url.includes("/api/attention/queue"))).toHaveLength(1);
+    __reset();
+  });
+
+  it("draws the row of a decision raised while the pane is open, with no press", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const decision = decisionItem({
+      id: "decision-new", title: "Raised decision",
+      source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" },
+    });
+    let reads = 0;
+    routedFetch({
+      "/api/plans/operator": () => ok(envelope("t1"), '"r1"'),
+      "/api/attention/queue": () => ok((reads += 1) === 1 ? queueBody(null, 0) : queueBody(decision, 1, [decision])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    expect(host.querySelector(".decision-row")).toBeNull();
+
+    wsListeners.get("held_reply_changed")?.({ type: "held_reply_changed" });
+    await settle();
+
+    expect(host.querySelector(".decision-row")?.textContent).toContain("Raised decision");
     __reset();
   });
 
@@ -1003,7 +1023,7 @@ describe("ThreadPlanPane", () => {
     },
   );
 
-  it("keeps the 'no longer needs you' note through an event that brings the same list, and drops it on a change of chat", async () => {
+  it("keeps the 'no longer needs you' note through an event that brings the same list", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
     activeThreadId.set("t1");
@@ -1016,11 +1036,9 @@ describe("ThreadPlanPane", () => {
       "/api/plans/operator": () => ok(envelope("t1"), '"r1"'),
       "/api/attention/queue": () => ok((reads += 1) === 1 ? queueBody(decision, 1, [decision]) : queueBody(null, 0)),
     });
-    // A reactive props object, so the chat can change while the pane stays mounted.
-    const props = proxy({ threadId: "t1" });
-    component = mount(ThreadPlanPane, { target: host, props });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
     await settle();
-    host.querySelector(".decision-row")!.click();
+    host.querySelector<HTMLButtonElement>(".decision-row")!.click();
     await settle();
     expect(host.textContent).toContain("That decision no longer needs you.");
 
@@ -1039,11 +1057,6 @@ describe("ThreadPlanPane", () => {
     });
     await settle();
     expect(host.textContent).toContain("That decision no longer needs you.");
-
-    // A change of chat takes the note away.
-    props.threadId = "t2";
-    await settle();
-    expect(host.textContent).not.toContain("That decision no longer needs you.");
     __reset();
   });
 

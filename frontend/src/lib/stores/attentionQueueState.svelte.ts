@@ -82,9 +82,9 @@ export async function checkDecision(itemId?: string): Promise<DecisionCheck> {
 }
 
 /**
- * Re-reads the canonical queue. Concurrent callers share the one request; a
- * caller that arrives while a read is running waits for the read that starts
- * after it — and only for that one, never for reads chained behind it.
+ * Re-reads the canonical queue. A caller that arrives while a read is running
+ * waits for the next read, which began after its call. Every caller that
+ * arrives meanwhile shares that one, and none waits for a later one.
  */
 export async function reload(): Promise<void> {
   if (inFlight) {
