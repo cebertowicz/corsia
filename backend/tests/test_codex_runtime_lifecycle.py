@@ -244,7 +244,7 @@ def test_occupancy_fingerprint_is_stable_when_app_session_becomes_idle():
                 context_snapshot=snapshot,
             ),
         )
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -300,7 +300,7 @@ def test_live_occupancy_fingerprint_rejects_invalid_runtime_epoch(invalid_epoch)
             returncode=None,
             transport_generation_id=("11111111-1111-4111-8111-111111111111"),
         )
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -439,7 +439,7 @@ class TestDeadGuard:
 
         codex_runtime._LIVE.put(
             "sess-dying",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_dead",
                 session=None,
                 parent_thread_id=None,
@@ -457,7 +457,7 @@ class TestDeadGuard:
         mock_session = _make_mock_app_session("thread_term")
         codex_runtime._LIVE.put(
             "term-sess",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_term",
                 session=mock_session,
                 parent_thread_id=None,
@@ -544,7 +544,7 @@ class TestCauseMap:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_test",
             session=None,
             parent_thread_id=None,
@@ -611,7 +611,7 @@ class TestCauseMap:
         from subagents import codex_runtime, codex_runtime_events
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_test", session=None, parent_thread_id=None, name="test",
         )
         commit = AsyncMock(wraps=codex_runtime_events.commit_turn_terminal)
@@ -656,7 +656,7 @@ class TestResultMarkers:
             transport_generation_id="11111111-1111-4111-8111-111111111111",
             working_dir="/tmp",
         )
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread-receipt",
             session=session,
             parent_thread_id=None,
@@ -708,6 +708,7 @@ class TestResultMarkers:
         main_db,
     ):
         from subagents import codex_runtime
+        from subagents import codex_live_feed
 
         main_db.execute(
             "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
@@ -719,7 +720,7 @@ class TestResultMarkers:
             "method": "turn/start",
             "params": {"threadId": "provider-thread"},
         }])
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -728,7 +729,7 @@ class TestResultMarkers:
             context_snapshot={"snapshot_id": "ctx-codex-live-context"},
         )
 
-        codex_runtime._capture_app_server_request(
+        codex_live_feed._capture_app_server_request(
             live,
             session,
         )
@@ -739,7 +740,7 @@ class TestResultMarkers:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_test",
             session=None,
             parent_thread_id=None,
@@ -804,7 +805,7 @@ class TestResultMarkers:
                 }
             ],
         }
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_test",
             session=SimpleNamespace(
                 transport_generation_id=(
@@ -921,7 +922,7 @@ class TestResultMarkers:
         from subagents import codex_runtime
         from subagents import codex_turn_settlement
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-reused",
             session=None,
             parent_thread_id=None,
@@ -976,7 +977,7 @@ class TestResultMarkers:
             "drive_turn_settlement",
             drive_turn_settlement,
         )
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-lineage",
             session=SimpleNamespace(
                 transport_generation_id=(
@@ -1138,7 +1139,7 @@ class TestResultMarkers:
                 }
             ],
         }
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_ctx",
             session=SimpleNamespace(
                 session_id="thread_ctx",
@@ -1204,7 +1205,7 @@ class TestResultMarkers:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_ctx",
             session=None,
             parent_thread_id=None,
@@ -1248,7 +1249,7 @@ class TestResultMarkers:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread_ctx",
             session=None,
             parent_thread_id=None,
@@ -1360,7 +1361,7 @@ class TestUsagePayload:
                 }
             ],
         }
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-malformed-usage",
             session=None,
             parent_thread_id=None,
@@ -1491,7 +1492,7 @@ class TestReasoningProvenance:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-reasoning",
             session=None,
             parent_thread_id=None,
@@ -1547,7 +1548,7 @@ class TestReasoningProvenance:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-reasoning-many",
             session=None,
             parent_thread_id=None,
@@ -1664,7 +1665,7 @@ class TestFailedTurnContextUsage:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-failed-usage",
             session=None,
             parent_thread_id=None,
@@ -1712,7 +1713,7 @@ class TestFailedTurnContextUsage:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-marker-failure",
             session=None,
             parent_thread_id=None,
@@ -1833,7 +1834,7 @@ class TestFailedTurnContextUsage:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="thread-marker-announcement-failure",
             session=None,
             parent_thread_id=None,
@@ -1916,7 +1917,7 @@ class TestOutOfBandTerminalContextUsage:
             "last": {"inputTokens": 12_345, "cachedInputTokens": 2_345},
             "modelContextWindow": 258_400,
         }
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-thread",
             session=session,
             parent_thread_id=None,
@@ -2214,7 +2215,7 @@ class TestThreadIdCapture:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="",
             session=SimpleNamespace(),
             parent_thread_id=None,
@@ -2254,7 +2255,7 @@ class TestThreadIdCapture:
         from subagents import codex_runtime
         from subagents import codex_turn_spawn
 
-        live = codex_runtime._LiveCodex(
+        live = codex_runtime_state._LiveCodex(
             codex_thread_id="",
             session=None,
             parent_thread_id=None,
@@ -2311,7 +2312,7 @@ class TestStop:
         )
         codex_runtime._LIVE.put(
             "stop-sess",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_stop",
                 session=mock_session,
                 parent_thread_id=None,
@@ -2344,7 +2345,7 @@ class TestRetire:
         mock_session = _make_mock_app_session("thread_ctx")
         codex_runtime._LIVE.put(
             "ctx-change",
-            codex_runtime._LiveCodex(
+            codex_runtime_state._LiveCodex(
                 codex_thread_id="thread_ctx",
                 session=mock_session,
                 parent_thread_id=None,

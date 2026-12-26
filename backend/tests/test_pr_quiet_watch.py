@@ -1363,6 +1363,41 @@ def test_a_cancelled_run_superseded_by_a_newer_run_drops_out():
     assert reasons.ci_state(body).completed_at is None, "a rerunning workflow is not finished"
 
 
+@pytest.mark.parametrize("listed", [1, -1], ids=["oldest-first", "newest-first"])
+@pytest.mark.parametrize("older, conclusion, cancelled", [
+    ("success", "success", ()),
+    (None, None, ()),
+    ("skipped", "cancelled", (("CLA", 12),)),
+    ("failure", "cancelled", (("CLA", 12),)),
+])
+def test_a_newer_cancelled_duplicate_never_hides_a_pass_or_a_run_still_going(
+    older, conclusion, cancelled, listed,
+):
+    """#2188: one trigger fired twice and GitHub cancelled the newer copy."""
+    runs = [run(older, workflow_id=1, id=11, name="CLA"),
+            run("cancelled", workflow_id=1, id=12, name="CLA")]
+    ci = reasons.ci_state({"workflow_runs": runs[::listed]})
+    assert (ci.conclusion, ci.cancelled) == (conclusion, cancelled)
+    assert ci.started
+
+
+@pytest.mark.asyncio
+async def test_a_green_head_with_a_cancelled_duplicate_wakes_nobody(gh, wakes, parked, monkeypatch):
+    _webhook()
+    _owner(36)
+    gh.pr(36)
+    gh.runs(H, run("success", workflow_id=1, id=11), run("cancelled", workflow_id=1, id=12))
+    gh.reviewer(H, "success", present="success")
+    _received(H, suite=11)
+    _received(H, suite=12)
+
+    await _sweep(gh, T0 + timedelta(minutes=46), monkeypatch)
+
+    assert wakes.await_count == 0
+    assert parked == []
+    assert get_setting("pr_quiet:o/r#36")["settled"] is not None, "a green head stops its reads"
+
+
 @pytest.mark.asyncio
 async def test_cancelled_ci_wakes_to_rerun_and_never_blames_the_reviewer(gh, wakes, parked,
                                                                          monkeypatch):

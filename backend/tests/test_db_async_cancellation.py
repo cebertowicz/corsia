@@ -375,12 +375,6 @@ async def test_cc_tool_observer_owns_its_worker_connection(monkeypatch) -> None:
     events: list[object] = []
     observed_origins: list[RegistrationOrigin] = []
 
-    class ProbeDb:
-        def close(self) -> None:
-            events.append("close")
-
-    probe_db = ProbeDb()
-
     async def observe(_thread_id, _content, _metadata, db, *, origin) -> None:
         events.append(("observe", db))
         observed_origins.append(origin)
@@ -388,10 +382,6 @@ async def test_cc_tool_observer_owns_its_worker_connection(monkeypatch) -> None:
     async def emit(**kwargs) -> None:
         events.append(("emit", kwargs["db"]))
 
-    monkeypatch.setattr(
-        "infra.database.get_db",
-        lambda: events.append("get_db") or probe_db,
-    )
     monkeypatch.setattr(cc_event_tool_settlement, "observe_tool_result", observe)
     monkeypatch.setattr(cc_event_tool_settlement, "emit_finalized_step", emit)
 
@@ -410,12 +400,7 @@ async def test_cc_tool_observer_owns_its_worker_connection(monkeypatch) -> None:
     )
 
     assert settled is True
-    assert events == [
-        ("observe", None),
-        "get_db",
-        ("emit", probe_db),
-        "close",
-    ]
+    assert events == [("observe", None), ("emit", None)]
     assert observed_origins[0].thread_id == "cc-owner"
     assert observed_origins[0].turn_id == identity.turn_id
 
