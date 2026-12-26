@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from loguru import logger
 
-from core import native_last_send, turn_iteration_context as iteration_context
+from core import native_last_send, side_run_after_summary, turn_iteration_context as iteration_context
 from core import turn_measured_usage, turn_provider_call, turns_steps
 from core.turn_provider_error import (
     TurnProviderError, check_provider_error, end_if_overflow_unchanged, terminal_payload as _terminal_payload,
@@ -204,6 +204,8 @@ async def _run_tool_phase(
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
     native_last_send.hold_results(state, thread_id, turn=cancel_event)
+    if not cancel_event.is_set():
+        side_run_after_summary.step_settled(thread_id, turn_identity, summarized=False)
     if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
@@ -289,6 +291,7 @@ async def _run_loop(
             )
             if prepared is not None:
                 iteration_context.adopt_native_context(state, prepared)
+                side_run_after_summary.step_settled(thread_id, turn_identity, summarized=True)
             await end_if_overflow_unchanged(state, prepared, turn_model, provider_on_step)
             state.iteration += 1
             result = await _call_provider(agent, state, turn_model, provider_params,

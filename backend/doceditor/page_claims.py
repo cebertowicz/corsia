@@ -3,7 +3,8 @@
 A row in ``doc_page_claims`` is keyed by the page task's node id. ``holder`` is ``main`` (the
 agent's main run, one run whatever turn it is in), ``fork`` (a side run, ``fork_id``)
 or ``blocked`` (a side run failed at a limit or couldn't start, ``blocked_by``: no run holds and none
-may start until the thread's next break).
+may start until the thread's next break, except one the agent's chat was too full for, which may once the
+chat has been summarized: ``side_run_not_started.start_again``).
 """
 
 from __future__ import annotations
@@ -132,28 +133,34 @@ def take_free(db, thread_id: str, node_id: str, landed: list[tuple], *, wake: bo
     review's own fork, which is given no batch (they wait for its release). A review fork already
     running on the page has it.
     """
-    from doceditor import feedback_answered, page_reviews
-    from infra.write_effects import after_commit
+    from doceditor import page_reviews
 
     if page_reviews.claim_running(db, thread_id, node_id):
         return FORK
     if main_state(db, thread_id, node_id) == UNRELATED:
         if page_reviews.waiting(db, thread_id, node_id) is not None:
             return FORK if page_reviews.start_waiting(db, thread_id, node_id) else None
-        fork_id = str(uuid.uuid4())
-        if not take(db, node_id, thread_id, FORK, fork_id):
-            return None
-        landing = [batch_field(batch, "id") for batch, _items in landed]
-        owed = list(dict.fromkeys([*landing, *feedback_answered.owed_batches(db, node_id)]))
-        feedback_answered.give(db, owed, run=fork_id)
-        after_commit(db, lambda: start_side_run(fork_id))
-        return FORK
+        return FORK if take_for_side_run(db, thread_id, node_id, landed, str(uuid.uuid4())) else None
     if not take(db, node_id, thread_id, MAIN):
         return None
     page_reviews.give_main(db, thread_id, node_id, wake=wake)
     if wake and landed:
         page_wakes.wake_or_give(db, node_id, landed)
     return MAIN
+
+
+def take_for_side_run(db, thread_id: str, node_id: str, landed: list[tuple], fork_id: str) -> bool:
+    """The side run ``fork_id`` takes a page no run has, with every batch the task owes and ``landed``, and
+    starts after commit; False when another writer took the page first."""
+    from doceditor import feedback_answered
+    from infra.write_effects import after_commit
+
+    if not take(db, node_id, thread_id, FORK, fork_id):
+        return False
+    landing = [batch_field(batch, "id") for batch, _items in landed]
+    feedback_answered.give(db, list(dict.fromkeys([*landing, *feedback_answered.owed_batches(db, node_id)])), run=fork_id)
+    after_commit(db, lambda: start_side_run(fork_id))
+    return True
 
 
 def drop_for_thread(db, thread_id: str) -> None:
@@ -268,9 +275,10 @@ def _record_side_run_end(db, claim, how: str, starter: str | None = None, *, wra
     end(db, claim, how, starter, wrapped_up=wrapped_up)
 
 
-def _write_end_note(db, claim, request, *, told: bool) -> None:
+def _write_end_note(db, claim, request, *, told: bool, not_started: bool = False) -> None:
     """The ending run's end note: a review copy's when ``request`` is given, else the comment run's holding
-    ``claim``. ``told`` is whether main was told of the end live in this write, never a guess at it."""
+    ``claim``. ``told`` is whether main was told of the end live in this write, never a guess at it;
+    ``not_started`` is a comment run whose launch was refused."""
     from doceditor import side_run_notes, side_run_progress
 
     if request is not None:
@@ -279,7 +287,8 @@ def _write_end_note(db, claim, request, *, told: bool) -> None:
         node_id = str(claim["node_id"])
         side_run_notes.write_comment_end_note(
             db, str(claim["fork_id"]), thread_id=str(claim["thread_id"]), node_id=node_id,
-            page=side_run_progress.page_name(db, node_id), told=told, since=str(claim["claimed_at"]))
+            page=side_run_progress.page_name(db, node_id), told=told, since=str(claim["claimed_at"]),
+            not_started=not_started)
 
 
 def _wall_minutes(how: str) -> int | None:
@@ -330,7 +339,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     if no_copy:
         # A launch refused after 'warm' already wrote its start note: the one rule ends it here, so
         # main never reads a stale "is working on" for a run that could not start. No start note, no note.
-        _write_end_note(db, claim, request, told=False)
+        _write_end_note(db, claim, request, told=False, not_started=True)
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
