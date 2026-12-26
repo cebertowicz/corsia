@@ -236,6 +236,9 @@ else:
     fi
 }
 
+# The workspace and state root a side checkout's check passed; empty otherwise.
+_CORSIA_PROVEN_ROOTS=()
+
 require_checkout_runtime_identity() {
     # An app is its own bundle; every service verb proves ownership first.
     if is_app_mode; then
@@ -253,7 +256,11 @@ require_checkout_runtime_identity() {
         echo "Lifecycle mutation from noncanonical checkout $CHECKOUT_DIR requires an explicit BACKEND_PORT other than $DEFAULT_BACKEND_PORT." >&2
         return 1
     fi
-    explicit_roots_are_isolated
+    explicit_roots_are_isolated || return 1
+    # The env file may set these without exporting them; every child process
+    # works on the pair that was checked.
+    export CORSIA_WORKSPACE CORSIA_STATE_DIR
+    _CORSIA_PROVEN_ROOTS=("$CORSIA_WORKSPACE" "$CORSIA_STATE_DIR")
 }
 
 # Accounts and the lifecycle credential: sourced here because first-run setup
@@ -288,10 +295,18 @@ resolve_runtime_identity() {
     local output line identity="" extra
     if ! output=$("$PYTHON" -c '
 import sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from infra.config import STATE_ROOT, WORKSPACE
+checked = tuple(Path(root).expanduser().resolve() for root in sys.argv[2:])
+if checked and checked != (WORKSPACE, STATE_ROOT):
+    raise SystemExit(
+        f"Resolved roots differ from the checked roots: resolved "
+        f"workspace={WORKSPACE}, state={STATE_ROOT}; checked "
+        f"workspace={checked[0]}, state={checked[1]}."
+    )
 print("__CORSIA_RUNTIME_IDENTITY__", WORKSPACE, STATE_ROOT, sep="\t")
-' "$BACKEND_DIR"); then
+' "$BACKEND_DIR" "${_CORSIA_PROVEN_ROOTS[@]}"); then
         echo "Could not resolve CORSIA workspace and state identity" >&2
         return 1
     fi

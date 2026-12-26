@@ -492,6 +492,82 @@ def test_side_checkout_env_file_roots_reach_every_child(tmp_path):
     assert {(ws, state) for kind, ws, state in children if kind != "check"} == {side}
 
 
+@pytest.mark.parametrize("spelling", ["symlinked-parent", "trailing-slash", "tilde"])
+def test_side_checkout_env_file_roots_accept_another_spelling(tmp_path, spelling):
+    """The checked and resolved roots are compared as folders, not as text."""
+    real = (tmp_path / "real").resolve()
+    real.mkdir()
+    if spelling == "symlinked-parent":
+        (tmp_path / "link").symlink_to(real, target_is_directory=True)
+        prefix, suffix = str(tmp_path / "link"), ""
+    elif spelling == "trailing-slash":
+        prefix, suffix = str(real), "/"
+    else:
+        # Quoted in the env file, so the shell leaves the tilde for Python.
+        real = (tmp_path / "home").resolve()
+        prefix, suffix = "~", ""
+
+    proc = side_service_install(
+        tmp_path,
+        f'CORSIA_WORKSPACE="{prefix}/side-workspace{suffix}"\n'
+        f'CORSIA_STATE_DIR="{prefix}/side-state{suffix}"\n',
+        tracing_python(tmp_path),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert installed_roots(tmp_path) == (
+        str(real / "side-workspace"),
+        str(real / "side-state"),
+    )
+
+
+@pytest.mark.parametrize("name", ["CORSIA_WORKSPACE", "CORSIA_STATE_DIR"])
+def test_side_checkout_refuses_resolved_roots_that_differ_from_checked(
+    tmp_path, name
+):
+    """The resolver's answer must be the pair that passed the check."""
+    other = (tmp_path / "other-root").resolve()
+
+    proc = side_service_install(
+        tmp_path,
+        f"CORSIA_WORKSPACE={tmp_path / 'side-workspace'}\n"
+        f"CORSIA_STATE_DIR={tmp_path / 'side-state'}\n",
+        tracing_python(tmp_path, before_identity=f'export {name}="{other}"'),
+    )
+
+    assert proc.returncode != 0
+    assert "Resolved roots differ from the checked roots" in proc.stderr
+    assert str(other) in proc.stderr
+    assert not (tmp_path / "agents").exists()
+
+
+def test_canonical_checkout_ignores_a_plain_workspace_line_in_env_file(tmp_path):
+    """The installed checkout keeps the bootstrap identity over an unexported name."""
+    home = machine_bootstrap(tmp_path)
+    checkout = fake_checkout(home / ".corsia")
+    (checkout / ".env").write_text(f"CORSIA_WORKSPACE={tmp_path / 'other-workspace'}\n")
+
+    proc = subprocess.run(
+        ["bash", str(checkout / "scripts" / "corsia"), "service", "install"],
+        capture_output=True,
+        text=True,
+        env={
+            "HOME": str(home),
+            "PATH": isolated_unloaded_service_path(tmp_path),
+            "BACKEND_PORT": "3999",
+            "LAUNCH_AGENTS_DIR": str(tmp_path / "agents"),
+            "CORSIA_ANALYTICS_DISABLE": "1",
+        },
+        timeout=60,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert installed_roots(tmp_path) == (
+        str((tmp_path / "bootstrap-workspace").resolve()),
+        str((tmp_path / "bootstrap-state").resolve()),
+    )
+
+
 @pytest.mark.parametrize(
     ("selected_workspace", "selected_state"),
     [
