@@ -291,15 +291,16 @@ async def test_a_confirmed_delete_succeeds_when_the_list_cannot_refresh(monkeypa
     assert server_observation._UNLISTED == {"server": "Server is offline"}
 
 
+@pytest.mark.parametrize(("listed", "status"), [(GONE, "online"), (UNREACHABLE, "offline")], ids=["answers", "silent"])
 @pytest.mark.asyncio
-async def test_a_server_marked_offline_during_the_delete_is_online_for_the_refresh(
-    isolated_db, monkeypatch, tmp_path,
+async def test_a_server_marked_offline_during_the_delete_is_online_only_if_it_answers_again(
+    isolated_db, monkeypatch, tmp_path, listed, status,
 ) -> None:
     from infra.database import get_db
     from llm import local_settings_download, network_discovery
 
     note_reachable = local_settings_download.note_reachable
-    _route_a_delete(monkeypatch, tmp_path, answer=_Response(200, {}), listed=GONE, refreshed=OFFLINE)
+    _route_a_delete(monkeypatch, tmp_path, answer=_Response(200, {}), listed=listed, refreshed=OFFLINE)
     monkeypatch.setattr(local_settings_download, "note_reachable", note_reachable)
     now = "2026-01-01T00:00:00+00:00"
     db = get_db()
@@ -317,7 +318,7 @@ async def test_a_server_marked_offline_during_the_delete_is_online_for_the_refre
     monkeypatch.setattr("llm.catalog_network_models.discover_network_models", discovered)
 
     assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
-    assert seen == ["online"]
+    assert seen == [status]
 
 
 @pytest.mark.asyncio
@@ -341,6 +342,19 @@ async def test_a_delete_with_no_answer_is_unconfirmed_until_the_list_shows_it(mo
     assert raised.value.status_code == 502
     assert local_downloads.get(MODEL.model) is not None
     assert announced == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "cause"),
+    [(UNREACHABLE, "ConnectError"), (OmlxAdminError("oMLX needs its admin key"), "needs its admin key"),
+     (_Response(503, {}), "HTTP 503"), (_Response(200, {}), "HTTP 200")],
+    ids=["unreachable", "no-sign-in", "refused", "no-list"])
+@pytest.mark.asyncio
+async def test_an_unread_list_after_a_delete_logs_why(monkeypatch, tmp_path, caplog, listed, cause) -> None:
+    _route_a_delete(monkeypatch, tmp_path, answer=_Response(200, {}), listed=listed, refreshed={"ok": True})
+
+    assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
+    assert [cause in record.getMessage() for record in caplog.records if "after a delete" in record.getMessage()] == [True]
 
 
 @pytest.mark.parametrize("answer", [_Response(500, {}), OmlxAdminError("oMLX is unreachable")], ids=["refused", "no-sign-in"])

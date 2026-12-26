@@ -148,10 +148,12 @@ async def _listed_models(server_id: str) -> set[str] | None:
     try:
         response = await admin_request({"server_id": server_id}, "GET", "/models", timeout=15.0)
         payload = response.json() if response.status_code == 200 else None
-    except (httpx.HTTPError, OmlxAdminError, ValueError):
+    except (httpx.HTTPError, OmlxAdminError, ValueError) as exc:
+        log.warning("couldn't read oMLX's model list after a delete: %r", exc)
         return None
     models = payload.get("models") if isinstance(payload, dict) else None
     if not isinstance(models, list):
+        log.warning("oMLX gave no model list after a delete: HTTP %s", response.status_code)
         return None
     return {str(row["id"]) for row in models if isinstance(row, dict) and row.get("id")}
 
@@ -192,6 +194,7 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
         response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
         answered = True
     except OmlxAdminError as exc:  # raised before the delete is sent
+        log.warning("couldn't ask oMLX to delete %s: %s", model_id, exc)
         raise HTTPException(502, "Couldn't delete this local model download. Try again.") from exc
     except httpx.HTTPError as exc:
         log.warning("oMLX gave no answer to deleting %s: %s", model_id, type(exc).__name__)
@@ -203,13 +206,14 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
         raise HTTPException(502, "Couldn't confirm the local model was deleted. Refresh the list and try again.")
     if listed is not None and model_id in listed:
         raise HTTPException(502, "Couldn't delete this local model download. Try again.")
-    # The model is gone and oMLX has just answered, but a check can have marked it
-    # offline meanwhile: it answers nothing while it removes a large folder. If the
-    # refresh still fails, the next check that reaches it reads its list again.
+    # The model is gone, but a check can have marked oMLX offline meanwhile: it answers
+    # nothing while it removes a large folder. Only a list it has just given proves it is
+    # back. If the refresh fails, the next check that reaches it reads its list again.
     from llm.catalog_network_models import discover_network_models
     from llm.local_settings_download import note_reachable
     from llm.server_observation import record_discovery
-    await note_reachable(str(server["id"]))
+    if listed is not None:
+        await note_reachable(str(server["id"]))
     record_discovery(str(server["id"]), await discover_network_models(str(server["id"])))
     if downloaded is not None:
         local_downloads.forget(model_id)
