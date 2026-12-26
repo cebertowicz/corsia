@@ -17,7 +17,8 @@ async def test_pane_first_recovers_timed_site_before_frame(synthetic_browser, ch
     monkeypatch.setattr(browser_grant_records, "_grants", {})
     events = []
 
-    async def clear(_endpoint, site):
+    async def clear(_endpoint, site, *, ask_chrome):
+        assert ask_chrome
         assert not fake.calls
         events.append(("clear", site))
 
