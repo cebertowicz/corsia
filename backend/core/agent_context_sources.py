@@ -185,7 +185,7 @@ class AgentRosterTool(Tool):
     def description(self) -> str:
         return (
             "List full details for active agents in this thread's scope, plus "
-            "the CORSIA agent contact for project agents. "
+            "the CORSIA agent contact. "
             "Project agents are not visible from workspace scope. "
             "Use agent_roster_entry for one entry and its revision before editing."
         )

@@ -612,6 +612,38 @@ def test_a_commit_fault_retries_once_then_saves_with_the_failure(history_scope, 
     assert _count(workspace) == 1
 
 
+def _save_while_git_says(history_scope, monkeypatch, said: str) -> str:
+    """Save once while Git refuses the commit with ``said``; return the save's reply."""
+    workspace, _ = history_scope
+    real = subprocess.run
+
+    def refusing(command, *args, **kwargs):
+        if "commit-tree" in command:
+            return subprocess.CompletedProcess(command, 128, b"", said.encode())
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", refusing)
+    result = _save(workspace, _history(workspace), "kept\n")
+    assert result.outcome == "failed" and _history(workspace).read_text() == "kept\n"
+    return result.line
+
+
+def test_a_save_gives_gits_whole_message_when_the_commit_fails(history_scope, monkeypatch):
+    said = "warning: " + "x" * 600 + "\nfatal: the cause"
+
+    assert f"git commit-tree failed: {said}. The change" in _save_while_git_says(history_scope, monkeypatch, said + "\n")
+
+
+def test_a_save_gives_the_marked_end_of_a_very_long_git_message(history_scope, monkeypatch):
+    from infra.git_failure_text import CUT_MARK, git_failure_text
+
+    said = "noise\n" * 5000 + "fatal: the cause\n"
+    line = _save_while_git_says(history_scope, monkeypatch, said)
+
+    assert f"git commit-tree failed: {CUT_MARK}" in line and "fatal: the cause. The change" in line
+    assert git_failure_text(said) in line and len(line) < 5000
+
+
 def test_commit_fault_restores_a_deleted_file(history_scope, monkeypatch):
     from infra import guidance_git
     from infra.guidance_git import digest, save_with_history

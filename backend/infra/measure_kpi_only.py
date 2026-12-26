@@ -36,7 +36,7 @@ def _positions(spec: dict[str, Any]) -> list[Position]:
         if isinstance(clauses, list):
             positions += [(f"{position}.match[{index}]", clause, (*keys, "match", index))
                           for index, clause in enumerate(clauses) if isinstance(clause, dict)]
-    return [entry for entry in positions if isinstance(entry[1], dict)]  # an operand the KPI has no is not read
+    return [entry for entry in positions if isinstance(entry[1], dict)]  # an operand the KPI does not have is not read
 
 
 def check_kpi_only(data: dict[str, Any], namespace: str, event_names: EventNames,

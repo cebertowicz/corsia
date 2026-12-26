@@ -7,6 +7,6 @@ from infra.schema import SCHEMA_VERSION
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 235
+    assert SCHEMA_VERSION == 236
 
 
