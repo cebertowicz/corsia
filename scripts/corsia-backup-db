@@ -19,6 +19,9 @@
 #   chmod 600 <state root>/keys/values.json
 # (skip the last three lines if that backup has no .keys.json: it was taken
 # before any key was saved). Then start CORSIA.
+#
+# A run whose key copy fails exits 1 and keeps neither file, so a database
+# copy without a .keys.json always means there was no key store to copy.
 
 set -euo pipefail
 
@@ -74,7 +77,7 @@ else:
     raise SystemExit("CORSIA runtime is not configured")
 
 print(state_root / "corsia.db")
-' 2>/dev/null || true)"
+' || true)"
 if [ -z "$DB_PATH" ]; then
     echo "ERROR: Failed to resolve the CORSIA database from the canonical runtime config." >&2
     exit 1
@@ -109,8 +112,13 @@ fi
 KEYS_FILE="$(dirname "$DB_PATH")/keys/values.json"
 if [ -f "$KEYS_FILE" ]; then
     KEYS_BACKUP="${BACKUP_FILE%.db}.keys.json"
-    ( umask 077 && cp "$KEYS_FILE" "$KEYS_BACKUP" ) && chmod 600 "$KEYS_BACKUP"
-    echo "OK: Key store copied to $KEYS_BACKUP"
+    if ( umask 077 && cp "$KEYS_FILE" "$KEYS_BACKUP" ) && chmod 600 "$KEYS_BACKUP"; then
+        echo "OK: Key store copied to $KEYS_BACKUP"
+    else
+        rm -f "$KEYS_BACKUP" "$BACKUP_FILE"
+        echo "ERROR: Key store could not be copied to $KEYS_BACKUP; no backup was kept from this run" >&2
+        exit 1
+    fi
 fi
 
 # Prune old backups (keep last N). The digit anchor matches only the
