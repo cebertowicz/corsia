@@ -33,7 +33,7 @@
     "backend/api/google.py::connect": 15,
     "backend/api/measurement.py::_row": 48,
     "backend/api/measurement.py::series_payload": 36,
-    "backend/api/measurement_agent_kpis.py::_read_scoped": 34,
+    "backend/api/measurement_agent_kpis.py::_read_scoped": 32,
     "backend/api/measurement_agents.py::_aggregate_agent": 30,
     "backend/api/measurement_agents.py::_metric_value": 15,
     "backend/api/measurement_agents.py::_pooled_value": 25,
