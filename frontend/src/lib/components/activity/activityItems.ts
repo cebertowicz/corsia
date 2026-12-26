@@ -3,9 +3,11 @@ import type {
 	ActivityDocumentDetail,
 	ActivityKind,
 	ActivityQueueItem,
+	ActivityRepliesDetail,
 	ActivityReviewDetail,
 	ActivityTaskDetail,
 } from '$lib/api/activityQueue';
+import type { DocumentRead, ItemRead } from '$lib/api/activityRead';
 import { isPickAny, OTHER_OPTION_ID, type DecisionDetail, type HeldReplyDetail } from '$lib/api/attentionQueue';
 export { findDocument } from '$lib/findDocument';
 import { parseWsTimestamp } from '$lib/time';
@@ -15,12 +17,13 @@ export const KIND_LABEL: Record<ActivityKind, string> = {
 	decision: 'Decision',
 	task: 'Task',
 	document: 'Document',
+	replies: 'Replies',
 	message: 'Message',
 	draft: 'Draft',
 	approval: 'Approval',
 };
 
-/** Activity's two lists. A document with unread replies is a notification; everything else is a task. */
+/** Activity's two lists. A document or a closed item with unread replies is a notification; everything else is a task. */
 export type ActivityTab = 'tasks' | 'notifications';
 export const EMPTY_LINE: Record<ActivityTab, string> = { tasks: 'Nothing needs you.', notifications: 'No unread replies.' };
 export const EMPTY_TODAY = 'Nothing needs you today.';
@@ -29,7 +32,7 @@ export const paneLine = (tab: ActivityTab, rows: number, today = rows) => (rows 
 	: tab === 'tasks' && today === 0 ? EMPTY_TODAY
 	: tab === 'tasks' ? 'Select a task to open it.' : 'Select a notification to open it.');
 export type DecisionDraft = { selected: string | null; picked: string[]; other: string };
-export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'document' ? 'notifications' : 'tasks');
+export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'document' || item.kind === 'replies' ? 'notifications' : 'tasks');
 
 /** "1 unread reply", "5 unread replies". */
 export const unreadRepliesLabel = (count: number) => `${count} unread repl${count === 1 ? 'y' : 'ies'}`;
@@ -145,10 +148,18 @@ export function settledArtifact(item: ActivityQueueItem | null): string | null |
 			&& 'artifact_id' in item.detail ? item.detail.artifact_id : undefined;
 }
 
-/** Read through the latest reply shown by a document row. */
-export function readThrough(item: ActivityQueueItem) {
-	const detail = documentDetailOf(item);
-	return detail ? { artifact_id: detail.artifact_id, through_reply_id: detail.latest_reply_id } : null;
+/** Read through the latest reply each notification's row showed. */
+export function readThrough(rows: readonly ActivityQueueItem[]): { documents: DocumentRead[]; items: ItemRead[] } {
+	return {
+		documents: rows.flatMap((row) => {
+			const detail = documentDetailOf(row);
+			return detail ? [{ artifact_id: detail.artifact_id, through_reply_id: detail.latest_reply_id }] : [];
+		}),
+		items: rows.flatMap((row) => {
+			const detail = repliesOf(row), thread = row.source.thread_id;
+			return detail && thread ? [{ item: detail.item, thread_id: thread, through_answer_id: detail.latest_answer_id }] : [];
+		}),
+	};
 }
 
 /** A pick-any answer may be empty; a free-text option needs text. */
@@ -164,6 +175,13 @@ export function answerBody(
 	decision: DecisionDetail, selected: string | null, picked: readonly string[], other: string,
 ) {
 	return { selected: isPickAny(decision) ? null : selected, picked: isPickAny(decision) ? [...picked] : null, other };
+}
+
+/** What a decision that was answered chose, as the pane shows a choice; undefined when it closed with no answer. */
+export function answeredDraft(item: ActivityQueueItem): DecisionDraft | undefined {
+	const answer = item.kind === 'decision'
+		? (item.detail as { answer?: { option_id?: string; option_ids?: string[]; text?: string | null } | null }).answer : null;
+	return answer ? { selected: answer.option_id ?? null, picked: answer.option_ids ?? [], other: answer.text ?? '' } : undefined;
 }
 
 /** The option an agent recommends, read in the order the options are shown; a decision may recommend none. */
@@ -192,6 +210,11 @@ export const taskOf = (item: ActivityQueueItem) =>
 	item.kind === 'task' ? (item.detail as ActivityTaskDetail) : null;
 export const reviewOf = (item: ActivityQueueItem) =>
 	item.kind === 'review' || item.kind === 'draft' ? (item.detail as ActivityReviewDetail) : null;
+export const repliesOf = (item: ActivityQueueItem) =>
+	item.kind === 'replies' ? (item.detail as ActivityRepliesDetail) : null;
+/** A to-do's unread replies: to comments on the document under review, or on the task's or the decision's own words. */
+export const unreadRepliesOf = (item: ActivityQueueItem): number =>
+	(tabOf(item) === 'tasks' && 'unread_replies' in item.detail ? item.detail.unread_replies : 0) ?? 0;
 export function documentDetailOf(item: ActivityQueueItem): ActivityDocumentDetail | null {
 	if (item.kind !== 'document') return null;
 	const detail = item.detail as Partial<ActivityDocumentDetail>;

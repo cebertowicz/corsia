@@ -5,15 +5,15 @@
 import type { MentionOccurrence } from '$lib/components/comments/mentionSelection';
 import type { ImageRegion } from '$lib/api/docs';
 import type { KeptPlace } from '$lib/keptPlace';
+import { targetOf, type ChatCommentAnchor, type CommentTarget } from '$lib/chatCommentAnchors';
 
 /**
- * Where a chat comment or a chat reply goes: its chat, the message it is on (by id and by `seq`, as the post names it) and
- * the passage, as its box captured it; a reply also names the comment it answers (`root_user_message_id`, `root_cid`).
+ * Where a chat comment or a chat reply goes: its chat, what it is on (`messageId`, and by `seq` or `item` as the post names
+ * it) and the passage, as its box captured it; a reply also names the comment it answers (`root_user_message_id`, `root_cid`).
  */
 export type ChatSend = {
-	threadId: string; messageId: string; seq: number; from_off: number; to_off: number; quote: string; anchor_prefix: string; anchor_suffix: string;
-	root_user_message_id?: string; root_cid?: string;
-};
+	threadId: string; messageId: string; root_user_message_id?: string; root_cid?: string;
+} & ChatCommentAnchor & CommentTarget;
 /**
  * What a pressed draft's post needs once no box holds it: kept from its press until it posts, is refused or is edited.
  * A document's or an image's names its artifact; a chat's, where it goes (`chat`). `diagramSource`: the diagram an image
@@ -51,7 +51,7 @@ function parsePlace(value: unknown): KeptPlace | undefined {
 	const place = value as Partial<KeptPlace> | null | undefined;
 	if (!place || !isOffset(place.from) || !isOffset(place.to) || place.to < place.from) return undefined;
 	if (!isText(place.quote) || !place.quote || !isText(place.prefix) || !isText(place.suffix)) return undefined;
-	return { from: place.from, to: place.to, quote: place.quote, prefix: place.prefix, suffix: place.suffix };
+	return { from: place.from, to: place.to, quote: place.quote, prefix: place.prefix, suffix: place.suffix, ...(place.notUnique === true ? { notUnique: true } : {}) };
 }
 const isFraction = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 1;
 /** A stored image area, or nothing when it is not one: the draft then comes back with its words and no area. */
@@ -62,15 +62,20 @@ function parseRegion(value: unknown): ImageRegion | undefined {
 }
 /** A stored chat send, or nothing when it is not one. */
 function parseChatSend(value: unknown): ChatSend | undefined {
-	const chat = value as Partial<ChatSend> | null | undefined;
-	if (!chat || !isText(chat.threadId) || !chat.threadId || !isText(chat.messageId) || !chat.messageId || !Number.isInteger(chat.seq)) return undefined;
+	const chat = value as (Partial<Omit<ChatSend, 'seq' | 'item'>> & { seq?: number; item?: string }) | null | undefined;
+	if (!chat || !isText(chat.threadId) || !chat.threadId || !isText(chat.messageId) || !chat.messageId) return undefined;
+	// On a message or on an item, never both.
+	const named = chat.item === undefined ? Number.isInteger(chat.seq) : chat.seq === undefined && isText(chat.item);
+	const target = named ? targetOf(chat) : null;
+	if (!target) return undefined;
 	if (!isOffset(chat.from_off) || !isOffset(chat.to_off) || chat.to_off <= chat.from_off) return undefined;
 	if (![chat.quote, chat.anchor_prefix, chat.anchor_suffix].every(isText) || !chat.quote) return undefined;
 	const root = chat.root_user_message_id !== undefined || chat.root_cid !== undefined;
 	if (root && !(isText(chat.root_user_message_id) && chat.root_user_message_id && isText(chat.root_cid) && chat.root_cid)) return undefined;
 	return {
-		threadId: chat.threadId, messageId: chat.messageId, seq: chat.seq as number, from_off: chat.from_off, to_off: chat.to_off,
+		threadId: chat.threadId, messageId: chat.messageId, ...target, from_off: chat.from_off, to_off: chat.to_off,
 		quote: chat.quote as string, anchor_prefix: chat.anchor_prefix as string, anchor_suffix: chat.anchor_suffix as string,
+		...(chat.place_not_unique === true ? { place_not_unique: true } : {}),
 		...(root ? { root_user_message_id: chat.root_user_message_id, root_cid: chat.root_cid } : {}),
 	};
 }

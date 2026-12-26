@@ -1,0 +1,86 @@
+"""Unread answers to the person's comments on tasks and decisions: the count, and marking them read.
+
+An item is named by its Activity key, which is also what its comments are indexed under
+(``chat_comment_ids.is_item_key``).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+from infra.auth import owns_thread
+from infra.chat_comment_answers import UNREAD_FROM, UNREAD_WHERE
+from infra.chat_comment_ids import ITEM_PREFIXES
+
+
+@dataclass(slots=True)
+class ItemReplies:
+    """One item's unread answers; ``latest_*`` name the newest."""
+
+    thread_id: str
+    unread: int
+    latest_answer_id: str
+    latest_at: str
+
+
+def unread_sql() -> str:
+    """Every unread answer on an item, newest first. Binds the person's id twice.
+
+    It starts from the comments made on items, found through ``idx_chat_comments_target``: each chat
+    that holds a comment, then the two ranges its item keys fall in. So its cost follows the person's
+    comments on items, never all answers or all chats, and it reads nothing when there are none.
+    """
+    ranges = ",".join(f"('{prefix}','{prefix[:-1]};')" for prefix in ITEM_PREFIXES)  # ';' follows ':'
+    return f"""WITH RECURSIVE commented(thread_id) AS (
+      SELECT MIN(thread_id) FROM chat_comments
+      UNION ALL
+      SELECT (SELECT MIN(n.thread_id) FROM chat_comments n WHERE n.thread_id>commented.thread_id)
+        FROM commented WHERE commented.thread_id IS NOT NULL
+    ), keys(low, high) AS (VALUES {ranges}
+    ), on_items AS MATERIALIZED (
+      SELECT i.thread_id,i.user_message_id,i.cid FROM commented CROSS JOIN keys
+       CROSS JOIN chat_comments i INDEXED BY idx_chat_comments_target
+          ON i.thread_id=commented.thread_id AND i.target_message_id>=keys.low AND i.target_message_id<keys.high
+    )
+    SELECT c.target_message_id,a.thread_id,a.assistant_message_id,a.answered_at
+      {UNREAD_FROM}
+     WHERE (a.thread_id,a.user_message_id,a.cid) IN (SELECT thread_id,user_message_id,cid FROM on_items)
+       AND {UNREAD_WHERE}
+     ORDER BY a.answered_at DESC,a.assistant_message_id DESC"""
+
+
+def unread_replies(db: sqlite3.Connection, user_id: str) -> dict[str, ItemReplies]:
+    """The person's unread answers by item, listed in Activity or not."""
+    found: dict[str, ItemReplies] = {}
+    for item, thread_id, answer_id, answered_at in db.execute(unread_sql(), (user_id, user_id)):
+        if item in found:
+            found[item].unread += 1
+        else:
+            found[item] = ItemReplies(str(thread_id), 1, str(answer_id), str(answered_at))
+    return found
+
+
+def shown_through(db: sqlite3.Connection, user_id: str, thread_id: str, item: str, answer_id: str) -> str:
+    """When the newest answer the person was shown on their item came; LookupError when it isn't theirs."""
+    row = db.execute(
+        "SELECT a.answered_at FROM chat_comment_answers a "
+        "JOIN chat_comments c ON c.thread_id=a.thread_id AND c.user_message_id=a.user_message_id AND c.cid=a.cid "
+        "WHERE a.assistant_message_id=? AND a.thread_id=? AND c.target_message_id=? LIMIT 1",
+        (answer_id, thread_id, item),
+    ).fetchone() if owns_thread(thread_id, user_id, db=db) else None
+    if row is None:
+        raise LookupError("reply not found")
+    return str(row[0])
+
+
+def mark_read(db: sqlite3.Connection, user_id: str, thread_id: str, item: str, through: str) -> None:
+    """Mark the item's answers read up to ``through``; one that came later stays unread."""
+    db.execute(
+        "INSERT INTO chat_comment_views(user_id,user_message_id,cid,seen_at) "
+        "SELECT ?,c.user_message_id,c.cid,MAX(a.answered_at) FROM chat_comments c "
+        "JOIN chat_comment_answers a ON a.thread_id=c.thread_id AND a.user_message_id=c.user_message_id AND a.cid=c.cid "
+        "WHERE c.thread_id=? AND c.target_message_id=? AND a.answered_at<=? GROUP BY c.user_message_id,c.cid "
+        "ON CONFLICT(user_message_id,cid,user_id) DO UPDATE SET seen_at=MAX(seen_at,excluded.seen_at)",
+        (user_id, thread_id, item, through),
+    )

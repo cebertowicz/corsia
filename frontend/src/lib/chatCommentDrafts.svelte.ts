@@ -12,7 +12,7 @@ import { CommentSendRefused, refusalText, type ChatCommentAnchor } from '$lib/ch
 import { createMentionSelection } from '$lib/components/comments/mentionSelection';
 import { CHAT_REPLY_SCOPE, chatDraftKey, keptCommentDrafts, replyDraftKey } from '$lib/stores/keptCommentDrafts.svelte';
 import type { ChatSend } from '$lib/stores/keptCommentDraftsStorage';
-import { placeOf, type KeptPlace } from '$lib/keptPlace';
+import { placeOfAnchor, type KeptPlace } from '$lib/keptPlace';
 import { unsentOutcome } from '$lib/unsentCommentOutcome';
 
 /** `final`: the failure is one no press can get past (its chat is deleted), so the box offers no Retry. */
@@ -20,7 +20,7 @@ type Status = { posting?: boolean; error?: string; final?: boolean };
 type Draft = Status & { text: string };
 // A reply draft belongs to its comment; a new comment's draft to the passage it is on, so two passages of one message never share text, a failure or a post.
 const replyKey = (commentId: string) => replyDraftKey(CHAT_REPLY_SCOPE, commentId);
-const rootKey = (threadId: string, messageId: string, anchor: Pick<ChatCommentAnchor, 'from_off' | 'to_off'>) => chatDraftKey(threadId, messageId, anchor);
+const rootKey = (threadId: string, messageId: string, anchor: Pick<ChatCommentAnchor, 'from_off' | 'to_off'> & Partial<ChatCommentAnchor>) => chatDraftKey(threadId, messageId, anchor);
 const status = $state<Record<string, Status>>({});
 /** Drafts that posted on their own (`unsentComments`) while their box may be open: that box closes on the posted comment. */
 const wentOnTheirOwn = new SvelteSet<string>();
@@ -50,9 +50,9 @@ export const chatCommentDrafts = {
 	postReply(commentId: string, text: string, send: (inputId: string) => Promise<void>, press?: ChatPress): Promise<boolean> { return post(replyKey(commentId), text, 'reply', send, press); },
 	/** The draft the composer on this passage shows. */
 	root(threadId: string, messageId: string, anchor: ChatCommentAnchor): Draft | undefined { return read(rootKey(threadId, messageId, anchor)); },
-	/** The composer's text on this passage, kept with the passage (`placeOf` its message's text), so it comes back on it. */
+	/** The composer's text on this passage, kept with the passage (`placeOfAnchor`), so it comes back on it. */
 	setRoot(threadId: string, messageId: string, anchor: ChatCommentAnchor, text: string): void {
-		write(rootKey(threadId, messageId, anchor), text, placeOf(anchor.anchor_prefix + anchor.quote + anchor.anchor_suffix, anchor.from_off, anchor.to_off, anchor.quote));
+		write(rootKey(threadId, messageId, anchor), text, placeOfAnchor(anchor));
 	},
 	/** The key the composer on this passage shows its draft under. */
 	rootKey,

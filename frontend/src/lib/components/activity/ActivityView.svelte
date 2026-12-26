@@ -15,7 +15,8 @@
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
-	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
+	import ClosedItemPane from './ClosedItemPane.svelte';
+	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, repliesOf, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
 	import { isLater } from './activityPlace';
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
@@ -23,8 +24,8 @@
 	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
-	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents where agents answered the person's
-	 * comments, newest reply first. The top task opens on arrival; acting re-reads the queue and the item that followed
+	 * the scope's conductor (CORSIA in the workspace); Notifications holds documents and closed items where agents answered the
+	 * person's comments, newest reply first. The top task opens on arrival; acting re-reads the queue and the item that followed
 	 * it in the same list opens. Switching tabs changes only the list. On a phone the list and the item take turns, and
 	 * the app's header carries back to the list.
 	 */
@@ -110,8 +111,8 @@
 	/** The open item has left the server's lists and is kept where it was while the person stays on it. */
 	const openGone = $derived(!!kept && kept.key === openKey
 		&& ![...(store.queue?.items ?? []), ...(store.queue?.notifications.items ?? [])].some((item) => item.key === openKey));
-	/** A document the person still has open after its replies were read: its row reads "All replies read". */
-	const allReadKey = $derived(openGone && kept?.kind === 'document' ? kept.key : null);
+	/** A notification the person still has open after its replies were read: its row reads "All replies read". */
+	const allReadKey = $derived(openGone && kept && tabOf(kept) === 'notifications' ? kept.key : null);
 
 	$effect(() => { if (openItem) lastOpen = openItem; });
 
@@ -263,7 +264,7 @@
 	}
 
 	// The open item's set-aside control, in the app header; a phone's list screen has none (its rows open the menu).
-	const asideItem = $derived(openItem && openItem.kind !== 'document' && !openGone && (!$isMobile || phoneOpen) ? openItem : null);
+	const asideItem = $derived(openItem && tabOf(openItem) === 'tasks' && !openGone && (!$isMobile || phoneOpen) ? openItem : null);
 
 	// A phone shows one screen at a time; the header gives the open item its way back to the list it came from.
 	$effect(() => {
@@ -339,7 +340,12 @@
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				{@const closed = repliesOf(openItem)}
+				{#if closed}
+					<ClosedItemPane item={closed.item} {workspaceKey} phone={$isMobile} stale={$isMobile && phoneOpen && store.failure !== null} onRead={() => store.reload()} onOpenChat={openChat} />
+				{:else}
+					<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => { if (draft) decisionDrafts.set(key, draft); else decisionDrafts.delete(key); }} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && allReadKey === null} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onRead={() => store.reload()} onOpenChat={openChat} />
+				{/if}
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>

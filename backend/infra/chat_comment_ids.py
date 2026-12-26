@@ -1,11 +1,29 @@
-"""Stable identifiers for comments carried by a chat input."""
+"""Stable identifiers for comments carried by a chat input, and for what they are made on."""
 
 from __future__ import annotations
 
 import re
+from typing import TypeGuard
 
 CID_PATTERN = r"c[1-9][0-9]*\.[1-9][0-9]*"
 _CID = re.compile(CID_PATTERN)
+
+
+# A comment is made on an agent message, named by its id, or on a task or decision in Activity,
+# named by its key there. No message id starts with one of these.
+ITEM_PREFIXES = ("task:", "decision:")
+
+
+def is_item_key(value: object) -> TypeGuard[str]:
+    """Whether a comment's target is a task or a decision, not a message."""
+    return isinstance(value, str) and any(
+        value.startswith(prefix) and len(value) > len(prefix) for prefix in ITEM_PREFIXES
+    )
+
+
+def item_target_sql(column: str) -> str:
+    """``is_item_key`` as SQL, for a stored target."""
+    return "(" + " OR ".join(f"{column} GLOB '{prefix}?*'" for prefix in ITEM_PREFIXES) + ")"
 
 
 def format_cid(input_order: int, position: int) -> str:

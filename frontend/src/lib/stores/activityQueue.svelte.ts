@@ -89,6 +89,9 @@ export function createActivityQueue(projectId: () => string | null) {
 		return run;
 	}
 
+	/** Whether a listed item came from this chat. */
+	const asks = (threadId: string) => [...(queue?.items ?? []), ...(queue?.notifications.items ?? [])].some((item) => item.source.thread_id === threadId);
+
 	/** Starts a fresh read for the current scope and keeps re-reading on change; returns the stop. */
 	function start(): () => void {
 		generation += 1;
@@ -99,7 +102,12 @@ export function createActivityQueue(projectId: () => string | null) {
 		inFlight = null;
 		again = false;
 		void reload();
-		const offs = RELOAD_EVENTS.map((event) => on(event, () => void reload()));
+		const offs = [
+			...RELOAD_EVENTS.map((event) => on(event, () => void reload())),
+			// An agent's answer to a comment on an item reaches its row with one of these; other agents' change nothing here.
+			on('thread_updates_changed', (frame: { thread_ids?: string[] }) => { if (frame?.thread_ids?.some(asks)) void reload(); }),
+			on('turn_complete', (frame: { thread_id?: string }) => { if (frame?.thread_id && asks(frame.thread_id)) void reload(); }),
+		];
 		return () => {
 			generation += 1;
 			cancel();

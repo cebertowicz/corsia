@@ -4,12 +4,12 @@ import type { AttentionRenderer, AttentionSource, DecisionDetail, HeldReplyDetai
 
 /**
  * Activity's view of the same queue (`view=activity`): two lists. Your tasks holds every kind waiting on the person,
- * in the order the scope's ranker set; Notifications holds one row per document with unread replies to the person's
- * comments, newest reply first, never ranked. Only Activity reads this view; the plan pane reads the default view,
+ * in the order the scope's ranker set; Notifications holds one row per document, or closed task or decision, with unread
+ * replies to the person's comments, newest reply first, never ranked. Only Activity reads this view; the plan pane reads the default view,
  * whose rows and renderers are unchanged. A person's waiting saved-login or saved-item fill approval is a task row of
  * kind `approval`; its detail is the host-access fill the chat's approval panel draws.
  */
-export type ActivityKind = 'review' | 'decision' | 'task' | 'document' | 'message' | 'draft' | 'approval';
+export type ActivityKind = 'review' | 'decision' | 'task' | 'document' | 'replies' | 'message' | 'draft' | 'approval';
 
 /** What the pane opens: a document (at a comment), or nothing (the kind's own panel). */
 export type ActivityOpen = { artifact_id: string; comment_id?: string } | { path: string; artifact_id: string | null } | null;
@@ -44,8 +44,18 @@ export interface ActivityTaskDetail {
 	description?: string | null;
 	/** The thread whose shared browser opened this step, when it is a browser step. */
 	browser_thread_id?: string;
+	/** Unread answers to the person's comments on it; absent when there are none. */
+	unread_replies?: number;
 	/** The document whose waiting comments this task stands for: reading them or Dismiss all ends it, never Done. */
 	comment_artifact_id?: string;
+}
+
+/** A closed task or decision (`item`, its Activity key) whose comments have unread answers, up to `latest_answer_id`. */
+export interface ActivityRepliesDetail {
+	item: string;
+	unread: number;
+	latest_answer_id: string;
+	agents: string[];
 }
 
 /**
@@ -81,7 +91,7 @@ export interface ActivityQueueItem {
 	/** Stable across reads; what the ranker writes. */
 	key: string;
 	external_id: string;
-	renderer: AttentionRenderer | 'review' | 'task' | 'document' | 'draft' | 'approval';
+	renderer: AttentionRenderer | 'review' | 'task' | 'document' | 'replies' | 'draft' | 'approval';
 	kind: ActivityKind;
 	title: string;
 	raised_at: string | null;
@@ -99,6 +109,7 @@ export interface ActivityQueueItem {
 		| ActivityReviewDetail
 		| ActivityTaskDetail
 		| ActivityDocumentDetail
+		| ActivityRepliesDetail
 		| HostAccessFill
 		| { artifact_id: string | null; missing?: boolean; unconfirmed?: boolean; unread_replies?: number };
 }
@@ -137,7 +148,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isString = (value: unknown): value is string => typeof value === 'string';
 
 /** The fields every row is read by: the list keys and labels a row by these, the pane picks its kind's panel. */
-function isRow(value: unknown): value is ActivityQueueItem {
+export function isRow(value: unknown): value is ActivityQueueItem {
 	return isObject(value)
 		&& isString(value.key)
 		&& isString(value.kind)
@@ -282,19 +293,6 @@ async function fetchNodeAsk(nodeId: string): Promise<NodeAsk> {
 export async function putTimeZone(timeZone: string): Promise<void> {
 	const res = await apiFetch('/api/me/time-zone', {
 		method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time_zone: timeZone }),
-	});
-	if (!res.ok) throw new ActivityQueueError(res.status);
-}
-
-/**
- * Marks documents read up to the reply the person was shown: Done, a dismissed row, and Mark all read all use this one
- * call. It throws on any failure, and the caller shows its own line.
- */
-export async function markDocumentsRead(documents: { artifact_id: string; through_reply_id: string }[]): Promise<void> {
-	const res = await apiFetch('/api/attention/notifications/read', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ documents }),
 	});
 	if (!res.ok) throw new ActivityQueueError(res.status);
 }

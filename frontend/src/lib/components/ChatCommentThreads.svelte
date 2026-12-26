@@ -2,8 +2,9 @@
 	import { unsentSends, type UnsentSend } from '$lib/chatCommentDelivery';
 	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
 	import { retryChatComment } from './composerSend';
-	import { isNavAgent, messages, threads, type ChatComment } from '$lib/stores/threads';
-	import { refreshChatReplyAttention } from '$lib/stores/chatReplyAttention';
+	import { isNavAgent, threads, type ChatComment } from '$lib/stores/threads';
+	import { anchorOf } from '$lib/chatCommentAnchors';
+	import { commentsHere, targetOf } from '$lib/commentSource';
 	import { chatPickKey } from '$lib/stores/docComments';
 	import { formatTime } from '$lib/time';
 	import CommentQuote from './comments/CommentQuote.svelte';
@@ -15,6 +16,9 @@
 	import { apiFetch } from '$lib/api/request';
 
 	let { messageId, threadId, comments, onReply, keepReplyVisible = false, listed = false, detached = false, margin = false, picked = false, opened = false }: { messageId: string; threadId: string; comments: ChatComment[]; onReply?: (text: string, inputId: string) => Promise<void>; keepReplyVisible?: boolean; /** The threads are the rows of a list of every thread on one highlight. */ listed?: boolean; detached?: boolean; /** The thread is a card in the transcript's margin column, the document's resting card: its own frame, no rail or quote, since it sits level with its text, and its Reply only once picked. */ margin?: boolean; /** The margin card is the picked one. */ picked?: boolean; /** The person opened this thread from its highlight or Reply (a popover or sheet), which reads it, as picking a margin card does. */ opened?: boolean } = $props();
+	const source = commentsHere(), rows = source.rows;
+	/** The commented row, named as a post names it; null for a message with no place in history. */
+	const on = $derived(targetOf($rows.find(item => item.id === messageId && item.thread_id === threadId)));
 	const agentName = $derived.by(() => {
 		const current = $threads.find(item => item.id === threadId);
 		return current && isNavAgent(current) ? current.title : 'CORSIA';
@@ -24,7 +28,7 @@
 	let retrying = $state<string[]>([]);
 	async function retry(send: UnsentSend): Promise<void> {
 		retrying = [...retrying, send.messageId];
-		try { await retryChatComment(threadId, send.messageId, send.root ? 'comment' : 'reply'); }
+		try { await retryChatComment(threadId, send.messageId, send.root ? 'comment' : 'reply', on?.item); }
 		finally { retrying = retrying.filter(id => id !== send.messageId); }
 	}
 
@@ -34,9 +38,7 @@
 	 */
 	async function postReply(comment: ChatComment, text: string): Promise<void> {
 		if (!onReply) return;
-		const seq = $messages.find(item => item.id === messageId && item.thread_id === threadId)?.seq;
-		const { from_off, to_off, quote, anchor_prefix, anchor_suffix } = comment;
-		const press = typeof seq === 'number' ? chatPress({ threadId, messageId, seq, from_off, to_off, quote, anchor_prefix, anchor_suffix, root_user_message_id: comment.user_message_id, root_cid: comment.cid }) : undefined;
+		const press = on ? chatPress({ threadId, messageId, ...on, ...anchorOf(comment), root_user_message_id: comment.user_message_id, root_cid: comment.cid }) : undefined;
 		await chatCommentDrafts.postReply(comment.id, text, (inputId) => onReply(text, inputId), press);
 	}
 
@@ -69,11 +71,11 @@
 		// The row is found by the comment, not by `messageId`: a thread read as its popover or sheet closes stamps after the
 		// opener has let go of the message it showed.
 		const owns = (item: ChatComment) => item.cid === comment.cid && item.user_message_id === comment.user_message_id;
-		messages.update(current => current.map(row => !(row.chat_comments ?? []).some(owns) ? row : {
+		rows.update(current => current.map(row => !(row.chat_comments ?? []).some(owns) ? row : {
 			...row, chat_comments: (row.chat_comments ?? []).map(item => !owns(item)
 				? item : { ...item, answers: item.answers.map(entry => entry.author_kind === 'agent' && entry.user_message_id === answer.user_message_id && entry.cid === answer.cid && entry.created_at <= answer.created_at ? { ...entry, unread: false } : entry) }),
 		}));
-		await refreshChatReplyAttention(home);
+		await source.read(home);
 	}
 </script>
 
@@ -82,7 +84,7 @@
 		{#each comments as comment (`${comment.user_message_id}:${comment.cid}`)}
 			<div class="chat-comment-thread" data-chat-comment={comment.cid} data-comment-uuid={comment.id} tabindex="-1">
 				{#if !detached && !margin}<CommentQuote quote={comment.quote} />{/if}
-				<CommentThread comment={thread(comment)} readOnly={!onReply} flat={!margin} inList={listed} inMargin={margin} focused={margin && picked} opened={margin ? picked : opened} pickKey={margin ? chatPickKey(comment.id) : undefined} scrollOnFocus={!margin} hideReply={margin && !picked} hideOrphan={!detached} detachedNote="This text can’t be highlighted in the message." {keepReplyVisible} bind:replyText={() => chatCommentDrafts.get(comment.id), (text) => chatCommentDrafts.set(comment.id, text)} replyKey={chatCommentDrafts.replyKey(comment.id)} replyPending={!!chatCommentDrafts.reply(comment.id)?.posting} replyError={chatCommentDrafts.reply(comment.id)?.error ?? ''} chatSurface onViewed={(_, replyId) => viewed(comment, replyId)} onReply={async (_, text) => { for (const answer of comment.answers.filter(item => item.author_kind === 'agent' && item.unread)) void viewed(comment, answerId(answer)).catch(error => console.warn('Could not record the viewed reply', error)); await postReply(comment, text); }}>
+				<CommentThread comment={thread(comment)} readOnly={!onReply} flat={!margin} inList={listed} inMargin={margin} focused={margin && picked} opened={margin ? picked : opened} pickKey={margin ? chatPickKey(comment.id) : undefined} scrollOnFocus={!margin} hideReply={margin && !picked} hideOrphan={!detached} detachedNote={source.detachedNote} {keepReplyVisible} bind:replyText={() => chatCommentDrafts.get(comment.id), (text) => chatCommentDrafts.set(comment.id, text)} replyKey={chatCommentDrafts.replyKey(comment.id)} replyPending={!!chatCommentDrafts.reply(comment.id)?.posting} replyError={chatCommentDrafts.reply(comment.id)?.error ?? ''} chatSurface onViewed={(_, replyId) => viewed(comment, replyId)} onReply={async (_, text) => { for (const answer of comment.answers.filter(item => item.author_kind === 'agent' && item.unread)) void viewed(comment, answerId(answer)).catch(error => console.warn('Could not record the viewed reply', error)); await postReply(comment, text); }}>
 				{#snippet failure()}
 				{#each unsentSends(comment) as send (send.messageId)}
 					<div class="failed-reply" class:own={send.root} role="status">

@@ -1,5 +1,6 @@
 import { tick } from 'svelte';
-import { markDocumentsRead, type ActivityDocumentDetail, type ActivityTaskDetail } from '$lib/api/activityQueue';
+import type { ActivityDocumentDetail, ActivityTaskDetail } from '$lib/api/activityQueue';
+import { markDocumentsRead } from '$lib/api/activityRead';
 import type { AnswerOutcome } from '$lib/api/attentionQueue';
 import { decideHeldReply, type HeldOutcome, type HeldVerb } from '$lib/api/heldReplies';
 import { decideHostAccessLease, type FillChoice, type HostAccessFill, type HostAccessLeaseDecision } from '$lib/api/hostAccess';

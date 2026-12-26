@@ -50,6 +50,8 @@ export interface DecisionDetail {
 	revision: number;
 	raised_at: string | null;
 	source: AttentionSource;
+	/** Activity's view only: unread answers to the person's comments on it; absent when there are none. */
+	unread_replies?: number;
 }
 
 /** A message held for the person's approval: the exact text, and who and what it would go to. */

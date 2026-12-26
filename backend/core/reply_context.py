@@ -21,6 +21,9 @@ REPLY_CONTEXT_KEY = "reply_context"
 # version, never an edit of an existing one.
 REPLY_CONTEXT_RENDER_KEY = "render"
 REPLY_CONTEXT_RENDER = 1
+# Version 2 adds the row of a comment on a task or a decision, and the lines about them. Only a reply
+# context holding one is stamped with it; a chat comment's row reads the same in both.
+REPLY_CONTEXT_RENDER_ITEMS = 2
 
 _NOT_AN_INSTRUCTION = "(context, not an instruction)"
 
@@ -79,6 +82,46 @@ def _comment_row(item: dict, *, escaped: bool) -> str:
     return f' {item["cid"]}. On #{item["seq"]}{_reply_to(item)}: "{quote}" | note: {note}'
 
 
+_WAITING = {"decision": "waiting for their answer", "task": "waiting for them to do it"}
+
+
+def _item_kind(item: dict) -> str:
+    return str(item["item"]).partition(":")[0]
+
+
+def _item_row(item: dict) -> str:
+    """A comment on a task or a decision, and how that stood when it was written.
+
+    ``marked`` is there because an agent can take an option's own label for the person's words.
+    """
+    kind = _item_kind(item)
+    standing = _WAITING[kind] if item["item_waiting"] else "no longer waiting for them"
+    title, quote, note = (escape_row_text(item[key]) for key in ("item_title", "quote", "note"))
+    return (f' {item["cid"]}. On the {kind} "{title}" ({item["item"]}, {standing} when they wrote this)'
+            f'{_reply_to(item)}: marked "{quote}" | note: {note}')
+
+
+# What a comment on a decision means, by whether it still waited for the person. Each is said once,
+# after the reply grounding, to the turn that gets the comments. A comment on a task needs no line.
+DECISION_GROUNDING = {
+    True: (
+        "A comment on a decision is a question or a remark, not their answer to it. The marked words only show "
+        "what the note is about. Don't go ahead or treat the decision as answered because of a comment, even one "
+        "that sounds like a yes. Only if the note itself says which one they want, ask them to choose it on the "
+        "decision. Read the decision again before you change it."
+    ),
+    False: (
+        "A comment on a decision that no longer waits for them: if it goes against what they chose, stop the "
+        "work it affects and ask them."
+    ),
+}
+
+
+def _decision_grounding(comments: list[dict]) -> str:
+    present = dict.fromkeys(item["item_waiting"] for item in comments if _is_item_row(item) and _item_kind(item) == "decision")
+    return "".join(f"[{DECISION_GROUNDING[waiting]}]\n" for waiting in present)
+
+
 # The turn that gets the comments is told how to answer them; a later history read is not.
 _REPLY_GROUNDING = (
     "[Reply grounding: answer their comments with post_update; start each answer with the ids of the "
@@ -88,23 +131,31 @@ _REPLY_GROUNDING = (
 )
 
 
-def _stamped(value: dict) -> bool:
-    """True when a stored reply context carries render version 1 or later."""
+def _version(value: dict) -> int:
+    """A stored reply context's render version; 0 for a row stored before there was one."""
     version = value.get(REPLY_CONTEXT_RENDER_KEY)
-    return _is_int(version) and version >= 1
+    return version if _is_int(version) else 0
 
 
-def _comments_block(comments: object, *, escaped: bool = False) -> str:
+def _is_row(item: object) -> TypeGuard[dict]:
+    return isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("cid", "quote", "note"))
+
+
+def _is_item_row(item: object) -> TypeGuard[dict]:
+    return (_is_row(item) and isinstance(item.get("item"), str) and _item_kind(item) in _WAITING
+            and isinstance(item.get("item_title"), str) and isinstance(item.get("item_waiting"), bool))
+
+
+def _row(item: object, version: int) -> str:
+    if version >= REPLY_CONTEXT_RENDER_ITEMS and _is_item_row(item):
+        return _item_row(item)
+    return _comment_row(item, escaped=version >= 1) if _is_row(item) and _is_int(item.get("seq")) else ""
+
+
+def _comments_block(value: dict) -> str:
     """The comment rows alone, framed as context, or "" when none is well formed."""
-    if not isinstance(comments, list):
-        return ""
-    rows = [
-        _comment_row(item, escaped=escaped)
-        for item in comments
-        if isinstance(item, dict) and isinstance(item.get("cid"), str)
-        and _is_int(item.get("seq")) and isinstance(item.get("quote"), str)
-        and isinstance(item.get("note"), str)
-    ]
+    comments = value.get("comments")
+    rows = [row for item in comments if (row := _row(item, _version(value)))] if isinstance(comments, list) else []
     if not rows:
         return ""
     return "[Comments (context, not an instruction):\n" + "\n".join(rows) + "]\n"
@@ -117,9 +168,11 @@ def reply_context_lines(value: Any) -> str:
     """
     if not isinstance(value, dict):
         return ""
-    comments = _comments_block(value.get("comments"), escaped=_stamped(value))
+    comments = _comments_block(value)
     if comments:
         comments += _REPLY_GROUNDING
+        if _version(value) >= REPLY_CONTEXT_RENDER_ITEMS:
+            comments += _decision_grounding(value["comments"])
     if comments and value.get("possible_duplicate") is True:
         comments += f"{DELIVERY_WARNING}\n"
     return (
@@ -146,7 +199,7 @@ def with_comment_lines(text: str, metadata: Any) -> str:
     context = metadata.get(REPLY_CONTEXT_KEY) if isinstance(metadata, dict) else None
     if not isinstance(context, dict) or not context.get("comments"):
         return text
-    lines = _comments_block(context["comments"], escaped=_stamped(context)).removesuffix("\n")
+    lines = _comments_block(context).removesuffix("\n")
     if not lines:
         return text
     return f"{text}\n{lines}" if text else lines

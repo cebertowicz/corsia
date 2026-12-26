@@ -14,6 +14,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_visible_content_thread
     ON chat_visible_content(thread_id);
 """
 
+# ``chat_comments.target_message_id`` holds what the comment is made on: an agent message's id, or a
+# task's or decision's Activity key (``task:<node id>``, ``decision:<id>``; chat_comment_ids.is_item_key).
+# ``thread_id`` is then the item's own agent chat, the one the comment is sent to.
 CHAT_COMMENT_SCHEMA_SQL = CHAT_VISIBLE_CONTENT_SQL + """
 CREATE TABLE IF NOT EXISTS chat_comments (
     thread_id TEXT NOT NULL,

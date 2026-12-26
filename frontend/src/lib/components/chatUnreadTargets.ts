@@ -17,8 +17,10 @@ export function commentHighlight(root: ParentNode | null | undefined, commentId:
 		.find(mark => mark.dataset.commentIds?.split(',').includes(commentId));
 }
 
-/** The body a message's text is drawn in, wherever that row is. */
-export const messageBody = (row: Element | null | undefined): HTMLElement | null => row?.querySelector<HTMLElement>('.long-message-body, .bubble-content') ?? null;
+/** The element a commented row's text is drawn in: a chat message's body, or an item's own words. */
+export const COMMENT_BODY = '.long-message-body, .bubble-content, [data-comment-body]';
+/** The body a row's text is drawn in, wherever that row is. */
+export const messageBody = (row: Element | null | undefined): HTMLElement | null => row?.querySelector<HTMLElement>(COMMENT_BODY) ?? null;
 
 /**
  * Where a comment is on screen: its painted highlight, or — when the quote no longer matches the

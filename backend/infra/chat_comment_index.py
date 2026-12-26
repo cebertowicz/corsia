@@ -1,4 +1,4 @@
-"""Index sent chat comments by their target message."""
+"""Index sent chat comments by what they are made on: an agent message, or a task or decision."""
 
 from __future__ import annotations
 
@@ -53,12 +53,15 @@ def place_comments(db: sqlite3.Connection, thread_id: str, user_message_id: str,
         )
     comments = (metadata or {}).get('reply_context', {}).get('comments', [])
     for comment in comments:
+        placed = (user_message_id, comment['cid'], created_at, comment.get('root_user_message_id'), comment.get('root_cid'))
+        into = ("INSERT OR IGNORE INTO chat_comments "
+                "(thread_id,target_message_id,user_message_id,cid,created_at,root_user_message_id,root_cid) ")
+        if 'item' in comment:
+            db.execute(into + "VALUES (?,?,?,?,?,?,?)", (thread_id, comment['item'], *placed))
+            continue
         db.execute(
-            "INSERT OR IGNORE INTO chat_comments "
-            "(thread_id,target_message_id,user_message_id,cid,created_at,root_user_message_id,root_cid) "
-            "SELECT ?,id,?,?,?,?,? FROM messages WHERE thread_id=? AND seq=? AND role='assistant'",
-            (thread_id, user_message_id, comment['cid'], created_at,
-             comment.get('root_user_message_id'), comment.get('root_cid'), thread_id, comment['seq']),
+            into + "SELECT ?,id,?,?,?,?,? FROM messages WHERE thread_id=? AND seq=? AND role='assistant'",
+            (thread_id, *placed, thread_id, comment['seq']),
         )
     if comments and (metadata or {}).get('sender_kind') != 'agent':
         db.execute("UPDATE message_update_state SET seen_at=?,seen_reason='comment' "
