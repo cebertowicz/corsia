@@ -33,6 +33,26 @@ def _reserve_test_controls():
         raise
 
 
+async def test_a_browser_starts_on_the_ports_a_closed_one_left_waiting(tmp_path, monkeypatch):
+    """With only two ports to use, the second start has to take the one the first Chrome's exit left waiting."""
+    executable = Path(os.environ['CORSIA_NATIVE_CHROME_BINARY']).resolve(strict=True)
+    pair = _reserve_test_controls()
+    ports = tuple(listener.getsockname()[1] for listener in pair)
+    for listener in pair:
+        listener.close()
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', ports)
+    for start in (1, 2):
+        chrome = await ChromeProcess.launch(str(executable), profile=str(tmp_path / 'chrome-profile'),
+                                            headless=True, ua=None, record=(tmp_path, f'session{start:06d}'))
+        try:
+            assert (chrome.cdp_port, chrome.stream_port) in (ports, ports[::-1])
+            assert chrome.endpoint.startswith(f'ws://127.0.0.1:{chrome.cdp_port}/')
+        finally:
+            await chrome.close()
+        with socket.socket() as plain, pytest.raises(OSError):  # still waiting, or this start proves nothing
+            plain.bind(('127.0.0.1', chrome.cdp_port))
+
+
 async def test_chrome_restricted_ports_refuse_all_page_routes(tmp_path, monkeypatch):
     """Refuse every tuple entry in one real browser, with unrestricted controls per entry."""
     executable = Path(os.environ['CORSIA_NATIVE_CHROME_BINARY']).resolve(strict=True)

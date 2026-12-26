@@ -77,6 +77,44 @@ def test_reservation_skips_busy_ports(monkeypatch):
         occupied.close()
 
 
+def _waiting_port():
+    """A port whose server closed its one connection first, as Chrome does when it exits."""
+    with socket.create_server(('127.0.0.1', 0)) as server:  # it sets SO_REUSEADDR, without which Linux never reuses
+        port = server.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port)) as client:
+            server.accept()[0].close()
+            assert client.recv(1) == b''
+    with socket.socket() as plain, pytest.raises(OSError):  # the case under test: a plain bind is refused
+        plain.bind(('127.0.0.1', port))
+    return port
+
+
+def test_ports_closed_browsers_left_waiting_are_taken_only_when_too_few_are_free(monkeypatch):
+    waiting = (_waiting_port(), _waiting_port())
+    free = _free_port_pair()
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (*waiting, *free))
+    pairs = []
+    try:
+        for expected in (free, waiting):
+            pairs.append(browser_ports.reserve_pair())
+            assert tuple(listener.getsockname()[1] for listener in pairs[-1]) == expected
+        # Every port is held now, and a held one is never given out again.
+        with pytest.raises(RuntimeError, match='listener ports are unavailable'):
+            browser_ports.reserve_pair()
+    finally:
+        for listener in (listener for pair in pairs for listener in pair):
+            listener.close()
+
+
+@pytest.mark.parametrize('address', ['0.0.0.0', '::'])
+def test_a_port_another_program_has_on_every_address_is_not_taken(monkeypatch, address):
+    with socket.create_server((address, 0), family=socket.AF_INET6 if address == '::' else socket.AF_INET,
+                              dualstack_ipv6=address == '::') as other:  # it sets SO_REUSEADDR, as most servers do
+        monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (other.getsockname()[1], _waiting_port()))
+        with pytest.raises(RuntimeError, match='listener ports are unavailable'):
+            browser_ports.reserve_pair()
+
+
 @pytest.mark.parametrize('platform', ['linux', 'darwin'])
 def test_normal_launch_flags_and_stealth_have_one_owner(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(sys, 'platform', platform)
