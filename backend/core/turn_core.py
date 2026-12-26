@@ -358,15 +358,6 @@ def active_turn_thread_ids(
             connection.close()
 
 
-def thread_has_active_turn(thread_id: str) -> bool:
-    """Whether this one thread has a nonterminal Turn."""
-    connection = get_db()
-    try:
-        return bool(_active_rows(connection, "AND t.thread_id = ?", (thread_id,)))
-    finally:
-        connection.close()
-
-
 def active_turns_for_owner(
     user_id: str,
     *,
