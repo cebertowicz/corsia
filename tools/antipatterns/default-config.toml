@@ -118,7 +118,7 @@ severity = "error"
 [rules.file-io-in-write-transaction]
 enabled = true
 severity = "error"
-include_globs = ["backend/*.py", "backend/**/*.py"]
+include_globs = ["backend/**/*.py"]
 
 [rules.hardcoded-path-or-id]
 enabled = true
