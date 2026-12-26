@@ -9,6 +9,7 @@ from pathlib import Path
 
 from automation.script_schedules import DEFAULT_TIMEOUT_SECONDS, UNBOUNDED_RUNS, file_sha256
 from automation.worker_inputs import owner_root
+from events import rule_runs
 from events.connectors import get_manifest
 from events.connectors.github_notifications_feed import FeedError, tracked_github_repositories
 from infra.database import write_transaction
@@ -140,12 +141,11 @@ def sync(db, project: str | None = None) -> None:
                 ids = [key + suffix for suffix in ("_opened", "_synchronize", "_start", "_triage_start")]
                 ids.extend(key + "_triage_" + event.replace(".", "_") for event in TRIAGE_EVENTS)
                 placeholders = ",".join("?" for _ in ids)
-                # A waiting script run is read through its rule, so its record leaves with the rule.
-                # Worker starts keep theirs: a worker in flight settles from its row.
-                conn.execute(
-                    "DELETE FROM event_route_decisions WHERE rule_id IN (SELECT id FROM event_rules "
-                    f"WHERE id IN ({placeholders}) AND origin LIKE ? AND action='run_script')",
-                    (*ids, ORIGIN_PREFIX + "%"))
+                # A waiting script run is read through its rule, so none may be left waiting without one.
+                for (rule_id,) in conn.execute(
+                        f"SELECT id FROM event_rules WHERE id IN ({placeholders}) AND origin LIKE ? "
+                        "AND action='run_script'", (*ids, ORIGIN_PREFIX + "%")).fetchall():
+                    rule_runs.skip_waiting(conn, rule_id, rule_runs.TURNED_OFF)
                 conn.execute(f"DELETE FROM event_rules WHERE id IN ({placeholders}) AND origin LIKE ?",
                              (*ids, ORIGIN_PREFIX + "%"))
                 conn.execute("DELETE FROM automation_schedules WHERE id IN (?,?)", (key + "_script", key + "_triage_script"))

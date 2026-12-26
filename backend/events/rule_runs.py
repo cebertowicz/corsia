@@ -96,8 +96,9 @@ def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
     ``idx_event_route_decisions_rule`` a few times for each ``run_script`` rule and each
     writer that rule's rows name. A shipped rule's writer changes with its project's
     conductor, and runs queued for the earlier one still wait under it, so the writers
-    are read from the rows rather than taken from the rule. A rule's runs are read
-    through the rule, so whatever deletes a rule deletes its records too."""
+    are read from the rows rather than taken from the rule. A run is read through its
+    rule, so whatever deletes a ``run_script`` rule settles or deletes its waiting runs
+    in the same transaction."""
     if limit <= 0:
         return []
     return db.execute(
@@ -121,12 +122,14 @@ def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
     ).fetchall()
 
 
-def skip_waiting(db: sqlite3.Connection, rule_id: str, writer: str, reason: str) -> int:
-    """Settle every waiting run of one rule and writer ``skipped``, and return how many."""
+def skip_waiting(db: sqlite3.Connection, rule_id: str, reason: str, *, writer: str | None = None) -> int:
+    """Settle ``skipped`` one rule's waiting runs, those queued under ``writer`` or, with
+    none named, under every writer, and return how many."""
+    by_writer, args = (" AND thread_id=?", (writer,)) if writer is not None else ("", ())
     return db.execute(
         "UPDATE event_route_decisions SET outcome=?, reason=?, run_input=NULL "
-        "WHERE rule_id=? AND thread_id=? AND outcome=?",
-        (SKIPPED, reason[:_REASON_LIMIT], rule_id, writer, QUEUED),
+        f"WHERE rule_id=? AND outcome=?{by_writer}",
+        (SKIPPED, reason[:_REASON_LIMIT], rule_id, QUEUED, *args),
     ).rowcount
 
 

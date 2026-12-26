@@ -186,7 +186,7 @@ def _claim_rows(connection, rows, now: str, claimed: list[tuple[Schedule, RuleRu
         if refused is None and thread_paused_since(connection, row["thread_id"]) is not None:
             refused = rule_runs.OWNER_PAUSED
         if schedule is None or refused is not None:
-            if rule_runs.skip_waiting(connection, row["rule_id"], row["thread_id"], refused):
+            if rule_runs.skip_waiting(connection, row["rule_id"], refused, writer=row["thread_id"]):
                 changed = True
             continue
         if not store.claim_for_rule(schedule.id, now, db=connection):
