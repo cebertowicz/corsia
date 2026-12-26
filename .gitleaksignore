@@ -3,3 +3,8 @@
 
 # An import of two names, not a key: the constant _KEYS_DDL followed by the function migrate_167_to_168.
 bba20e27f5e33ec46fce37cdbcc09eb7f36978da:backend/tests/test_doc_feedback_migration_transaction.py:generic-api-key:34
+
+# Test arguments, not keys: a variable named key followed by the parameter anchor_prefix or anchor_suffix.
+66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:148
+66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:149
+66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:150
