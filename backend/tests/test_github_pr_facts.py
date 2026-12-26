@@ -47,7 +47,7 @@ def test_a_webhook_event_carries_the_payload_facts_and_keeps_its_own_head_as_sha
     got = sent()
     assert got["sha"] == "h1" and got["branch"] == "dev"
     assert got["base_sha"] == "b1" and got["draft"] is False and got["labels"] == ["a", "b"]
-    assert "labels" in sent("closed", "pr.closed", merged=True)
+    assert "labels" in sent("closed", "pr.closed", merged=False, closed_at="t1")
 
 
 def test_pr_events_declare_the_payload_and_head_facts_as_filterable():
