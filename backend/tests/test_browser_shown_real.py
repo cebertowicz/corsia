@@ -112,8 +112,9 @@ def _find(node: dict, element: str) -> int | None:
 async def test_shown_counts_each_ancestor_clip_and_never_a_label_over_the_field():
     with _site() as url, _chrome(url) as endpoint:
         async with browser_cdp.CdpClient(endpoint) as cdp:
-            answers = {name: await browser_shown.shown(cdp, await _backend_node(cdp, name)) for name in CASES}
-            shadowed = await browser_shown.shown(cdp, await _backend_node(cdp, "shadowed"))
+            shows = browser_shown.Shown()
+            answers = {name: await shows(cdp, await _backend_node(cdp, name)) for name in CASES}
+            shadowed = await shows(cdp, await _backend_node(cdp, "shadowed"))
     assert answers == {name: shown for name, (_markup, _style, shown) in CASES.items()}
     assert shadowed is False
 

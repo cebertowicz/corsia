@@ -93,6 +93,11 @@ jobs:
           # for the agent when Chrome shows the same document again.
           grep -q " 9 passed" "$RUNNER_TEMP/login-clipped.log"
           CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_own_site_frames_real.py \
+            -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/own-site-frames.log"
+          # A sign-in form in a frame of the page's own site is treated like one in the page: shown, offered, settled.
+          grep -q " 12 passed" "$RUNNER_TEMP/own-site-frames.log"
+          CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_file_chooser_real.py \
             -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/file-chooser.log"
           # A page's file dialog reaches the pane and the person's files reach the field (#2852); a skip must not pass.
