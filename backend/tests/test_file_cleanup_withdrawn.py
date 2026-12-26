@@ -83,14 +83,19 @@ def warned(db, projects, owner):
     return warn
 
 
-async def move_by_tool(monkeypatch):
-    from tools.query_projects import SetConversationProjectTool
+async def move_by_tool(db, monkeypatch):
+    """The CORSIA agent may move a chat out of a Local only project only while its own chat is Local only."""
+    from tools.conversation_project import SetConversationProjectTool
 
     async def no_boundary(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr("thread.runtime_boundary.post_context_boundary_effects", no_boundary)
-    await SetConversationProjectTool().execute(AGENT, "id-plain")
+    db.execute("UPDATE threads SET local_only=1 WHERE id=?", (OWNER,))
+    db.commit()
+    await SetConversationProjectTool().execute(AGENT, "id-plain", _thread_id=OWNER)
+    db.execute("UPDATE threads SET local_only=0 WHERE id=?", (OWNER,))  # It may not open the project's files again.
+    db.commit()
 
 
 @pytest.mark.asyncio
@@ -100,7 +105,7 @@ async def test_a_change_withdraws_the_waiting_warning_and_the_file_waits_for_a_n
     if how == "setting":
         switch(db)
     elif how == "tool":
-        await move_by_tool(monkeypatch)
+        await move_by_tool(db, monkeypatch)
     else:
         move(db, None if how == "edit to no project" else "id-plain")
     project = db.execute("SELECT project_id FROM threads WHERE id=?", (AGENT,)).fetchone()[0]
