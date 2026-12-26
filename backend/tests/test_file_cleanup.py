@@ -230,14 +230,26 @@ def test_a_run_needs_a_clean_connection(db):  # noqa: F811
     db.rollback()
 
 
-def test_a_repository_list_that_cannot_be_read_stops_the_run(db, workspace, agent):  # noqa: F811
+def test_registrations_that_cannot_be_read_stop_the_run(db, workspace, agent):  # noqa: F811
     entry = make_folder(agent / "working" / "old")
-    repo = _repository(db, workspace, workspace / "repo")
-    (repo / ".git").rmdir()
+    _repository(db, workspace, workspace / "repo")
+    db.execute("UPDATE project_repo_policies SET repo_name='.hidden'")
+    db.commit()
 
     report = cleanup.run_cleanup(db, now=WHEN)
 
     assert report.stopped == INVENTORY and report.removed == [] and entry.exists()
+
+
+def test_a_missing_repository_holds_only_linked_working_copies(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.stopped is None and report.removed == [old]
+    assert (copy / "top.txt").exists() and report.unread == []
 
 
 @pytest.mark.parametrize("locked", ["a folder inside an entry", "an agent's folder"])

@@ -6,23 +6,20 @@ from infra.database import get_db
 from tests.test_keep_pane_read import _open, _setup
 
 
-@pytest.mark.parametrize('failure', ['policy', 'gitdir'])
-def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch, tmp_path, caplog, request, failure):
+def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch, caplog, request):
     from registry import keep_facts
     from infra import config
 
     thread, _, entries, _, _ = _setup(monkeypatch)
     project = config.WORKSPACE / 'projects' / 'bad-project'
-    repo = project / 'source' / 'repo'
-    (repo / '.git' / 'worktrees' / 'broken').mkdir(parents=True, exist_ok=True)
+    project.mkdir(parents=True, exist_ok=True)
     db = get_db()
     try:
         now = datetime.now(timezone.utc).isoformat()
         db.execute('INSERT INTO projects(id,name,path,created_at,updated_at) VALUES (?,?,?,?,?)',
                    ('bad-project', 'bad-project', str(project), now, now))
-        name, path = ('.hidden', '/srv/repo') if failure == 'policy' else ('repo', str(repo))
         db.execute('INSERT INTO project_repo_policies(project_id,repo_name,repo_path) VALUES (?,?,?)',
-                   ('bad-project', name, path))
+                   ('bad-project', '.hidden', '/srv/repo'))
         db.commit()
     finally:
         db.close()
@@ -44,7 +41,7 @@ def test_invalid_inventory_never_caches_outside(integration_client, monkeypatch,
             assert db.execute('SELECT count(*) FROM file_keep_entry_facts WHERE path=?', (str(entry.resolve()),)).fetchone()[0] == 0
     finally:
         db.close()
-    assert 'WorkAreas' in caplog.text and ('policy' if failure == 'policy' else 'gitdir') in caplog.text
+    assert 'WorkAreas' in caplog.text and 'policy' in caplog.text
 
 
 def test_failed_walk_does_not_cache_entry(integration_client, monkeypatch, caplog):
