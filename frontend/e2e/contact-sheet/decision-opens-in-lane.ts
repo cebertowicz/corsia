@@ -241,6 +241,9 @@ export async function seed(page: Page, request: APIRequestContext) {
 				await target.getByRole('button', { name: /^Open plan —/ }).click({ timeout: 20_000 });
 				return;
 			}
+			// An open panel fills when the app's own reads land, so only a closed one needs its toggle: pressing it on an
+			// open panel would close it over the row.
+			if (await target.locator('aside.pane').isVisible()) return;
 			const toggle = target.getByRole('button', { name: 'Toggle panel', exact: true });
 			if (await toggle.isVisible()) await toggle.click();
 		}
