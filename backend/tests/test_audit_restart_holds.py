@@ -1,15 +1,15 @@
-"""restart_holds: rendered restart size per kind of thread, on installed checkpoints.
+"""restart_holds: a restart's saved sizes per kind of thread, on installed checkpoints.
 
 Fixtures build on the shared checkpoint-retrieval helpers so the checkpoint rows
-are the ones capture and install actually leave, and drive the metric through
-``read_audit_metric`` with the real readers map, the way the tool calls it.
+are the ones capture and install actually leave, save their sizes the way the
+background save does, and drive the metric through ``read_audit_metric`` with
+the real readers map, the way the tool calls it.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -40,8 +40,7 @@ def _seed_threads(db: sqlite3.Connection) -> None:
 
 
 def _install(db, thread_id: str, *, cid: str, narrative: str = "the story",
-             continuity=None, artifact=None, plan=None, through_seq: int = 100,
-             source_harness: str = "native") -> None:
+             continuity=None, artifact=None, plan=None, through_seq: int = 100) -> None:
     _install_checkpoint(
         db, thread_id=thread_id, narrative=narrative,
         continuity=continuity if continuity is not None else [],
@@ -49,38 +48,58 @@ def _install(db, thread_id: str, *, cid: str, narrative: str = "the story",
     )
     db.execute(
         "UPDATE checkpoints SET started_at=?, installed_at=?, captured_at=?,"
-        " through_seq=?, source_harness=?, artifact_snapshot_json=?,"
+        " through_seq=?, artifact_snapshot_json=?,"
         " plan_status_snapshot_json=? WHERE id=?",
-        (STARTED, INSTALLED, INSTALLED, through_seq, source_harness, artifact, plan, cid),
+        (STARTED, INSTALLED, INSTALLED, through_seq, artifact, plan, cid),
     )
     db.commit()
 
 
-def _add_receipt(db, thread_id: str, *, seq: int, receipt: dict) -> None:
-    db.execute(
-        "INSERT INTO messages (id,thread_id,role,content,created_at,seq,metadata) "
-        "VALUES (?,?,'assistant','x','t',?,?)",
-        (f"msg-{thread_id}-{seq}", thread_id, seq,
-         json.dumps({"turn_id": f"turn-{seq}", "context_usage": receipt})),
-    )
+def _leave_unsaved(db, *cids: str) -> None:
+    """The row the install itself adds, with no sizes yet."""
+    from infra.checkpoint_sizes import add_unsaved_row
+
+    for cid in cids:
+        add_unsaved_row(db, *db.execute(
+            "SELECT generation_order,thread_id,installed_at FROM checkpoints WHERE id=?", (cid,)).fetchone())
     db.commit()
 
 
-def _add_manifest_turn(db, thread_id: str, *, tokens: int, started_at: str = INSTALLED) -> None:
-    db.execute(
-        "INSERT INTO context_manifests (id,harness,selector,resolved_model,"
-        "resolved_model_source,entries_json,entry_count,created_at) "
-        "VALUES (?, 'claude-code', NULL, NULL, NULL, ?, 1, 't')",
-        (f"gm-{thread_id}", json.dumps(
-            [{"source_id": "s", "prompt_tokens": tokens, "inclusion": "included"}])),
-    )
-    db.execute(
-        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,"
-        "ended_at,boot_epoch,context_manifest_id,context_manifest_status) "
-        "VALUES (?,? ,0,'m','completed',?,?, 'b', ?, 'recorded')",
-        (f"turn-{thread_id}", thread_id, started_at, started_at, f"gm-{thread_id}"),
-    )
+def _save_all(db) -> None:
+    """Save every installed checkpoint's sizes, as the install and the background save do."""
+    from core.checkpoint_sizes import measure_checkpoint
+    from infra.checkpoint_sizes import save_sizes
+
+    for (cid,) in db.execute("SELECT id FROM checkpoints WHERE status='installed'").fetchall():
+        _leave_unsaved(db, cid)
+        save_sizes(cid, measure_checkpoint(db, cid))
+
+
+def _install_at(db, thread_id: str, *, cid: str, at: str, **kwargs) -> None:
+    _install(db, thread_id, cid=cid, **kwargs)
+    db.execute("UPDATE checkpoints SET installed_at=? WHERE id=?", (at, cid))
     db.commit()
+
+
+@pytest.fixture
+def db(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    connection = sqlite3.connect(isolated_db)
+    connection.row_factory = sqlite3.Row
+    _seed_threads(connection)
+    connection.commit()
+    yield connection
+    connection.close()
+
+
+def _rows(db_path, **window) -> dict[str, dict]:
+    return {row["kind"]: row for row in _read(db_path, **window)["rows"]}
+
+
+def _named(row: dict, group: str, values: list) -> dict:
+    return dict(zip(row["columns"][group], values, strict=True))
 
 
 def _read(db_path, *, since: str = SINCE, until: str = UNTIL, readers=None):
@@ -93,316 +112,209 @@ def _read(db_path, *, since: str = SINCE, until: str = UNTIL, readers=None):
     )
 
 
-def test_each_part_per_kind(isolated_db, monkeypatch):
+def test_each_part_per_kind(db, isolated_db):
     from core.checkpoint_render import CHECKPOINT_NARRATIVE_HEADER
     from core.checkpoint_snapshot_render import render_artifact_snapshot, render_plan_status_snapshot
     from core.continuity_render import render_continuity_entries
-    from infra import audit_reads
 
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        entries = [
-            {"entry_id": 1, "field": "active_constraints",
-             "body": {"statement": "keep it read-only"}, "revision": 1},
-        ]
-        snapshot = json.dumps(entries)
-        artifact = json.dumps({"rows": [{"id": "a1", "title": "T", "integration": "i",
-                                         "type": "t", "locator": "l", "owns": True}],
-                               "omitted_count": 2})
-        plan = json.dumps({"state": "active"})
-        for thread_id, cid in (("agent-1", "cp-a"), ("worker-1", "cp-w"), ("chat-1", "cp-c")):
-            _install(db, thread_id, cid=cid, narrative="the story", continuity=entries,
-                     artifact=artifact, plan=plan, through_seq=100,
-                     source_harness="claude-code")
-            for seq in (101, 102):
-                db.execute(
-                    "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
-                    "VALUES (?,?,'user',?,'t',?)", (f"m-{thread_id}-{seq}", thread_id, "y" * 40, seq))
-            _add_receipt(db, thread_id, seq=103, receipt={
-                "tool_def_tokens": 777, "token_usage_available": True,
-                "token_source": "measured", "harness": "claude-code"})
-            _add_manifest_turn(db, thread_id, tokens=4321)
-        db.commit()
+    entries = [{"entry_id": 1, "field": "active_constraints",
+                "body": {"statement": "keep it read-only"}, "revision": 1}]
+    artifact = json.dumps({"rows": [{"id": "a1", "title": "T", "integration": "i",
+                                     "type": "t", "locator": "l", "owns": True}],
+                           "omitted_count": 2})
+    plan = json.dumps({"state": "active"})
+    for thread_id, cid in (("agent-1", "cp-a"), ("worker-1", "cp-w"), ("chat-1", "cp-c")):
+        _install(db, thread_id, cid=cid, continuity=entries, artifact=artifact, plan=plan)
+        for seq in (101, 102):
+            db.execute(
+                "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
+                "VALUES (?,?,'user',?,'2026-12-10T00:03:00',?)",
+                (f"m-{thread_id}-{seq}", thread_id, "y" * 40, seq))
+        _save_all(db)
 
     result = _read(isolated_db)
     assert result["scope"] == "caller_user_and_project"
     assert {row["kind"] for row in result["rows"]} == {
         "persistent_agent", "temporary_worker", "other_chat"}
+    expected = {
+        "summary": CHECKPOINT_NARRATIVE_HEADER + "the story",
+        "saved_entries": render_continuity_entries(json.dumps(entries)),
+        "plan_status": render_plan_status_snapshot(plan),
+        "files_list": render_artifact_snapshot(artifact),
+        "kept_messages_stored": "y" * 80,
+    }
     for row in result["rows"]:
-        assert row["checkpoints"] == 1
-        parts = row["parts"]
-        assert parts["summary"]["bytes"]["total"] == len(
-            (CHECKPOINT_NARRATIVE_HEADER + "the story").encode("utf-8"))
-        assert parts["saved_entries"]["bytes"]["total"] == len(
-            render_continuity_entries(snapshot).encode("utf-8"))
-        assert parts["plan_status"]["bytes"]["total"] == len(
-            render_plan_status_snapshot(plan).encode("utf-8"))
-        assert parts["files_list"]["bytes"]["total"] == len(
-            render_artifact_snapshot(artifact).encode("utf-8"))
-        # Two 40-char messages plus the receipt message's 'x': all after the boundary.
-        assert parts["kept_messages"]["bytes"]["total"] == 81
-        assert parts["kept_messages"]["approx_tokens"]["total"] == 81 // 4
-        assert parts["instructions_tokens"]["tokens"]["total"] == 4321
-        assert parts["instructions_tokens"]["not_from_checkpoint"] is True
-        assert parts["instructions_tokens"]["estimate"] is True
-        tools = parts["tool_definition_tokens"]
-        assert tools["tokens"]["total"] == 777
-        assert tools["not_from_checkpoint"] is True and tools["estimate"] is True
-        assert "CORSIA MCP" in tools["caveat"]
+        assert (row["checkpoints"], row["not_saved"], row["counts_from"]) == (1, 0, INSTALLED)
+        assert row["latest"]["chats"] == 1
+        for basis in (row["all"], row["latest"]):
+            for part, rendered in expected.items():
+                size = len(rendered.encode("utf-8"))
+                assert basis["parts"][part] == [size, size, size, size // 4], part
+            assert basis["counts"] == {
+                "kept_messages": [2, 2, 2], "files_shown": [1, 1, 1], "files_left_out": [2, 2, 2]}
+            assert basis["no_size"] == {}
 
 
-def test_saved_entries_rendered_is_smaller_than_stored(isolated_db, monkeypatch):
-    from core.continuity_render import render_continuity_entries
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        # A non-full field: the renderer collapses it to one index line.
-        entries = [
-            {"entry_id": 7, "field": "facts",
-             "body": {"statement": "z" * 900, "evidence": "e" * 900}, "revision": 1},
-        ]
-        _install(db, "agent-1", cid="cp-big", continuity=entries)
-        db.commit()
-        snapshot = db.execute(
-            "SELECT continuity_snapshot_json FROM checkpoints WHERE id='cp-big'"
-        ).fetchone()[0]
-    # Select by kind, not position: rows are sorted by kind and other_chat
-    # comes first with no checkpoints of its own.
-    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
-    part = row["parts"]["saved_entries"]
-    # The part is the restart's rendered text measured from what install
-    # stored: exactly the renderer's output of the stored snapshot, and
-    # smaller than that snapshot itself.
-    rendered = render_continuity_entries(snapshot)
-    assert part["bytes"]["total"] == len(rendered.encode("utf-8"))
-    assert part["bytes"]["total"] < len(snapshot.encode("utf-8"))
+def test_latest_uses_one_checkpoint_per_chat_and_all_uses_every_one(db, isolated_db):
+    _install_at(db, "agent-1", cid="cp-1", at="2026-12-10T01:00:00", narrative="a" * 100)
+    _install_at(db, "agent-1", cid="cp-2", at="2026-12-11T01:00:00", narrative="a" * 300)
+    _save_all(db)
+    row = _rows(isolated_db)["persistent_agent"]
+    header = row["all"]["parts"]["summary"][2] - 400
+    assert header == 2 * (row["latest"]["parts"]["summary"][2] - 300)
+    assert (row["checkpoints"], row["latest"]["chats"]) == (2, 1)
 
 
-def test_null_snapshots_count_not_captured_and_unreadable_counts(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-null", continuity=[], artifact=None, plan=None)
-        db.execute(
-            "UPDATE checkpoints SET continuity_snapshot_json=NULL, raw_result=NULL "
-            "WHERE id='cp-null'")
-        _install(db, "worker-1", cid="cp-bad", continuity=None)
-        db.execute(
-            "UPDATE checkpoints SET continuity_snapshot_json='{not json' "
-            "WHERE id='cp-bad'")
-        db.commit()
-    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    agent = rows["persistent_agent"]["parts"]
-    assert agent["summary"]["not_captured"] == 1
-    assert agent["saved_entries"]["not_captured"] == 1
-    assert agent["files_list"]["not_captured"] == 1
-    assert agent["plan_status"]["not_captured"] == 1
-    worker = rows["temporary_worker"]["parts"]
-    assert worker["saved_entries"]["unreadable"] == 1
-    # Unreadable leaves no measured value: null with its reason (unreadable)
-    # beside it, never a measured zero.
-    assert worker["saved_entries"]["bytes"]["total"] is None
+def test_the_window_is_the_install_time(db, isolated_db):
+    """Stored install times carry microseconds or none; both edges are read right."""
+    for cid, at in (("cp-before", "2026-12-08T23:59:59.999999"), ("cp-first", "2026-12-09T00:00:00"),
+                    ("cp-last", "2026-12-15T23:59:59.999999"), ("cp-after", "2026-12-16T00:00:00")):
+        _install_at(db, "agent-1", cid=cid, at=at)
+    _save_all(db)
+    row = _rows(isolated_db)["persistent_agent"]
+    assert row["checkpoints"] == 2
+    assert row["counts_from"] == "2026-12-08T23:59:59.999999"
 
 
-def test_entry_survival_counts_the_threads_own_installed_checkpoints(isolated_db, monkeypatch):
-    """One entry revision, two of agent-1's own checkpoints, four of chat-1's between.
+def test_parts_with_no_size_are_null_and_counted(db, isolated_db):
+    from core.checkpoint_snapshot_render import CAPTURE_FAILED_JSON
 
-    agent-1's entry rides its first and last checkpoint, at generation_order 1
-    and 6; chat-1's four checkpoints take the orders between. The revision's
-    life is the two of its own thread's installed checkpoints, never the
-    global order gap of five that other threads' checkpoints inflate it to.
-    """
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        entry = {"entry_id": 1, "field": "facts",
-                 "body": {"statement": "counts own checkpoints"}, "revision": 1}
-        _install(db, "agent-1", cid="cp-a1", continuity=[entry])
-        for i in range(4):
-            _install(db, "chat-1", cid=f"cp-c{i}", continuity=[])
-        _install(db, "agent-1", cid="cp-a2", continuity=[entry])
-        db.commit()
-    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    # agent-1's entry rode exactly two checkpoints: its own orders 1 and 6.
-    assert rows["persistent_agent"]["entry_survival"] == {
-        "count": 1, "median": 2, "p90": 2, "max": 2}
-    # chat-1's checkpoints indexed no entries: no measured lives at all.
-    assert rows["other_chat"]["entry_survival"] == {
-        "count": 0, "median": None, "p90": None, "max": None}
+    _install(db, "agent-1", cid="cp-null", artifact=CAPTURE_FAILED_JSON)
+    db.execute("UPDATE checkpoints SET continuity_snapshot_json=NULL, raw_result=NULL WHERE id='cp-null'")
+    _install(db, "worker-1", cid="cp-bad", artifact='{"rows":1}', plan="[]")
+    db.execute("UPDATE checkpoints SET continuity_snapshot_json='{not json' WHERE id='cp-bad'")
+    _save_all(db)
+    rows = _rows(isolated_db)
+    agent, worker = rows["persistent_agent"]["all"], rows["temporary_worker"]["all"]
+    assert agent["no_size"] == {part: {"not_captured": 1} for part in (
+        "summary", "saved_entries", "plan_status", "files_list")}
+    assert worker["no_size"] == {part: {"unreadable": 1} for part in (
+        "saved_entries", "plan_status", "files_list")}
+    assert agent["parts"]["summary"] == worker["parts"]["saved_entries"] == [None] * 4
+    assert agent["counts"]["files_shown"] == [None] * 3
+    # Nothing was kept past the boundary: a measured zero, not a missing value.
+    assert agent["parts"]["kept_messages_stored"] == [0, 0, 0, 0]
 
 
-def _add_installed_history(db, thread_id: str, size: int) -> None:
-    db.executemany(
-        "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,through_message_id,trigger,mode,"
-        "status,source_harness,source_model,writer_harness,writer_model,continuity_base_revision,"
-        "continuity_base_snapshot_json,started_at,installed_at) "
-        "VALUES (?,?,0,1,'m','idle','warm','installed','h','m','h','m',0,'[]',?,?)",
-        [(f"cp-{thread_id}-{i}", thread_id, STARTED, INSTALLED) for i in range(size)],
-    )
+def test_entry_kinds_add_up_across_checkpoints(db, isolated_db):
+    entry = {"entry_id": 1, "field": "facts", "body": {"statement": "long-lived"}, "revision": 1}
+    lone = {"entry_id": 2, "field": "facts", "body": {"statement": "only once"}, "revision": 1}
+    _install(db, "agent-1", cid="cp-1", continuity=[entry, lone])
+    for index in range(2, 6):
+        _install(db, "agent-1", cid=f"cp-{index}", continuity=[entry])
+    db.execute("UPDATE continuity_entries SET updated_at='2026-12-01T00:00:00'")
+    _save_all(db)
+    row = _rows(isolated_db)["persistent_agent"]
+    every = _named(row, "entries", row["all"]["entries"]["facts"])
+    # Carried counts over the five checkpoints: 1 and 1, then 2, 3, 4, 5.
+    assert (every["count"], every["never_reviewed"], every["under_14d"]) == (6, 6, 6)
+    assert (every["carried_median"], every["carried_p90"], every["carried_max"]) == (2, 5, 5)
+    latest = _named(row, "entries", row["latest"]["entries"]["facts"])
+    assert (latest["count"], latest["carried_median"], latest["carried_max"]) == (1, 5, 5)
+    assert latest["bytes"] == latest["under_14d_bytes"] > 0
 
 
-def test_entry_survival_cost_does_not_multiply_entries_by_checkpoints(isolated_db):
-    """A long-lived agent's history costs its rows once, not once per entry (#4470).
+def test_a_checkpoint_whose_sizes_were_never_saved_is_counted_never_zero(db, isolated_db):
+    """CORSIA stopped between the install and the save: the row stays without sizes."""
+    _install_at(db, "agent-1", cid="cp-saved", at="2026-12-10T00:00:00", narrative="n" * 50)
+    _save_all(db)
+    for thread_id, cid, at in (("agent-1", "cp-lost", "2026-12-11"), ("worker-1", "cp-lost-too", "2026-12-11"),
+                               ("chat-1", "cp-later", "2026-12-20"), ("foreign-user", "cp-foreign", "2026-12-11")):
+        _install_at(db, thread_id, cid=cid, at=f"{at}T00:00:00")
+        _leave_unsaved(db, cid)
+    rows = _rows(isolated_db)
+    assert {kind: (row["checkpoints"], row["not_saved"]) for kind, row in rows.items()} == {
+        "persistent_agent": (1, 1), "temporary_worker": (0, 1), "other_chat": (0, 0)}
+    assert rows["persistent_agent"]["all"]["parts"]["summary"][0] > 50
+    assert "all" not in rows["temporary_worker"]
 
-    120 entries each ride all 120 of one agent's checkpoints. Counting per entry
-    visits 14,400 checkpoint rows, several SQLite steps each; reading each side
-    once visits 240. The window holds no checkpoint, so only history is read.
-    """
+
+def test_a_chat_whose_last_checkpoint_is_unsaved_is_left_out_of_latest(db, isolated_db):
+    """An older checkpoint never stands in for it; one saved after it counts again."""
+    _install_at(db, "agent-1", cid="cp-1", at="2026-12-10T00:00:00")
+    _save_all(db)
+    _install_at(db, "agent-1", cid="cp-2", at="2026-12-11T00:00:00")
+    _leave_unsaved(db, "cp-2")
+    row = _rows(isolated_db)["persistent_agent"]
+    assert (row["checkpoints"], row["not_saved"], row["latest"]["chats"]) == (1, 1, 0)
+    _install_at(db, "agent-1", cid="cp-3", at="2026-12-12T00:00:00")
+    _leave_unsaved(db, "cp-3")
+    _save_one(db, "cp-3")
+    row = _rows(isolated_db)["persistent_agent"]
+    assert (row["checkpoints"], row["not_saved"], row["latest"]["chats"]) == (2, 1, 1)
+
+
+def test_only_unsaved_checkpoints_still_give_a_count_and_a_start(db, isolated_db):
+    """Before the first row nothing is known; the first row starts the count, sizes or not."""
+    _install_at(db, "agent-1", cid="cp-before", at="2026-12-10T00:00:00")
+    assert _rows(isolated_db)["persistent_agent"] == {
+        "kind": "persistent_agent", "checkpoints": 0, "not_saved": None, "counts_from": None}
+    _install_at(db, "agent-1", cid="cp-first", at="2026-12-11T00:00:00")
+    _leave_unsaved(db, "cp-first")
+    assert _rows(isolated_db)["persistent_agent"] == {
+        "kind": "persistent_agent", "checkpoints": 0, "not_saved": 1, "counts_from": "2026-12-11T00:00:00"}
+
+
+def _save_one(db, cid: str) -> None:
+    from core.checkpoint_sizes import measure_checkpoint
+    from infra.checkpoint_sizes import save_sizes
+
+    assert save_sizes(cid, measure_checkpoint(db, cid))
+
+
+def _seed_plain_checkpoints(db, thread_id: str, count: int) -> None:
+    for index in range(count):
+        _install(db, thread_id, cid=f"{thread_id}-{index}")
+
+
+def test_the_report_reads_only_saved_rows_and_costs_no_query_per_chat(db):
+    """Checkpoints, turns and messages are never opened: that is what made the read outlast its limit."""
     from api.audit_restart_holds import read_restart_holds
 
-    size = 120
-    steps = 0
+    _seed_plain_checkpoints(db, "agent-1", 3)
+    for thread_id in ("worker-1", "chat-1"):
+        _install(db, thread_id, cid=f"cp-{thread_id}")
+    _save_all(db)
+    _install(db, "agent-1", cid="cp-unsaved")
+    _leave_unsaved(db, "cp-unsaved")
+    grown = {"checkpoints", "active_turns", "messages", "context_manifests"}
 
-    def count_steps() -> int:
-        nonlocal steps
-        steps += 100
-        return 0
+    def refuse(action, table, *_):
+        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table in grown else sqlite3.SQLITE_OK
 
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _add_installed_history(db, "agent-1", size)
-        first, last = db.execute("SELECT min(generation_order), max(generation_order) FROM checkpoints").fetchone()
-        db.executemany(
-            "INSERT INTO checkpoint_entry_search (thread_id,history_epoch,entry_id,revision,field,search_text,"
-            "first_generation_order,last_generation_order) VALUES ('agent-1',0,?,1,'facts','x',?,?)",
-            [(i + 1, first, last) for i in range(size)],
-        )
-        db.commit()
-        db.set_progress_handler(count_steps, 100)
-        rows = read_restart_holds(db, "steve", "p1", "2026-12-14T00:00:00", "2026-12-15T00:00:00", 101)
-        db.set_progress_handler(None, 0)
+    statements: list[str] = []
+    db.set_authorizer(refuse)
+    db.set_trace_callback(statements.append)
+    try:
+        rows = read_restart_holds(db, "steve", "p1", "2026-12-09T00:00:00+00:00",
+                                  "2026-12-16T00:00:00+00:00", 51)
+        assert len(statements) == 2
+        with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
+            db.execute("SELECT raw_result FROM checkpoints").fetchall()
+    finally:
+        db.set_trace_callback(None)
+        db.set_authorizer(None)
     agent = next(row for row in rows if row["kind"] == "persistent_agent")
-    assert agent["entry_survival"] == {"count": size, "median": size, "p90": size, "max": size}
-    assert steps < size * size
+    assert (agent["checkpoints"], agent["not_saved"]) == (3, 1)
 
 
-def test_entry_survival_does_not_read_history_of_threads_without_entries(isolated_db):
-    """Checkpoints of a thread with no indexed entry are never visited.
+def test_statements_are_index_led(db):
+    """The window goes through the install-time index, and only its own chats are looked up."""
+    import api.audit_restart_holds as module
 
-    Visiting one takes at least one SQLite step, so reading them would add 500.
-    """
-    from api.audit_restart_holds import _INSTALLED_ORDERS_SQL
-
-    unrelated = 500
-
-    def orders_and_steps(db) -> tuple[list[tuple], int]:
-        steps = 0
-
-        def count_step() -> int:
-            nonlocal steps
-            steps += 1
-            return 0
-
-        db.set_progress_handler(count_step, 1)
-        rows = [tuple(row) for row in db.execute(_INSTALLED_ORDERS_SQL, ("steve", "p1"))]
-        db.set_progress_handler(None, 0)
-        return rows, steps
-
-    with sqlite3.connect(isolated_db) as db:
-        _seed_threads(db)
-        _add_installed_history(db, "agent-1", 3)
-        db.execute(
-            "INSERT INTO checkpoint_entry_search (thread_id,history_epoch,entry_id,revision,field,search_text,"
-            "first_generation_order,last_generation_order) VALUES ('agent-1',0,1,1,'facts','x',1,3)"
-        )
-        orders, steps_before = orders_and_steps(db)
-        _add_installed_history(db, "chat-1", unrelated)
-        orders_after, steps_after = orders_and_steps(db)
-    assert orders == orders_after == [("agent-1", 1), ("agent-1", 2), ("agent-1", 3)]
-    assert steps_after < steps_before + unrelated
+    steps = [row[3] for row in db.execute(
+        "EXPLAIN QUERY PLAN " + module._SAVED_SQL, ("a", "b", "steve", "p1")).fetchall()]
+    assert steps[0].startswith("SEARCH s USING INDEX checkpoint_sizes_installed")
+    assert steps[1].startswith("SEARCH t USING INDEX sqlite_autoindex_threads_1 (id=?)")
 
 
-def test_entry_survival_stats_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
-    """entry_survival's distribution stats and every review-age bucket.
-
-    entry_survival rows come from ``index_checkpoint_entries`` via each
-    ``_install`` (the writer install itself calls); continuity entries come
-    from ``continuity_store.add_entry`` and the review verdict's time from
-    ``placement_marks.set_mark``. Only ``set_mark`` stamps a review time and
-    it stamps now, so the older verdicts' ``reviewed_at`` is set with a direct
-    UPDATE: no writer can set a past review time.
-    """
-    from infra import audit_reads
-    from infra import continuity_store
-    from infra.placement_marks import set_mark
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        # Lives of 5 and 1 on agent-1: entry 1 rides five of the thread's own
-        # checkpoints, entry 2 only the first.
-        entry = {"entry_id": 1, "field": "facts",
-                 "body": {"statement": "long-lived"}, "revision": 1}
-        lone = {"entry_id": 2, "field": "facts",
-                "body": {"statement": "one checkpoint only"}, "revision": 1}
-        _install(db, "agent-1", cid="cp-l1", continuity=[entry, lone])
-        for i in range(2, 6):
-            _install(db, "agent-1", cid=f"cp-l{i}", continuity=[entry])
-        # A life of 20 on chat-1: one revision across 20 of its own checkpoints.
-        chat_entry = {"entry_id": 1, "field": "facts",
-                      "body": {"statement": "very long-lived"}, "revision": 1}
-        for i in range(20):
-            _install(db, "chat-1", cid=f"cp-v{i}", continuity=[chat_entry])
-        # reviewed_at_age on worker-1: never reviewed, reviewed now, and three
-        # older review times.
-        refs = [{"kind": "message", "reference": "m-1"}]
-        for i in range(2):
-            continuity_store.add_entry(
-                db, thread_id="worker-1", history_epoch=0, field="facts",
-                body={"statement": f"never {i}", "source_refs": refs})
-        reviewed = continuity_store.add_entry(
-            db, thread_id="worker-1", history_epoch=0, field="facts",
-            body={"statement": "reviewed now", "source_refs": refs})
-        revision = db.execute(
-            "SELECT revision FROM continuity_entries "
-            "WHERE thread_id='worker-1' AND entry_id=?", (reviewed,),
-        ).fetchone()[0]
-        set_mark(db, thread_id="worker-1", history_epoch=0, entry_id=reviewed,
-                 state="reaffirmed", revision=revision)
-        for days, label in ((3, "1_to_7d"), (10, "7_to_30d"), (45, "over_30d")):
-            entry_id = continuity_store.add_entry(
-                db, thread_id="worker-1", history_epoch=0, field="facts",
-                body={"statement": label, "source_refs": refs})
-            db.execute(
-                "UPDATE continuity_entries SET reviewed_at=? "
-                "WHERE thread_id='worker-1' AND entry_id=?",
-                ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(),
-                 entry_id))
-        db.commit()
-    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    # Lives [1, 5]: median (1+5)//2 = 3, p90 the larger, max 5.
-    assert rows["persistent_agent"]["entry_survival"] == {
-        "count": 2, "median": 3, "p90": 5, "max": 5}
-    assert rows["other_chat"]["entry_survival"] == {
-        "count": 1, "median": 20, "p90": 20, "max": 20}
-    assert rows["temporary_worker"]["reviewed_at_age"] == {
-        "never_reviewed": 2, "under_1d": 1, "1_to_7d": 1, "7_to_30d": 1, "over_30d": 1}
-
-
-def test_other_users_and_projects_are_excluded(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        for thread_id, cid in (("foreign-user", "cp-f"), ("other-proj", "cp-o")):
-            _install(db, thread_id, cid=cid, narrative="FOREIGN SECRET" * 100)
-        db.commit()
-    dumped = json.dumps(_read(isolated_db))
+def test_other_users_and_projects_are_excluded(db, isolated_db):
+    for thread_id, cid in (("foreign-user", "cp-f"), ("other-proj", "cp-o")):
+        _install(db, thread_id, cid=cid, narrative="FOREIGN SECRET" * 100)
+    _save_all(db)
+    result = _read(isolated_db)
+    assert all(row["checkpoints"] == row["not_saved"] == 0 for row in result["rows"])
+    dumped = json.dumps(result)
     assert "FOREIGN SECRET" not in dumped
     assert "foreign-user" not in dumped and "other-proj" not in dumped
 
@@ -416,152 +328,38 @@ def test_seven_day_window_is_enforced(isolated_db, monkeypatch):
     assert refused.value.category == "invalid_window"
 
 
-def test_deadline_path_refuses(isolated_db, monkeypatch):
-    import api.audit_restart_holds as module
+def test_a_full_answer_stays_under_the_byte_limit(db, isolated_db):
+    """Every kind of thread, every kind of entry, every reason, and numbers of busy-week size."""
+    from core.continuity_types import ENTRY_FIELDS
     from infra import audit_reads
+    from infra.checkpoint_sizes import KindSizes, pack
 
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    monkeypatch.setattr(module, "TIMEOUT_SECONDS", -1.0)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-deadline")
-        db.commit()
-    with pytest.raises(audit_reads.AuditReadError) as refused:
-        _read(isolated_db)
-    assert refused.value.category == "timeout"
-
-
-def test_output_stays_under_the_byte_limit(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        for index in range(20):
-            _install(db, "agent-1" if index % 2 else "worker-1", cid=f"cp-{index}",
-                     narrative="n" * 3000, continuity=[{"statement": "s" * 500} for _ in range(5)])
+    kind = KindSizes(9_999, 99_999_999, 9_999, [9_999, 99_999_999] * 4, [9_999] * 3)
+    full = pack({"summary": 999_999_999, "plan": 999_999_999, "files": [999_999_999, 99_999, 99_999],
+                 "kept": [99_999, 999_999_999], "entries": dict.fromkeys(ENTRY_FIELDS, kind),
+                 "headings": 999})
+    bare = pack({"summary": "not_captured", "plan": "unreadable", "files": "not_captured",
+                 "kept": [0, 0], "entries": "unreadable", "headings": 0})
+    for thread_id in ("agent-1", "worker-1", "chat-1"):
+        for index, sizes in enumerate((full, bare, full)):
+            cid = f"{thread_id}-{index}"
+            _install(db, thread_id, cid=cid)
+            db.execute("INSERT INTO checkpoint_sizes SELECT generation_order,thread_id,installed_at,? "
+                       "FROM checkpoints WHERE id=?", (sizes, cid))
         db.commit()
     result = _read(isolated_db)
-    assert len(json.dumps(result, separators=(",", ":")).encode("utf-8")) <= audit_reads.MAX_BYTES
-
-
-def test_native_tool_tokens_are_null_with_a_reason_never_zero(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-native", source_harness="native")
-        db.commit()
-    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    tools = rows["persistent_agent"]["parts"]["tool_definition_tokens"]
-    # An unmeasured part reads null with its reason beside it, never 0.
-    assert tools["tokens"]["total"] is None
-    assert tools["null_reasons"]["native_unmeasured"] == 1
-
-
-def test_kept_messages_are_bounded_by_the_install(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        # Two checkpoints on one thread: the first installs at 00:05, the second
-        # at 02:00. Messages around the installs decide whose tail each carried.
-        _install(db, "agent-1", cid="cp-1", through_seq=100)
-        db.execute("UPDATE checkpoints SET installed_at=? WHERE id='cp-1'",
-                   ("2026-12-10T00:05:01",))
-        _install(db, "agent-1", cid="cp-2", through_seq=102)
-        db.execute("UPDATE checkpoints SET started_at=?, installed_at=? WHERE id='cp-2'",
-                   ("2026-12-10T01:30:00", "2026-12-10T02:00:00"))
-        for seq, created_at, content in (
-            (101, "2026-12-10T00:03:00", "a" * 100),   # before the first install
-            (102, "2026-12-10T01:00:00", "b" * 200),   # between the installs
-            (103, "2026-12-10T03:00:00", "c" * 300),   # after the second install
-        ):
-            db.execute(
-                "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
-                "VALUES (?,?,'user',?,?,?)",
-                (f"m-bound-{seq}", "agent-1", content, created_at, seq))
-        db.commit()
-    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
-    kept = row["parts"]["kept_messages"]
-    # cp-1 carried only seq 101 (the tail up to its install); seqs 102 and 103
-    # were written after it and belong to later restarts. cp-2's boundary
-    # (through_seq 102, installed 02:00) carried nothing: seq 103 came after.
-    assert kept["bytes"]["total"] == 100
-    assert kept["approx_tokens"]["total"] == 25
-    assert kept["no_kept_messages"] == 1
-
-
-def test_kept_messages_stop_at_first_later_timestamp(isolated_db, monkeypatch):
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-prefix", through_seq=100)
-        for seq, created_at, content in (
-            (101, "2026-12-10T00:03:00", "abcdefgh"),
-            (102, "2026-12-10T00:06:00", "later"),
-            (103, "2026-12-10T00:04:00", "backdated"),
-            (104, "unparseable", "unknown"),
-        ):
-            db.execute(
-                "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
-                "VALUES (?,?,'user',?,?,?)",
-                (f"m-prefix-{seq}", "agent-1", content, created_at, seq),
-            )
-        db.commit()
-    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
-    kept = row["parts"]["kept_messages"]
-    assert kept["bytes"]["total"] == 8
-    assert kept["approx_tokens"]["total"] == 2
-    assert kept.get("no_kept_messages", 0) == 0
-
-
-def test_kept_messages_with_nothing_past_the_boundary_are_measured_zeros(
-        isolated_db, monkeypatch):
-    """A checkpoint whose boundary covered every stored message measures 0.
-
-    Those zeros are measured values: median, p90 and total read 0 beside the
-    ``no_kept_messages`` count. Null is for values never measured, which this
-    is not.
-    """
-    from infra import audit_reads
-
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-quiet", through_seq=100)
-        db.commit()
-    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
-    kept = row["parts"]["kept_messages"]
-    assert kept["bytes"]["total"] == 0
-    assert kept["bytes"]["median"] == 0
-    assert kept["bytes"]["p90"] == 0
-    assert kept["approx_tokens"]["total"] == 0
-    assert kept["no_kept_messages"] == 1
+    size = len(json.dumps(result, separators=(",", ":")).encode("utf-8"))
+    assert all(len(row["all"]["entries"]) == len(ENTRY_FIELDS) for row in result["rows"])
+    assert size <= audit_reads.MAX_BYTES
 
 
 @pytest.mark.asyncio
-async def test_tool_execute_returns_per_kind_rows(isolated_db, monkeypatch):
-    from infra import audit_reads
+async def test_tool_execute_returns_per_kind_rows(db):
     from tools.audit_reads import AuditReadTool
 
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    with sqlite3.connect(isolated_db) as db:
-        db.row_factory = sqlite3.Row
-        _seed_threads(db)
-        _install(db, "agent-1", cid="cp-tool")
-        _install(db, "chat-1", cid="cp-tool-chat")
-        db.commit()
+    _install(db, "agent-1", cid="cp-tool")
+    _install(db, "chat-1", cid="cp-tool-chat")
+    _save_all(db)
     result = json.loads(await AuditReadTool().execute(
         metric="restart_holds", since=SINCE, until=UNTIL, _thread_id="agent-1"))
     assert result["metric"] == "restart_holds"

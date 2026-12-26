@@ -107,7 +107,7 @@ def _count_reads(monkeypatch):
     real = fact_memo.memoized
 
     def counting(key, read):
-        scope = fact_memo._answers.get()
+        scope = fact_memo._scope.answers
         calls.append(key)
         if scope is None or key not in scope:
             reads.append(key)
@@ -154,7 +154,7 @@ def _digest_answers(monkeypatch):
 
     def digesting(key, read):
         answer = real(key, read)
-        scope = fact_memo._answers.get()
+        scope = fact_memo._scope.answers
         if key not in stored and scope is not None and scope.get(key) is answer:
             stored[key] = (_answer_digest(answer), answer)
         return answer
@@ -242,7 +242,7 @@ def test_db_none_bypasses_the_scope_and_stores_no_answer(accounts, monkeypatch):
     with fact_memo.fact_reads():
         scoped = get_account(second["id"], db=db)
         bypass = get_account(second["id"], db=None)
-        scope = fact_memo._answers.get()
+        scope = fact_memo._scope.answers
         assert scoped["name"] == bypass["name"] == "Second"
         assert scoped is not bypass
         assert len(scope) == 1
@@ -261,7 +261,7 @@ def test_different_connections_do_not_share_one_memo_answer(accounts, tmp_path):
         with fact_memo.fact_reads():
             first = get_account(second["id"], db=db)
             second_copy = get_account(second["id"], db=other)
-            scope = fact_memo._answers.get()
+            scope = fact_memo._scope.answers
             assert first["name"] == "Second"
             assert second_copy["name"] == "Second in other connection"
             assert len(scope) == 2
