@@ -135,7 +135,7 @@ class MeasureSyncTool(Tool):
                 "whose own skill it is, or the `owner:` under `workflow:` in its corsia.yaml. Agent-level "
                 "measures go in your own thread folder. `path` is relative to the CORSIA workspace root, so a "
                 "project agent passes projects/<project>/.threads/<id>/measures.yaml. Validates names, "
-                "attributes, KPIs and views, then returns each item as added, changed, unchanged or removed, "
+                "attributes, KPIs and views, then returns each item as added, changed, moved, unchanged or removed, "
                 "plus a namespace_takeover list when it retired a departed holder's live events. For a duration, "
                 "an event may declare since: {event: <start event>, on: <shared attribute or map>, "
                 "as: <declared num or count attribute>}. Both join attributes must be declared; a map uses "

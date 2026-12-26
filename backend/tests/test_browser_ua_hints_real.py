@@ -168,14 +168,20 @@ async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_pa
     assert chrome.keeper is None
 
 
+@pytest.mark.parametrize('watched', [False, True])
 @pytest.mark.parametrize('details', [True, False])
-async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details):
+async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details, watched):
+    """``watched``: the agents' browser tool also takes all that opens under the page, as it does on every page."""
     chrome = await _launch(tmp_path, details=details, site_profile=None if details else str(tmp_path / 'chrome-profile'))
     try:
         assert chrome.keeper is not None
         with _worker_site() as (origin, ran):
             async with browser_cdp.CdpClient(chrome.endpoint) as agent:
-                await agent.call('Target.createTarget', url=f'{origin}/workers')
+                page = (await agent.call('Target.createTarget', url='about:blank'))['targetId']
+                session = (await agent.call('Target.attachToTarget', targetId=page, flatten=True))['sessionId']
+                if watched:
+                    await agent.call_in(session, 'Target.setAutoAttach', autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
+                await agent.call_in(session, 'Page.navigate', url=f'{origin}/workers')
                 await _until(lambda: ran >= KINDS)
         assert ran == KINDS, sorted(KINDS - ran)
     finally:
