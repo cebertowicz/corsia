@@ -56,7 +56,7 @@ _fences: dict[Key, int] = {}  # ends whose clear has not released the fence
 # Sites recorded in this process whose watch has run since and knows of nothing it missed. After a restart none is:
 # the browser may have run on.
 _watched: set[Key] = set()
-# Sites signed in to inside another site's page while they were not recorded, so which tab that was is not known. Each
+# Sites a login was filled on while they were not recorded, so which tabs have shown them since is not known. Each
 # stays, and doesn't count as watched, until a clear of it completes and its record goes.
 _signed_in_unrecorded: set[Key] = set()
 _listeners: dict[str, list[Callable[[frozenset[str]], None]]] = {}  # by profile; told its recorded domains
@@ -210,8 +210,8 @@ def frame_missed(profile: str, domain: str) -> None:
         _watched.discard((profile, domain))
 
 
-def frame_signing_in(profile: str, domain: str) -> None:
-    """Before a login is filled in a frame of the site: remember it when the site isn't recorded, or that can't be read."""
+def signing_in(profile: str, domain: str) -> None:
+    """Before a login is filled on the site: remember it when the site isn't recorded, or that can't be read."""
     with _records_lock:
         try:
             recorded = domain in _domains(_read(profile))
