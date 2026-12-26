@@ -50,6 +50,7 @@ async def test_foreign_plan_read_withholds_text(db, monkeypatch, mode):
         assert result["nodes"][0]["kind"] == "task"
     else:
         assert result["current"]["rows"][0]["id"] == node.id
+        assert result["current"]["rows"][0]["label"] == "waiting"
         assert result["progress"]["total"] == 1
 
 
@@ -115,7 +116,7 @@ def test_a_conflict_keeps_its_condition_and_state_but_not_the_other_tasks_title(
     }
 
 
-@pytest.mark.parametrize("key", ["severity", "condition", "selected_node_state"])
+@pytest.mark.parametrize("key", ["severity", "condition", "selected_node_state", "label"])
 def test_a_state_field_holds_only_a_fixed_word(key):
     assert project({key: "Count the till"}) == {key: WITHHELD_LOCAL_ONLY}
 
@@ -128,6 +129,13 @@ def test_an_owner_id_corsia_made_is_kept(made):
 @pytest.mark.parametrize("typed", ["Ada Moss", "user:ada", "ada@example.com", "5550100199", "1A2B3C4D", ""])
 def test_a_typed_owner_id_is_withheld(typed):
     assert project({"owner_id": typed}) == {"owner_id": WITHHELD_LOCAL_ONLY}
+
+
+def test_an_outside_owners_id_is_withheld_whatever_its_form():
+    """An account number can have the form of an id CORSIA makes."""
+    blocker = {"owner_kind": "external", "owner_id": "20261226"}
+    assert project(blocker) == {**blocker, "owner_id": WITHHELD_LOCAL_ONLY}
+    assert project({**blocker, "owner_id": None}) == {**blocker, "owner_id": None}
 
 
 @pytest.mark.asyncio

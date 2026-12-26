@@ -34,7 +34,8 @@ _ENUM_VALUES = {
                             "executor_selected"}),  # a conflict's: another task holds the slot
     "condition_type": frozenset({"deadline", "dependency", "event", "milestone"}),
     "type": frozenset({"deadline", "dependency", "event", "milestone"}),
-    "label_key": frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"}),
+    **{key: frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"})
+       for key in ("label_key", "label")},  # a status row's name for it is label
     "tone_key": frozenset({"active", "human-review", "waiting", "complete", "failed", "closed"}),
     "liveness": frozenset({"idle", "advancing", "waiting", "blocked", "paused", "needs-review"}),
     "assignee": frozenset({"user", "coordinator", "subagent"}),
@@ -66,7 +67,10 @@ def _timestamp(key: str, value: str) -> bool:
 def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> Any:
     """Keep structural facts; unknown string fields are withheld by default, ``words`` in their place."""
     if isinstance(value, dict):
-        return {k: project(v, k, words=words) for k, v in value.items()}
+        shown = {k: project(v, k, words=words) for k, v in value.items()}
+        if value.get("owner_kind") == "external" and value.get("owner_id"):
+            shown["owner_id"] = words  # someone outside CORSIA has no id it made
+        return shown
     if isinstance(value, (list, tuple)):
         return [project(item, key, words=words) for item in value]
     if isinstance(value, str):
@@ -309,14 +313,20 @@ def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, 
                 node["execution"]["primary_reason"] = stand_in
 
 
-def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
-    """Project foreign dependency reasons in a mutation's admission result."""
-    execution = result.get("admission")
-    if not isinstance(execution, dict):
-        return
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    owner = row["owner_id"] if row is not None and row["owner_kind"] == "thread" else None
-    dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
+def edit_reply(result: dict, *, operation: str, params: dict, recipient: str, plan, db) -> dict:
+    """The reply to recipient's own plan edit, by the rule its plan read follows.
+
+    An add or insert into another agent's plan answers with what its sender wrote, so that is kept.
+    """
+    if not withheld_projects(recipient, db=db):
+        return result
+    if operation not in {"add", "insert"}:
+        result = for_thread(result, recipient=recipient, owner=plan["owner_id"], db=db)
+    if isinstance(execution := result.get("admission"), dict):
+        dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=plan["owner_id"], db=db)
+    if isinstance(block := result.get("next"), dict):
+        wake_next(block, recipient=recipient, plan_id=plan["id"], db=db, named=params.get("next_node_id"))
+    return result
 
 
 def wake_next(

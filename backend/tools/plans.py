@@ -232,9 +232,6 @@ def _mutation_operation(
         if operation in {"add", "insert"}:
             workflow_task_fields.append_add_notice(result.result, db, workflows)
         public.tell_left_later(db, in_later, result.result)
-        public.withhold_admission(result.result, recipient=thread_id, plan_id=plan_id, db=db)
-        if isinstance(block := result.result.get("next"), dict):
-            public.withhold_next(block, recipient=thread_id, plan_id=plan_id, db=db, named=params.get("next_node_id"))
         attach_plan_result(db, result, thread_id, operation in NODE_OPERATIONS)
         if isinstance(params.get("node_id"), str):
             attach_at_call(db, result.result, thread_id=thread_id, node_id=params["node_id"])
