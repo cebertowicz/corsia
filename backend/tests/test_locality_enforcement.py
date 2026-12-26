@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from auth_fixtures import seed_account
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from service_log_fixtures import service_log  # noqa: F401
 from vendor_account_fixtures import accounts  # noqa: F401
 
 SESSION = "locality-session-token-01"
@@ -258,19 +260,44 @@ def test_the_server_view_reports_on_this_mac_beside_private(world, client):
         (True, False), (False, True), (False, False)]
 
 
-def test_an_agent_cannot_write_either_setting(client, world, caplog):
+def test_a_person_s_change_to_either_setting_is_written_to_the_service_log(client, world, service_log):  # noqa: F811
+    policy = client.put(f"/api/projects/{CLOUD_ON}/cloud-models-off", json={"cloud_models_off": True}, headers=_h(SESSION))
+    private = client.put("/api/settings/network-servers/loop/private", json={"private": True}, headers=_h(SESSION))
+    assert (policy.status_code, private.status_code) == (200, 200)
+    assert [line for line in service_log if line.startswith("locality policy")] == [
+        f"locality policy write allowed: subject=project_cloud_models_off name={CLOUD_ON!r} token_kind=session",
+        "locality policy write allowed: subject=server_private name='loop' token_kind=session",
+    ]
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r", "\x85", "\u2028"])
+def test_a_name_with_a_line_break_stays_in_its_own_audit_line(client, world, service_log, line_break):  # noqa: F811
+    name = f"first{line_break}second"
+    key = client.post(
+        "/api/settings/network-servers", json={"name": name, "hostname": "h.test", "api_key": "dummy"}, headers=_h(API))
+    private = client.put(
+        f"/api/settings/network-servers/{quote(name, safe='')}/private", json={"private": True}, headers=_h(API))
+    assert (key.status_code, private.status_code) == (403, 403)
+    audit = [line for line in service_log if line.startswith(("key ", "locality policy"))]
+    assert audit == [
+        f"key write refused: kind=server name={name!r} token_kind=api",
+        f"locality policy write refused: subject=server_private name={name!r} token_kind=api",
+    ]
+    assert all(len(line.splitlines()) == 1 for line in audit)
+
+
+def test_an_agent_cannot_write_either_setting(client, world, service_log):  # noqa: F811
     from api.locality_policy_guard import PERSON_ONLY
     from llm.locality import project_cloud_models_off
 
-    caplog.set_level("INFO", logger="corsia.locality_audit")
     policy = client.put(f"/api/projects/{CLOUD_ON}/cloud-models-off", json={"cloud_models_off": True}, headers=_h(API))
     private = client.put("/api/settings/network-servers/loop/private", json={"private": True}, headers=_h(API))
     assert (policy.status_code, private.status_code) == (403, 403)
     assert policy.json() == private.json() == {"detail": PERSON_ONLY}
-    refused = [r.getMessage() for r in caplog.records if r.name == "corsia.locality_audit"]
+    refused = [line for line in service_log if line.startswith("locality policy")]
     assert refused == [
-        f"locality policy write refused: subject=project_cloud_models_off name={CLOUD_ON} token_kind=api",
-        "locality policy write refused: subject=server_private name=loop token_kind=api",
+        f"locality policy write refused: subject=project_cloud_models_off name={CLOUD_ON!r} token_kind=api",
+        "locality policy write refused: subject=server_private name='loop' token_kind=api",
     ]
     assert project_cloud_models_off(CLOUD_ON, db=world) is False
     row = world.execute("SELECT metadata_json FROM network_servers WHERE id = 'loop'").fetchone()
