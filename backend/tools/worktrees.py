@@ -194,7 +194,10 @@ def _create_worktree(
 
     _require_branch_available(repo, branch)
 
-    _git(repo, ["fetch", remote], operation=f"fetch from {remote}")
+    # After a fetch Git starts its automatic maintenance and runs the first steps before it
+    # detaches. On a clone past gc.auto with many linked worktrees those steps outlast this
+    # call's time limit, so a fetch that succeeded is reported as failed (#4611).
+    _git(repo, ["fetch", "--no-auto-maintenance", remote], operation=f"fetch from {remote}")
     fetched_at = datetime.now(timezone.utc).isoformat()
     remote_ref = f"refs/remotes/{remote}/{selected_base}"
     base_sha = _git(
