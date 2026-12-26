@@ -9,7 +9,7 @@ from functools import partial
 from fastapi import APIRouter, HTTPException
 
 from api.locality_refusal import agent_locality_refused_response
-from infra.auth import authenticate_async, owns_thread
+from infra.auth import RequestToken, authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.delegation import DelegationModelRequired, require_explicit_thread_model
@@ -108,7 +108,7 @@ async def _hold_send(user_id: str, sender_id: str, recipient_id: str, text: str,
 
 
 @router.post("/threads")
-async def create_thread(token: str, body: dict):
+async def create_thread(token: RequestToken, body: dict):
     """Create a visible chat or hidden child with an explicit model.
 
     Subagents require ``spawned_by`` or ``from_thread_id``; a chat's
@@ -245,7 +245,7 @@ async def create_thread(token: str, body: dict):
 
 
 @router.post("/threads/{thread_id}/send")
-async def send_turn(thread_id: str, token: str, body: dict):
+async def send_turn(thread_id: str, token: RequestToken, body: dict):
     """Admit one attributed agent message to a task's durable FIFO."""
     user = await authenticate_async(token)
     if not user:
@@ -343,7 +343,7 @@ async def deliver_send(thread_id: str, target_payload: dict, message: str, user:
 
 
 @router.get("/threads/{thread_id}/status")
-async def thread_status(thread_id: str, token: str, messages: int = 5):
+async def thread_status(thread_id: str, token: RequestToken, messages: int = 5):
     """Read a thread's turn-state + most-recent messages (delegation-shaped).
 
     Full history lives on ``GET /api/threads/{id}/messages`` — this is the

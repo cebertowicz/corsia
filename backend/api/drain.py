@@ -8,7 +8,7 @@ import json
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from loguru import logger
 
-from infra.auth import authenticate
+from infra.auth import RequestToken, authenticate
 
 router = APIRouter(prefix="/api/system", tags=["drain"])
 
@@ -24,7 +24,7 @@ def _require_user(token: str) -> dict:
 @router.post("/drain")
 async def system_drain(
     background: BackgroundTasks,
-    token: str,
+    token: RequestToken,
     body: dict | None = None,
 ):
     """Acknowledge the exact durable cutoff before bounded restart control."""
@@ -70,7 +70,7 @@ async def system_drain(
 
 
 @router.get("/drain")
-async def get_drain_status_route(token: str, operation_id: str | None = None):
+async def get_drain_status_route(token: RequestToken, operation_id: str | None = None):
     """Return durable operation truth plus process-local readiness observations."""
     user = _require_user(token)
     from infra.drain import get_drain_operation_status, get_drain_status
@@ -85,7 +85,7 @@ async def get_drain_status_route(token: str, operation_id: str | None = None):
 
 @router.delete("/drain")
 async def cancel_drain(
-    token: str, operation_id: str, failure_code: str | None = None,
+    token: RequestToken, operation_id: str, failure_code: str | None = None,
     reason: str | None = None, backend_healthy: bool | None = None,
 ):
     """Release only the exact active operation, recording a pre-stop refusal."""
@@ -184,7 +184,7 @@ async def settle_restart_exit(process, operation_id: str, returncode: int) -> No
 
 
 @router.post("/drain/update")
-async def confirm_update(token: str, body: dict):
+async def confirm_update(token: RequestToken, body: dict):
     """Receive the lifecycle shell's health observation in the running backend."""
     user = _require_user(token)
     from automation import self_restart
@@ -213,7 +213,7 @@ async def confirm_update(token: str, body: dict):
 
 
 @router.post("/drain/ready")
-async def drain_ready(token: str, body: dict):
+async def drain_ready(token: RequestToken, body: dict):
     """Advance one quiescent exact operation to process-restart ownership."""
     _require_user(token)
     from automation.restart import advance_restart_readiness, mark_restarting
@@ -230,7 +230,7 @@ async def drain_ready(token: str, body: dict):
 
 
 @router.post("/drain/hard-cap")
-async def drain_hard_cap(token: str, body: dict):
+async def drain_hard_cap(token: RequestToken, body: dict):
     """Persist recovery and terminalize exact remaining Turns before force-stop."""
     _require_user(token)
     from automation.restart import enforce_restart_hard_cap, mark_restarting

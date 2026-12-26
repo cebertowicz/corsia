@@ -13,6 +13,8 @@ resource's owning thread (``threads.user_id``) decides *what they may touch*.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import Depends, Header, HTTPException, Query
 
 from infra.accounts import resolve_token
@@ -80,6 +82,16 @@ def token_from_request(token: str | None, authorization: str | None) -> str | No
     if authorization and authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
     return None
+
+
+def request_token(
+    token: str | None = Query(None), authorization: str | None = Header(None),
+) -> str:
+    """FastAPI dependency: the request's credential, from the address or the header, for a handler that signs in itself."""
+    return token_from_request(token, authorization) or ""
+
+
+RequestToken = Annotated[str, Depends(request_token)]
 
 
 def narrow_to_listener(ws, user: dict | None) -> dict | None:
