@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 from infra.platform_paths import app_bundle_root
 
 
@@ -17,3 +19,23 @@ def ripgrep_program() -> str | None:
         return "rg"
     program = bundle / "Contents" / "Resources" / "libexec" / "rg"
     return str(program) if program.is_file() else None
+
+
+def has_ripgrep() -> bool:
+    """Whether this install has a ripgrep to run."""
+    program = ripgrep_program()
+    if program != "rg":
+        # The app's build runs its own copy, so a slow first start here must not turn it off.
+        return program is not None
+    try:
+        subprocess.run(["rg", "--version"], capture_output=True, timeout=2)
+        return True
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def ripgrep_command() -> tuple[str, ...]:
+    """How every file search starts: the ripgrep this install runs, and the flags each one needs."""
+    if (program := ripgrep_program()) is None:
+        raise FileNotFoundError("the app's own ripgrep is missing")
+    return (program, "--no-config", "--no-follow", "--hidden")

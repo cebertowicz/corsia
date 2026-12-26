@@ -69,7 +69,7 @@ def test_the_app_names_its_own_copy_by_full_path(app):
     app.write_text("", encoding="utf-8")
 
     assert program_module.ripgrep_program() == str(app)
-    assert grep_module._has_ripgrep()
+    assert program_module.has_ripgrep()
 
 
 @needs_ripgrep
@@ -86,7 +86,7 @@ async def test_the_apps_searches_run_its_own_copy(
 
 
 async def test_an_app_without_its_copy_never_starts_the_one_on_the_path(app, path_rg_calls, workspace, entries, monkeypatch):
-    assert not grep_module._has_ripgrep()
+    assert not program_module.has_ripgrep()
     assert [e["title"] for e in knowledge_base.search_entries("cost")] == ["Budget"]
 
     # The copy can also go missing while the server runs: the search says so.
