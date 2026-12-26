@@ -180,7 +180,7 @@ def test_a_step_that_settles_while_the_side_run_works_starts_no_other(page, harn
 
 # ---- Refused again ----
 
-def test_a_try_that_finds_no_copy_yet_is_made_once_more_at_the_next_step(page, harness, caplog):
+def test_a_try_made_before_the_file_caught_up_is_made_again_at_the_next_step(page, harness, caplog):
     harness.cases += [NO_COPY_YET, FITS]
 
     def still_blocked():
@@ -193,9 +193,16 @@ def test_a_try_that_finds_no_copy_yet_is_made_once_more_at_the_next_step(page, h
         ("not_started", FULL, "-"), ("not_started", NO_COPY_YET, FULL), ("warm", "-", FULL)]
 
 
-def test_one_summary_gives_at_most_two_tries(page, harness):
-    harness.cases += [NO_COPY_YET, NO_COPY_YET, FITS]
-    _run(page, _summary, _step, _step, _step, _step)
+def test_it_starts_at_the_first_step_the_file_has_caught_up_with(page, harness):
+    harness.cases += [NO_COPY_YET, NO_COPY_YET, NO_COPY_YET, FITS, FITS]
+    _run(page, _summary, _step, _step, _step, _step, _step)
+    assert len(harness.launched) == 1 and harness.cases == [FITS]
+
+
+@pytest.mark.parametrize("case", ["transcript_unreadable", "launch_files_missing", "warm_fork_home_mismatch"])
+def test_a_try_refused_for_what_a_later_step_can_t_change_is_the_last(page, harness, case):
+    harness.cases += [case, FITS]
+    _run(page, _summary, _step, _step, _summary, _step)
     assert harness.launched == [] and harness.cases == [FITS]
     assert _claim(page.db, page.page) == BLOCKED
     _the_agent_takes_it_at_its_break(page)

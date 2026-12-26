@@ -82,7 +82,7 @@ async def test_claude_code_starts_it_when_every_result_of_the_step_after_the_sum
             assert await settle_cc_tool_result(old, THREAD, _result("r10", "current-call", "a9"), TURN)
 
         file, resumed = await chat.summarize(settle_the_full_step)
-        assert await page.starts() == 0 and page.waiting.tries == after_summary.TRIES
+        assert await page.starts() == 0 and page.waiting.due
 
         live, session = _LIVE.get(THREAD), file.stem
         _append(file, _cc_written_user("claude-assigned", resumed), _cc_call(session, "msg-pair", "pair-1"),
@@ -130,7 +130,7 @@ async def test_codex_starts_it_at_the_step_after_the_summary_and_once_more_if_th
 
         file, first_send = await chat.summarize(boundary)
         opening, live = file.read_bytes(), _LIVE.get(THREAD)
-        assert await page.starts() == 0 and page.waiting.tries == after_summary.TRIES
+        assert await page.starts() == 0 and page.waiting.due
 
         step = _codex_step(NEW_CODEX, "next-call", used=first_send, total=WINDOW + first_send)
         _append(file, *step[:2])
@@ -165,13 +165,12 @@ async def test_native_starts_it_when_the_step_after_the_summary_has_settled(isol
     seen = {}
 
     async def look(target, moment: str) -> None:
-        seen[moment] = await page.starts(), page.waiting.tries
+        seen[moment] = await page.starts(), page.waiting.due
         if moment == "send_2":
             await fork_last_send.fork_request(ProviderForkRequest(  # what that start finds: a copy that fits
                 fork_id="side-run", thread_id=THREAD, target=target, instruction="Answer.", reasoning_effort=None,
                 working_dir=str(tmp_path)), COMMENT_SIDE_RUN_KIND)
 
     await _native_full_chat(monkeypatch, tmp_path, look)
-    left = after_summary.TRIES
-    assert seen == {"full": (0, 0), "send_1": (0, left), "during_next-call": (0, left), "send_2": (1, left - 1),
-                    "during_pair-1": (1, left - 1), "during_pair-2": (1, left - 1), "send_3": (1, left - 1)}
+    assert seen == {"full": (0, False), "send_1": (0, True), "during_next-call": (0, True), "send_2": (1, True),
+                    "during_pair-1": (1, True), "during_pair-2": (1, True), "send_3": (1, True)}

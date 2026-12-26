@@ -3,9 +3,10 @@ summarized.
 
 The refusal leaves the page blocked for the agent's next break (``doceditor.side_run_not_started``), which can be
 long. The turn it was refused in remembers the page here. When a summary is installed in that turn the page is due,
-and the next settled tool step tries it once, off the step's own path so the turn never waits. A try that finds no
-copy yet for another reason keeps the page due for one more settled step; a try refused as over the window waits for
-another summary. So one summary gives a page at most ``TRIES`` starts, and each is an exact copy or nothing.
+and the next settled tool step tries it once, off the step's own path so the turn never waits. A try made before the
+provider's file has caught up with the newest step (``fork_last_send.file_behind``) leaves the page due at the next
+settled step; one refused as over the window waits for another summary; any other refusal ends it here. Each try is
+an exact copy or nothing, and a refused one makes no model call.
 
 This is memory, never the database, and only speeds up what the break does anyway: after a restart, in another turn
 or when any check in ``start_again`` fails, the page is forgotten here and the agent takes it at its next break or
@@ -18,10 +19,10 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 
+from core.fork_last_send import file_behind
 from infra.background_tasks import track_background_task
 
 OVER_WINDOW = "warm_fork_over_window"
-TRIES = 2
 
 
 @dataclass(slots=True, eq=False)
@@ -29,7 +30,7 @@ class _Page:
     node_id: str
     thread_id: str
     turn_id: str
-    tries: int = 0  # left since the turn's last summary; none before one
+    due: bool = False  # a summary was installed since the refusal
     fork_id: str | None = None  # the try under way: no step starts another
 
 
@@ -46,9 +47,8 @@ def step_settled(thread_id: str, turn, *, summarized: bool) -> None:
         if page.turn_id != turn.turn_id:
             _drop(page)
         elif summarized:
-            page.tries = TRIES
-        elif page.tries and page.fork_id is None:
-            page.tries -= 1
+            page.due = True
+        elif page.due and page.fork_id is None:
             page.fork_id = str(uuid.uuid4())
             track_background_task(asyncio.create_task(_try(page, page.fork_id)))
 
@@ -92,13 +92,13 @@ def refused_page(fork_id: str) -> tuple[str, str, str] | None:
 
 def refused(fork_id: str, case: str, page: tuple[str, str, str] | None) -> None:
     """A side run had no exact copy to start from, and its page's end has committed. Over the window: remember
-    the page for the turn's next summary. Any other case: a try with one left stays due, and nothing else is kept."""
+    the page for the turn's next summary. The provider's file behind: a try stays due. Nothing else is kept."""
     if case == OVER_WINDOW:
         if page is not None:
             _pages[page[0]] = _Page(*page)
         return
     tried = _of(fork_id)
-    if tried is not None and tried.tries:
+    if tried is not None and file_behind(case):
         tried.fork_id = None
 
 
