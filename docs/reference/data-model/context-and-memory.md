@@ -39,7 +39,7 @@ Source: `backend/infra/checkpoint_schema.py`.
 | `generation_order` | INTEGER | Yes | No | — | — |
 | `thread_id` | TEXT | No | Yes | — | — |
 | `installed_at` | TEXT | No | Yes | — | — |
-| `sizes_json` | TEXT | No | Yes | — | — |
+| `sizes_json` | TEXT | No | No | — | — |
 
 Indexes: `checkpoint_sizes_installed` (installed_at).
 

@@ -2,14 +2,14 @@
 
 Started once per install, after it has committed. The install, the turn and the
 next wake never wait for it: the numbers are worked out on the bulk read lane
-with no write lock held, then written as one row in one short transaction. A
-save that fails is logged and leaves no row, which the ``restart_holds`` report
-counts as not saved. It is not tried again.
+with no write lock held, then filled into the row the install left, in one short
+transaction. A save that fails is logged and leaves that row without sizes, which
+the ``restart_holds`` report counts as not saved. It is not tried again.
 
 Saves run one at a time. A restart can announce many installs together, and one
 line of work there is enough: nothing waits for these numbers. Shutdown cancels
 that work with the other background tasks (``infra.background_tasks``), and a
-checkpoint still waiting stays without a row.
+checkpoint still waiting stays without sizes.
 """
 
 from __future__ import annotations

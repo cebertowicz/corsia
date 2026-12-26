@@ -13,7 +13,8 @@ from core.continuity_render import render_continuity_entries
 from core.continuity_types import ENTRY_FIELDS
 from infra.checkpoint_sizes import AGE_BANDS, save_sizes, unpack
 from tests.checkpoint_retrieval_fixtures import _install_checkpoint
-from tests.test_audit_restart_holds import _seed_threads
+from tests.test_audit_restart_holds import _leave_unsaved, _seed_threads
+from tests.test_checkpoint_store import _capture, _db, _request, _seed_thread
 
 INSTALLED = "2026-12-10T00:05:01.250000"
 
@@ -36,7 +37,7 @@ def _install(db, cid: str, entries=(), *, thread_id: str = "agent-1", epoch: int
     _install_checkpoint(db, thread_id=thread_id, narrative="the story", continuity=list(entries),
                         checkpoint_id=cid, history_epoch=epoch)
     db.execute("UPDATE checkpoints SET installed_at=? WHERE id=?", (INSTALLED, cid))
-    db.commit()
+    _leave_unsaved(db, cid)
     return cid
 
 
@@ -46,7 +47,8 @@ def _measured(db, cid: str) -> dict:
 
 def _saved_ids(db) -> list[str]:
     return [cid for (cid,) in db.execute(
-        "SELECT c.id FROM checkpoint_sizes s JOIN checkpoints c USING(generation_order) ORDER BY 1")]
+        "SELECT c.id FROM checkpoint_sizes s JOIN checkpoints c USING(generation_order) "
+        "WHERE s.sizes_json IS NOT NULL ORDER BY 1")]
 
 
 def _bands(kind) -> dict[str, tuple[int, int]]:
@@ -137,18 +139,79 @@ def test_kept_messages_stop_at_the_first_one_created_after_the_install(db):
     assert _measured(db, cid)["kept"] == (2, 8 + 7)
 
 
-def test_only_an_installed_checkpoint_that_still_exists_gets_one_row(db):
+def test_the_first_save_fills_the_row_and_a_second_keeps_it(db):
     cid = _install(db, "cp-1")
     sizes = checkpoint_sizes.measure_checkpoint(db, cid)
     assert save_sizes(cid, sizes) is True
-    assert save_sizes(cid, '{"other":1}') is False  # announced twice: the first row stays
+    assert save_sizes(cid, '{"other":1}') is False  # announced twice
     assert [tuple(row) for row in db.execute("SELECT thread_id,installed_at,sizes_json FROM checkpoint_sizes")] == [
         ("agent-1", INSTALLED, sizes)]
-    _install(db, "cp-overtaken")
-    db.execute("UPDATE checkpoints SET status='overtaken' WHERE id='cp-overtaken'")
+
+
+def _size_rows(db) -> list[tuple]:
+    return [tuple(row) for row in db.execute(
+        "SELECT s.generation_order,s.thread_id,s.installed_at,s.sizes_json,c.status FROM checkpoint_sizes s "
+        "LEFT JOIN checkpoints c USING(generation_order)")]
+
+
+@pytest.fixture
+def captured():
+    """A real checkpoint, captured and ready to install."""
+    from infra.checkpoints import create_running
+
+    db = _db()
+    _seed_thread(db, "thread-1")
+    record = create_running(_request("thread-1", "cp-real"), db=db)
+    _capture(db, record.id)
+    yield db, record
+    db.close()
+
+
+def test_a_real_install_adds_its_row_without_sizes(captured):
+    from infra.checkpoints import install
+
+    db, record = captured
+    assert _size_rows(db) == []
+    install(record.id, installed_at="t3", db=db)
+    assert _size_rows(db) == [(record.generation_order, "thread-1", "t3", None, "installed")]
+
+
+def test_an_install_that_rolls_back_leaves_no_row(captured, monkeypatch):
+    from infra import checkpoint_receipts
+    from infra.checkpoints import install
+
+    db, record = captured
+    seen: list[list[tuple]] = []
+
+    def fail(*_args, **_kwargs):
+        seen.append(_size_rows(db))
+        raise RuntimeError("receipt failed")
+
+    monkeypatch.setattr(checkpoint_receipts, "record_install_receipt", fail)
+    with pytest.raises(RuntimeError, match="receipt failed"):
+        install(record.id, installed_at="t3", db=db)
+    assert len(seen[0]) == 1 and _size_rows(db) == []  # it was there, and went with the install
+
+
+def test_an_install_given_back_because_the_plan_moved_leaves_no_row(captured, monkeypatch):
+    from infra import checkpoint_install_preflight, checkpoint_snapshots, checkpoints
+
+    db, record = captured
+    monkeypatch.setattr(checkpoint_install_preflight, "_plan_status_view", lambda *_: ("{}", (1,)))
+    monkeypatch.setattr(checkpoint_snapshots, "plan_status_moved", lambda *_: True)
+    assert checkpoints._install_prepared(
+        record.id, installed_at="t3", db=db, give_back_if_plan_moved=True) is None
+    assert _size_rows(db) == []
+
+
+def test_an_overtaken_checkpoint_gets_no_row(captured):
+    from infra.checkpoints import install
+
+    db, record = captured
+    db.execute("UPDATE threads SET history_epoch=1 WHERE id='thread-1'")
     db.commit()
-    assert checkpoint_sizes.measure_checkpoint(db, "cp-overtaken") is None
-    assert save_sizes("cp-overtaken", sizes) is False
+    assert install(record.id, installed_at="t3", db=db).status == "overtaken"
+    assert _size_rows(db) == []
 
 
 def test_a_chat_deleted_during_the_save_leaves_no_row(db):
@@ -248,6 +311,7 @@ async def test_a_failed_save_is_logged_and_touches_nothing_else(db, quiet_comple
     assert tuple(db.execute("SELECT * FROM checkpoints WHERE id='cp-1'").fetchone()) == before
     assert any("checkpoint sizes not saved: cp-1" in line for line in logged)
     assert _saved_ids(db) == ["cp-2"]  # the next one is still saved
+    assert [row[3] is None for row in _size_rows(db)] == [True, False]  # the failed one stays, without sizes
 
 
 @pytest.mark.asyncio

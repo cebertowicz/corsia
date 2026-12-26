@@ -45,7 +45,7 @@ def test_report_bounds_the_estimates_by_the_next_install_outside_the_window(isol
 
     from infra import audit_reads
     from tests.test_audit_restart_holds import (
-        _add_manifest_turn, _add_receipt, _install_at, _read, _save_all, _seed_threads,
+        _add_manifest_turn, _add_receipt, _install_at, _leave_unsaved, _read, _save_all, _seed_threads,
     )
 
     monkeypatch.setattr(audit_reads, 'DB_PATH', isolated_db)
@@ -55,6 +55,7 @@ def test_report_bounds_the_estimates_by_the_next_install_outside_the_window(isol
         _install_at(db, 'agent-1', cid='cp-1', at='2026-12-10T00:00:00', source_harness='codex')
         _save_all(db)
         _install_at(db, 'agent-1', cid='cp-2', at='2026-12-12T00:00:00', through_seq=102, source_harness='codex')
+        _leave_unsaved(db, 'cp-2')
         _add_manifest_turn(db, 'agent-1', tokens=77, started_at='2026-12-12T03:00:00')
         _add_receipt(db, 'agent-1', seq=103, receipt={'token_usage_available': True,
                      'token_source': 'measured', 'tool_def_tokens': 42})
@@ -66,7 +67,7 @@ def test_report_bounds_the_estimates_by_the_next_install_outside_the_window(isol
             row = next(r for r in rows if r['kind'] == 'persistent_agent')
             return row['latest']['estimates_not_from_checkpoint']
 
-        # Before cp-2 has a size row its install time still ends cp-1's life.
+        # Until cp-2's sizes are saved its install time still ends cp-1's life.
         for _ in range(2):
             early = latest('2026-12-11T00:00:00Z')
             assert early['instructions']['not_measured'] == {'no_turn_since': 1}

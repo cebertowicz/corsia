@@ -1,13 +1,14 @@
 """The saved sizes of an installed checkpoint: one small row beside it, numbers only.
 
-``core.checkpoint_sizes`` works the numbers out once, just after the install
-commits, and the ``restart_holds`` audit read looks them up. No text, entry id
-or title is ever stored here. This module is the one home of the stored form,
-so the lists it packs are written and read in the same order.
+The install adds the row with no sizes, in its own transaction.
+``core.checkpoint_sizes`` works the numbers out just after that commits and fills
+them in, and the ``restart_holds`` audit read looks them up. No text, entry id or
+title is ever stored here. This module is the one home of the stored form, so the
+lists it packs are written and read in the same order.
 
-A checkpoint with no row was installed before this table existed, or CORSIA
-stopped before the save, or the save failed and was logged. The report counts
-the last two as not saved; it never reads a missing row as zero.
+A row whose sizes are still NULL was not saved: CORSIA stopped before the save,
+or the save failed and was logged. The report counts it and never reads it as
+zero. A checkpoint with no row was installed before this table existed.
 """
 
 from __future__ import annotations
@@ -81,18 +82,28 @@ def unpack(stored: str) -> dict:
     return sizes
 
 
-def save_sizes(checkpoint_id: str, sizes_json: str) -> bool:
-    """Write one checkpoint's row; False when it is gone or already has one.
+def add_unsaved_row(db: sqlite3.Connection, generation_order: int, thread_id: str, installed_at: str) -> None:
+    """Record, inside the install's own write, that this checkpoint's sizes are still to be saved.
 
-    The row is selected from the checkpoint itself, so a chat deleted since the
-    sizes were worked out leaves nothing behind, and a second announcement of
-    the same install keeps the first row.
+    So an unsaved checkpoint is a stored fact. Finding one later from
+    ``checkpoints`` would read its install time, which lies past the row's large text.
+    """
+    db.execute(
+        "INSERT OR IGNORE INTO checkpoint_sizes (generation_order,thread_id,installed_at) VALUES (?,?,?)",
+        (generation_order, thread_id, installed_at),
+    )
+
+
+def save_sizes(checkpoint_id: str, sizes_json: str) -> bool:
+    """Fill in one checkpoint's sizes; False when its row is gone or already has them.
+
+    A chat deleted since the sizes were worked out has no row left to fill, and a
+    second announcement of the same install keeps the first sizes.
     """
     with write_transaction(None, scope="checkpoint_sizes_save") as db:
         return db.execute(
-            "INSERT OR IGNORE INTO checkpoint_sizes (generation_order,thread_id,installed_at,sizes_json) "
-            "SELECT generation_order,thread_id,installed_at,? FROM checkpoints "
-            "WHERE id=? AND status='installed'",
+            "UPDATE checkpoint_sizes SET sizes_json=? WHERE sizes_json IS NULL "
+            "AND generation_order=(SELECT generation_order FROM checkpoints WHERE id=?)",
             (sizes_json, checkpoint_id),
         ).rowcount == 1
 

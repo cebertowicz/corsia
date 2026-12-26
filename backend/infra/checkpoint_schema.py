@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS checkpoint_sizes (
     generation_order INTEGER PRIMARY KEY,  -- the checkpoint's own
     thread_id TEXT NOT NULL,
     installed_at TEXT NOT NULL,
-    sizes_json TEXT NOT NULL
+    sizes_json TEXT  -- NULL until the save after the install
 );
 CREATE INDEX IF NOT EXISTS checkpoint_sizes_installed ON checkpoint_sizes(installed_at);
 """

@@ -14,13 +14,14 @@ its latest checkpoint, and only there, because finding them walks the chat's
 turns and messages.
 
 A part with no measured value reads null and never 0, with the count of why
-beside it. An installed checkpoint with no saved row counts under ``not_saved``.
+beside it. An installed checkpoint whose sizes were never saved counts under
+``not_saved``, and a chat whose last one in the window is such a checkpoint is
+left out of ``latest``.
 No entry text and no entry ids are stored or returned.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 from collections import Counter
@@ -53,36 +54,13 @@ _COUNTS_FROM_SQL = "SELECT installed_at FROM checkpoint_sizes ORDER BY installed
 #: These columns come before a checkpoint's large text, so reading them opens
 #: only the row's first page.
 _CHECKPOINT_SQL = "SELECT source_harness,through_seq FROM checkpoints WHERE generation_order=?"
-#: The next installed checkpoint ends this one's life for the two estimates. Its
-#: time comes from its size row; only one that was never saved is read itself.
+#: The chat's next installed checkpoint ends this one's life for the two
+#: estimates. It has a size row, because this one has: a chat's checkpoints are
+#: installed one at a time. CROSS JOIN starts from the chat's few later numbers.
 _NEXT_INSTALL_SQL = (
-    "SELECT coalesce((SELECT s.installed_at FROM checkpoint_sizes s "
-    "WHERE s.generation_order=c.generation_order), c.installed_at) FROM checkpoints c "
-    "WHERE c.thread_id=? AND c.generation_order>? AND c.status='installed' "
-    "ORDER BY c.generation_order LIMIT 1"
-)
-
-#: The number of a checkpoint that had started by the time counting begins.
-_STARTED_BEFORE_SQL = (
-    "SELECT generation_order FROM checkpoint_sizes WHERE installed_at<=? ORDER BY installed_at DESC LIMIT 1"
-)
-#: Checkpoints with no size row, found in two indexes alone; only those few
-#: checkpoints are then read. MATERIALIZED keeps that order: tested first, the
-#: status and install time would open every checkpoint in the range.
-#: A checkpoint is numbered when it starts, and a chat has one unfinished at a
-#: time (``checkpoints_one_live``). So of a chat's checkpoints up to a number that
-#: had started before counting begins, only the newest can install after that:
-#: each chat is searched from that one on, and nothing older can be missed.
-_NOT_SAVED_SQL = (
-    "WITH unsaved AS MATERIALIZED ("
-    "  SELECT c.generation_order AS o FROM json_each(?) t "
-    "  CROSS JOIN checkpoints c ON c.thread_id=t.value AND c.generation_order>=coalesce(("
-    "    SELECT max(b.generation_order) FROM checkpoints b "
-    "    WHERE b.thread_id=t.value AND b.generation_order<=?), 0) "
-    "  LEFT JOIN checkpoint_sizes s ON s.generation_order=c.generation_order "
-    "  WHERE s.generation_order IS NULL"
-    ") SELECT c.thread_id FROM unsaved CROSS JOIN checkpoints c ON c.generation_order=unsaved.o "
-    "WHERE c.status='installed' AND c.installed_at>=? AND c.installed_at<?"
+    "SELECT s.installed_at FROM checkpoints c "
+    "CROSS JOIN checkpoint_sizes s ON s.generation_order=c.generation_order "
+    "WHERE c.thread_id=? AND c.generation_order>? ORDER BY c.generation_order LIMIT 1"
 )
 
 
@@ -174,15 +152,6 @@ def _estimates(db: sqlite3.Connection, latest: dict[str, int], installed: dict[i
             for name, values in found.items()}
 
 
-def _not_saved(db: sqlite3.Connection, kinds: dict[str, str], since: str, until: str,
-               counts_from: str) -> Counter[str]:
-    """Per kind, checkpoints installed in the window, since the first save, with no size row."""
-    start = max(since, counts_from)
-    started_before = db.execute(_STARTED_BEFORE_SQL, (start,)).fetchone()[0]
-    return Counter(kinds[row[0]] for row in db.execute(
-        _NOT_SAVED_SQL, (json.dumps(list(kinds)), started_before, start, until)))
-
-
 def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                        since: str, until: str, limit: int) -> list[dict]:
     """One row per kind of thread, over checkpoints installed in the window.
@@ -197,20 +166,24 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
     saves: dict[str, dict[int, dict]] = {}
     installed: dict[int, str] = {}
     latest: dict[str, dict[str, int]] = {}
+    not_saved: Counter[str] = Counter()
     for order, thread_id, installed_at, sizes_json in db.execute(_SAVED_SQL, (since, until)):
         kind = kinds.get(thread_id)
         if kind is None:  # another project's, or a chat this read may not show
+            continue
+        if sizes_json is None:
+            not_saved[kind] += 1
+            latest.setdefault(kind, {}).pop(thread_id, None)  # never an older one in its place
             continue
         saves.setdefault(kind, {})[order] = unpack(sizes_json)
         installed[order] = installed_at
         latest.setdefault(kind, {})[thread_id] = order
     estimates = {kind: _estimates(db, chats, installed) for kind, chats in latest.items()}
-    missing = None if first is None else _not_saved(db, kinds, since, until, first["installed_at"])
     rows = []
     for kind in sorted(set(kinds.values())):
         row = {
             "kind": kind, "checkpoints": len(saves.get(kind, {})),
-            "not_saved": None if missing is None else missing[kind],
+            "not_saved": not_saved[kind] if first else None,
             "counts_from": first["installed_at"] if first else None,
         }
         if kind in saves:
