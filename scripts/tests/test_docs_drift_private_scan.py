@@ -84,6 +84,16 @@ def test_a_written_out_escape_is_not_part_of_the_name(escape):
     assert scan._home_dir_hits(_not_a_placeholder_home(escape)) == [_not_a_placeholder_home()]
 
 
+@pytest.mark.parametrize("name", [r"\u00e9quinn", r"quinn\u00e9morgan", r"\xe9quinn"])
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_written_out_character_code_is_part_of_the_name(prefix, name):
+    """JSON often writes a letter outside ASCII as a character code."""
+    path = prefix + "/" + name
+
+    assert scan._home_dir_hits(f'"{path}/src/app"') == [path]
+    assert scan._home_dir_hits(path + r"\n") == [path]
+
+
 def test_check_private_names_reads_svg_files(tmp_path):
     """An SVG is text, and an editor can write the export path into it."""
     (tmp_path / "logo.svg").write_text(
