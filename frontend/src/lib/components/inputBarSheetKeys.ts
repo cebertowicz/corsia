@@ -1,4 +1,5 @@
 import { focusableElements, focusStillOurs } from '$lib/actions/focusTrap';
+import { isEditableTarget } from '$lib/editableTarget';
 
 /**
  * Moves focus to the sheet's next control, or the one before, going round at the ends and entering from outside.
@@ -25,7 +26,7 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
  * is still where the person had it.
  */
 export function watchOpenSheet(composer: () => HTMLElement | undefined, close: () => void): () => void {
-	/** What held focus when the sheet opened. Its Escape and Tab are the sheet's until the person types there again. */
+	/** What held focus when the sheet opened. Its Escape and Tab are the sheet's until text is typed there again. */
 	let openedFrom = document.activeElement;
 	const isOurs = (target: EventTarget | null) =>
 		target === document.body || (target instanceof Node && !!composer()?.contains(target));
@@ -61,7 +62,10 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 	const onKeyDownFirst = (event: KeyboardEvent) => {
 		if (event.target !== openedFrom || isOurs(event.target)) return;
 		if (['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) return;
-		if (event.key !== 'Escape' && event.key !== 'Tab') { openedFrom = null; return; }
+		if (event.key !== 'Escape' && event.key !== 'Tab') {
+			if (isEditableTarget(event.target)) openedFrom = null;
+			return;
+		}
 		answer(event);
 		if (event.defaultPrevented) event.stopPropagation();
 	};

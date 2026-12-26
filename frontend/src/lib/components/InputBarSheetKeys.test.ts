@@ -248,6 +248,21 @@ describe('a sheet above the composer, by keyboard', () => {
 		expect(document.activeElement).toBe(field);
 	});
 
+	it.each(['ArrowDown', 'Enter', 'a'])('keeps the keys after %s on a button beside the chat, which takes no typing', (key) => {
+		const button = document.body.appendChild(document.createElement('button'));
+		button.focus();
+		mousePress(chips()[1]);
+		expect(document.activeElement).toBe(button);
+		expect(press(key).defaultPrevented).toBe(false);
+		press('Tab');
+		expect(document.activeElement).toBe(focusableElements(sheet()!)[0]);
+		button.focus();
+		press(key);
+		press('Escape');
+		expect(sheet()).toBeNull();
+		expect(document.activeElement).toBe(button);
+	});
+
 	it('opening a sheet in another composer closes this one, so Escape closes the sheet just opened', async () => {
 		const beside = document.body.appendChild(document.createElement('div'));
 		const other = mount(InputBar, { target: beside, props: { onSend: vi.fn(), threadId: 'side-thread' } });
