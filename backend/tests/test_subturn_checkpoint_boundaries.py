@@ -213,7 +213,7 @@ def assert_provider_acceptable(messages: list[dict]) -> None:
     """Assert the structural rules a provider rejects a history for.
 
     Mirrors the invariants this codebase already honours: a user-role anchor
-    first (see ``thread_history._trim_to_window``), and no unpaired tool call
+    first, and no unpaired tool call
     or orphan tool result in either direction.
     """
     assert messages, "provider history cannot be empty"

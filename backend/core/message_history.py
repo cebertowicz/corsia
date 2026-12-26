@@ -1,17 +1,13 @@
-"""Model-history projection: durable rows to provider messages, and agent framing."""
+"""Framing for stored inputs, and which system rows were also provider input."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
-from core.message_row import call_id, parse_meta
-from core.reasoning_provenance import reasoning_content_for_typed_replay
+from core.message_row import parse_meta
 from core.reply_context import REPLY_CONTEXT_KEY, reply_context_lines
-from core.tool_lineage import resolve_tool_lineage
 from core.viewing_context import VIEWING_DOCUMENT_KEY, viewing_context_line
-from infra.delivery_states import TOOL_RESULT_QUARANTINED_UNBOUND
 
 
 #: Stamped on a human message at admission; its stored presence, never the
@@ -103,61 +99,6 @@ def frame_agent_envelope(text: str, metadata: dict[str, Any] | None) -> str:
     return render_agent_envelope(text, metadata).content
 
 
-def _llm_tool_call(call: dict) -> dict:
-    """Normalize a durable new or legacy call definition for model history."""
-    function = call.get("function")
-    if isinstance(function, dict):
-        return call
-    arguments = call.get("args", "")
-    if not isinstance(arguments, str):
-        arguments = json.dumps(arguments)
-    return {
-        "id": call_id(call),
-        "type": "function",
-        "function": {
-            "name": call.get("name", ""),
-            "arguments": arguments,
-        },
-    }
-
-
-def _tool_history_message(
-    row: dict,
-    *,
-    tool_result_budget_tokens: int | None,
-) -> dict:
-    from history.types import PortableMessage
-    from core.tool_result_projection import render_tool_result_for_model
-
-    meta = parse_meta(row.get("metadata"))
-    source = PortableMessage(
-        message_id=str(row.get("id") or ""),
-        seq=int(row.get("seq") or 0),
-        turn_id=meta.get("turn_id"),
-        role="tool",
-        content=row.get("content", "") or "",
-        created_at=str(row.get("created_at") or ""),
-        assistant_step_id=meta.get("assistant_step_id"),
-        tool_call_id=meta.get("tool_call_id"),
-        tool_name=meta.get("name"),
-        is_error=meta.get("is_error") is True,
-        synthetic_tool_result=meta.get("synthetic_tool_result") is True,
-        synthetic_reason=meta.get("synthetic_reason"),
-        content_sha256=meta.get("tool_result_sha256"),
-        content_byte_count=meta.get("tool_result_byte_count"),
-    )
-    return {
-        "role": "tool",
-        "tool_call_id": meta.get("tool_call_id", ""),
-        "name": meta.get("name", ""),
-        "content": render_tool_result_for_model(
-            str(row.get("thread_id") or ""),
-            source,
-            budget_tokens=tool_result_budget_tokens,
-        ),
-    }
-
-
 def is_system_context_event(row: dict) -> bool:
     """Return whether a visible system row was also provider input."""
     if row.get("role") != "system":
@@ -167,80 +108,3 @@ def is_system_context_event(row: dict) -> bool:
         meta.get("type") == "context_event"
         and meta.get("event_disposition") in {"wake", "passive"}
     )
-
-
-def _is_quarantined_unbound_tool_row(row: dict) -> bool:
-    """True for a tool result durably marked as never provider-acknowledged."""
-    if row.get("role") != "tool":
-        return False
-    meta = parse_meta(row.get("metadata"))
-    return (
-        meta.get("tool_result_binding_state")
-        == TOOL_RESULT_QUARANTINED_UNBOUND
-    )
-
-
-def db_to_llm_history(
-    rows: list[dict],
-    *,
-    tool_result_budget_tokens: int | None = None,
-) -> list[dict]:
-    """Project rows into model history with each tool result beside its call."""
-    # A quarantined-unbound tool result is durable evidence that its provider
-    # call was never acknowledged: it is not part of provider truth, so replay
-    # excludes it and the declaring call keeps its interruption stub. Real
-    # (bound or binding-pending) results keep the loud strict path below.
-    replay_rows = [row for row in rows if not _is_quarantined_unbound_tool_row(row)]
-    lineage = resolve_tool_lineage(replay_rows)
-    messages: list[dict] = []
-
-    for row in replay_rows:
-        role = row.get("role", "")
-        content = row.get("content", "") or ""
-        if is_system_context_event(row):
-            # The row is attributed as a system event in the visible transcript,
-            # but the live provider boundary consumed it as the Turn's inbound
-            # input. Recast it identically on replay so later cold starts keep
-            # the Turn boundary and its guidance.
-            messages.append({"role": "user", "content": content})
-            continue
-        if role in {"system", "tool"}:
-            continue
-        if role == "user":
-            meta = parse_meta(row.get("metadata"))
-            runtime_context = meta.get("runtime_context")
-            if runtime_context:
-                content = f"{content}\n\n{runtime_context}"
-            messages.append({"role": "user", "content": content})
-            continue
-        if role != "assistant":
-            continue
-
-        meta = parse_meta(row.get("metadata"))
-        assistant: dict = {"role": "assistant", "content": content}
-        source_tool_calls = meta.get("llm_tool_calls") or meta.get("tool_calls") or []
-        tool_calls = [
-            _llm_tool_call(call)
-            for call in source_tool_calls
-            if isinstance(call, dict)
-        ]
-        if tool_calls:
-            assistant["tool_calls"] = tool_calls
-        reasoning_content = reasoning_content_for_typed_replay(meta)
-        if reasoning_content is not None:
-            assistant["reasoning_content"] = reasoning_content
-        messages.append(assistant)
-
-        step_id = row.get("id")
-        step_results = lineage.get(step_id, {}) if isinstance(step_id, str) else {}
-        for call in tool_calls or []:
-            if not isinstance(call, dict):
-                continue
-            result_row = step_results.get(call_id(call))
-            if result_row is not None:
-                messages.append(_tool_history_message(
-                    result_row,
-                    tool_result_budget_tokens=tool_result_budget_tokens,
-                ))
-
-    return messages

@@ -209,7 +209,11 @@ test('a refusal behind an open image is not read: the close puts the image away 
 	const docPath = path.join(path.dirname(path.dirname(seeded.imagePath)), 'walkthrough.md');
 	await openDocument(page, seeded, page.viewportSize()!.width);
 	fs.unlinkSync(docPath);
-	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	// The middle of this document is its image, and a click there opens the viewer; click a line of text to type.
+	await page.locator('.cm-line').filter({ hasText: 'Paragraph 1:' }).click();
+	await page.keyboard.press('ControlOrMeta+End');
+	await page.keyboard.type(' Unsaved writing.');
+	await expect(page.locator('.cm-content')).toContainText('Unsaved writing.');
 	await openImage(page);
 	const refusal = page.locator('.save-error, .live-block').filter({ hasText: 'Your text stays here until you close it' });
 	await expect(refusal).toBeAttached();
