@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import glob
 import logging
 import os
 import shlex
+import stat
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from infra.database import get_db, write_transaction
-from registry import service
-from registry.shared_file_scan import bounded_shared_files
+from registry import file_identity_reads, service
 from registry.identity_metadata import last_written_sha256, sha256_file
 from registry.shared_document_events import report_owner_write
 from registry.shared_documents import _scope_root
@@ -38,7 +39,7 @@ async def collect_shell_shared_write_notices(
 ) -> list[str]:
     """Run the blocking detector and make an inspection failure visible.
 
-    The read-only scan (scope, walk, stats, command naming) runs in a helper
+    The read-only scan (scope, command naming, stats) runs in a helper
     process when one is free; the server keeps everything after it, including
     the owner reports, and runs it only when the scan found a named change.
     Without a free helper, or on any helper failure, the whole detector runs
@@ -97,15 +98,38 @@ def scan_named_changes(
         direct_user=False,
         db=db,
     )
-    changed = [
-        path
-        for path in bounded_shared_files(scope_root / "shared")
-        if _changed_since(path, started_at_ns)
-    ]
-    if changed:
-        exact, patterns = _command_paths(command, Path(cwd))
-        changed = [path for path in changed if _named_by_command(path, exact, patterns)]
-    return scope_root, changed
+    exact, patterns = _command_paths(command, Path(cwd))
+    shared = scope_root / "shared"
+    root = shared.resolve()
+    named = {os.path.realpath(path) for path in exact if _changed_since(path, started_at_ns)}
+    named |= _changed_matches(root, patterns, started_at_ns, db=db)
+    inside = sorted(path for path in map(Path, named) if path.is_relative_to(root))
+    return scope_root, [shared / path.relative_to(root) for path in inside]
+
+
+def _changed_matches(root: Path, patterns: list[str], started_at_ns: int, *, db) -> set[str]:
+    """The changed documents below ``root`` that a pattern names.
+
+    Only a registered document has an owner to tell, so the registrations below
+    each pattern's fixed folder are the candidates, not the files on disk. A
+    pattern that cannot reach ``root`` reads nothing.
+    """
+    below = f"{root}/"
+    folders: set[Path] = set()
+    for pattern in patterns:
+        fixed = pattern[:min(pattern.find(char) for char in _WILDCARDS if char in pattern)]
+        if fixed.startswith(below):
+            folders.add(Path(fixed.rpartition("/")[0]))
+        elif below.startswith(fixed):
+            folders.add(root)
+    candidates: set[Path] = set()
+    for folder in {root} if root in folders else folders:
+        candidates |= file_identity_reads.workspace_files_below(folder, db=db)
+    changed = [str(path) for path in candidates if _changed_since(path, started_at_ns)]
+    return {
+        os.path.realpath(path) for path in changed
+        if any(fnmatchcase(path, pattern) for pattern in patterns)
+    }
 
 
 def _report_changes(db, *, workspace: Path, thread_id: str, scope_root: Path, changed: list[Path]) -> list[str]:
@@ -166,21 +190,24 @@ def report_scanned_shared_writes(thread_id: str, project_id: str | None, changed
         db.close()
 
 
-def _changed_since(path: Path, started_at_ns: int) -> bool:
+def _changed_since(path: str | Path, started_at_ns: int) -> bool:
+    """Whether ``path`` is a file modified since then; words that are no path are not."""
     try:
-        return path.stat().st_mtime_ns >= started_at_ns
-    except OSError:
+        found = os.stat(path)
+    except (OSError, ValueError):
         return False
+    return stat.S_ISREG(found.st_mode) and found.st_mtime_ns >= started_at_ns
 
 
 _SHELL_OPERATORS = frozenset("();<>|&")
+_WILDCARDS = "*?["
 
 
 def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
     """Return the exact paths and glob patterns a command names.
 
-    Relative words resolve against the working directory and every ``cd``
-    target the command names.
+    Relative words resolve against the working directory and every folder the
+    command names after ``cd``.
     """
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -188,31 +215,25 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
         words = list(lexer)
     except ValueError:
         words = command.split()
-    bases = [cwd]
-    for previous, word in zip(["", *words], words):
-        if previous == "cd":
-            bases.append(cwd / os.path.expanduser(word))
+    entered = {cwd / os.path.expanduser(word) for previous, word in zip(["", *words], words) if previous == "cd"}
+    bases = {cwd, *(folder for folder in entered if os.path.isdir(folder))}
     exact: set[str] = set()
-    patterns: list[str] = []
-    for word in words:
+    patterns: set[str] = set()
+    for word in set(words):
         if not word or set(word) <= _SHELL_OPERATORS:
             continue
         word = os.path.expanduser(word.rpartition("=")[2] if word.startswith("-") else word)
         for base in bases:
-            candidate = os.path.normpath(base / word)
-            if any(char in word for char in "*?["):
-                patterns.append(candidate)
+            if any(char in word for char in _WILDCARDS):
+                # The folder before the first wildcard is a real one: it may be reached through a
+                # link, and its own name may hold these characters.
+                first = min(word.find(char) for char in _WILDCARDS if char in word)
+                cut = word.rfind("/", 0, first) + 1
+                folder = os.path.realpath(base / word[:cut])
+                patterns.add(os.path.join(glob.escape(folder), os.path.normpath(word[cut:])))
             else:
-                exact.update({candidate, os.path.realpath(candidate)})
-    return exact, patterns
-
-
-def _named_by_command(path: Path, exact: set[str], patterns: list[str]) -> bool:
-    """Whether the command text is evidence that it wrote ``path``."""
-    names = {os.path.normpath(path), os.path.realpath(path)}
-    return bool(names & exact) or any(
-        fnmatchcase(name, pattern) for name in names for pattern in patterns
-    )
+                exact.add(os.path.normpath(base / word))
+    return exact, sorted(patterns)
 
 
 def detect_shell_shared_writes(
@@ -228,7 +249,7 @@ def detect_shell_shared_writes(
     refused change landed anyway, so the writer is told to suggest instead.
     A changed file is attributed to the command only when the command names
     it; an mtime inside the command's window alone cannot tell this command
-    from a concurrent writer. The walk, stats and hashes run before the write
+    from a concurrent writer. The reads, stats and hashes run before the write
     transaction, which is taken only when an owner needs telling.
     """
     from infra.config import WORKSPACE
