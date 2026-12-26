@@ -148,7 +148,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isString = (value: unknown): value is string => typeof value === 'string';
 
 /** The fields every row is read by: the list keys and labels a row by these, the pane picks its kind's panel. */
-function isRow(value: unknown): value is ActivityQueueItem {
+export function isRow(value: unknown): value is ActivityQueueItem {
 	return isObject(value)
 		&& isString(value.key)
 		&& isString(value.kind)
@@ -293,34 +293,6 @@ async function fetchNodeAsk(nodeId: string): Promise<NodeAsk> {
 export async function putTimeZone(timeZone: string): Promise<void> {
 	const res = await apiFetch('/api/me/time-zone', {
 		method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time_zone: timeZone }),
-	});
-	if (!res.ok) throw new ActivityQueueError(res.status);
-}
-
-/**
- * Reads one task or decision by its Activity key, open or closed, with nothing to act on it with; null when it is gone or
- * not the person's. Throws on any other failure.
- */
-export async function fetchActivityItem(key: string): Promise<ActivityQueueItem | null> {
-	const res = await apiFetch(`/api/attention/items/${encodeURIComponent(key)}`);
-	if (res.status === 404) return null;
-	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
-	if (!isRow(data)) throw new ActivityQueueError(res.status);
-	return data as ActivityQueueItem;
-}
-
-export type DocumentRead = { artifact_id: string; through_reply_id: string };
-export type ItemRead = { item: string; thread_id: string; through_answer_id: string };
-
-/**
- * Marks documents, and closed items, read up to the reply the person was shown: Done, a dismissed row, and Mark all read
- * all use this one call. It throws on any failure, and the caller shows its own line.
- */
-export async function markDocumentsRead(documents: DocumentRead[], items: ItemRead[] = []): Promise<void> {
-	const res = await apiFetch('/api/attention/notifications/read', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ documents, ...(items.length ? { items } : {}) }),
 	});
 	if (!res.ok) throw new ActivityQueueError(res.status);
 }

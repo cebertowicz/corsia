@@ -1,5 +1,6 @@
 import { emitProductEvent } from '$lib/product_events';
-import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+import type { ActivityQueueItem } from '$lib/api/activityQueue';
+import { markDocumentsRead } from '$lib/api/activityRead';
 import { readThrough } from './activityItems';
 
 /**

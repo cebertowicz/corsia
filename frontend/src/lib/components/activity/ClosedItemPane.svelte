@@ -2,7 +2,8 @@
 	import { onMount, untrack } from 'svelte';
 	import { on } from '$lib/ws/events';
 	import { Button } from '$lib/components/ui';
-	import { fetchActivityItem, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import { fetchActivityItem } from '$lib/api/activityRead';
 	import ActivityItemPane from './ActivityItemPane.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
 	import { answeredDraft, KIND_LABEL } from './activityItems';

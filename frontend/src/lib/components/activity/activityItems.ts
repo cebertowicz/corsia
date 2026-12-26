@@ -6,9 +6,8 @@ import type {
 	ActivityRepliesDetail,
 	ActivityReviewDetail,
 	ActivityTaskDetail,
-	DocumentRead,
-	ItemRead,
 } from '$lib/api/activityQueue';
+import type { DocumentRead, ItemRead } from '$lib/api/activityRead';
 import { isPickAny, OTHER_OPTION_ID, type DecisionDetail, type HeldReplyDetail } from '$lib/api/attentionQueue';
 export { findDocument } from '$lib/findDocument';
 import { parseWsTimestamp } from '$lib/time';
