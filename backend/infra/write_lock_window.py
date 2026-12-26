@@ -5,7 +5,8 @@ import threading
 import time
 
 import infra.gc_totals as gc_totals  # mypy resolves a new submodule only this way
-from infra import db_wal_checkpoint, proc_rusage
+import infra.db_wal_checkpoint as db_wal_checkpoint
+from infra import proc_rusage
 
 log = logging.getLogger(__name__)
 
