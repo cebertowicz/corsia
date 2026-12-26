@@ -16,6 +16,9 @@ from registry.path_cards import reference_cards, targets
 #: FK4, approved file keep and cleanup design, project owner's decision 2026-12-01: how long a shown link keeps a file.
 _KEEP_PERIOD = timedelta(days=90)
 #: How many rowids one read covers. While a read lasts, the database's checkpoint cannot pass it.
+#: Measured over 1.2 million messages (two runs, cebertowicz/corsia#4948): the longest read took
+#: 69 to 100 ms at this size, against 50 to 97 s for one unsplit read. The cost is more reads: the
+#: typical wait for another writer rose from 2 to about 9 ms. A larger range trades that back.
 _RANGE = 2_000
 _WINDOW = "m.role='assistant' AND julianday(m.created_at)>julianday(?)"
 _COLUMNS = f"m.id,m.created_at,{VISIBLE_CONTENT} AS text,t.user_id,t.project_id"

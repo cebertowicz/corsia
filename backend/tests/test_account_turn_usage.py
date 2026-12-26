@@ -216,9 +216,10 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
 async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> None:
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
         name="codex", model="gpt-5-codex",
     )
@@ -1200,9 +1201,10 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1324,9 +1326,10 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     """A usage-write failure cannot wedge an otherwise completed Codex turn."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1366,9 +1369,10 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread", session=None, parent_thread_id=None,
         name="codex", model="gpt-5-codex",
     )
@@ -1402,9 +1406,10 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     """Malformed Codex usage remains visible and records unknown cost."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
@@ -1488,9 +1493,10 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     from core.turn_core import TurnIdentity
     from infra.llm_usage import PlanUsagePersistenceError
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=None,
         parent_thread_id=None,
