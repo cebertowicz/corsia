@@ -2,6 +2,7 @@
 import pytest
 
 from doceditor.document_save import DocumentSave, save_document_text
+from doceditor.live_admission import OpenRefused
 from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_store import BrowserMessage, LiveStore, StoreRefused
@@ -91,8 +92,9 @@ async def test_refused_open_import_keeps_disk_and_durable_store_for_retry(owners
         def refused(*args, **kwargs):
             raise StoreRefused("import refused")
         monkeypatch.setattr(LiveStore, "commit_import", refused)
-        with pytest.raises(StoreRefused, match="import refused"):
+        with pytest.raises(OpenRefused) as refusal:
             await manager.open(artifact["id"], path)
+        assert refusal.value.kind == "store_unavailable" and str(refusal.value.__cause__) == "import refused"
         assert manager.documents == {}
         stored = LiveStore(state_path)
         assert stored.load_updates() == old_updates and stored.mirror() == old_mirror
