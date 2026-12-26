@@ -11,13 +11,14 @@ import pytest
 from tests.test_browser_profile_sandbox_macos import _run_in, _skip_without_nested_sandbox
 from tools import grep as grep_mod
 from tools import host_access_gate as gate
-from tools.filesystem_edit import EditFileTool
+from tools.filesystem_edit import EditFileTool, MultiEditTool
 from tools.filesystem_rw import ReadFileTool, WriteFileTool
 from tools.glob import GlobTool
 from tools.grep import GrepTool
 from tools.host_path_policy import ProtectedHostPathPolicy
 from tools.host_path_resolution import canonical, containment_key, resolution_touches
 from tools.macos_path_names import system_name, without_prefix
+from tools.private_runtime_files import MCP_ENVELOPE_DIR, SHELL_ENVELOPE_DIR, private_runtime_path
 from tools.project_fence import Fence, FencedRoot
 from tools.search_fence import NOTICE, SearchFence
 
@@ -189,6 +190,47 @@ def test_a_managed_file_gets_the_same_answer_in_each_form(tmp_path, monkeypatch,
     policy = ProtectedHostPathPolicy(
         home=home, state_root=tmp_path / "state", safehouse_paths=(files["Safehouse"],))
     assert kind in policy.ordinary_denial(_written(files[kind], form), for_write=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["plain", "link", "data volume", "other case"])
+async def test_no_lease_lets_a_file_tool_write_the_safehouse_program(places, reviews, tmp_path, monkeypatch, form):
+    program = places["top"] / "bin" / "safehouse"
+    program.parent.mkdir()
+    program.write_text("fixture words\n")
+    monkeypatch.setattr("tools.host_path_policy.shutil.which", lambda name: str(program))
+    if form == "link":
+        written = places["top"] / "open" / "linked"
+        written.symlink_to(program)
+    else:
+        written = _written(program, form)
+    edit = {"old_string": "fixture", "new_string": "changed"}
+    for tool, params in (
+        (WriteFileTool(workspace=tmp_path), {"content": "changed"}), (EditFileTool(workspace=tmp_path), edit),
+        (MultiEditTool(workspace=tmp_path), {"edits": [edit]}),
+    ):
+        with pytest.raises(gate.HostAccessBlocked, match="Safehouse executable.*No host-access lease can open it"):
+            await _leased(tool, {"path": str(written), **params})
+    assert reviews == [] and program.read_text() == "fixture words\n"
+
+    assert "fixture words" in await _leased(ReadFileTool(workspace=tmp_path), {"path": str(program)})
+    neighbor = program.with_name("safehouse-notes.txt")
+    await _leased(WriteFileTool(workspace=tmp_path), {"path": str(neighbor), "content": "changed"})
+    assert neighbor.read_text() == "changed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder", [SHELL_ENVELOPE_DIR, MCP_ENVELOPE_DIR])
+async def test_no_lease_opens_a_sandbox_profile_in_use(places, reviews, tmp_path, folder):
+    profile = private_runtime_path(folder) / "corsia-fixture.sb"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("fixture words\n")
+    for tool, params in (
+        (ReadFileTool(workspace=tmp_path), {}), (WriteFileTool(workspace=tmp_path), {"content": "changed"}),
+    ):
+        with pytest.raises(gate.HostAccessBlocked, match="No host-access lease can open it"):
+            await _leased(tool, {"path": str(profile), **params})
+    assert reviews == [] and profile.read_text() == "fixture words\n"
 
 
 def test_a_second_link_to_a_file_keeps_its_own_name(tmp_path):

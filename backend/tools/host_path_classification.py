@@ -20,7 +20,7 @@ def path_review_classification(
     forms = tuple(dict.fromkeys(paths))
     policy = current_protected_host_path_policy(thread_id=thread_id, fence=fence)
     for form in forms:
-        if message := policy.hard_floor_denial(form):
+        if message := policy.hard_floor_denial(form, for_write=for_write):
             return True, message
     for form in forms:
         root = policy.fence.matching_root(form)

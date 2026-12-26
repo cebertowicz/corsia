@@ -132,8 +132,8 @@ class ProtectedHostPathPolicy:
             )
         )
 
-    def hard_floor_denial(self, path: Path) -> str | None:
-        """Return non-leaseable denials for state, credentials and workspace Git.
+    def hard_floor_denial(self, path: Path, *, for_write: bool = False) -> str | None:
+        """Return non-leaseable denials for state, credentials, workspace Git and writes to Safehouse.
 
         Symlinks and ``..`` are traced component-wise, so a route into a
         protected root is refused as well as the canonical path.
@@ -155,11 +155,16 @@ class ProtectedHostPathPolicy:
             return _NUMBERED_DENIAL
         if candidate is not None and is_workspace_git_metadata(self.workspace, candidate):
             return "Workspace Git history is blocked; use workspace_history or workspace_commit." + _NO_LEASE
+        if for_write and candidate is not None:
+            if self.generated_profile is not None and contains(self.generated_profile, candidate):
+                return "The active Safehouse profile is blocked in protected mode." + _NO_LEASE
+            if any(contains(program, candidate) for program in self.safehouse_paths):
+                return "Safehouse executable writes are blocked in protected mode." + _NO_LEASE
         return None
 
     def denial(self, path: Path, *, for_write: bool) -> str | None:
         """Return the protected-mode denial for ``path``, if any."""
-        if message := self.hard_floor_denial(path):
+        if message := self.hard_floor_denial(path, for_write=for_write):
             return message
         candidate = canonical(path)
         if any(contains(root, candidate) for root in self.private_roots):
@@ -198,16 +203,6 @@ class ProtectedHostPathPolicy:
 
         if any(contains(path, candidate) for path in self.control_files):
             return "CORSIA control-file writes are blocked in protected mode." + _NO_LEASE
-        if self.generated_profile is not None and contains(self.generated_profile, candidate):
-            return (
-                "The active Safehouse profile is blocked in protected mode."
-                + _NO_LEASE
-            )
-        if any(contains(path, candidate) for path in self.safehouse_paths):
-            return (
-                "Safehouse executable writes are blocked in protected mode."
-                + _NO_LEASE
-            )
         launch_agents = self.home / "Library" / "LaunchAgents"
         if containment_key(candidate.parent) == containment_key(launch_agents) and is_corsia_plist(candidate.name):
             return (
