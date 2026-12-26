@@ -536,6 +536,38 @@ def test_digest_outside_projects_refreshes_when_the_corsia_agent_contact_changes
         db.close()
 
 
+def test_a_registered_contact_rename_gives_an_outside_caller_one_map(isolated_db, monkeypatch):
+    """A contact that is also in the workspace roster journals a rename under both keys."""
+    from api.thread_mutations import _write_metadata_patch
+    from infra.database import get_db
+    from infra.passive_changes import materialize_pending_digest
+
+    _insert_thread("outside-agent", enabled=False)
+    _insert_thread("contact", title="Original Contact")
+    db = get_db()
+    try:
+        monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+        assert set_corsia_agent("contact", db=db) is True
+        _project_roster_digest(db, "outside-agent")
+
+        assert _write_metadata_patch(
+            "contact", "user", {"title": "Renamed Contact"}, "t1",
+        )["status"] == "ok"
+        accepted = materialize_pending_digest(db, "outside-agent")
+        assert accepted is not None
+        metadata = json.loads(db.execute(
+            "SELECT metadata FROM messages WHERE id=?", (accepted.message_id,),
+        ).fetchone()["metadata"])
+        roster = [e for e in metadata["context_events"] if e.get("object_kind") == "agent_roster"]
+        maps = [e for e in roster if "Renamed Contact (contact)" in e["summary"]]
+        # Two journal rows, one per key: the map rides on the first, the second stays one line.
+        assert len(roster) == 2 and len(maps) == 1
+        assert "Original Contact" not in maps[0]["summary"]
+        assert all("\n" not in e["summary"] for e in roster if e is not maps[0])
+    finally:
+        db.close()
+
+
 async def test_project_digest_refreshes_when_workspace_contact_responsibility_changes(
     isolated_db, monkeypatch,
 ):
