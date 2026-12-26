@@ -180,7 +180,7 @@ def person_only_setting(body: dict) -> str | None:
     if name is None:
         return None
     return (
-        f"Only the signed-in person can change {name} on this server, and CORSIA has no screen for it yet. "
+        f"Only the signed-in person can change {name} on this server, and CORSIA has no screen for it. "
         f"An agent can change {', '.join(sorted(_AGENT_FIELDS))}."
     )
 
@@ -195,7 +195,7 @@ def person_only_model_setting(value: Any) -> str | None:
         if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
             return (
                 "Only the signed-in person can let a model run its own code. "
-                "CORSIA has no button for it yet, so use a model that doesn't need it."
+                "CORSIA has no button for it, so use a model that doesn't need it."
             )
         if (reason := person_only_model_setting(item)) is not None:
             return reason
