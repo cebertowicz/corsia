@@ -1,6 +1,6 @@
 import type { Model } from '$lib/stores/models';
 import { fetchCorsiaAgent } from '$lib/utils/conductor';
-import { sourceIsReady, type ModelSource } from '$lib/conductorSources';
+import { fetchSources, recheckSources, sourceIsReady, type ModelSource } from '$lib/conductorSources';
 import { apiFetch } from '$lib/api/request';
 
 export type SetupModel = Model & { is_default?: boolean };
@@ -47,4 +47,26 @@ export async function setupCatalog(): Promise<SetupModel[]> {
 	const body: unknown = await response.json();
 	if (!body || typeof body !== 'object' || !Array.isArray((body as { models?: unknown }).models)) throw new Error('Model catalog unreadable');
 	return (body as { models: SetupModel[] }).models;
+}
+
+type SetupCheck = {
+	setSources: (sources: ModelSource[]) => void; setSourceError: (error: string) => void;
+	getCatalog: () => SetupModel[]; setCatalog: (models: SetupModel[]) => void;
+};
+
+/** Read the sources, then the models. A failed check keeps what was last read. A failed strict check (GitHub, an endpoint) still leaves the tools it did check readable, so a picked install can start. */
+export async function checkSetupModels(strict: boolean, screen: SetupCheck): Promise<void> {
+	let sources: ModelSource[] | undefined;
+	try {
+		sources = await (strict ? recheckSources() : fetchSources());
+		screen.setSources(sources);
+		screen.setCatalog(await setupCatalog());
+		screen.setSourceError('');
+	} catch {
+		screen.setSourceError('CORSIA couldn’t check your model sources. Try again.');
+		const again = strict ? await fetchSources().catch(() => undefined) : undefined;
+		if (again) screen.setSources(again);
+		const read = again ?? sources;
+		if (read) screen.setCatalog(modelsStillOffered(screen.getCatalog(), read));
+	}
 }
