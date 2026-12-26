@@ -167,7 +167,7 @@ def test_a_keep_on_the_folder_above_counts_for_all_in_it(db, workspace, agent, o
 def test_entries_nobody_was_warned_of_are_counted_apart_from_the_warned(db, workspace, agent):  # noqa: F811
     """There is no row for this agent and no agent of CORSIA's to tell instead."""
     path = make_file(agent / "working" / "draft.md")
-    listed = local(newest(path) + 6 * DAY, time(18))
+    listed = local(newest(path) + 5 * DAY, time(23, 59))  # This night and the next list it, at any time of day.
     run.run_once(db, listed)
     run.run_once(db, listed + DAY)
     assert state(db, listed)[1]["leaving"] == {}
@@ -181,7 +181,7 @@ def test_entries_nobody_was_warned_of_are_counted_apart_from_the_warned(db, work
 def test_an_attempt_without_notes_records_the_last_known_count_of_the_unwarned(
         db, workspace, agent, monkeypatch):  # noqa: F811
     path = make_file(agent / "working" / "draft.md")
-    listed = local(newest(path) + 6 * DAY, time(18))
+    listed = local(newest(path) + 5 * DAY, time(23, 59))  # This night and the next list it, at any time of day.
     with monkeypatch.context() as patch:
         patch.setattr(run, "undeclared_top_entries", lambda _db: (_ for _ in ()).throw(OSError("unreadable")))
         run.run_once(db, listed)  # Cut short before its notes were sorted.
