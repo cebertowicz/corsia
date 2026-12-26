@@ -17,5 +17,5 @@ def _columns(db) -> set[str]:
 def test_fresh_schema_has_the_checkpoint_through_at_column():
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
-        assert SCHEMA_VERSION == 234
+        assert SCHEMA_VERSION == 235
         assert "through_at" in _columns(db)
