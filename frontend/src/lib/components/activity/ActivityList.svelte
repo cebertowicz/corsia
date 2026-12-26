@@ -86,6 +86,11 @@
 	const todayRows = $derived(tab === 'tasks' ? tasks.filter((item) => !isLater(item)) : notifications);
 	/** Motion plays for what the person does and for a read that changes the drawn list, never for the first draw. */
 	let motion = $state(false);
+	$effect.pre(() => { void tab; void loading; motion = false; });
+	/** Read as a row comes or goes: `readMotion` is a plain object, so nothing here may be cached. */
+	const moves = () => (motion || !!readMotion?.live) && tab === 'tasks' && !loading;
+	/** Opening and closing Later moves only its first rows; a read moves whichever rows can be seen. */
+	const still = (key: string, pastFold: boolean, unseen: Set<string> | undefined) => (readMotion?.live ? !!unseen?.has(key) : pastFold);
 	/** The day the rows' reasons are worded from, taken again with every read. */
 	const day = $derived.by(() => { void tasks; return today(); });
 	const idOf = (key: string) => `activity-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -227,8 +232,8 @@
 		class:open
 		id={idOf(item.key)}
 		data-key={item.key}
-		in:blockSlot|global={{ off: !(motion || readMotion?.live) || tab !== 'tasks', still: (later && index >= LATER_MOVING) || readMotion?.hidden.has(item.key) }}
-		out:blockSlot|global={{ off: !(motion || readMotion?.live) || tab !== 'tasks', still: (later && index >= LATER_MOVING) || readMotion?.hidden.has(item.key) }}
+		in:blockSlot|global={{ off: !moves(), still: still(item.key, later && index >= LATER_MOVING, readMotion?.unseenArriving) }}
+		out:blockSlot|global={{ off: !moves(), still: still(item.key, later && index >= LATER_MOVING, readMotion?.unseenLeaving) }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}

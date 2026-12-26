@@ -2,11 +2,16 @@ import { tick } from 'svelte';
 import type { ActivityQueueItem } from '$lib/api/activityQueue';
 import { isLater } from './activityPlace';
 
-/** How the rows a read changes come and go: with motion once the list is drawn, except those already out of sight above. */
-export interface ReadMotion { live: boolean; hidden: Set<string> }
+/**
+ * How the rows a read changes come and go: with motion once the list is drawn, except those nobody can see do it. A
+ * row that moves leaves one place and arrives in another, so each is judged on its own.
+ */
+export interface ReadMotion { live: boolean; unseenLeaving: Set<string>; unseenArriving: Set<string> }
 
 /** Longer than any row takes to come or go. */
 const MOVING_MS = 1000;
+/** Shorter than any row, so a view's height over this is more rows than it can show. */
+const ROW_MIN = 44;
 /** What the person does to the list that ends the hold: from then on it scrolls as they say. */
 const TAKES_OVER = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
 
@@ -14,10 +19,10 @@ const TAKES_OVER = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
  * Keeps the person's place in the list when a read changes it under them. In Your tasks the row held is the open one
  * when they can see it, else the first row in view that stays in its group. It sits at the same height while the rows
  * around it grow and close, and rises with them only once the list has no scroll left to give. Focus goes with a row
- * that moves, or to its neighbour. A change the person made themselves holds only the open row, as Notifications does.
+ * that moves while it stays in view, else to its neighbour. A change the person made themselves holds only the open row, as Notifications does.
  */
 export function createListHold(scroller: () => HTMLElement | undefined) {
-	const motion: ReadMotion = { live: false, hidden: new Set() };
+	const motion: ReadMotion = { live: false, unseenLeaving: new Set(), unseenArriving: new Set() };
 	/** Each task's group (true: Later) in the order drawn: Today, then Later. */
 	let drawn = new Map<string, boolean>();
 	let mine: string | null = null;
@@ -34,15 +39,21 @@ export function createListHold(scroller: () => HTMLElement | undefined) {
 		return at?.closest<HTMLElement>('li[data-key]')?.dataset.key ?? null;
 	}
 
-	/** Gives focus that a moved row lost to that row where it is now, else the next one, else the one before, else the list. */
+	/** Whole in the list's view, at its full height if it is still growing. */
+	function inView(row: HTMLElement): boolean {
+		const { top, bottom } = scroller()!.getBoundingClientRect();
+		return topOf(row) >= top && topOf(row) + row.scrollHeight <= bottom;
+	}
+
+	/** Gives focus that a moved row lost to the first of these in view: that row where it is now, the next, the one before; else the list. */
 	function refocus(key: string, before: Map<string, boolean>) {
 		const active = document.activeElement;
 		if (active && active !== document.body && !active.closest('li[inert]')) return;
 		const keys = [...before.keys()];
 		const at = keys.indexOf(key);
 		for (const one of [key, ...keys.slice(at + 1), ...keys.slice(0, at).reverse()]) {
-			const row = rowOf(one)?.querySelector<HTMLElement>('[data-activity-row]');
-			if (row) { row.focus({ preventScroll: true }); return; }
+			const row = rowOf(one);
+			if (row && inView(row)) { row.querySelector<HTMLElement>('[data-activity-row]')?.focus({ preventScroll: true }); return; }
 		}
 		scroller()?.querySelector<HTMLElement>('ol, [role="tabpanel"]')?.focus({ preventScroll: true });
 	}
@@ -72,12 +83,15 @@ export function createListHold(scroller: () => HTMLElement | undefined) {
 		motion,
 		/** The person moved, finished or answered this task: the read that shows it, and its Undo, are theirs. */
 		own(key: string) { mine = key; },
+		/** Another scope's list: its first draw follows nothing. */
+		forget() { release(); drawn = new Map(); mine = null; },
 		/** Call before the list redraws; `kept` says whether the open item is still the same one once it has. */
 		take(tasks: readonly ActivityQueueItem[], showing: boolean, kept: () => boolean) {
 			release();
 			const before = drawn;
 			drawn = new Map([...tasks.filter((item) => !isLater(item)), ...tasks.filter(isLater)].map((item) => [item.key, isLater(item)]));
-			motion.hidden.clear();
+			motion.unseenLeaving.clear();
+			motion.unseenArriving.clear();
 			motion.live = showing && before.size > 0;
 			const list = scroller();
 			if (!list) return;
@@ -97,17 +111,20 @@ export function createListHold(scroller: () => HTMLElement | undefined) {
 					row = held;
 					find = () => rowOf(key);
 				}
-				const above = all.filter((el) => el.getBoundingClientRect().bottom <= top).map((el) => el.dataset.key!);
-				const last = above.findLast(stays);
-				for (const key of above) motion.hidden.add(key);
-				if (last) for (const key of [...drawn.keys()].slice(0, [...drawn.keys()].indexOf(last))) motion.hidden.add(key);
+				const above = all.filter((el) => el.getBoundingClientRect().bottom <= top);
+				for (const el of all) if (above.includes(el) || topOf(el) >= bottom) motion.unseenLeaving.add(el.dataset.key!);
+				// Rows arrive unseen before the last row that stays above the view, or more than a view past the last that stays in it.
+				const order = [...drawn.keys()];
+				const lastStaying = (els: HTMLElement[]) => order.indexOf(els.findLast((el) => stays(el.dataset.key!))?.dataset.key ?? '');
+				const from = lastStaying(above);
+				const to = Math.max(from, lastStaying(seen)) + Math.ceil((bottom - top) / ROW_MIN);
+				order.forEach((key, at) => { if (at < from || at > to) motion.unseenArriving.add(key); });
 				const at = focusedKey(list);
 				if (at && !stays(at)) focused = at;
 			}
 			const top = row?.getClientRects().length ? topOf(row) : null;
 			void tick().then(() => {
 				// The rows have come and gone by now; opening or folding Later afterwards is the person's own.
-				motion.hidden.clear();
 				motion.live = false;
 				const hold = () => {
 					const after = top !== null && kept() ? find() : null;

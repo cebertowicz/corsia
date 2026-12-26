@@ -1,5 +1,5 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { get } from 'svelte/store';
+import { fromStore, get, writable } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityQueueItem } from '$lib/api/activityQueue';
 import { activityFrameItems, activityQueueBody } from '$lib/__tests__/fixtures/attentionQueue';
@@ -513,6 +513,7 @@ describe('The person’s place while the lead moves rows', () => {
 			const at = [...host.querySelectorAll('li[data-key]')].indexOf(row!);
 			return row ? box(at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
 		});
+		vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(ROW);
 		vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
 		document.documentElement.style.setProperty('--dur-tight', '1ms');
 		document.documentElement.style.setProperty('--dur-standard', '1ms');
@@ -598,17 +599,64 @@ describe('The person’s place while the lead moves rows', () => {
 		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n3');
 	});
 
-	it('keeps focus on the same item when Later is open and draws it there', async () => {
+	it.each([
+		{ where: 'in view, focus goes with it', of: 4, on: 'task:n2' },
+		{ where: 'out of view, the row that takes its place has focus', of: 14, on: 'task:n3' },
+	])('when Later is open and draws the focused row $where', async ({ of, on }) => {
+		served = many().slice(0, of);
+		toLater('task:n0');
 		render();
 		await settle();
-		await useTheList();
 		laterToggle()!.click();
 		await settle();
-		rows()[2].focus();
+		keyed('task:n2')!.querySelector<HTMLElement>('[data-activity-row]')!.focus();
 		toLater('task:n2');
 		await push();
 		await settle();
-		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n2');
+		expect(document.activeElement?.closest('li')?.dataset.key).toBe(on);
+		expect(topOf(on)).toBeLessThan(VIEW);
+	});
+
+	it('moves a Later row in view with motion however far down the pile it is, both ways', async () => {
+		toLater(...many().slice(1).map((item) => item.key));
+		render();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		expect(rows()).toHaveLength(14);
+		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 10 * ROW;
+		moved = [];
+		// The last Later row, in view, goes to Today, out of sight above; then it comes back.
+		served = served.map((item) => (item.key === 'task:n13' ? many()[13] : item));
+		await push();
+		expect(moved).toEqual(['task:n13']);
+		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 11 * ROW;
+		moved = [];
+		toLater('task:n13');
+		await push();
+		expect(moved).toEqual(['task:n13']);
+		expect(topOf('task:n13')).toBeLessThan(VIEW);
+	});
+
+	it('draws another scope’s list, and a tab come back to, with no motion', async () => {
+		const scope = writable('project-1');
+		const at = fromStore(scope);
+		component = mount(ActivityView, { target: host, props: { get projectId() { return at.current; }, onSelectThread: vi.fn() } });
+		await settle();
+		await useTheList();
+		scope.set('project-2');
+		await settle();
+		expect(rows().length).toBeGreaterThan(10);
+		expect(moved).toEqual([]);
+		laterToggle()!.click();
+		await settle();
+		moved = [];
+		host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="notifications"]')!.click();
+		await settle();
+		tasksTab().click();
+		await settle();
+		expect(rows().length).toBeGreaterThan(10);
+		expect(moved).toEqual([]);
 	});
 
 	it('keeps focus in the list when the row whose menu is open is set aside', async () => {

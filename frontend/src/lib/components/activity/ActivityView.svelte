@@ -80,6 +80,7 @@
 			tab = 'tasks';
 			seen = { tasks: [], notifications: [] };
 			notes.reset();
+			hold.forget();
 			kept = null;
 			lastOpen = null;
 			refusedKeep = false;
