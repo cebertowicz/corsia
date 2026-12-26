@@ -165,9 +165,10 @@ def local_skill_inventory(
 
 def _scan_for_thread(
     root: Path, scope: SkillScope, scope_id: str, *, thread_id: str | None, db, role=None,
+    names: frozenset[str] | None = None,
 ) -> list[SkillRow]:
     """Scan one root as ``thread_id`` may read it: a skill linked to a file closed to it is left out."""
-    rows = scan_scope(root, scope, scope_id, role=role)
+    rows = scan_scope(root, scope, scope_id, role=role, names=names)
     if scope == "system":
         return mark_duplicate_scope_errors(rows)
     closed = closed_links([row.found_at for row in rows], root=root, thread_id=thread_id, db=db)
@@ -177,7 +178,9 @@ def _scan_for_thread(
     ]
 
 
-def _scan_role_roots(scope_root, roles, *, thread_id: str, db) -> list[SkillRow]:
+def _scan_role_roots(
+    scope_root, roles, *, thread_id: str, db, names: frozenset[str] | None = None,
+) -> list[SkillRow]:
     """Scan each role's skill directory under one scope root."""
     rows: list[SkillRow] = []
     for role in roles:
@@ -189,7 +192,7 @@ def _scan_role_roots(scope_root, roles, *, thread_id: str, db) -> list[SkillRow]
             continue
         rows.extend(
             _scan_for_thread(
-                role_root, scope_root.scope, scope_root.scope_id, thread_id=thread_id, db=db, role=role,
+                role_root, scope_root.scope, scope_root.scope_id, thread_id=thread_id, db=db, role=role, names=names,
             )
         )
     return rows
@@ -202,8 +205,14 @@ def resolve_effective_skills(
     workspace: Path,
     db,
     role_context: RoleContextResolution | None = None,
+    names: frozenset[str] | None = None,
 ) -> SkillResolution:
-    """Resolve System, workspace, project, role, and thread skills in order."""
+    """Resolve System, workspace, project, role, and thread skills in order.
+
+    ``names`` returns only the skills so named, for a caller that shows a few and does not act on them.
+    They are found by folder name: one whose folder and name differ is missed, and a broader scope's skill
+    of that name can be returned instead. Such a read is not the agent's skill set, so it records no event.
+    """
     rows: list[SkillRow] = []
     roots, system_unavailable = scope_roots(
         thread_id=thread_id,
@@ -224,10 +233,10 @@ def resolve_effective_skills(
     }
     # Thread roots come last and hold no role folders.
     for root, scope, scope_id in roots:
-        rows.extend(_scan_for_thread(root, scope, scope_id, thread_id=thread_id, db=db))
+        rows.extend(_scan_for_thread(root, scope, scope_id, thread_id=thread_id, db=db, names=names))
         scope_root = role_roots_by_scope.get((scope, scope_id))
         if scope_root is not None:
-            rows.extend(_scan_role_roots(scope_root, resolution.roles, thread_id=thread_id, db=db))
+            rows.extend(_scan_role_roots(scope_root, resolution.roles, thread_id=thread_id, db=db, names=names))
 
     errors = [row for row in rows if row.status == "error"]
     closed = [row for row in rows if row.status == "omitted"]
@@ -236,6 +245,19 @@ def resolve_effective_skills(
         valid, system_skill_names() if system_unavailable else frozenset()
     )
     omitted = [*omitted, *closed]
+    if names is None:
+        _record_resolution(thread_id, project_id, included, omitted, errors)
+    return SkillResolution(
+        included=included,
+        omitted=omitted,
+        errors=errors,
+        system_unavailable=system_unavailable,
+        precedence=tuple((scope, scope_id) for _root, scope, scope_id in roots),
+    )
+
+
+def _record_resolution(thread_id: str, project_id: str | None, included, omitted, errors) -> None:
+    """Record one agent's whole skill set as it resolved."""
     emit_product_event(
         "skill_registry",
         "resolved",
@@ -254,13 +276,6 @@ def resolve_effective_skills(
             thread_id=thread_id,
             properties={"error_count": len(errors)},
         )
-    return SkillResolution(
-        included=included,
-        omitted=omitted,
-        errors=errors,
-        system_unavailable=system_unavailable,
-        precedence=tuple((scope, scope_id) for _root, scope, scope_id in roots),
-    )
 
 
 def skill_scope_root(

@@ -19,9 +19,12 @@ from infra.measure_registry import WorkflowOwner, workflow_problem
 from tools.workflow_task_fields import _workflow_version
 
 
-def workflow_owners(thread_id: str, project_id: str | None, db: Any) -> dict[str, WorkflowOwner]:
-    """The agent's effective workflow skills, each with its owner under the rule above."""
-    resolution = resolve_effective_skills(thread_id=thread_id, project_id=project_id, workspace=config.WORKSPACE, db=db)
+def workflow_owners(
+    thread_id: str, project_id: str | None, db: Any, names: frozenset[str] | None = None,
+) -> dict[str, WorkflowOwner]:
+    """The agent's effective workflow skills, each with its owner under the rule above; only ``names`` if given."""
+    resolution = resolve_effective_skills(
+        thread_id=thread_id, project_id=project_id, workspace=config.WORKSPACE, db=db, names=names)
     owners: dict[str, WorkflowOwner] = {}
     for skill in resolution.included:
         data = skill.corsia.get("workflow") if isinstance(skill.corsia, dict) else None
@@ -40,10 +43,12 @@ def workflow_owners(thread_id: str, project_id: str | None, db: Any) -> dict[str
     return owners
 
 
-def thread_workflow_owners(thread_id: str, db: Any) -> dict[str, WorkflowOwner]:
+def thread_workflow_owners(
+    thread_id: str, db: Any, names: frozenset[str] | None = None,
+) -> dict[str, WorkflowOwner]:
     """:func:`workflow_owners` for a thread, reading its project from its row."""
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (thread_id,)).fetchone()
-    return workflow_owners(thread_id, row[0] if row else None, db)
+    return workflow_owners(thread_id, row[0] if row else None, db, names)
 
 
 def owner_still_named(entry: WorkflowOwner) -> bool:

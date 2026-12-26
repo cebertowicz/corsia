@@ -25,8 +25,8 @@ from typing import Any
 
 from api.measurement_workflow_engine import priced_scope_runs, verdicts as _verdicts
 from api.measurement_workflow_history import measures as _measures
+from api.measurement_workflow_owners import shown_owners
 from api.measurement_workflow_rows import change_requests, run_row
-from api.measurement_workflow_threads import labels as _labels
 from core.measurement_scope import Grain, parse_zone
 from core.workflow_verdict_types import Snapshot
 from core.workflow_verdicts import parse_ts
@@ -64,21 +64,22 @@ def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str
     asked = change_requests(db, (run for ref in page for run in windowed[ref]))
     zone = parse_zone(grain.zone)
     verdicts, _calls = _verdicts(db, page_full)
-    labels = _labels(db, {owner for ref in page if (owner := scoped[ref].owner)})
+    ran = {ref: sorted((run for run in scoped[ref].runs if run.run_id in root_ids),
+                       key=lambda run: (parse_ts(run.started_at), run.run_id)) for ref in page}
+    owners = shown_owners(db, ((ref, scoped[ref].owner, ran[ref][-1].run_id) for ref in page))
     rows = []
     for ref in page:
         history = scoped[ref]
         runs = [run_row(priced[run.run_id], records.get(run.run_id), asked.get(run.run_id, ()), {}, None, None, zone)
                 for run in windowed[ref]]
-        mine = sorted((run for run in history.runs if run.run_id in root_ids),
-                      key=lambda run: (parse_ts(run.started_at), run.run_id))
+        mine = ran[ref]
         versions = list(dict.fromkeys(run.version for run in mine))
         current = versions[-1]
         figures = _measures(runs)
         rows.append({
             "ref": ref,
             "name": None,  # no source records a workflow's human name; see api.measurement_workflows
-            "owner": None if history.owner is None else {"id": history.owner, "label": labels.get(history.owner)},
+            "owner": owners[ref],
             "runs": len(runs),
             "history_runs": len(mine),
             "versions": len(versions),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isWithheld } from './measurementBarChart';
-import { chartPoints, type MeasureValue, type WorkflowEntry } from './workflowView';
+import { chartPoints, ownerName, type MeasureValue, type WorkflowEntry } from './workflowView';
 
 const none: MeasureValue = { numerator: null, n: 0, value: null };
 const recorded = (value: number, n: number): MeasureValue => ({ numerator: value * n, n, value });
@@ -24,5 +24,14 @@ describe('chartPoints', () => {
     const points = chartPoints(entry, 'v1', 'cost');
     expect(points[1]).toMatchObject({ start: '2026-10-12', n: 0, value: null });
     expect(isWithheld(points[1])).toBe(false);
+  });
+});
+
+describe('ownerName', () => {
+  it('names an agent by its label, the person as You, and nobody as a dash', () => {
+    expect(ownerName({ id: 'a1', label: 'Office lead' })).toBe('Office lead');
+    expect(ownerName({ id: 'ui', label: 'the user' })).toBe('You');
+    expect(ownerName({ id: 'gone', label: null })).toBe('—');
+    expect(ownerName(null)).toBe('—');
   });
 });
