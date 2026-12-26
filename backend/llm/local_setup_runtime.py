@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 import time
 from typing import Any, Callable
 
@@ -75,7 +74,7 @@ async def register_managed_server(*, port: int, base_path: str, model_dir: str) 
     CORSIA's owned subprocess through its supervisor configuration.
     """
     from infra.db_async import run_in_db
-    from infra.key_store_servers import resolve_server, set_server_key
+    from infra.key_store_servers import ensure_server_key
     from llm import network_discovery as discovery
 
     def persist() -> tuple[str, str]:
@@ -83,8 +82,7 @@ async def register_managed_server(*, port: int, base_path: str, model_dir: str) 
             provider="omlx", instance_id=MANAGED_INSTANCE_ID, instance_name=LOCAL_SERVER_NAME,
             host=LOCAL_HOST, port=port, status="offline", kind="managed", source="corsia",
         )
-        credential = resolve_server(server_id) or secrets.token_urlsafe(32)
-        set_server_key(server_id, credential)
+        credential = ensure_server_key(server_id)
         discovery.set_server_metadata(
             server_id, base_path=base_path, model_dir=model_dir, corsia_managed=True,
         )
