@@ -43,6 +43,8 @@ REVISION_FROM = """FROM plan_nodes n
 #: made it, with the ``Revise:`` step its send-back opened there, if any. ``handed`` 0:
 #: a task the walk can reach, with its parent, its revision and the event that settled
 #: it. Each is read once, however many steps share it; ``UNION`` visits a task once.
+#: ``CROSS JOIN`` keeps the given tasks' plans outermost: with no ANALYZE the planner
+#: otherwise starts from every plan an agent owns.
 _READ = f"""WITH RECURSIVE
     handed(plan_id,event_row,step_id) AS MATERIALIZED (
       SELECT worker_plan.id, attached.rowid,
@@ -53,12 +55,11 @@ _READ = f"""WITH RECURSIVE
                WHERE revision.id=(SELECT n.id {REVISION_FROM.format(node='task.id')})
                  AND revision.spawned_thread_id=worker_plan.owner_id
                LIMIT 1)
-        FROM plans worker_plan
-        JOIN plan_nodes task ON task.spawned_thread_id=worker_plan.owner_id
-        JOIN plan_node_events attached ON attached.node_id=task.id AND attached.event='spawned_thread_attached'
+        FROM (SELECT DISTINCT own.plan_id FROM json_each(:ids) start CROSS JOIN plan_nodes own ON own.id=start.value) given
+        CROSS JOIN plans worker_plan ON worker_plan.id=given.plan_id AND worker_plan.owner_kind='thread'
+        CROSS JOIN plan_nodes task ON task.spawned_thread_id=worker_plan.owner_id
+        CROSS JOIN plan_node_events attached ON attached.node_id=task.id AND attached.event='spawned_thread_attached'
          AND json_extract(attached.payload_json,'$.child_plan_id')=worker_plan.id
-       WHERE worker_plan.owner_kind='thread'
-         AND worker_plan.id IN (SELECT own.plan_id FROM json_each(:ids) start JOIN plan_nodes own ON own.id=start.value)
     ),
     walk(id) AS (
       SELECT start.value FROM json_each(:ids) start

@@ -256,3 +256,28 @@ def test_the_walks_cost_grows_with_steps_plus_hand_overs_not_their_product(db):
     # 60 more hand-overs cost the same however many steps are asked about.
     assert one_after > one
     assert many_after - many <= 1.1 * (one_after - one), json.dumps([one, many, one_after, many_after])
+
+
+@pytest.mark.parametrize("handed_over", [False, True], ids=["own plan", "worker's plan"])
+def test_the_walks_cost_does_not_grow_with_other_agents_plans(db, handed_over):
+    """Databases here never run ANALYZE, so the statement itself must keep the given tasks outermost."""
+    if handed_over:
+        lead_plan, plan_id = _delegation(db)
+        _hand_over(db, lead_plan, "Delegate the page")
+    else:
+        plan_id = _plan(db)
+    step = _step(db, plan_id, "Write the page")
+    _done(db, step)
+    _cost(db, [step])  # A connection's first walk takes some steps of its own.
+    before = _cost(db, [step])
+
+    plan = dict(db.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone())
+    with raw_plan_seed(db):
+        for number in range(200):
+            other = {**plan, "id": f"other-plan-{number}", "owner_id": f"other-agent-{number}"}
+            db.execute(
+                f"INSERT INTO plans ({','.join(other)}) VALUES ({','.join('?' * len(other))})", tuple(other.values()),
+            )
+    db.commit()
+
+    assert _cost(db, [step]) == before
