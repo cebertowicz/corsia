@@ -23,7 +23,7 @@
 	import { loadProviders, testedProviders, type ProviderEntry } from '$lib/stores/providers';
 	import { on } from '$lib/ws/events';
 	import { connect } from '$lib/ws';
-	import { hasReadySetupModel, setupModelWorks, setupCatalog, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
+	import { hasReadySetupModel, modelsStillOffered, setupModelWorks, setupCatalog, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
 	import { readLocalRow, readPreauthLocal, withLocalRow } from '$lib/setupLocalSources';
 	import { fetchSetupProgress, recordSetupProgress } from '$lib/setupProgress';
 	import { saveSetupReport, withReportAction, type SetupReportRow } from '$lib/setupReport';
@@ -225,7 +225,7 @@
 	async function stopLocal() {
 		if (!get(token)) { await apiFetch('/api/setup/local-download/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return; }
 		localStopFailed = undefined;
-		// Nothing changed when it fails, and the download's own poll keeps the row current: a refresh that failed too would drop the catalog and hold the switch.
+		// Nothing changed when it fails, and the download's own poll keeps the row current.
 		try { await cancelLocalDownload(); } catch (caught) { localStopFailed = { reference: (caught as { reference?: string }).reference }; return; }
 		await refreshSources();
 	}
@@ -235,6 +235,8 @@
 		const stopped = await stopLocalServer().catch(() => ({ ok: false, ref: undefined }));
 		localOffFailed = stopped.ok ? undefined : { reference: stopped.ref };
 		await refreshSources();
+		// It did stop, so a check that failed must not leave it reading Ready.
+		if (stopped.ok && sourceError) catalog = catalog.filter((row) => row.connection !== 'omlx');
 	}
 	async function connectToAnotherComputer() {
 		await stopLocal();
@@ -288,15 +290,20 @@
 		} catch { accountError = 'Couldn’t save your account. Try again.'; }
 		finally { accountBusy = false; }
 	}
-	/** A failed strict check (GitHub, an endpoint) still leaves the tools it did check readable, so a picked install can start. */
+	/** A failed check keeps what was last read. A failed strict check (GitHub, an endpoint) still leaves the tools it did check readable, so a picked install can start. */
 	async function refreshSources(strict = false) {
 		const current = get(token); if (!current) return;
+		let fresh = false;
+		const show = (next: ModelSource[]) => { sources = next; fresh = true; connectFlow.sourcesChanged(); };
 		try {
-			sources = await (strict ? recheckSources() : fetchSources());
-			connectFlow.sourcesChanged();
+			show(await (strict ? recheckSources() : fetchSources()));
 			catalog = await setupCatalog();
 			sourceError = '';
-		} catch { catalog = []; sourceError = 'CORSIA couldn’t check your model sources. Try again.'; if (strict) await fetchSources().then((next) => { sources = next; connectFlow.sourcesChanged(); }, () => undefined); }
+		} catch {
+			sourceError = 'CORSIA couldn’t check your model sources. Try again.';
+			if (strict) await fetchSources().then(show, () => undefined);
+			if (fresh) catalog = modelsStillOffered(catalog, sources);
+		}
 	}
 	async function retrySources() {
 		sourceRetry = { error: sourceError, vendors: CLI_VENDORS.filter((vendor) => !sources.some((row) => row.source === vendor) || connectFlow.awaitingSource(vendor)) };

@@ -29,6 +29,15 @@ export function readySetupEndpoint(sources: ModelSource[], models: SetupModel[])
 		&& models.some((row) => row.litellm_model?.startsWith(`external@${source.source.slice('external:'.length)}/`) && setupModelWorks(row)));
 }
 
+/** The last models read, less any whose own source has since stopped being ready: what is still known when the models can't be read again. */
+export function modelsStillOffered(models: SetupModel[], sources: ModelSource[]): SetupModel[] {
+	return models.filter((row) => {
+		const own = sources.find(({ source }) => source === row.connection
+			|| (source.startsWith('external:') && row.litellm_model?.startsWith(`external@${source.slice('external:'.length)}/`)));
+		return !own || sourceIsReady(own);
+	});
+}
+
 /** Read the same scope the CORSIA agent will use, never the unscoped catalog. */
 export async function setupCatalog(): Promise<SetupModel[]> {
 	const lookup = await fetchCorsiaAgent();
