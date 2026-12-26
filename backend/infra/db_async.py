@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import sys
 import threading
@@ -139,6 +140,8 @@ async def use_db_context(context, /):
     cancellation before it propagates. The caller's in-flight exception is read here,
     on the loop, before the exit job is submitted; a true exit result suppresses it
     and a failure inside the manager's own exit replaces it, as an inline ``with`` does.
+    Enter and exit each run in their own copy of the caller's context, so the manager
+    must not set a context variable in one and reset it in the other.
     """
     entered = []
 
@@ -179,6 +182,16 @@ async def run_off_db(fn, *args, **kwargs):
     return await _run_shielded(None, None, fn, *args, **kwargs)
 
 
+def _in_callers_context():
+    """The call that runs a job in a copy of this caller's context, as ``asyncio.to_thread`` does.
+
+    A free-threaded build starts each thread with a copy of its starter's context, and a pool
+    keeps its threads: without this a job would read the task-local ids of whichever caller
+    first started its worker.
+    """
+    return contextvars.copy_context().run
+
+
 async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     """Run a sync function and never outlive its caller after cancellation.
 
@@ -209,10 +222,10 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     submitted_at = time.perf_counter()
     queued = None
     if lane is None:
-        future = loop.run_in_executor(executor, _run_timed_db_job, fn, scope, pool)
+        future = loop.run_in_executor(executor, _in_callers_context(), _run_timed_db_job, fn, scope, pool)
     else:
         # What run_in_executor does, keeping the pool's future so an unstarted job can be withdrawn.
-        queued = executor.submit(_run_timed_db_job, fn, scope, pool)
+        queued = executor.submit(_in_callers_context(), _run_timed_db_job, fn, scope, pool)
         future = asyncio.wrap_future(queued, loop=loop)
     try:
         timed = await asyncio.shield(future)
