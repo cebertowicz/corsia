@@ -397,7 +397,7 @@ async def test_stop_while_waiting_ends_the_row_before_the_turn(monkeypatch, refu
 async def test_shutdown_leaves_a_refused_end_for_startup_and_logs_it(monkeypatch, caplog):
     _seed("t")
     _fails_with(monkeypatch, RuntimeError("provider failed"))
-    calls = _refuse(monkeypatch, "fail", ERRORS["lock"](), times=float("inf"))
+    calls = _refuse(monkeypatch, "fail", ERRORS["lock"](), times=1)
     monkeypatch.setattr(app_loop, "_ENDING", asyncio.get_running_loop())
     monkeypatch.setattr(runtime, "shutting_down", lambda: False)
     caplog.set_level(logging.ERROR, logger="core.fork_runtime")

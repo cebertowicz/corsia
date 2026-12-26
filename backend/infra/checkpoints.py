@@ -6,6 +6,8 @@ import sqlite3
 from enum import Enum
 from typing import cast
 
+from loguru import logger
+
 from core.checkpoint_types import (
     CheckpointMode,
     CheckpointRecord,
@@ -18,7 +20,7 @@ from infra.checkpoint_admission import (
     installed_winner,
 )
 from infra.checkpoint_install_validation import cold_install_refusal
-from infra.database import write_transaction
+from infra.database import is_lock_refusal, write_transaction
 from infra.continuity_staging import freeze_continuity
 
 
@@ -369,7 +371,13 @@ def reconcile_startup(
     reconciled_at: str,
     db: sqlite3.Connection | None = None,
 ) -> tuple[CheckpointRecord, ...]:
-    """Fail unpaid running rows and publish already-captured bytes once."""
+    """Fail unpaid running rows and publish already-captured bytes once.
+
+    A captured row whose install raises ends failed, so one bad row cannot stop
+    every start. A refused lock says nothing about the row: it is raised, and so
+    is an error that ended this whole transaction.
+    """
+    from core.checkpoint_capture import failure_text
     with write_transaction(db, scope="checkpoint_reconcile") as connection:
         rows = connection.execute(
             "SELECT id,status FROM checkpoints WHERE status IN ('running','captured') "
@@ -377,20 +385,15 @@ def reconcile_startup(
         ).fetchall()
         reconciled: list[CheckpointRecord] = []
         for row in rows:
-            checkpoint_id = str(row["id"])
-            if row["status"] == "running":
-                connection.execute(
-                    "UPDATE checkpoints SET status='failed',error=?,ended_at=? "
-                    "WHERE id=? AND status='running'",
-                    ("checkpoint interrupted before capture", reconciled_at, checkpoint_id),
-                )
-                reconciled.append(_required_record(connection, checkpoint_id))
-            else:
-                reconciled.append(
-                    install(
-                        checkpoint_id,
-                        installed_at=reconciled_at,
-                        db=connection,
-                    )
-                )
+            checkpoint_id, error = str(row["id"]), "checkpoint interrupted before capture"
+            if row["status"] == "captured":
+                try:
+                    reconciled.append(install(checkpoint_id, installed_at=reconciled_at, db=connection))
+                    continue
+                except Exception as raised:
+                    if is_lock_refusal(raised) or not connection.in_transaction:
+                        raise
+                    logger.exception("checkpoint install raised at startup: {}", checkpoint_id)
+                    error = failure_text(raised)
+            reconciled.append(fail(checkpoint_id, error=error, ended_at=reconciled_at, db=connection))
         return tuple(reconciled)
