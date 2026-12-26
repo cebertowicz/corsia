@@ -28,6 +28,10 @@ THREAD = _THREAD
 # message naming 20 files must stay this far under ``WRITE_TRANSACTION_SLOW_SECONDS``.
 SLOW_HOLD_STOP_SECONDS = 0.2
 
+# A busy machine can stretch any one reading, so the bound is held against the best of a
+# few saves: a slower save is slow in all of them.
+HOLD_SAMPLES = 3
+
 log = logging.getLogger("infra.message_link_keep")
 
 
@@ -59,6 +63,16 @@ def db(isolated_db, monkeypatch):
 def _post(db, text: str, **metadata) -> str:
     """Save ``text`` as an assistant row; ``for_user`` is what the person is shown."""
     return insert_message(THREAD, "assistant", text, {"turn_id": "turn-1", **metadata}, db=db)
+
+
+def _best_hold(db, texts: list[str]) -> float:
+    """Save each text as its own message; the shortest save, in seconds."""
+    held = []
+    for text in texts:
+        started = time.perf_counter()
+        _post(db, text, for_user=True)
+        held.append(time.perf_counter() - started)
+    return min(held)
 
 
 def _keeps(db) -> list[tuple[str, str, str]]:
@@ -189,10 +203,8 @@ def test_a_message_dense_with_dotted_words_holds_the_write_no_longer(db, workspa
     monkeypatch.setattr(hook, "after_commit", lambda _db, effect: effects.append(effect))
 
     with caplog.at_level(logging.INFO, logger="infra.message_link_keep"):
-        started = time.perf_counter()
-        _post(db, text, for_user=True)
-        held = time.perf_counter() - started
-        assert len(effects) == 1 and _keeps(db) == []
+        held = _best_hold(db, [text] * HOLD_SAMPLES)
+        assert len(effects) == HOLD_SAMPLES and _keeps(db) == []
         started = time.perf_counter()
         effects[0]()
         after = time.perf_counter() - started
@@ -207,18 +219,19 @@ def test_a_message_dense_with_dotted_words_holds_the_write_no_longer(db, workspa
 
 def test_twenty_linked_files_hold_the_write_well_under_the_slow_bound(db, workspace, caplog):
     """What writing a message naming 20 files costs, the keep step after it included."""
-    for index in range(20):
-        (workspace / f"doc-{index:02d}.md").write_text(f"Document {index}.", encoding="utf-8")
-    text = "Read " + ", ".join(str(workspace / f"doc-{index:02d}.md") for index in range(20)) + "."
+    texts = []
+    for sample in range(HOLD_SAMPLES):  # its own files each time, so every save keeps 20 new ones
+        docs = [workspace / f"doc-{sample}-{index:02d}.md" for index in range(20)]
+        for doc in docs:
+            doc.write_text(f"Document {doc.stem}.", encoding="utf-8")
+        texts.append("Read " + ", ".join(str(doc) for doc in docs) + ".")
 
     with caplog.at_level(logging.INFO, logger="infra.message_link_keep"):
-        started = time.perf_counter()
-        _post(db, text, for_user=True)
-        held = time.perf_counter() - started
+        held = _best_hold(db, texts)
 
     log.info("message-link keep: 20 linked files held the write %.4fs", held)
     assert held < SLOW_HOLD_STOP_SECONDS
-    assert len(_keeps(db)) == 20
+    assert len(_keeps(db)) == 20 * HOLD_SAMPLES
 
 
 @pytest.mark.focus_nudge

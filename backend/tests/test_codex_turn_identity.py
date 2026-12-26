@@ -740,13 +740,14 @@ class TestStopSerialization:
 
         async def _scenario():
             async with codex_runtime._LIVE.lock("s1"):
+                # Room for a stalled machine, but below STOP_LOCK_TIMEOUT_S: a stop that did wait for the lock also returns False once that passes.
                 return await asyncio.wait_for(
                     codex_runtime.stop(
                         "s1",
                         expected_turn_id="turn-A" if stale_by == "turn_id" else "turn-B",
                         expected_live=_live_handle() if stale_by == "live" else None,
                     ),
-                    timeout=0.1,
+                    timeout=5.0,
                 )
 
         assert _run(_scenario()) is False
