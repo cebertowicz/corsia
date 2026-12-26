@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from doceditor import review_feedback
+from doceditor import feedback_withheld, review_feedback
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -16,13 +16,19 @@ from tools.delegation import _require_context, _tool_schema
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 
-def _delivery_text(pending: bool, undelivered: list[dict]) -> str:
+def _delivery_text(
+    pending: bool, undelivered: list[dict], reached: bool, withheld: list[feedback_withheld.Withheld],
+) -> str:
     if undelivered:
         reason = undelivered[0]["undelivered_reason"].replace("_", " ")
         return (
             f"Feedback is still undelivered: {reason}. Retry with "
             "doc_feedback_send once the owner can receive it."
         )
+    if withheld:
+        left_out = " ".join(f"Comment {', '.join(item.comment_ids)}: {item.reason}" for item in withheld)
+        lead = "The rest of your feedback was delivered." if reached else "Nothing was delivered."
+        return f"{lead} {left_out}"
     return "Feedback was delivered to the owner." if pending else "Nothing was pending for this document."
 
 
@@ -55,6 +61,7 @@ def _send_feedback(
                 "doc_path is not registered; register it first or retry with its artifact_id"
             )
         with write_transaction(db, scope="send_agent_doc_feedback") as connection:
+            before = feedback_withheld.waiting(connection, actor_thread_id, resolved_id)
             if review_request_id is not None:
                 pending, woken, undelivered = review_feedback.submit_fork_feedback(
                     connection, review_request_id, actor_thread_id, resolved_id,
@@ -63,13 +70,17 @@ def _send_feedback(
                 pending, woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
-        result = _delivery_text(pending, undelivered)
-        return {
+            reached, withheld = feedback_withheld.after_send(connection, actor_thread_id, before)
+        answer = {
             "artifact_id": resolved_id,
             "woken": woken,
             "undelivered_batches": undelivered,
-            "result": result,
+            "result": _delivery_text(pending, undelivered, reached, withheld),
         }
+        if withheld:
+            answer["withheld_comments"] = [comment_id for item in withheld for comment_id in item.comment_ids]
+            answer["nothing_delivered"] = not reached
+        return answer
     finally:
         db.close()
 
@@ -127,4 +138,5 @@ class DocFeedbackSendTool(Tool):
             from plans import public
 
             await public.drive_threads(result["woken"])
-        return ToolResultText(_json(result), failed=bool(result["undelivered_batches"]))
+        failed = bool(result["undelivered_batches"]) or result.get("nothing_delivered", False)
+        return ToolResultText(_json(result), failed=failed)
