@@ -674,7 +674,7 @@ def fast_forward_repo(
 
     _revalidate_policy()
     fetched = _run(
-        ["fetch", "--no-auto-maintenance", "--", remote],  # maintenance can outlast the deadline (#4611)
+        ["fetch", "--", remote],
         operation=f"configured upstream fetch from {remote}",
     )
     if fetched.returncode != 0:

@@ -822,7 +822,7 @@ def test_controlled_fast_forward_uses_one_upstream_and_exact_commit(
     assert result.upstream == "origin/main"
     assert result.updated is True
     assert [args for args, _operation, _timeout in calls if args[0] == "fetch"] == [
-        ["fetch", "--no-auto-maintenance", "--", "origin"]
+        ["fetch", "--", "origin"]
     ]
     merge_args = [
         args for args, _operation, _timeout in calls if args[0] == "merge"
