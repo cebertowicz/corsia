@@ -7,6 +7,7 @@ process, paging or disk reads and writes.
 from __future__ import annotations
 
 import resource
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -14,12 +15,25 @@ from typing import Iterator
 
 import infra.gc_totals as gc_totals  # mypy resolves a new submodule only this way
 from infra import proc_rusage
+from infra.db_hold_sql import SqlCalls
 
 _local = threading.local()
 
 
-def begin() -> dict[str, tuple[int, float]]:
-    spans: dict[str, tuple[int, float]] = {}
+class Spans(dict[str, tuple[int, float]]):
+    """One hold's timings. A hold on a pooled connection also follows its SQLite calls."""
+
+    calls: SqlCalls | None = None
+    connection: sqlite3.Connection | None = None
+    outer_calls: SqlCalls | None = None
+
+
+def begin(connection: sqlite3.Connection | None = None) -> Spans:
+    spans = Spans()
+    if hasattr(connection, "sql_calls"):  # a PooledConnection, or the pool's wrapper of one
+        spans.connection, spans.outer_calls = connection, getattr(connection, "sql_calls")
+        spans.calls = SqlCalls(time.monotonic())
+        setattr(connection, "sql_calls", spans.calls)
     stack = getattr(_local, "stack", None)
     if stack is None:
         stack = _local.stack = []
@@ -28,7 +42,15 @@ def begin() -> dict[str, tuple[int, float]]:
 
 
 def end() -> None:
-    _local.stack.pop()
+    spans = _local.stack.pop()
+    calls = spans.calls
+    if calls is None:
+        return
+    setattr(spans.connection, "sql_calls", spans.outer_calls)
+    spans.connection = None
+    calls.finish()
+    if calls.count:
+        spans["sql"] = (calls.count, calls.seconds)
 
 
 @contextmanager
@@ -39,6 +61,8 @@ def span(name: str) -> Iterator[None]:
         return
     spans = stack[-1]
     started = time.monotonic()
+    if name == "commit" and spans.calls is not None:
+        spans.calls.commit_began(started)
     try:
         yield
     finally:
@@ -73,14 +97,17 @@ def format_usage(started: Usage | None) -> str:
     return _format_getrusage(then) + proc_rusage.format_window(None if then_proc is None else then_proc[:2])
 
 
-def format_hold(started: Usage | None) -> str:
+def format_hold(started: Usage | None, spans: dict[str, tuple[int, float]] | None = None) -> str:
     """``format_usage`` for the slow-hold warning, which also says whether the process's threads were
-    waiting for a core (``proc_rusage.format_hold``) or stopped by a collection (``gc_totals``).
+    waiting for a core (``proc_rusage.format_hold``) or stopped by a collection (``gc_totals``),
+    and ends with the hold's longest SQLite call and longest stretch without one (``db_hold_sql``).
     """
+    calls = spans.calls if isinstance(spans, Spans) else None
+    sql = "" if calls is None else calls.format()
     if started is None:
-        return ""
+        return sql
     then, then_proc, then_gc = started
-    return _format_getrusage(then) + proc_rusage.format_hold(then_proc) + gc_totals.format_hold(then_gc)
+    return _format_getrusage(then) + proc_rusage.format_hold(then_proc) + gc_totals.format_hold(then_gc) + sql
 
 
 def _format_getrusage(then: resource.struct_rusage) -> str:
