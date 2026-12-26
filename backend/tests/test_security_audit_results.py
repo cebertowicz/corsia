@@ -157,6 +157,22 @@ def test_an_npm_audit_that_could_not_run_is_an_error(install: Install, answer: o
     assert "Some audits failed to run" in report
 
 
+def test_npm_asks_the_registry_even_when_its_own_settings_say_offline(install: Install) -> None:
+    """With `offline` set, npm 11 asks nothing and prints a clean report, unless the command says --no-offline."""
+    install.earlier_alert()
+    install.npm(NPM_FAILED, code=1)
+    npm = install.bin / "npm"
+    clean = install.bin / "npm.offline"
+    clean.write_text(json.dumps(NPM_CLEAN), encoding="utf-8")
+    asks = npm.read_text(encoding="utf-8").removeprefix("#!/bin/bash\n")
+    install._tool(npm, f'case " $* " in *" --no-offline "*) ;; *) cat "{clean}"; exit 0;; esac\n{asks}')
+
+    result, _ = install.run()
+
+    assert result.returncode == 1
+    assert install.counts() == (0, 1)
+
+
 @pytest.mark.parametrize("answer", ["", "Traceback: ProxyError", NPM_FAILED], ids=["nothing", "text", "another shape"])
 def test_a_pip_audit_that_could_not_run_is_an_error(install: Install, answer: object) -> None:
     install.earlier_alert()

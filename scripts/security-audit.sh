@@ -158,7 +158,7 @@ done
 echo "## npm (frontend)" >> "$REPORT"
 echo '```' >> "$REPORT"
 if [ -d "$CORSIA_DIR/frontend" ] && command -v npm > /dev/null 2>&1; then
-    NPM_OUTPUT=$(cd "$CORSIA_DIR/frontend" && npm audit --omit=dev --json 2>> "$REPORT") || true
+    NPM_OUTPUT=$(cd "$CORSIA_DIR/frontend" && npm audit --omit=dev --json --no-offline 2>> "$REPORT") || true
     record_audit npm "$NPM_OUTPUT"
 else
     echo "❌ ERROR: the web app folder or npm wasn't found" >> "$REPORT"
