@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 import infra.gc_totals as gc_totals
-from infra import database, proc_rusage, write_admission, write_lock_window
+from infra import database, db_wal_checkpoint, proc_rusage, write_admission, write_lock_window
+from infra.db_connection import PooledConnection
+
+NO_CHECKPOINT = " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0"
 
 
 @pytest.fixture
@@ -15,6 +18,7 @@ def measurement(tmp_path, monkeypatch):
     path = tmp_path / "main.db"
     ticket = write_admission.ticket_for(str(path))
     monkeypatch.setattr(write_admission, "MAIN_TICKET", ticket)
+    monkeypatch.setattr(db_wal_checkpoint, "totals", db_wal_checkpoint.CheckpointTotals())
     window = write_lock_window.WriteLockWindow()
     monkeypatch.setattr(write_lock_window, "window", window)
     monkeypatch.setattr(write_admission, "window", window)
@@ -68,6 +72,7 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
             "short_held_seconds=0.20 max_held_seconds=1.20 waited_seconds=0.20 "
             "waited_writes=1 max_waited_seconds=0.20 top_scopes=[waiter 1/1.20s; holder 1/0.20s]"
             " proc_cpu_seconds=30.00 proc_core_wait_seconds=15.50 proc_low_class_cpu_seconds=1.25 gc=3/0.625s/0.500s"
+            " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0"
         ]
         assert window.writes == 0 and window.waited == 0
         clock.now = 120.5
@@ -81,7 +86,8 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
         assert "waited_seconds=0.00 waited_writes=0" in lines[1]
         # The next window starts where the last one ended, its longest collection included.
         assert lines[1].endswith(" proc_cpu_seconds=0.00 proc_core_wait_seconds=0.00"
-                                 " proc_low_class_cpu_seconds=0.00 gc=0/0.000s/0.000s")
+                                 " proc_low_class_cpu_seconds=0.00 gc=0/0.000s/0.000s"
+                                 " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0")
 
 
 def test_window_prints_no_scheduling_field_where_the_platform_has_none(measurement, monkeypatch, caplog):
@@ -122,3 +128,90 @@ def test_concurrent_real_holds_do_not_lose_counts(measurement):
         list(executor.map(writes, range(5)))
     assert window.writes == 50
     assert window.scopes["parallel"][0] == 50
+
+
+@pytest.fixture
+def checkpoints(measurement, monkeypatch):
+    """A real pooled connection under a fake clock; ``seen`` is (row returned, WAL size) per checkpoint."""
+    path, window = measurement
+    clock = SimpleNamespace(now=0.0, takes=0.0, fail=False)
+    clock.monotonic = lambda: clock.now
+    clock.thread_time = lambda: 0.0
+    for module in (database, write_admission, write_lock_window, db_wal_checkpoint):
+        monkeypatch.setattr(module, "time", clock)
+    window._started = 0.0
+    seen = []
+
+    class TimedCheckpoint(PooledConnection):
+        def execute(self, sql, parameters=(), /):
+            if sql != "PRAGMA wal_checkpoint(PASSIVE)":
+                return super().execute(sql, parameters)
+            if clock.fail:
+                raise sqlite3.OperationalError("synthetic checkpoint failure")
+            size = path.with_name("main.db-wal").stat().st_size
+            row = tuple(super().execute(sql, parameters).fetchone())
+            seen.append((row, size))
+            clock.now += clock.takes
+            return SimpleNamespace(fetchone=lambda: row)
+
+    monkeypatch.setattr(database, "PooledConnection", TimedCheckpoint)
+    db = database._make_connection(str(path))
+    db.execute("CREATE TABLE payload (value BLOB)")
+    db.commit()
+    yield db, clock, seen
+    db.close()
+
+
+def _write(db, size):
+    with database.write_transaction(db, scope="payload"):
+        db.execute("INSERT INTO payload VALUES (?)", (b"x" * size,))
+
+
+def _minute_line(db, clock, caplog):
+    """End the window with a save too small to checkpoint, and return its line."""
+    clock.now += 61
+    _write(db, 1)
+    return [r.message for r in caplog.records if "SQLite write lock window:" in r.message][-1]
+
+
+def test_completed_checkpoint_is_counted_in_its_own_window_only(checkpoints, caplog):
+    db, clock, seen = checkpoints
+    clock.takes = 0.25
+    with caplog.at_level(logging.WARNING):
+        _write(db, 5_000_000)
+        line = _minute_line(db, clock, caplog)
+        [((busy, frames, moved), size)] = seen
+        assert busy == 0 and moved == frames > 0
+        assert line.endswith(f" ckpt=1/0.250s/0.250s ckpt_full=1 ckpt_frames_max={frames} wal_max_bytes={size}")
+        assert _minute_line(db, clock, caplog).endswith(NO_CHECKPOINT)
+
+
+def test_incomplete_checkpoint_is_counted_but_not_as_full(checkpoints, measurement, caplog):
+    db, clock, seen = checkpoints
+    reader = connection(measurement[0])
+    try:
+        with caplog.at_level(logging.WARNING):
+            clock.takes = 0.5
+            _write(db, 5_000_000)
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM payload").fetchone()
+            clock.takes = 0.25
+            _write(db, 6_000_000)
+            line = _minute_line(db, clock, caplog)
+        (_, first_size), ((busy, frames, moved), size) = seen[:2]
+        # The save that writes the line checkpoints after it: that one belongs to the next window.
+        assert len(seen) == 3 and busy == 0 and moved < frames
+        assert line.endswith(f" ckpt=2/0.750s/0.500s ckpt_full=1 ckpt_frames_max={max(frames, seen[0][0][1])}"
+                             f" wal_max_bytes={max(size, first_size)}")
+    finally:
+        reader.close()
+
+
+def test_checkpoint_that_raises_is_not_counted(checkpoints, caplog):
+    db, clock, _ = checkpoints
+    clock.fail = True
+    with caplog.at_level(logging.WARNING):
+        _write(db, 5_000_000)
+        assert "SQLite post-commit checkpoint failed" in caplog.text
+        clock.fail = False
+        assert _minute_line(db, clock, caplog).endswith(NO_CHECKPOINT)

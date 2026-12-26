@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from infra import db_hold_spans, db_row_count, startup_progress
 
@@ -20,6 +21,57 @@ _WAL_FRAMES = 1000  # SQLite's existing default autocheckpoint budget
 # (infra.database.WRITE_TRANSACTION_SLOW_SECONDS); delete this with that warning, or once the
 # lockup cause is named.
 CHECKPOINT_SLOW_SECONDS = 1.0
+
+
+class CheckpointReading(NamedTuple):
+    count: int = 0
+    seconds: float = 0.0
+    completed: int = 0  # not busy, and every frame in the WAL is now in the database file
+    longest: float = 0.0  # this and the two below: since the last take
+    frames_max: int = 0
+    wal_bytes_max: int = 0
+
+
+class CheckpointTotals:
+    """Totals of the checkpoints this process ran, for the per-minute write lock line.
+
+    Temporary: they go with ``infra.gc_totals`` and the other slow-hold diagnostics.
+    Two threads can checkpoint at once, so a lock guards the arithmetic and nothing else.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reading = CheckpointReading()
+
+    def add(self, seconds: float, wal_bytes: int, result: tuple) -> None:
+        busy, frames, moved = result
+        with self._lock:
+            old = self._reading
+            self._reading = CheckpointReading(
+                old.count + 1, old.seconds + seconds, old.completed + (busy == 0 and moved == frames),
+                max(old.longest, seconds), max(old.frames_max, frames), max(old.wal_bytes_max, wal_bytes),
+            )
+
+    def read(self) -> CheckpointReading:
+        with self._lock:
+            return self._reading
+
+    def take(self) -> CheckpointReading:
+        """Read, and start the next window's maxima in the same step, so they match its counts."""
+        with self._lock:
+            reading = self._reading
+            self._reading = CheckpointReading(reading.count, reading.seconds, reading.completed)
+            return reading
+
+
+totals = CheckpointTotals()
+
+
+def format_minute(started: CheckpointReading, now: CheckpointReading) -> str:
+    """`` ckpt=<ran>/<seconds>/<longest> ...`` between two readings."""
+    return (f" ckpt={now.count - started.count}/{now.seconds - started.seconds:.3f}s/{now.longest:.3f}s"
+            f" ckpt_full={now.completed - started.completed} ckpt_frames_max={now.frames_max}"
+            f" wal_max_bytes={now.wal_bytes_max}")
 
 
 @dataclass(frozen=True)
@@ -63,8 +115,10 @@ class WalCheckpoint:
                 # writer lock. Another checkpointer returns busy immediately.
                 with startup_progress.database_io(connection):
                     result = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-                _log_if_slow(time.monotonic() - started, time.thread_time() - started_cpu, started_usage,
-                             wal_bytes, result)
+                elapsed = time.monotonic() - started
+                if result is not None:
+                    totals.add(elapsed, wal_bytes, result)
+                _log_if_slow(elapsed, time.thread_time() - started_cpu, started_usage, wal_bytes, result)
         except FileNotFoundError:
             pass  # no WAL, including an in-memory database or a completed close
         except (OSError, sqlite3.Error):
