@@ -145,15 +145,16 @@ async def read_daemon_model_download(server_id: str, task_id: str):
 
 
 @router.put("/{server_id}/settings")
-async def update_daemon_settings(server_id: str, body: dict):
+async def update_daemon_settings(server_id: str, body: dict, user: dict = Depends(require_user)):
     """Change server-wide settings (flat JSON); read them back with GET settings.
 
     Only CORSIA's managed server. Change a server-wide setting only while it has no active
     requests (read it first). A cache change unloads every loaded model before oMLX answers
     (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
     request. A 504 means oMLX got the change but did not answer: read the settings back
-    before sending it again. Keys, tokens, passwords, host, port, TLS, oMLX's sign-in
-    switches, and the programs, tool servers and model folders it uses are refused.
+    before sending it again. Keys, tokens, passwords, host, port, TLS and oMLX's sign-in
+    switches are refused. An agent can change the cache, request, memory and sampling
+    settings, which a refusal lists by name; every other setting is the person's to change.
     """
     server = await _managed_server(server_id)
     if not body:
@@ -161,6 +162,8 @@ async def update_daemon_settings(server_id: str, body: dict):
     module = for_provider(server["provider"])
     if (reason := module.refused_setting(body)) is not None:
         raise HTTPException(400, detail=reason)
+    if not is_person_session(user) and (reason := module.person_only_setting(body)) is not None:
+        raise HTTPException(403, detail=reason)
     result = await module.save_global_settings({"server_id": server_id}, body)
     emit_product_event(
         "model", "agent_settings", properties={"server_id": server_id, "ok": bool(result.get("ok"))},

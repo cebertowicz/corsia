@@ -102,16 +102,70 @@ def test_a_server_wide_setting_is_saved_and_reads_back(client, omlx):  # noqa: F
     {"allow_unauthenticated_inference": True},
     {"tls_enabled": True},
     {"tls_port": 8443},
-    {"splash_path": "/tmp/tool"},
-    {"mcp_config": "/tmp/mcp.json"},
-    {"model_dir": "/tmp/models"},
-    {"model_dirs": ["/tmp/models"]},
 ])
-def test_settings_an_agent_may_not_write_are_refused_before_oMLX(client, omlx, body):  # noqa: F811
+def test_settings_nobody_may_write_here_are_refused_before_oMLX(client, omlx, body):  # noqa: F811
     response = client.put(f"{BASE}/settings?token={_TOKEN}", json=body)
 
     assert response.status_code == 400
     assert omlx.requests == []
+
+
+_PERSONS_SETTINGS = [
+    {"splash_path": "/tmp/tool"},
+    {"mcp_config": "/tmp/mcp.json"},
+    {"model_dir": "/tmp/models"},
+    {"model_dirs": ["/tmp/models"]},
+    {"hf_endpoint": "https://models.example.com"},
+    {"ms_endpoint": "https://models.example.com"},
+    {"network_http_proxy": "http://127.0.0.1:9"},
+    {"network_https_proxy": "http://127.0.0.1:9"},
+    {"network_no_proxy": "*"},
+    {"network_ca_bundle": "/tmp/ca.pem"},
+    {"distributed_inference_enabled": True},
+    {"claude_code_desktop_enabled": True},
+    {"restart_desktop": True},
+    {"a_setting_a_later_oMLX_adds": True},
+]
+
+
+@pytest.mark.parametrize("body", [
+    *_PERSONS_SETTINGS,
+    {"max_concurrent_requests": 3, "model_dir": "/tmp/models"},
+    {"Model_Dir": "/tmp/models"},
+])
+def test_an_agent_is_told_a_setting_is_the_persons_before_oMLX(client, omlx, body):  # noqa: F811
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json=body)
+
+    assert response.status_code == 403
+    assert next(name for name in body if name != "max_concurrent_requests") in response.json()["detail"]
+    assert "signed-in person" in response.json()["detail"]
+    assert "max_concurrent_requests" in response.json()["detail"]
+    assert omlx.requests == []
+
+
+@pytest.mark.parametrize("body", _PERSONS_SETTINGS)
+def test_the_signed_in_person_keeps_those_settings(client, omlx, body):  # noqa: F811
+    person = "test-person-session"
+    seed_account("u-person", person, kind="session")
+
+    response = client.put(f"{BASE}/settings", params={"token": person}, json=body)
+
+    assert response.status_code == 200
+    assert omlx.writes("/global-settings") == [body]
+
+
+@pytest.mark.parametrize("body", [
+    {"cache_enabled": True, "ssd_cache_dir": "/Volumes/cache", "ssd_cache_max_size": "500GB"},
+    {"hot_cache_max_size": "48GB"},
+    {"max_concurrent_requests": 6, "prefill_priority": "speed"},
+    {"memory_guard_tier": "balanced", "idle_timeout_seconds": None},
+    {"sampling_max_tokens": 65536},
+])
+def test_an_agent_can_tune_the_server(client, omlx, body):  # noqa: F811
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json=body)
+
+    assert response.status_code == 200
+    assert omlx.writes("/global-settings") == [body]
 
 
 @pytest.mark.parametrize("server", [BASE, "/api/settings/network-servers/ns-own"])
@@ -178,10 +232,10 @@ def test_a_download_oMLX_does_not_accept_is_not_reported_as_started(client, monk
 
 
 def test_token_counts_are_not_mistaken_for_credentials(client, omlx):  # noqa: F811
-    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"max_tokens": 4096})
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"sampling_max_tokens": 4096})
 
     assert response.status_code == 200
-    assert omlx.writes("/global-settings") == [{"max_tokens": 4096}]
+    assert omlx.writes("/global-settings") == [{"sampling_max_tokens": 4096}]
 
 
 def test_a_cache_change_says_it_unloaded_the_models(client, omlx):  # noqa: F811

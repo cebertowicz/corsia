@@ -141,16 +141,24 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
-# What an agent's server-wide settings write can't carry, besides a credential: where oMLX listens.
+# Not changed through this route by anyone: where oMLX listens, and its sign-in switches.
 _LISTENER_FIELDS = {"host", "port", "tls_enabled", "tls_port"}
-# oMLX's sign-in switches.
 _SIGN_IN_FIELDS = {SKIP_AUTH_SETTING, "allow_unauthenticated_inference"}
-# Programs, tool servers and model folders.
-_RUN_OR_LOAD_FIELDS = {"splash_path", "mcp_config", "model_dir", "model_dirs"}
+# What an agent may change: how the server uses its cache, takes requests, uses memory and
+# samples by default. Any other name, one a later oMLX adds included, takes the signed-in person.
+_AGENT_FIELDS = {
+    "cache_enabled", "ssd_cache_dir", "ssd_cache_max_size", "hot_cache_only", "hot_cache_write_through",
+    "hot_cache_max_size", "initial_cache_blocks",
+    "max_concurrent_requests", "embedding_batch_size", "chunked_prefill", "prefill_priority",
+    "concurrent_priority", "decode_fairness", "burst_decode_mode",
+    "memory_prefill_memory_guard", "memory_guard_tier", "memory_guard_custom_ceiling_gb", "idle_timeout_seconds",
+    "sampling_max_context_window", "sampling_max_context_window_policy", "sampling_max_tokens",
+    "sampling_temperature", "sampling_top_p", "sampling_top_k", "sampling_repetition_penalty",
+}
 
 
 def refused_setting(value: Any) -> str | None:
-    """A short reason when a settings body names one of the refused fields, else None; checks nested fields."""
+    """A short reason when a settings body names a field nobody may change here, else None; checks nested fields."""
     if not isinstance(value, dict):
         return None
     for name, item in value.items():
@@ -160,11 +168,20 @@ def refused_setting(value: Any) -> str | None:
             return "Where oMLX listens (host, port and TLS) can't be changed here."
         if str(name).casefold() in _SIGN_IN_FIELDS:
             return "oMLX's sign-in check can't be changed here."
-        if str(name).casefold() in _RUN_OR_LOAD_FIELDS:
-            return "The programs, tool servers and model folders oMLX uses can't be changed here."
         if (reason := refused_setting(item)) is not None:
             return reason
     return None
+
+
+def person_only_setting(body: dict) -> str | None:
+    """What to tell an agent whose server-wide settings body names a field only the person may change, else None."""
+    name = next((name for name in body if name not in _AGENT_FIELDS), None)
+    if name is None:
+        return None
+    return (
+        f"Only the signed-in person can change {name} on this server, and CORSIA has no screen for it yet. "
+        f"An agent can change {', '.join(sorted(_AGENT_FIELDS))}."
+    )
 
 
 def person_only_model_setting(value: Any) -> str | None:
