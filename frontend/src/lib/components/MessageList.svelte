@@ -215,8 +215,8 @@
 		const id = renderedThreadId;
 		if (id && holdingOpeningReveal && !revealingOpening) initialLanding.finishCurrent(id, 'opening');
 	});
-	/** A wheel, a finger, or an arrow key: the user is driving now. */
-	function onUserScrollIntent() {
+	/** A wheel, a finger, an arrow key, or a message asked for in this chat: the user is driving now. */
+	export function onUserScrollIntent() {
 		initialLandingCancelledByUserFor = renderedThreadId;
 		cancelInitialLanding();
 		scrollControl.noteUserScroll();

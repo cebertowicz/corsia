@@ -1,0 +1,169 @@
+/** What "Mistakes you corrected" does outside its own markup: its reads, the scroll it waits for, and its place when the person comes back. */
+import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { RequestRefused } from '$lib/api/docs';
+import { referenceFrom } from '$lib/api/errorReference';
+import { apiFetch } from '$lib/api/request';
+import { connectionState } from '$lib/stores/connection';
+import { RETRY_DELAYS } from '$lib/reviewBarRetry';
+import type { MeasurementScope } from '$lib/stores/measurement';
+import { prefersReducedMotion } from '$lib/stores/viewport';
+import type { Failed } from './MeasurementReadFailed.svelte';
+import { keyOf, type Counts, type ListId, type Page, type Point } from './correctedPoints';
+
+class ReadFailed extends Error {
+	reference: string | undefined;
+	constructor(message: string, reference?: string) { super(message); this.reference = reference; }
+}
+export const referenceOf = (problem: unknown) => problem instanceof ReadFailed || problem instanceof RequestRefused ? problem.reference : undefined;
+export const superseded = (problem: unknown) => problem instanceof Object && 'name' in problem && problem.name === 'AbortError';
+
+/** `path`: empty for the counts, `/list` for one list. */
+async function read<T>(path: '' | '/list', scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
+	const params = new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more });
+	const result = await apiFetch(`/api/measurement/corrected-mistakes${path}?${params}`, { signal });
+	if (!result.ok) throw new ReadFailed(`corrected mistakes request failed: ${result.status}`, await referenceFrom(result));
+	return await result.json() as T;
+}
+
+export async function readCounts(scope: MeasurementScope, signal: AbortSignal): Promise<Counts> {
+	const counts = await read<Counts>('', scope, signal);
+	if (typeof counts?.waiting !== 'number' || typeof counts.sorted_points !== 'number') throw new Error('corrected mistakes response shape');
+	return counts;
+}
+
+/** The most rows the server gives in one read (`PAGE_MAX` in its route). */
+const PAGE = 200;
+/**
+ * Reads a list from its start until it holds `size` rows or ends.
+ * A row added at the top between two reads moves the rest down, so a page can start with rows the last one ended with.
+ */
+export async function readRows(list: ListId, scope: MeasurementScope, size: number, signal: AbortSignal): Promise<Page> {
+	const items: Point[] = [];
+	const held = new Set<string>();
+	let offset: number | null = 0;
+	while (offset !== null && items.length < size) {
+		const page: Page = await read<Page>('/list', scope, signal, { list, limit: String(Math.min(PAGE, size - items.length)), offset: String(offset) });
+		signal.throwIfAborted();
+		if (!Array.isArray(page?.items)) throw new Error('corrected mistakes list shape');
+		for (const item of page.items) if (!held.has(keyOf(item))) { held.add(keyOf(item)); items.push(item); }
+		offset = page.items.length ? page.next_offset : null;
+	}
+	return { items, next_offset: offset };
+}
+
+/**
+ * Runs `again` until the returned stop is called: when the app gets its connection back, and after each of the review
+ * bar's waits, the last one repeating. It does not give up, so a failure that is over never waits for a press. One run
+ * ends before the next wait starts, and none starts while the window is hidden.
+ */
+export function untilRead(again: () => Promise<void>) {
+	let timer: ReturnType<typeof setTimeout>;
+	let tries = 0;
+	let stopped = false;
+	const wait = () => {
+		timer = setTimeout(async () => {
+			if (!document.hidden) await again();
+			if (!stopped) wait();
+		}, RETRY_DELAYS[Math.min(tries++, RETRY_DELAYS.length - 1)]);
+	};
+	wait();
+	let was = get(connectionState) === 'connected';
+	const unsubscribe = connectionState.subscribe((state) => {
+		const connected = state === 'connected';
+		if (connected && !was) void again();
+		was = connected;
+	});
+	return () => { stopped = true; clearTimeout(timer); unsubscribe(); };
+}
+
+/** Scrolls, then resolves once there, or where the person's own scroll left it. */
+async function glide(box: HTMLElement, top: number) {
+	box.scrollTo({ top, behavior: get(prefersReducedMotion) ? 'auto' : 'smooth' });
+	let last = Number.NaN;
+	for (let still = 0; Math.abs(box.scrollTop - top) > 1 && still < 10;) {
+		await new Promise<void>((done) => requestAnimationFrame(() => done()));
+		still = box.scrollTop === last ? still + 1 : 0;
+		last = box.scrollTop;
+	}
+}
+
+/**
+ * Before a list goes back to its first rows: scrolls to its own line while the rows are still there, so the page does not
+ * jump when they go. Returns how many of its rows are then not below the window.
+ */
+export async function backToLine(box: HTMLElement | null, list: HTMLElement | undefined) {
+	const line = list?.querySelector('.line');
+	if (box && line) {
+		const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
+		if (over < 0) await glide(box, box.scrollTop + over);
+	}
+	return [...(list?.querySelectorAll('li.point') ?? [])].filter((row) => row.getBoundingClientRect().top < window.innerHeight).length;
+}
+
+const inView = (box: HTMLElement) => {
+	const view = box.getBoundingClientRect();
+	return (node: Element) => { const at = node.getBoundingClientRect(); return at.bottom > view.top && at.top < view.bottom; };
+};
+
+/**
+ * What the person is looking at, which a change to the section must not move: the first row in the window, else the
+ * heading, else a count, else what is under the section. After a Retry they are waiting for the section, so its heading
+ * is held while any of it is in the window. Null when all of that is below the window.
+ */
+export function lookedAt(root: HTMLElement, box: HTMLElement, pressed: boolean): Element | null {
+	const seen = inView(box);
+	const heading = root.querySelector('h3')!;
+	const held = pressed ? (seen(root) ? heading : null) : [...root.querySelectorAll('li.point'), heading, ...root.querySelectorAll('.line')].find(seen);
+	const under = held ?? root.nextElementSibling;
+	return under && under.getBoundingClientRect().top < box.getBoundingClientRect().bottom ? under : null;
+}
+
+/**
+ * Runs `apply` whenever `page` changes, until the person scrolls or presses, or the returned stop is called; then `done`.
+ * The first observer answers new content before a frame is drawn with it, the second what only layout changes.
+ */
+export function holdPlace(page: HTMLElement, apply: () => void, done: () => void) {
+	const drawn = new MutationObserver(apply);
+	drawn.observe(page, { childList: true, subtree: true, characterData: true });
+	const sized = new ResizeObserver(apply);
+	sized.observe(page);
+	const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+	const stop = () => { drawn.disconnect(); sized.disconnect(); for (const input of inputs) window.removeEventListener(input, stop); done(); };
+	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
+	return stop;
+}
+
+/** Makes a change, and gives the focus to `instead` if what had it in `root` left with the change. */
+export async function keepFocus(root: HTMLElement | null | undefined, apply: () => void, instead: () => HTMLElement | null | undefined) {
+	const focused = !!root?.contains(document.activeElement);
+	apply();
+	await tick();
+	if (focused && document.activeElement === document.body) instead()?.focus({ preventScroll: true });
+}
+/** The Retry of a read that has just failed, in `place`. */
+export const retryIn = (place: HTMLElement | null | undefined) => place?.querySelector<HTMLElement>('.read-failed button');
+
+/** Puts a button where `problem` is said, in `place`. Not under a press that has not ended yet: that press is Retry's. */
+export async function offer(problem: Failed, place: Element | null | undefined) {
+	const retry = place?.querySelector('.read-failed button');
+	if (retry?.matches(':active')) return;
+	const focused = !!retry && retry === document.activeElement;
+	problem.ready = true;
+	await tick();
+	if (focused) place!.querySelector<HTMLElement>('.read-failed > button')?.focus({ preventScroll: true });
+}
+
+export type Flags = Record<ListId, boolean>;
+type Return = { scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean> };
+/** This section's own entry, apart from the one the Workflows table keeps. */
+const RETURN = 'corrected-mistakes-return';
+/** `opener`: the row that was pressed. `top`, `sectionTop`: how far down the window it and the section were. `names`: the rows showing all their names. */
+export const keepReturn = (left: Return) => sessionStorage.setItem(RETURN, JSON.stringify(left));
+export const dropReturn = () => sessionStorage.removeItem(RETURN);
+export function takeReturn(): Return | null {
+	const raw = sessionStorage.getItem(RETURN);
+	if (!raw) return null;
+	dropReturn();
+	return JSON.parse(raw) as Return;
+}

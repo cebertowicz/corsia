@@ -27,11 +27,14 @@ function setup(overrides: { runs?: RunStub[]; loads?: () => Record<string, RunLo
 	const loadOlder = vi.fn(async () => { messages.set([row('a')]); pager.oldestId = 'a'; });
 	const loadRun = vi.fn(overrides.loadRun ?? (async () => {}));
 	let generation = 1;
+	const firstPage = { missing: false };
+	const missed = vi.fn();
+	const holdLandings = vi.fn();
 	const jumper = createChatReplyJumper({
-		pager: () => pager, runs: () => overrides.runs ?? [], loads: overrides.loads ?? (() => ({})),
-		loadOlder, loadRun, element: () => element, generation: () => generation,
+		pager: () => pager, firstPageMissing: () => firstPage.missing, runs: () => overrides.runs ?? [], loads: overrides.loads ?? (() => ({})),
+		loadOlder, loadRun, element: () => element, generation: () => generation, missed, holdLandings,
 	});
-	return { pager, jumper, loadOlder, loadRun, invalidate: () => { generation++; } };
+	return { pager, firstPage, jumper, loadOlder, loadRun, missed, holdLandings, invalidate: () => { generation++; } };
 }
 
 describe('reply navigation while the pager settles', () => {
@@ -70,7 +73,7 @@ describe('reply navigation while the pager settles', () => {
 			messages.set([row('a')]); pager.oldestId = 'a';
 		});
 		const jumper = createChatReplyJumper({
-			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+			pager: () => pager, firstPageMissing: () => false, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
@@ -146,7 +149,7 @@ describe('reply navigation while the pager settles', () => {
 		let pager = createPager({ hasMore: true, oldestId: 'old' });
 		const loadOlder = vi.fn(async () => { pager.error = true; });
 		const jumper = createChatReplyJumper({
-			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+			pager: () => pager, firstPageMissing: () => false, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await settled();
@@ -162,7 +165,7 @@ describe('reply navigation while the pager settles', () => {
 		let pager = createPager({ hasMore: true, oldestId: 'old' });
 		const loadOlder = vi.fn(async () => { pager.error = true; });
 		const jumper = createChatReplyJumper({
-			pager: () => pager, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
+			pager: () => pager, firstPageMissing: () => false, runs: () => [], loads: () => ({}), loadOlder, loadRun: async () => {}, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await settled();
@@ -185,7 +188,7 @@ describe('reply navigation while the pager settles', () => {
 		});
 		const pager = createPager({ hasMore: true, oldestId: 'old' });
 		const jumper = createChatReplyJumper({
-			pager: () => pager, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
+			pager: () => pager, firstPageMissing: () => false, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await settled();
@@ -198,7 +201,7 @@ describe('reply navigation while the pager settles', () => {
 		const loadRun = vi.fn(async (run: RunStub) => { loads = { ...loads, [run.lastId]: load({ error: true }) }; });
 		let pager = createPager({ hasMore: true, oldestId: 'old' });
 		const jumper = createChatReplyJumper({
-			pager: () => pager, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
+			pager: () => pager, firstPageMissing: () => false, runs: () => runs, loads: () => loads, loadOlder: async () => {}, loadRun, element: () => element, generation: () => 1,
 		});
 		jumper.jump(destination('a'));
 		await settled();
@@ -240,6 +243,91 @@ describe('reply navigation while the pager settles', () => {
 		loads = { last: load({ error: false }) };
 		jumper.resume();
 		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
+	});
+});
+
+describe('a message another screen asked for', () => {
+	const asked = { threadId: 't1', messageId: 'a', seq: 5 };
+	const rowOf = (id: string) => element.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
+
+	it('loads older pages until it has the message, then focuses and marks the whole message until the next press', async () => {
+		const { jumper, loadOlder } = setup();
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+		expect(loadOlder).toHaveBeenCalledTimes(1);
+		expect(document.activeElement).toBe(rowOf('a'));
+		window.dispatchEvent(new Event('pointerdown'));
+		expect(rowOf('a').classList.contains('chat-message-landed')).toBe(false);
+	});
+
+	it('holds the chat there once landed, before the browser has reported the scroll', async () => {
+		messages.set([row('a')]);
+		const { jumper, holdLandings } = setup();
+		const landedWhenHeld: boolean[] = [];
+		holdLandings.mockImplementation(() => { landedWhenHeld.push(rowOf('a').classList.contains('chat-message-landed')); });
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(landedWhenHeld).toEqual([false, true]));
+	});
+
+	it('still lands when opening the chat replaces the last one’s transcript', async () => {
+		const { pager, jumper, invalidate } = setup();
+		pager.loading = true;
+		jumper.jumpToMessage(asked);
+		invalidate();
+		pager.loading = false;
+		jumper.resume();
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+	});
+
+	it('still lands when the last chat had a failed read', async () => {
+		let pager = createPager({ hasMore: true, oldestId: 'old' });
+		pager.error = true;
+		let generation = 1;
+		const jumper = createChatReplyJumper({
+			pager: () => pager, firstPageMissing: () => false, runs: () => [], loads: () => ({}), loadOlder: async () => {}, loadRun: async () => {},
+			element: () => element, generation: () => generation,
+		});
+		jumper.jumpToMessage(asked);
+		pager = createPager(); generation++;
+		messages.set([row('a')]);
+		jumper.resume();
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+	});
+
+	it('waits for a first page that could not be read, says nothing is missing, and lands once it is read again', async () => {
+		const { pager, firstPage, jumper, loadOlder, missed } = setup();
+		Object.assign(pager, { hasMore: false, oldestId: null });
+		firstPage.missing = true;
+		jumper.jumpToMessage(asked);
+		jumper.resume();
+		await new Promise((done) => setTimeout(done, 5));
+		expect(missed).not.toHaveBeenCalled();
+		expect(loadOlder).not.toHaveBeenCalled();
+		messages.set([row('a')]);
+		firstPage.missing = false;
+		jumper.resume();
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+		expect(missed).not.toHaveBeenCalled();
+	});
+
+	it('says so when the whole chat has been read and the message is not in it', async () => {
+		const { pager, jumper, loadOlder, missed } = setup();
+		loadOlder.mockImplementation(async () => { messages.set([row('b')]); pager.oldestId = 'b'; pager.hasMore = false; });
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(missed).toHaveBeenCalledTimes(1));
+		expect(element.querySelector('.chat-message-landed')).toBeNull();
+	});
+
+	it('marks nothing once the person is in another chat', async () => {
+		const { pager, jumper, loadOlder } = setup();
+		pager.loading = true;
+		jumper.jumpToMessage(asked);
+		activeThreadId.set('t2');
+		pager.loading = false;
+		jumper.resume();
+		await Promise.resolve();
+		expect(loadOlder).not.toHaveBeenCalled();
+		expect(element.querySelector('.chat-message-landed')).toBeNull();
 	});
 });
 
