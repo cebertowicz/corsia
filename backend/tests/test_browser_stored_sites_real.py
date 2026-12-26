@@ -112,7 +112,7 @@ async def test_what_a_sites_frame_saved_is_deleted_and_another_sites_is_kept(tmp
             assert await site.show(site.only_reads) == ("null", "yes")
 
 
-@pytest.mark.parametrize("how", ["running", "at launch"])
+@pytest.mark.parametrize("how", ["running", "approved again", "at launch"])
 async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(tmp_path, reset_records, how):  # noqa: F811
     profile = tmp_path / "chrome-profile"
     with _pages() as port:
@@ -124,8 +124,13 @@ async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(
         async with _chrome(tmp_path, profile, 2, site_profile=str(profile)) as (chrome, browser):
             site, item = Site(browser, port, own_page=False), _session(profile, chrome)
             await cleanup.recover_launch(item)
-            if how == "running":
-                assert reset_records == [] and await site.show(site.only_reads) == ("yes", "yes")
+            if how != "at launch":
+                assert reset_records == []
+                if how == "running":
+                    assert await site.show(site.only_reads) == ("yes", "yes")
+                else:  # recorded only now, with no frame open: the record knows nothing of what is already saved
+                    records.arm(str(profile), site.site)
+                    assert records.frames(str(profile), "127.0.0.1") == ((), True)
                 records.end(str(profile), site.site)
                 await cleanup.clear_running(owner(item), str(profile), "127.0.0.1", "revoked")
             assert _said(reset_records) == (["cleared"], ["watched"])

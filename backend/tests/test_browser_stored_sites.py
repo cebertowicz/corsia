@@ -188,8 +188,8 @@ async def _clear(how, item, profile):
 
 @pytest.mark.parametrize("how", ["running", "at launch"])
 @pytest.mark.parametrize(("window", "listed", "seen", "said"), [
-    (False, True, False, "watched"), (False, False, True, "partly_watched"), (True, True, False, "partly_watched"), (True, True, True, "watched"),
-], ids=["hidden, read", "hidden, not read", "shown", "shown, watched"])
+    (False, True, False, "watched"), (False, False, True, "partly_watched"), (True, True, False, "partly_watched"), (True, True, True, "partly_watched"),
+], ids=["hidden, read", "hidden, not read", "shown", "shown, all seen since it was recorded"])
 async def test_only_a_hidden_browser_is_asked_and_its_answer_is_what_the_clear_reports(
         tmp_path, monkeypatch, reset_records, how, window, listed, seen, said):  # noqa: F811
     profile, asked = str(tmp_path / "profile"), []
