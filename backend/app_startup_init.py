@@ -49,6 +49,7 @@ def initialize_startup(logger) -> None:
     recover_interrupted_relocations()
     recover_interrupted_held_replies()
     sweep_owed_status()
+    _tell_agents_of_withdrawn_questions(logger)
     initialize_workspace(WORKSPACE, logger)
     _hand_priorities_to_person(WORKSPACE, logger)
     # Before the owner pass: handing a released file over counts as touching its row, so a row the
@@ -56,6 +57,16 @@ def initialize_startup(logger) -> None:
     _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
     _correct_instruction_owners(WORKSPACE, logger)
+
+
+def _tell_agents_of_withdrawn_questions(logger) -> None:
+    """Tell agents of questions lost to a send-back before #3966 was fixed; on error, retry at the next start."""
+    from plans import public as plans
+
+    try:
+        plans.tell_agents_of_withdrawn_questions()
+    except Exception:
+        logger.exception("withdrawn question notice failed; it runs again at the next start")
 
 
 def _correct_instruction_owners(workspace, logger) -> None:
