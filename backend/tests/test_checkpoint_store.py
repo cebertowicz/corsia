@@ -1083,3 +1083,76 @@ def test_startup_fails_running_publishes_captured_and_keeps_installed() -> None:
     assert db.execute(
         "SELECT status FROM checkpoints WHERE id='cp-installed'"
     ).fetchone()[0] == "installed"
+
+
+def _three_captured(monkeypatch, refuse) -> sqlite3.Connection:
+    """Three captured rows; ``refuse(db)`` runs late in the second one's install."""
+    from infra import checkpoint_install_write
+    from infra.checkpoints import create_running
+
+    db = _db()
+    for name in ("a", "b", "c"):
+        _seed_thread(db, name)
+        create_running(_request(name, f"cp-{name}"), db=db)
+        _capture(db, f"cp-{name}")
+    real = checkpoint_install_write.index_checkpoint_entries
+
+    def index(connection, checkpoint_id):
+        if checkpoint_id == "cp-b":
+            refuse(connection)
+        return real(connection, checkpoint_id)
+
+    monkeypatch.setattr(checkpoint_install_write, "index_checkpoint_entries", index)
+    return db
+
+
+def _rows(db) -> list[tuple]:
+    return [tuple(row) for row in db.execute(
+        "SELECT id,status,error,installed_at FROM checkpoints ORDER BY id")]
+
+
+def test_startup_ends_a_captured_row_that_cannot_install_and_goes_on(monkeypatch) -> None:
+    from loguru import logger
+
+    from infra.checkpoints import reconcile_startup
+
+    def refuse(_connection):
+        raise ValueError("entry \ud800 cannot be read")
+
+    db = _three_captured(monkeypatch, refuse)
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="ERROR")
+    try:
+        reconciled = reconcile_startup(reconciled_at="restart", db=db)
+    finally:
+        logger.remove(sink)
+
+    assert [record.status for record in reconciled] == ["installed", "failed", "installed"]
+    assert _rows(db) == [
+        ("cp-a", "installed", None, "restart"),
+        ("cp-b", "failed", "entry ? cannot be read", None),
+        ("cp-c", "installed", None, "restart"),
+    ]
+    assert len(lines) == 1 and "cp-b" in lines[0]
+    assert reconcile_startup(reconciled_at="next restart", db=db) == ()
+
+
+def _locked(_connection):
+    raise sqlite3.OperationalError("database is locked")
+
+
+def _transaction_ended(connection):
+    connection.rollback()
+    raise sqlite3.OperationalError("disk I/O error")
+
+
+@pytest.mark.parametrize("refuse", [_locked, _transaction_ended])
+def test_startup_keeps_every_captured_row_when_the_database_refused(monkeypatch, refuse) -> None:
+    from infra.checkpoints import reconcile_startup
+
+    db = _three_captured(monkeypatch, refuse)
+
+    with pytest.raises(sqlite3.OperationalError):
+        reconcile_startup(reconciled_at="restart", db=db)
+
+    assert [row[1] for row in _rows(db)] == ["captured"] * 3
