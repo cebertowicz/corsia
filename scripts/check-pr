@@ -5,6 +5,7 @@
 #   bash scripts/check-pr                  # local gates; targeted tests are separate
 #   bash scripts/check-pr --fast           # compatibility alias for local gates
 #   CI=true bash scripts/check-pr --full-backend  # explicit CI-only full suite
+#   CORSIA_INTERNAL_NAMES_FILE=<path> bash scripts/check-pr  # passes --internal-names-file
 
 set -euo pipefail
 
@@ -185,13 +186,18 @@ else
   OWNER_IDENTITY_ARGS=(--allow-missing-owner-identity)
   OWNER_IDENTITY_SOURCE=""
 fi
+DOCS_DRIFT_ARGS=("${OWNER_IDENTITY_ARGS[@]}")
+if [ -n "${CORSIA_INTERNAL_NAMES_FILE:-}" ]; then
+  [ -f "$CORSIA_INTERNAL_NAMES_FILE" ] || fail "CORSIA_INTERNAL_NAMES_FILE is not a readable file: $CORSIA_INTERNAL_NAMES_FILE"
+  DOCS_DRIFT_ARGS+=(--internal-names-file "$CORSIA_INTERNAL_NAMES_FILE")
+fi
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_CONFIG_COUNT=2 \
   GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0= \
   GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1= \
   "$VENV_PY" scripts/check-docs-drift \
   --json-out "$CHECKPR_TEMP_DIR/docs-drift.json" \
-  "${OWNER_IDENTITY_ARGS[@]}" \
+  "${DOCS_DRIFT_ARGS[@]}" \
   | tee "$CHECKPR_TEMP_DIR/docs-drift.txt" \
   || fail "documentation drift check failed — see output above"
 OWNER_IDENTITY_SKIP_REASON="$("$VENV_PY" -c 'import json, sys; payload = json.load(open(sys.argv[1], encoding="utf-8")); private = payload.get("private_names"); assert isinstance(private, dict) and "owner_identity_skipped_reason" in private; print(private["owner_identity_skipped_reason"] or "")' "$CHECKPR_TEMP_DIR/docs-drift.json")" \

@@ -40,7 +40,7 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # 2027-01-15.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
 # holding callers (hold_callers), inclusive timings and process CPU, page-ins and block I/O (db_hold_spans).
-# Spans: digest, status, commit, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched, account_holds, and an upgrade's backup_sync, backup_clone, backup_open, backup_fold, step_<from version> and validate; status can nest in digest.
+# Spans: digest, status, commit, sql, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched, account_holds, and an upgrade's backup_sync, backup_clone, backup_open, backup_fold, step_<from version> and validate; status can nest in digest.
 # Delete them together once production logs show no hold over
 # WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2027-01-15.
 # Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one: (2) moved from 2026-12-14 to 2027-01-15: write holds of 1 to 4.4 s with no CPU were still logged on Dec 20, 2026, and their cause is not yet named. (1) moved from 2026-12-14 to 2027-01-15: in-process admission refusals still occurred on Dec 25, 2026 (one 38 s hold refused four callers), so its settle condition is not met, and the per-minute window line is read together with the slow-hold warning.
@@ -59,7 +59,7 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
         cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
                if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
         log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s", scope, held_for,
-                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage))
+                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage, spans))
 
 
 def is_lock_refusal(error: BaseException) -> bool:
@@ -237,7 +237,7 @@ def write_transaction(
             guard_write_off_event_loop(scope)
             admission = write_admission.admit(connection, scope)
             connection.execute("BEGIN IMMEDIATE")
-            spans = db_hold_spans.begin()
+            spans = db_hold_spans.begin(connection)
             write_effects.begin(connection)
             started_thread, started_cpu, started_usage = threading.get_ident(), thread_time(), db_hold_spans.usage()
             started_at = time.monotonic()
@@ -254,7 +254,7 @@ def write_transaction(
         finally:
             if spans is not None:
                 db_hold_spans.end()
-            _finish_write_hold(scope, started_at, admission, spans or {}, started_thread, started_cpu, started_usage)
+            _finish_write_hold(scope, started_at, admission, {} if spans is None else spans, started_thread, started_cpu, started_usage)
             write_admission.release(admission)  # before effects, which may write
             if owns_connection:
                 connection.close()
