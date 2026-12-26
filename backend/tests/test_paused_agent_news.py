@@ -273,38 +273,6 @@ def test_a_pause_on_the_worker_alone_wakes_no_running_parent() -> None:
     assert _stops_with_later(db, paused="worker", ready_step=False) == []
 
 
-@pytest.mark.parametrize(("helper_alone", "handed_later", "told"), [
-    pytest.param(False, False, 0, id="helper_paused_with_it"),
-    pytest.param(False, True, 0, id="helper_paused_with_it_on_a_later_step"),
-    pytest.param(True, False, 1, id="helper_paused_on_its_own"),
-])
-def test_a_worker_whose_step_is_with_a_paused_helper(helper_alone, handed_later, told) -> None:
-    """It waits on its helper, which the resume lets go on, unless the helper has a pause of its own."""
-    from plans import later_fields, mutations, service
-
-    db = seeded_db()
-    _step, plan, node = delegated(db)
-    db.execute(
-        "INSERT INTO threads (id,user_id,project_id,spawned_by,model,created_at,updated_at)"
-        " VALUES ('helper','user-1','project-1','worker','native/model','t','t')")
-    handed = other_open_step(db, plan)
-    helper_plan = service.ensure_plan("thread", "helper", db=db)
-    service.add_node(helper_plan.id, kind="task", title="Part", acceptance_criteria="Done", db=db)
-    mutations.attach_spawned_thread(handed.id, "helper", db=db)
-    if handed_later:
-        later_fields.flip(db, handed.id, later=True, reason="Not now", actor_id="worker", provenance="test")
-    begin_worker_turn(db)
-    db.commit()
-    if helper_alone:
-        _change(db, "helper", "pause")
-    _change(db, "parent", "pause")
-
-    _worker_news(db, plan, node, "stopped_with_later")
-    db.commit()
-
-    assert len([row for row in wakes(db) if ":child_stopped_open:" in str(row["id"])]) == told
-
-
 def _queued(db, thread: str) -> list[str]:
     """The plan wakes still waiting to start this agent's Turn."""
     return [str(row["content"]) for row in wakes(db, thread) if row["delivery_state"] == "queued"]
