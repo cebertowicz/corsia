@@ -486,13 +486,27 @@ async def test_9_a_target_only_change_also_stops_the_checked_send(mail):
 async def test_10_two_sends_of_one_version_send_once(mail):
     _no_turn(mail.thread)
     first = await _draft(mail)
-    results = await asyncio.gather(
-        EmailSendTool().execute(_thread_id=mail.thread, draft_id=first["draft_id"], revision=first["revision"]),
-        EmailSendTool().execute(_thread_id=mail.thread, draft_id=first["draft_id"], revision=first["revision"]),
-    )
+    # Gmail answers the first send only once the second has been refused, so the two always overlap.
+    asked, answer, inner = asyncio.Event(), asyncio.Event(), mail.fake.handler
+
+    async def held(request):
+        response = inner(request)
+        if str(request.url).endswith("/messages/send") and not asked.is_set():
+            asked.set()
+            await answer.wait()
+        return response
+
+    mail.fake.handler = held
+
+    async def send() -> str:
+        return await EmailSendTool().execute(
+            _thread_id=mail.thread, draft_id=first["draft_id"], revision=first["revision"])
+
+    sending = asyncio.create_task(send())
+    await asked.wait()
+    refused = await send()
+    answer.set()
+    assert STILL_SENDING in refused
+    assert json.loads(await sending)["sent_message_id"] == "sent-1"
     assert len(mail.sends) == 1
-    errors = [r for r in results if isinstance(r, str) and r.startswith("Error: ")]
-    wins = [r for r in results if r not in errors]
-    assert len(errors) == 1 and STILL_SENDING in errors[0]
-    assert json.loads(wins[0])["sent_message_id"] == "sent-1"
     assert _row(first["draft_id"])["state"] == "sent"
