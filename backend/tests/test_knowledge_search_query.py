@@ -7,14 +7,23 @@ from memory import knowledge_base
 from tools.knowledge import SearchKnowledgeTool
 
 
+LISTING = """Pass --files to list, or --count to total.
+
+- [ ] Try --glob=*.md first
+- **Then** (maybe) ask
+-c++ is a flag"""
+
+
 @pytest.fixture
 def entries(tmp_path, monkeypatch):
     monkeypatch.setattr(knowledge_base, "KB_ROOT", tmp_path / "kb")
-    knowledge_base.write_entry("Listing", "Pass --files to list, or --count to total.", "facts")
+    knowledge_base.write_entry("Listing", LISTING, "facts")
     knowledge_base.write_entry("Unrelated", "The office opens at nine.", "facts")
 
 
-@pytest.mark.parametrize("query", ["--files", "--count", "office opens"])
+@pytest.mark.parametrize("query", [
+    "--files", "--count", "- [ ]", "--glob=*.md", "- **Then**", "- **then** (maybe)", "-c++", "office opens",
+])
 @pytest.mark.parametrize("category", [None, "facts"])
 async def test_a_query_finds_only_the_entries_that_hold_it(entries, query, category):
     found = await SearchKnowledgeTool().execute(query=query, category=category)
