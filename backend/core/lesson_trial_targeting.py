@@ -30,8 +30,12 @@ def target(decision: Decision) -> str:
     return value
 
 
-def additive_only(decision: Decision) -> None:
-    """Refuse an in-context trial whose target already has its section."""
+def additive_only(decision: Decision, thread_id: str) -> None:
+    """Refuse an in-context trial whose target already has its section.
+
+    The target is a path the answer names, so it is read as ``thread_id``'s own file
+    tools would: one they can't open could not be read, whatever it holds.
+    """
     from core.skill_validation import is_skill_file
     from infra.config import WORKSPACE
     from tools.filesystem_gate import resolve_path
@@ -47,7 +51,9 @@ def additive_only(decision: Decision) -> None:
             "context must target a workspace file"
         ))
     try:
-        text = resolve_path(normalized, workspace=Path(WORKSPACE)).read_text(encoding="utf-8")
+        text = resolve_path(
+            normalized, workspace=Path(WORKSPACE), thread_id=thread_id,
+        ).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         raise TrialRefused("non-additive", (
             f"{target_file} could not be read, so a trial cannot show it only adds a section"

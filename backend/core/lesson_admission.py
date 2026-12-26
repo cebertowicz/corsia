@@ -117,10 +117,7 @@ def admit(
     epoch = int(entry.get("history_epoch", row["history_epoch"]))
     capture_id = lesson_id(thread_id, epoch, int(entry["entry_id"]))
     revising = _revises(thread_id, destination.path)
-    capture = None
-    if place.tray is not None:
-        path = lesson_files.capture_path(place.tray, capture_id)
-        capture = lesson_files.read_capture(path.read_text(encoding="utf-8")) if path.exists() else None
+    capture = _kept_capture(db, place, capture_id)
     pending = lesson_case.revised(
         capture.case_metadata if capture is not None else {}, decision.case_metadata,
     )
@@ -157,11 +154,32 @@ def admit(
 
     rendered = lesson_files.read_trial(text)
     assert rendered is not None
-    additive_only(replace(decision, case_metadata=rendered.lesson.case_metadata))
+    additive_only(replace(decision, case_metadata=rendered.lesson.case_metadata), thread_id)
     payload = delivery_for_trial(rendered, write_path, text.encode(), _binding(rendered)).payload
     if _text_tokens(payload, None) > START_TOKEN_CAP:
         return Admission(identity, capture_id, "over-budget", case_metadata=pending)
     return Admission(identity, capture_id, None, text, destination_path=write_path)
+
+
+def _kept_capture(
+    db: sqlite3.Connection, place: ThreadPlace, capture_id: str,
+) -> lesson_files.CaptureFile | None:
+    """What this entry's capture file holds now, refused when a link leads it to a closed file.
+
+    A held trial is written there and an activated one marks it superseded, so the path is
+    judged here, before the first read, for the answer's check and the worker's save alike.
+    """
+    from core.context_links import LEFT_OUT, closed_links
+
+    if place.tray is None:
+        return None
+    path = lesson_files.capture_path(place.tray, capture_id)
+    if closed_links([path], root=place.tray.parent.parent, thread_id=place.thread_id, db=db):
+        raise TrialRefused("closed-link", (
+            f"the file kept for this trial {LEFT_OUT}; place the lesson without trial, "
+            "or leave this entry as it is"
+        ))
+    return lesson_files.read_capture(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def _binding(trial):
