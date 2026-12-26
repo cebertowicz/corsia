@@ -14,7 +14,7 @@ from core.checkpoint_types import EAGER_ADOPTION_TRIGGERS
 from infra.db_async import run_read
 from infra.execution_class import ExecutionClass, execution_class, is_subagent
 from infra.thread_liveness import read_thread_liveness
-from core.turn_core import active_turn_thread_ids
+from core.turn_core import thread_has_active_turn
 from llm.resolution import (
     ExecutionTarget,
     ModelUnavailableError,
@@ -210,7 +210,9 @@ async def read_runtime_truth(
     ) = await _codex_runtime_truth(thread_id, is_codex, timing)
     addressable = addressability_error is None
 
-    turn_active = active_turn is not None or thread_id in active_turn_thread_ids()
+    turn_active = active_turn is not None or await run_read(
+        thread_has_active_turn, thread_id,
+    )
     if turn_active:
         busy_reason = "active_turn"
     else:
