@@ -38,7 +38,9 @@ async def test_a_reserved_port_is_refused_before_anything_is_sent(monkeypatch, p
     body = json.loads(result)
     assert result.failed is True
     assert body["url"] == f"http://127.0.0.1:{port}/"
-    assert f"Port {port}" in body["error"] and "another port" in body["error"]
+    assert body["error"] == (
+        f"127.0.0.1:{port} was not fetched. CORSIA keeps port {port} for controlling its shared browser, so agents "
+        "may not open it. Don't try it with another tool.")
     assert sent == []
 
 
@@ -54,7 +56,8 @@ async def test_the_refusal_is_by_port_whatever_the_host(monkeypatch, address):
     result = await WebFetchTool().execute(address)
 
     error = json.loads(result)["error"]
-    assert result.failed is True and "Port 6000" in error
+    assert result.failed is True and "keeps port 6000 for" in error
+    assert "redirects" not in error  # the asked address is the refused one, however it was written
     assert "@" not in error  # the address is named without a user or password
     assert sent == []
 
@@ -66,7 +69,7 @@ async def test_a_number_a_socket_would_cut_to_a_reserved_port_is_refused(monkeyp
 
     result = await WebFetchTool().execute(f"http://example.com:{port}/")
 
-    assert result.failed is True and f"Port {port}" in json.loads(result)["error"]
+    assert result.failed is True and f"keeps port {port} for" in json.loads(result)["error"]
     assert sent == []
 
 
@@ -84,8 +87,21 @@ async def test_a_redirect_to_a_reserved_port_is_refused(monkeypatch, hops):
 
     body = json.loads(result)
     assert result.failed is True and body["url"] == "https://example.com/"
-    assert body["error"].startswith("127.0.0.1:6000 was not fetched. Port 6000")
+    assert body["error"] == (
+        "https://example.com/ redirects to 127.0.0.1:6000, which was not fetched. CORSIA keeps port 6000 for "
+        "controlling its shared browser, so agents may not open it. Don't try this address with another tool.")
     assert len(sent) == hops and not any(":6000" in address for address in sent)
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_on_the_same_host_names_the_asked_address_without_its_login(monkeypatch):
+    sent = _serve(monkeypatch, lambda _request: httpx.Response(302, headers={"location": "//example.com:6000/b"}))
+
+    result = await WebFetchTool().execute("http://someone@EXAMPLE.com:8080/a?b=c")
+
+    assert result.failed is True and json.loads(result)["error"].startswith(
+        "http://example.com:8080/a?b=c redirects to example.com:6000, which was not fetched.")
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio
