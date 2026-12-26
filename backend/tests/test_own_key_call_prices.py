@@ -210,3 +210,143 @@ def test_a_replaced_map_changes_the_next_read(monkeypatch):
     assert second is not None and second.input_per_million == pytest.approx(4.0)
     # The first read's price is unchanged by the replacement.
     assert first.input_per_million == pytest.approx(1.0)
+
+
+def test_anthropic_price_with_all_four_counts_and_a_one_hour_part():
+    from llm.pricing import calculate_cost
+
+    usage = {"prompt_tokens": 1000, "completion_tokens": 500,
+             "cache_creation_tokens": 2000, "cache_read_tokens": 3000,
+             "cache_creation_5m_tokens": 1500, "cache_creation_1h_tokens": 500}
+    # claude-sonnet-5-6: $2 in, $10 out, $2.50 5-minute write, $4 1-hour
+    # write, $0.10 read per million.
+    # 1000 x $2 + 500 x $10 + 1500 x $2.50 + 500 x $4 + 3000 x $0.10,
+    # per million, = $0.01305.
+    assert calculate_cost("anthropic/claude-sonnet-5-6", usage) == pytest.approx(0.01305)
+
+
+def test_openai_price_above_the_long_context_bound():
+    from llm.pricing import calculate_cost
+
+    # gpt-6.2-sol bills its long vector above 272,000 input tokens: $4 in
+    # and $15 out per million.
+    above = {"prompt_tokens": 300_000, "completion_tokens": 5_000,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    # 300,000 x $4 + 5,000 x $15, per million = $1.275.
+    assert calculate_cost("openai/gpt-6.2-sol", above) == pytest.approx(1.275)
+    # At the bound itself the call is not above it, so it prices standard:
+    # 272,000 x $2 + 5,000 x $10, per million = $0.594.
+    at_bound = {"prompt_tokens": 272_000, "completion_tokens": 5_000,
+                "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    assert calculate_cost("openai/gpt-6.2-sol", at_bound) == pytest.approx(0.594)
+
+
+def test_a_one_hour_write_with_no_one_hour_rate_is_unknown(monkeypatch):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    monkeypatch.setattr(litellm, "model_cost", {
+        "no-one-hour-rate": _map_entry(
+            "anthropic",
+            input_cost_per_token=2e-06,
+            output_cost_per_token=1e-05,
+            cache_creation_input_token_cost=2.5e-06,
+        ),
+    })
+    usage = {"prompt_tokens": 0, "completion_tokens": 0,
+             "cache_creation_tokens": 100, "cache_read_tokens": 0,
+             "cache_creation_5m_tokens": 0, "cache_creation_1h_tokens": 100}
+    assert calculate_cost("anthropic/no-one-hour-rate", usage) is None
+
+
+def test_a_model_in_both_sources_takes_every_rate_from_the_list(monkeypatch):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    # The map carries the same id at other rates; the list's rates win whole.
+    monkeypatch.setattr(litellm, "model_cost", {
+        "claude-sonnet-5-6": _map_entry(
+            "anthropic",
+            input_cost_per_token=99e-06,
+            output_cost_per_token=99e-06,
+            cache_creation_input_token_cost=99e-06,
+            cache_read_input_token_cost=99e-06,
+        ),
+    })
+    usage = {"prompt_tokens": 1_000_000, "completion_tokens": 0,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    # The list's $2 input rate, not the map's $99.
+    assert calculate_cost("anthropic/claude-sonnet-5-6", usage) == pytest.approx(2.0)
+
+
+def test_a_rate_missing_from_the_list_stays_unknown_despite_the_map(monkeypatch):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    # gpt-5.4 publishes no cache-write rate; the map's never fills it.
+    monkeypatch.setattr(litellm, "model_cost", {
+        "gpt-5.4": _map_entry(
+            "openai",
+            input_cost_per_token=99e-06,
+            output_cost_per_token=99e-06,
+            cache_creation_input_token_cost=99e-06,
+        ),
+    })
+    usage = {"prompt_tokens": 10, "completion_tokens": 0,
+             "cache_creation_tokens": 100, "cache_read_tokens": 0}
+    assert calculate_cost("openai/gpt-5.4", usage) is None
+    # Its uncached prompt still prices at the list's own $2.50.
+    plain = {"prompt_tokens": 1_000_000, "completion_tokens": 0,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    assert calculate_cost("openai/gpt-5.4", plain) == pytest.approx(2.5)
+
+
+def test_a_model_in_neither_source_gets_no_price(monkeypatch):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    monkeypatch.setattr(litellm, "model_cost", {})
+    usage = {"prompt_tokens": 100, "completion_tokens": 50,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    assert calculate_cost("openai/not-listed-anywhere", usage) is None
+    assert calculate_cost("anthropic/not-listed-anywhere", usage) is None
+
+
+def test_local_and_external_calls_get_no_own_key_price():
+    from llm.pricing import calculate_cost
+
+    usage = {"prompt_tokens": 100, "completion_tokens": 50,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    # The served names are on the maintained list, but a local call is
+    # intentionally free and an External endpoint's charge is unknown.
+    assert calculate_cost("omlx@local/claude-sonnet-5-6", usage) == 0.0
+    assert calculate_cost("external@host/claude-sonnet-5-6", usage) is None
+
+
+def test_a_long_call_of_a_map_model_with_a_missing_long_rate_is_unknown(monkeypatch):
+    import litellm
+
+    from llm.pricing import calculate_cost
+
+    # Only the output long rate exists, so the bound comes from its name and
+    # the long input rate is unknown: above the bound the call is unknown,
+    # not priced at the standard rate; below it, the call prices standard.
+    monkeypatch.setattr(litellm, "model_cost", {
+        "half-long": _map_entry(
+            "anthropic",
+            input_cost_per_token=3e-06,
+            output_cost_per_token=1.5e-05,
+            output_cost_per_token_above_200k_tokens=3e-05,
+        ),
+    })
+    above = {"prompt_tokens": 250_000, "completion_tokens": 0,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    assert calculate_cost("anthropic/half-long", above) is None
+    below = {"prompt_tokens": 100_000, "completion_tokens": 0,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    # 100,000 x $3, per million = $0.3.
+    assert calculate_cost("anthropic/half-long", below) == pytest.approx(0.3)

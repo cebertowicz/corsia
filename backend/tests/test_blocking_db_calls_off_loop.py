@@ -1,11 +1,14 @@
-"""The two blocking database calls named in the Dec 17 stall dumps run off the loop.
+"""The blocking database call named in the Dec 17 stall dumps runs off the loop.
 
 A4 (12.6 s): the DuckDB product-event INSERT reached from ``tools.plans``' plan read.
-D1 (11.0 s): the SQLite pricing-table SELECT reached from ``llm.base_streaming``'s
-streaming attempt. Each is now handed to an existing ``db_async`` helper, so the row
-is still written and the cost still computed, but on a worker thread, not the loop.
+It is handed to an existing ``db_async`` helper, so the row is still written, but on
+a worker thread, not the loop.
 
-Each test records ``threading.get_ident()`` inside the patched blocking function and
+D1 (11.0 s), the SQLite pricing-table SELECT reached from ``llm.base_streaming``, is
+gone altogether: ``llm.pricing.calculate_cost`` no longer reads a database, so there
+is no blocking read left to move off the loop.
+
+The test records ``threading.get_ident()`` inside the patched blocking function and
 compares it with the event-loop thread, which is what "off the loop" means here.
 """
 
@@ -69,48 +72,3 @@ async def test_plan_read_event_write_runs_off_the_loop(db, monkeypatch):
     )
 
 
-# ---------------------------------------------------------------------------
-# (a) streaming pricing SELECT — stall dump D1
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_streaming_pricing_read_runs_off_the_loop(monkeypatch):
-    from llm import base_streaming, pricing
-
-    loop_thread = threading.get_ident()
-    priced_on: list[int] = []
-
-    def record_cost_thread(model, usage, call_time=None):
-        priced_on.append(threading.get_ident())
-        return 0.5
-
-    monkeypatch.setattr(pricing, "calculate_cost", record_cost_thread)
-
-    async def fake_drain(*_args, **_kwargs):
-        return base_streaming._StreamDrainResult(
-            first_delta_ns=None,
-            content_parts=["hi"],
-            reasoning_parts=[],
-            tool_calls_by_idx={},
-            finish_reason="stop",
-            usage={
-                "prompt_tokens": 1, "completion_tokens": 1,
-                "cache_creation_tokens": 0, "cache_read_tokens": 0,
-            },
-            cut_off=None,
-        )
-
-    monkeypatch.setattr(base_streaming, "_drain_stream", fake_drain)
-
-    async def fake_acompletion(**_kwargs):
-        return object()
-
-    response = await base_streaming._streaming_attempt(
-        {}, "openai/test", None, None, None, None, fake_acompletion, {},
-    )
-
-    assert response.usage["cost_usd"] == 0.5  # the cost is still computed
-    assert priced_on, "the streaming attempt computed no cost"
-    assert all(ident != loop_thread for ident in priced_on), (
-        "the SQLite pricing read ran on the event-loop thread"
-    )

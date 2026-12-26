@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import math
 
-from loguru import logger
-
-from infra.database import get_db
+from infra.cache_write_split import nonnegative_count
+from llm.list_prices import price_buckets
+from llm.own_key_prices import own_key_price
 from llm.resolution import Harness
 
 _LOCAL_PREFIX = "omlx@"          # oMLX (the managed engine)
@@ -75,9 +74,15 @@ def recorded_cost(
 def calculate_cost(
     model: str,
     usage: dict,
-    call_time: str | None = None,
 ) -> float | None:
-    """Calculate a live call's charge, intentional local zero, or unknown."""
+    """Calculate a live call's charge, intentional local zero, or unknown.
+
+    An own-key call (``anthropic/``, ``openai/``) prices at its published
+    rates through ``llm.own_key_prices``, with no database, file or network
+    work; any other cloud model has no published per-call rate, so its
+    charge stays unknown. The amount is either right or unknown: never zero
+    for a used count that has no rate.
+    """
     if is_local_model(model):
         return 0.0
     if is_external_model(model):
@@ -92,25 +97,9 @@ def calculate_cost(
         for key in buckets
     ):
         return None
-    if not call_time:
-        call_time = datetime.now(timezone.utc).isoformat()
 
-    try:
-        db = get_db()
-        row = db.execute(
-            "SELECT input_cost_per_token, output_cost_per_token, "
-            "cache_creation_cost_per_token, cache_read_cost_per_token "
-            "FROM model_pricing "
-            "WHERE model = ? AND effective_date <= ? "
-            "ORDER BY effective_date DESC LIMIT 1",
-            (model, call_time),
-        ).fetchone()
-        db.close()
-    except Exception as e:
-        logger.warning(f"pricing: failed to look up rates for {model}: {e}")
-        return None
-
-    if not row:
+    price = own_key_price(model)
+    if price is None:
         return None
 
     # This function requires the DISJOINT contract from infra.provider_usage:
@@ -134,17 +123,28 @@ def calculate_cost(
     # in issue #1215, which also carries the NULL-vs-zero schema change the
     # repair depends on. Until it lands, `llm_usage` holds two incompatible
     # meanings and a SUM spanning that boundary is not a real number.
-    rate_fields = (
-        "input_cost_per_token", "output_cost_per_token",
-        "cache_creation_cost_per_token", "cache_read_cost_per_token",
-    )
-    cost = 0.0
-    for bucket, rate_field in zip(buckets, rate_fields, strict=True):
-        count, rate = usage[bucket], row[rate_field]
-        if count == 0:
-            continue
-        if (isinstance(rate, bool) or not isinstance(rate, (int, float))
-                or not math.isfinite(rate) or rate < 0):
+
+    # The vendor's 5-minute / 1-hour write split, when it reported one.
+    # Writes with no recorded split take the 5-minute rate: the direct
+    # Anthropic path sends no ``ttl``.
+    one_hour = usage.get("cache_creation_1h_tokens")
+    if one_hour is not None:
+        checked = nonnegative_count(one_hour)
+        if checked is None:
             return None
-        cost += count * rate
-    return round(cost, 10)
+        one_hour = checked
+    else:
+        one_hour = 0
+
+    prompt = usage["prompt_tokens"]
+    cache_write = usage["cache_creation_tokens"]
+    cache_read = usage["cache_read_tokens"]
+    # The long vector applies to the call's whole prompt side, above the
+    # model's own bound; with no bound there is no long vector to choose.
+    bound = price.long_context_above_input_tokens
+    long_context = bound is not None and prompt + cache_write + cache_read > bound
+    cost = price_buckets(
+        price, prompt, usage["completion_tokens"], cache_write, cache_read,
+        one_hour_cache_write=one_hour, long_context=long_context,
+    )
+    return None if cost is None else round(cost, 10)

@@ -170,3 +170,70 @@ if any((price.long_input_per_million is None) != (price.long_context_above_input
 LONG_CONTEXT_BOUNDS: tuple[int, ...] = tuple(sorted(
     {price.long_context_above_input_tokens for price in LIST_PRICES
      if price.long_context_above_input_tokens is not None}, reverse=True))
+
+
+def published_rates(price: ListPrice, *, long_context: bool,
+                    idle_hours: bool = False) -> tuple[float | None, float | None, float | None,
+                                                      float | None, float | None]:
+    """Choose the published vector, falling back only when no long or idle vector exists.
+
+    The fifth rate is the vector's own 1-hour cache-write rate: the part of
+    the write bucket that Claude kept 1 hour, priced separately. A long call
+    of a model with a published bound reads its long vector even where a long
+    rate is missing, so that call is Unknown rather than mispriced at the
+    Standard rate.
+    """
+    if idle_hours and price.idle_input_per_million is not None:
+        return (
+            price.idle_input_per_million,
+            price.idle_cache_write_per_million,
+            price.idle_cache_read_per_million,
+            price.idle_output_per_million,
+            price.one_hour_cache_write_per_million,
+        )
+    if long_context and price.long_context_above_input_tokens is not None:
+        return (
+            price.long_input_per_million,
+            price.long_cache_write_per_million,
+            price.long_cache_read_per_million,
+            price.long_output_per_million,
+            price.long_one_hour_cache_write_per_million,
+        )
+    return (
+        price.input_per_million,
+        price.cache_write_per_million,
+        price.cache_read_per_million,
+        price.output_per_million,
+        price.one_hour_cache_write_per_million,
+    )
+
+
+def price_buckets(price: ListPrice, prompt: float, completion: float,
+                  cache_write: float, cache_read: float, *,
+                  one_hour_cache_write: float = 0.0,
+                  long_context: bool = False, idle_hours: bool = False) -> float | None:
+    """Dollars for four disjoint token buckets at the price's rates, or None.
+
+    The buckets are disjoint ledger columns. A positive bucket without a
+    published rate is Unknown, never silently free. ``one_hour_cache_write``
+    is the part of ``cache_write`` kept 1 hour instead of 5 minutes, never
+    added to it: it prices at the vector's 1-hour rate, and a part above the
+    write total, or a positive part with no 1-hour rate, is Unknown.
+    """
+    if one_hour_cache_write > cache_write:
+        return None
+    input_rate, cache_write_rate, cache_read_rate, output_rate, one_hour_rate = published_rates(
+        price, long_context=long_context, idle_hours=idle_hours)
+    priced_buckets = (prompt, completion, cache_write - one_hour_cache_write, cache_read)
+    rates = (input_rate, output_rate, cache_write_rate, cache_read_rate)
+    if any(rate is None and bucket > 0 for bucket, rate in zip(priced_buckets, rates, strict=True)):
+        return None
+    if one_hour_cache_write > 0 and one_hour_rate is None:
+        return None
+    return (
+        prompt * (input_rate or 0)
+        + completion * (output_rate or 0)
+        + cache_read * (cache_read_rate or 0)
+        + (cache_write - one_hour_cache_write) * (cache_write_rate or 0)
+        + one_hour_cache_write * (one_hour_rate or 0)
+    ) / 1_000_000

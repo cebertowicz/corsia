@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from llm.list_prices import LIST_PRICES, ListPrice
+from llm.list_prices import LIST_PRICES, ListPrice, price_buckets, published_rates
 from llm.pricing import is_external_model, is_local_model
 
 # A price is one identity on one list: an External identity can appear on
@@ -62,39 +62,6 @@ def long_context_bound(model: str, listing: str | None = None) -> int | None:
     return price.long_context_above_input_tokens if price is not None else None
 
 
-def _rates(price: ListPrice, *, long_context: bool,
-           idle_hours: bool = False) -> tuple[float | None, float | None, float | None, float | None,
-                                              float | None]:
-    """Choose the published Standard vector, falling back only when no long or idle vector exists.
-
-    The fifth rate is the vector's own 1-hour cache-write rate: the part of
-    the write bucket that Claude kept 1 hour, priced separately.
-    """
-    if idle_hours and price.idle_input_per_million is not None:
-        return (
-            price.idle_input_per_million,
-            price.idle_cache_write_per_million,
-            price.idle_cache_read_per_million,
-            price.idle_output_per_million,
-            price.one_hour_cache_write_per_million,
-        )
-    if long_context and price.long_input_per_million is not None:
-        return (
-            price.long_input_per_million,
-            price.long_cache_write_per_million,
-            price.long_cache_read_per_million,
-            price.long_output_per_million,
-            price.long_one_hour_cache_write_per_million,
-        )
-    return (
-        price.input_per_million,
-        price.cache_write_per_million,
-        price.cache_read_per_million,
-        price.output_per_million,
-        price.one_hour_cache_write_per_million,
-    )
-
-
 def has_unpublished_cache_rate(model: str, cache_write: int, cache_read: int, *,
                                one_hour_cache_write: int = 0, idle_hours: bool = False,
                                listing: str | None = None) -> bool:
@@ -102,7 +69,8 @@ def has_unpublished_cache_rate(model: str, cache_write: int, cache_read: int, *,
     price = _price(model, listing)
     if price is None:
         return False
-    _, write_rate, read_rate, _, one_hour_rate = _rates(price, long_context=False, idle_hours=idle_hours)
+    _, write_rate, read_rate, _, one_hour_rate = published_rates(
+        price, long_context=False, idle_hours=idle_hours)
     return ((cache_write - one_hour_cache_write) > 0 and write_rate is None) or (
         one_hour_cache_write > 0 and one_hour_rate is None) or (cache_read > 0 and read_rate is None)
 
@@ -128,23 +96,11 @@ def api_equivalent(model: str, prompt: int | None, completion: int | None,
     buckets = (prompt, completion, cache_write, cache_read)
     if price is None or not all(_known(bucket) for bucket in buckets):
         return None
-    validated_buckets: tuple[int, int, int, int] = (
-        cast(int, prompt), cast(int, completion), cast(int, cache_write), cast(int, cache_read))
     one_hour = 0 if one_hour_cache_write is None else one_hour_cache_write
-    if not _known(one_hour) or one_hour > validated_buckets[2]:
+    if not _known(one_hour):
         return None
-    input_rate, cache_write_rate, cache_read_rate, output_rate, one_hour_rate = _rates(
-        price, long_context=long_context, idle_hours=idle_hours)
-    rates = (input_rate, output_rate, cache_write_rate, cache_read_rate)
-    priced_buckets = (validated_buckets[0], validated_buckets[1], validated_buckets[2] - one_hour, validated_buckets[3])
-    if any(rate is None and bucket > 0 for bucket, rate in zip(priced_buckets, rates, strict=True)):
-        return None
-    if one_hour > 0 and one_hour_rate is None:
-        return None
-    return (
-        validated_buckets[0] * (input_rate or 0)
-        + validated_buckets[1] * (output_rate or 0)
-        + validated_buckets[3] * (cache_read_rate or 0)
-        + (validated_buckets[2] - one_hour) * (cache_write_rate or 0)
-        + one_hour * (one_hour_rate or 0)
-    ) / 1_000_000
+    return price_buckets(
+        price, cast(int, prompt), cast(int, completion),
+        cast(int, cache_write), cast(int, cache_read),
+        one_hour_cache_write=one_hour, long_context=long_context, idle_hours=idle_hours,
+    )
