@@ -12,7 +12,8 @@ the stored questions once and writes nothing.
 
 The question itself stays withdrawn. Its agent may have settled it another way since, so whether the
 person should be asked again is the agent's to say, and it can raise the question from the revision.
-A later question on the same work that is still open or was answered stands for the earlier one.
+A question on the same work asked after that withdrawal stands for the lost one while it is open or
+once it is answered. One asked beside the lost question, before the withdrawal, does not.
 
 Remove this module once every supported install has started a release that contains it.
 """
@@ -29,21 +30,21 @@ from infra.thread_inputs import thread_admission_state
 from plans import decision_lifecycle, decision_projection, node_states, plan_wake, revision_walk
 
 #: Every question, by the index of the tasks they were asked on, whose condition keeps only readable
-#: rows. ``lost`` marks one the person could see and a send-back's close withdrew.
+#: rows. ``lost_at`` is when a send-back's close withdrew one the person could see, else null.
 _QUESTIONS = """
     SELECT i.id AS artifact_id, i.created_at, source.id AS source_id, source.title AS source_title,
            source.plan_id, p.owner_id,
            json_extract(i.metadata, '$.plan_decision.state') AS state,
            json_extract(i.metadata, '$.plan_decision.revision') AS revision,
-           source.state='closed' AND p.owner_kind='thread' AND p.state IN ('active','paused')
-           AND EXISTS (SELECT 1 FROM plan_node_events e WHERE e.node_id=source.id AND e.event='review_rejected')
-           AND EXISTS (SELECT 1 FROM plan_node_events e
-                        WHERE e.node_id=json_extract(i.metadata, '$.plan_decision.node_id')
-                          AND e.event='decision_raised')
-           AND EXISTS (SELECT 1 FROM plan_node_events e
-                        WHERE e.node_id=json_extract(i.metadata, '$.plan_decision.node_id')
-                          AND e.event='decision_invalidated'
-                          AND json_extract(e.payload_json, '$.reason')=?) AS lost
+           CASE WHEN source.state='closed' AND p.owner_kind='thread' AND p.state IN ('active','paused')
+                 AND EXISTS (SELECT 1 FROM plan_node_events e WHERE e.node_id=source.id AND e.event='review_rejected')
+                 AND EXISTS (SELECT 1 FROM plan_node_events e
+                              WHERE e.node_id=json_extract(i.metadata, '$.plan_decision.node_id')
+                                AND e.event='decision_raised')
+                THEN (SELECT MAX(e.created_at) FROM plan_node_events e
+                       WHERE e.node_id=json_extract(i.metadata, '$.plan_decision.node_id')
+                         AND e.event='decision_invalidated'
+                         AND json_extract(e.payload_json, '$.reason')=?) END AS lost_at
       FROM artifact_identities i INDEXED BY idx_artifact_identities_decision_source
       JOIN plan_nodes source ON source.id=json_extract(i.metadata, '$.plan_decision.source_node_id')
       JOIN plans p ON p.id=source.plan_id
@@ -68,7 +69,7 @@ def _without_notice(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[sql
 def _untold(db: sqlite3.Connection) -> list[sqlite3.Row]:
     """The questions a send-back withdrew whose work is still open and whose agent was not told."""
     rows = db.execute(_QUESTIONS, (decision_lifecycle.SOURCE_CLOSED,)).fetchall()
-    lost = _without_notice(db, [row for row in rows if row["state"] == "invalidated" and row["lost"]])
+    lost = _without_notice(db, [row for row in rows if row["state"] == "invalidated" and row["lost_at"]])
     if not lost:
         return []
     plans = {row["plan_id"] for row in lost}
@@ -87,7 +88,7 @@ def _untold(db: sqlite3.Connection) -> list[sqlite3.Row]:
     return [
         row for row in lost
         if ends[row["source_id"]] in open_ends
-        and standing.get(ends[row["source_id"]], "") <= row["created_at"]
+        and standing.get(ends[row["source_id"]], "") <= row["lost_at"]
         and thread_admission_state(db, str(row["owner_id"]), allow_unavailable=True) is not None
     ]
 

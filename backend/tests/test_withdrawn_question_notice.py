@@ -141,6 +141,19 @@ def test_an_earlier_answer_does_not_stand_for_a_later_question(db, monkeypatch):
     assert _start(db) == 1
 
 
+def test_a_question_open_beside_the_lost_one_does_not_stand_for_it(db, monkeypatch):
+    """It was asked later, but before the send-back, so it can't be the lost one asked again."""
+    step = _step(db, "root")
+    lost = _ask(db, "root", step, reviewer="root")
+    beside = _ask(db, "root", step, reviewer="root")
+    assert _answer(_client(db, monkeypatch), beside).status_code == 200
+    _submit(db, "root", step)
+    with _before_the_fix():
+        _send_back(db, "root", step)
+    assert _state(db, lost["id"]) == "invalidated"
+    assert _start(db) == 1
+
+
 def test_an_archived_agent_is_not_woken(db):
     _lost(db)
     _archive(db, "root")
