@@ -69,6 +69,8 @@ def agent_rows(thread_id: str, db) -> tuple[dict[str, Any], list[dict[str, Any]]
 
     For a project caller whose CORSIA agent cannot be listed, the
     caller dict carries ``corsia_agent_gap`` so renderers say why.
+    A caller outside projects gets the same contact when its own scope
+    query did not already return it; it never gets a gap line.
     """
     columns = _table_columns(db, "threads")
     if not AGENT_COLUMNS <= columns:
@@ -104,10 +106,12 @@ def agent_rows(thread_id: str, db) -> tuple[dict[str, Any], list[dict[str, Any]]
     ).fetchall()
     visible = [dict(row) for row in rows]
     caller = dict(current)
-    if project_id is not None:
-        contact, gap = corsia_agent_contact(current["user_id"], db)
-        if contact is not None:
-            visible.append(contact)
-        else:
+    contact, gap = corsia_agent_contact(current["user_id"], db)
+    if contact is None:
+        if project_id is not None:
             caller["corsia_agent_gap"] = gap
+    elif contact["id"] != thread_id and all(
+        row["id"] != contact["id"] for row in visible
+    ):
+        visible.append(contact)
     return caller, visible

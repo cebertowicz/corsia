@@ -94,6 +94,7 @@ export function operatorNode(over: Partial<OperatorNode> = {}): OperatorNode {
 		folded: false,
 		container: false,
 		requires_user_action: review?.kind === 'human_decision' || review?.kind === 'human_review',
+		ask_open: review?.kind === 'human_decision' || review?.kind === 'human_review',
 		executor: { thread_id: 'agent', label: 'Agent' },
 		execution: {
 			condition,

@@ -18,7 +18,8 @@ boundary may read, position, and extend these nodes, and may never drive or end
 them while the question is open.
 
 Structure-only operations stay available, because they make no claim about the
-question: ``reorder`` moves the node among siblings and ``split`` adds one.
+question: ``reorder`` moves the node among siblings, ``split`` adds one, and
+``add_dependency`` and ``remove_dependency`` place it in the dependency graph.
 Everything that changes the node's own state, or restates its own intent, is
 refused — and the refusal names the operation that does own it. ``archive_node``
 ends the node outright, and ``add_follow_up`` declares residual work from an
@@ -41,17 +42,10 @@ from typing import NoReturn
 
 import plans.service as service
 
-#: Operations that drive, end, or restate a node's own intent. Mirrors the
-#: dispatch table in ``plans.boundary``; structure-only operations are absent by
-#: design, not by omission.
-SETTLING_OPERATIONS = frozenset({
-    "edit", "activate", "start", "pause_node", "resume_node", "block_node",
-    "resolve_blocker", "request_review", "reject", "fail", "accept",
-    "accept_with_follow_up", "add_follow_up", "add_correction", "close_node",
-    "archive_node", "attach_spawned_thread", "replace_spawned_thread",
-    "arm_watch", "resolve_watch",
-    "mark_done",
-})
+#: The only operations on a node that an owning lane leaves to the generic boundary:
+#: they place the node and claim nothing about its question. Every other one is
+#: refused, so an operation added to ``boundary_fields.OPERATION_FIELDS`` is too.
+STRUCTURE_OPERATIONS = frozenset({"reorder", "split", "add_dependency", "remove_dependency"})
 
 DECISION = "decision"
 
@@ -114,7 +108,7 @@ def lane_refusing(
     (``plans.user_steering`` withdraws the decision rather than closing its
     node under it) and pause/resume, which hold the node without moving it.
     """
-    if operation not in SETTLING_OPERATIONS:
+    if operation in STRUCTURE_OPERATIONS:
         return None
     lane = owning_lane(db, node_id)
     if lane == DECISION and by_user and operation in _USER_STEERING:

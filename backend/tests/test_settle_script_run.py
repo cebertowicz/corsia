@@ -252,11 +252,20 @@ async def test_the_scripts_fail_sends_the_step_back_with_its_findings(queued, mo
 
 
 async def test_work_that_moved_since_the_review_settles_stale(queued, monkeypatch):
+    """The step goes back not started, and its author is told once how to restart the review (#4917)."""
+    returned = author_notes(queued["db"], queued["step"])
     await drive(queued, monkeypatch, stdout=line(version="v2"))
 
     assert service._node_row(queued["db"], queued["step"])["state"] == "closed"
-    assert len(revision_of(queued["db"], queued["step"])) == 1
+    (revision,) = revision_of(queued["db"], queued["step"])
     assert run_ended(queued)
+    (note,) = wakes(queued["db"], "review_moved_on")
+    assert "sent back, not failed" in note, note
+    assert author_notes(queued["db"], queued["step"]) == returned, "nothing came back for a verdict"
+    assert (
+        f"delegate_send(thread_id=reviewer, plan_node_id={revision['id']}, version=<commit or revision>"
+    ) in note, note
+    assert not wakes(queued["db"], "review_failed")
     (settled,) = queued["db"].execute(
         "SELECT payload_json FROM plan_node_events WHERE event=?", (script.SETTLED,),
     ).fetchall()
@@ -581,6 +590,7 @@ async def test_a_step_run_that_fails_for_its_own_reasons_does_not_wake_the_owner
     pytest.param({"stdout": line()}, id="passed"),
     pytest.param({"stdout": line("fail", "Totals off for refunds.")}, id="sent-back"),
     pytest.param({"stdout": ""}, id="no-verdict"),
+    pytest.param({"stdout": line(version="v2")}, id="work-moved-on"),
 ])
 async def test_an_idle_authors_turn_starts_once_the_script_settles(queued, monkeypatch, report):
     """However the script settles the review, its idle author is driven, once (#4757)."""

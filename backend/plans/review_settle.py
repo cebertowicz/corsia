@@ -226,15 +226,14 @@ def settle(
 
 
 def send_back(
-    db, node_id: str, *, findings: str, reason: str, verified_by: str,
-    correction: bool = True, tell_author: bool = False,
+    db, node_id: str, *, findings: str, reason: str, verified_by: str, correction: bool = True,
 ):
     """Send a review step back to its author: closed, with one unattached revision beside it.
 
     The reviewer's returned steps are accepted (its review was done); the
     reviewer is neither stood down nor handed the revision. No node fails, so
-    the run stays open. ``tell_author`` lets reconciliation wake the author as
-    for any write; otherwise the caller's own wake tells it.
+    the run stays open. The revision waits not started, so reconciliation never
+    tells the author about it: the caller's own wake does.
     """
     from plans import admission, rejection
 
@@ -248,7 +247,7 @@ def send_back(
         admission.release(node_id, "review_rejected", db=db)
         admission.reconcile_plan(
             node["plan_id"], actor_id=None, provenance=PROVENANCE,
-            causing_executor=None if tell_author else _author(db, node), db=db,
+            causing_executor=_author(db, node), db=db,
         )
     return revision
 

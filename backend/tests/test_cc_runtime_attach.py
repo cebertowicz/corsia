@@ -3440,7 +3440,7 @@ class TestLaunchManifestRebind:
 
         def fake_build(thread_id, current_user_text, **kwargs):
             captured.update(kwargs)
-            return SimpleNamespace()
+            return SimpleNamespace(reconstructed_transcript=None)
 
         async def fake_launch(*args, **kwargs):
             return SimpleNamespace()

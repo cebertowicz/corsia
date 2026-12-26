@@ -13,6 +13,8 @@ from infra.project_fence import (
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
+from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
+from prompts.plan_tools import condition_text
 
 # These keys carry plan vocabulary rather than free-form text. Everything else
 # is withheld unless it is an identifier or a timestamp.
@@ -270,22 +272,35 @@ def _withheld_row(row: dict, words: str) -> dict:
     return {**project(row, words=words), **kept}
 
 
-def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db) -> None:
-    """Withhold foreign prerequisite text inside an otherwise visible plan."""
-    withheld = withheld_projects(recipient, db=db)
-    if fences_thread(db, recipient, plan_owner, withheld=withheld):
-        return  # The complete plan is projected at the read boundary.
-    for node in facts["nodes"]:
-        for cause in node.get("execution", {}).get("causes", []):
-            if cause.get("reason_key") not in {"dependency", "dependency_failed"}:
-                continue
-            reason = cause.get("reason")
-            if reason and fences_thread(db, recipient, cause.get("owner_id"), withheld=withheld):
-                cause["reason"] = project(reason)
-                if node.get("status_reason") == reason:
-                    node["status_reason"] = project(reason)
-                if node["execution"].get("primary_reason") == reason:
-                    node["execution"]["primary_reason"] = project(reason)
+def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db, sent: bool = False) -> None:
+    """Withhold foreign prerequisite text inside an otherwise visible plan.
+
+    ``sent`` is a line its own agent gets without asking (``notice_words``); otherwise it answers a read.
+    """
+    waits = [(node, cause) for node in facts["nodes"] for cause in node.get("execution", {}).get("causes", [])
+             if cause.get("reason_key") in LOCAL_ONLY_CHAT_WAITS and cause.get("reason")]
+    owners = {cause.get("owner_id") for _node, cause in waits}
+    if sent:
+        from plans.notice_words import notice_words
+
+        words = notice_words(db, recipient=str(recipient), owners=owners)
+    else:
+        withheld = withheld_projects(recipient, db=db)
+        if fences_thread(db, recipient, plan_owner, withheld=withheld):
+            return  # The complete plan is projected at the read boundary.
+        words = {owner: WITHHELD_LOCAL_ONLY for owner in owners
+                 if fences_thread(db, recipient, owner, withheld=withheld)}
+    for node, cause in waits:
+        stand_in = words.get(cause.get("owner_id"))
+        if stand_in in {WITHHELD_LOCAL_ONLY_CHAT, DELETED_CHAT}:
+            by_key = DELETED_CHAT_WAITS if stand_in == DELETED_CHAT else LOCAL_ONLY_CHAT_WAITS
+            stand_in = by_key[cause["reason_key"]]
+        if stand_in:
+            reason, cause["reason"] = cause["reason"], stand_in
+            if node.get("status_reason") == reason:
+                node["status_reason"] = stand_in
+            if node["execution"].get("primary_reason") == reason:
+                node["execution"]["primary_reason"] = stand_in
 
 
 def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
@@ -298,24 +313,26 @@ def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
     dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
 
 
-def wake_next(block: dict, *, recipient: str, plan_id: str, db) -> dict:
-    """Remove fenced prerequisite reasons from the recipient's next-work block."""
+def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = False) -> dict:
+    """Remove prerequisite reasons the recipient may not have from its next-work block.
+
+    ``sent`` is a block inside a notice (``notice_words``); otherwise it answers the reader's own call.
+    """
     from plans import admission
 
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
         return block  # The wake writer projects the entire source plan.
-    for item in block.get("open_tasks", []):
-        node_id = item.get("id")
-        if not node_id or not item.get("wait"):
-            continue
-        execution = admission.project(node_id, db=db)
-        for cause in execution.get("causes", []):
-            if (cause.get("reason_key") in {"dependency", "dependency_failed"}
-                    and cause.get("reason") == execution.get("primary_reason")
-                    and fences_thread(db, recipient, cause.get("owner_id"))):
-                item["wait"] = project(item["wait"])
-                break
+    waits = [(item, admission.project(item["id"], db=db)) for item in block.get("open_tasks", [])
+             if item.get("id") and item.get("wait")]
+    reasons = [execution["primary_reason"] for _item, execution in waits]
+    dependencies({"nodes": [{"execution": execution} for _item, execution in waits]},
+                 recipient=recipient, plan_owner=recipient, db=db, sent=sent)
+    for (item, execution), reason in zip(waits, reasons, strict=True):
+        stand_in = execution["primary_reason"]
+        if stand_in != reason:
+            item["wait"] = (stand_in if stand_in == WITHHELD_LOCAL_ONLY
+                            else condition_text(execution["condition"], stand_in))
     return block
 
 
