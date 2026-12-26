@@ -19,6 +19,7 @@
 	import { isLater } from './activityPlace';
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
+	import { createFinish } from './activityFinish';
 	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
@@ -39,6 +40,7 @@
 	} = $props();
 
 	let paneWidth = $state(0);
+	let paneCol = $state<HTMLElement>();
 	$effect(() => {
 		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
 		return () => onHeaderInset(null);
@@ -92,10 +94,11 @@
 	// The person's moves, sent to the server and read back; setting aside the open item moves on to the next Today item.
 	const placing = createPlacing({
 		queue: () => store.queue, reload: () => store.reload(), openKey: () => openKey,
-		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => !isLater(item) && item.key !== key), key); },
+		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => item.key !== key), key); },
 	});
 	const todayCount = $derived(store.queue?.count ?? 0);
 	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
+	const finish = createFinish({ openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
 	const tasks = $derived(keepInPlace(store.queue?.items ?? [], keptIn('tasks'), seen.tasks));
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
@@ -171,11 +174,16 @@
 		});
 	});
 
-	/** After the open item leaves, focus that went with it lands on the row now open, never on the page. */
+	/**
+	 * After the open item leaves, focus that went with it lands on the row now open, never on the page. A phone
+	 * showing the next item hides the list behind it, so there focus lands on that item's own heading.
+	 */
 	async function refocus() {
 		await tick();
 		const active = typeof document === 'undefined' ? null : document.activeElement;
-		if (!active || active === document.body) list?.focusOpen();
+		if (active && active !== document.body) return;
+		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1[tabindex]') ?? paneCol)?.focus();
+		else list?.focusOpen();
 	}
 
 	/** Opening another row is moving on: a kept item is let go. */
@@ -189,7 +197,7 @@
 		openKey = key;
 	}
 
-	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	/** Keep an approved review's unread document open; otherwise advance within its list. A Later item opens only when picked. */
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
@@ -197,7 +205,7 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current.filter((item) => !isLater(item)));
 		if (following) moveTo(following);
 		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
@@ -297,7 +305,7 @@
 {#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
-		<div class="list-scroll" bind:this={listScroll}>
+		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
 			<ActivityList
 				bind:this={list}
 				{tab}
@@ -306,6 +314,7 @@
 				taskCount={todayCount}
 				today={placing.today}
 				onSetAside={(item, choice) => placing.choose(item, choice)}
+				onFinish={finish}
 				notificationCount={store.queue?.notifications.count ?? 0}
 				ranker={store.queue?.ranker ?? null}
 				{openKey}
@@ -326,12 +335,11 @@
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" tabindex="-1" data-notice-clear={$isMobile ? undefined : ''} bind:this={paneCol} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>
@@ -342,7 +350,7 @@
 {#if $isMobile && phoneOpen && phoneTabsOpen}
 	<ArtifactTabSheet tabs={workspace.tabs} activeKey={workspace.activeTabId}
 		onSelect={(id) => setActiveTab(workspaceKey, id)}
-		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { phoneTabsOpen = false; }); }}
+		onClose={(id) => { const tab = workspace.tabs.find((entry) => entry.instanceId === id); if (tab) void requestArtifactTabClose(workspaceKey, tab, () => { setActiveTab(workspaceKey, id); phoneTabsOpen = false; }, true); }}
 		onCloseSheet={() => { phoneTabsOpen = false; }} />
 {/if}
 
@@ -352,7 +360,7 @@
 		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
 		border-right: 1px solid var(--border-subtle);
 		/* The app's header names Activity in the band above the list. */
-		padding-top: var(--header-bottom); box-sizing: border-box;
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); box-sizing: border-box;
 	}
 	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 	/* One footer position on every tab: under the list, outside its scroll. */
@@ -368,6 +376,6 @@
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
 	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
-	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item .pane-col { display: flex; margin-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); }
 	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>

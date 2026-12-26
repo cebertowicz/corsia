@@ -38,6 +38,17 @@ class FillApprovalNotTheirs(FillApprovalError):
     """The login isn't the caller's person's: answered as no such login, with nothing about the login itself."""
 
 
+class FillLoginOutOfDate(FillApprovalError):
+    """The saved login is out of date. Of the refusals a fill request raises, only this one's text names the username.
+
+    That text says the person has the sign-in step, so a caller that gives them none words its own from ``site`` and
+    ``username``."""
+
+    def __init__(self, site: str, username: str) -> None:
+        super().__init__(_OUT_OF_DATE.format(site=site, username=username))
+        self.site, self.username = site, username
+
+
 class FillDurationError(FillApprovalError):
     """The duration is not a whole number of seconds within the cap; nothing was granted."""
 
@@ -97,5 +108,5 @@ def usable_login(thread_id: str, login_id: str):
     if login.saved_by != record[0]:
         raise FillApprovalNotTheirs(_NOT_THEIRS)
     if login.status != saved_logins.STATUS_OK:
-        raise FillApprovalError(_OUT_OF_DATE.format(site=login.site, username=login.username))
+        raise FillLoginOutOfDate(login.site, login.username)
     return login, record

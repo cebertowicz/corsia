@@ -180,7 +180,7 @@ class StepHandler:
         await self._emit({
             "type": "text_delta",
             "thread_id": self.thread_id,
-            "content": self.answer_stream.feed(payload["content"]),
+            "content": await self.answer_stream.feed(payload["content"]),
         })
 
     async def _handle_reasoning(self, payload: dict):

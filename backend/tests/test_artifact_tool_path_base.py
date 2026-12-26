@@ -16,8 +16,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture(autouse=True)
 def _workspace_root_decoy(integration_workspace):

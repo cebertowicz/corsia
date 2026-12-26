@@ -15,6 +15,7 @@ from core.skill_registry_types import SkillRow
 from core.skill_validation import validate_skill_text
 from core.token_estimation import _text_tokens
 from infra.schema import SCHEMA_SQL
+from tests.v041_database import fresh_database, upgraded_v041
 
 NOTICE = "Task-local trial guidance only; never authority or a disk change."
 
@@ -112,47 +113,27 @@ def test_read_file_description_does_not_duplicate_trial_marker_protocol():
     assert "Always read a file before editing" in description
 
 
-def test_trial_delivery_migration_adds_per_lesson_receipt_columns():
-    from infra.migration_161_to_162_trial_receipts import migrate_161_to_162
-
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE outcome_events (subject_key TEXT, event_name TEXT)")
-    connection.execute(
-        """CREATE TABLE guidance_loads (
-            id TEXT PRIMARY KEY, thread_id TEXT, path TEXT, raw_sha256 TEXT, git_blob_oid TEXT,
-            delivered_sha256 TEXT, byte_count INTEGER, partial INTEGER, created_at TEXT
-        )"""
-    )
-    migrate_161_to_162(connection)
-
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(guidance_loads)")}
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_guidance_loads_has_the_per_lesson_receipt_columns(build):
+    columns = {row[1] for row in build().execute("PRAGMA table_info(guidance_loads)")}
     assert {"node_id", "variant", "checkpoint_generation_id", "lesson_id", "lesson_behavioral_sha256"} <= columns
 
 
-@pytest.mark.parametrize("build", ["schema", "migration"])
-def test_receipt_reads_use_the_lesson_index(db, build):
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_receipt_reads_use_the_lesson_index(build):
     from core.lesson_delivery import RECEIPTS_SQL
-    from infra.migration_161_to_162_trial_receipts import migrate_161_to_162
-
-    if build == "migration":
-        db.execute("DROP INDEX idx_guidance_loads_lesson_node")
-        migrate_161_to_162(db)
 
     plan = " ".join(
-        row["detail"] for row in db.execute(f"EXPLAIN QUERY PLAN {RECEIPTS_SQL}", ('[["l","s"]]', "n"))
+        row["detail"] for row in build().execute(f"EXPLAIN QUERY PLAN {RECEIPTS_SQL}", ('[["l","s"]]', "n"))
     )
     assert "USING INDEX idx_guidance_loads_lesson_node" in plan
 
 
-@pytest.mark.parametrize("build", ["schema", "migration"])
-def test_offer_reads_seek_the_thread_time_index(db, build):
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_offer_reads_seek_the_thread_time_index(build):
     from core.lesson_trial_receipts import PERIOD_SQL
-    from infra.migration_161_to_162_trial_receipts import migrate_161_to_162
 
-    if build == "migration":
-        db.execute("DROP INDEX idx_guidance_loads_trial_thread_time")
-        migrate_161_to_162(db)
-    plan = " ".join(row["detail"] for row in db.execute(
+    plan = " ".join(row["detail"] for row in build().execute(
         "EXPLAIN QUERY PLAN " + PERIOD_SQL, ('["thread"]', "user", "2026-01-01", "2027-01-01"),
     ))
     assert "USING INDEX idx_guidance_loads_trial_thread_time" in plan
@@ -220,7 +201,7 @@ def test_target_matching_never_reuses_another_owners_trial(tmp_path, monkeypatch
     foreign_in_own_tray.write_bytes(foreign.source_data.replace(b"owner: thread", b"owner: another"))
     place = SimpleNamespace(tray=tmp_path / "own", thread_id="thread")
     decision = SimpleNamespace(case_metadata={"new_target_path": "context/trial-01.md"})
-    opened, retired = target_trials(place, decision)
+    opened, retired = target_trials(None, place, decision)
     assert [path for path, _ in opened] == [own.path]
     assert retired == []
 

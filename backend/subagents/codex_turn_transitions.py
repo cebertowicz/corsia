@@ -143,7 +143,7 @@ async def resume_same_turn_after_checkpoint_locked(
 ) -> TurnIdentity:
     """Replace one bound Codex handle and send the supplied continuation."""
     from llm.resolution import resolve_thread_target
-    from subagents import codex_runtime as runtime
+    from subagents import codex_runtime as runtime, codex_runtime_broadcast, codex_turn_settlement, codex_live_fence, codex_runtime_retire
 
     identity = expected_live.corsia_turn
     session = expected_live.session
@@ -156,10 +156,10 @@ async def resume_same_turn_after_checkpoint_locked(
         raise RuntimeError("Codex handle changed during checkpoint wait")
     if expected_live.corsia_turn != identity or expected_live.tool_step_ids:
         raise RuntimeError("Codex checkpoint boundary is not settled")
-    if not await runtime._fence_exact_live(thread_id, expected_live):
+    if not await codex_live_fence._fence_exact_live(thread_id, expected_live):
         raise RuntimeError("Codex checkpoint handle could not be retired")
     await runtime._release_delivery_event_barrier(expected_live)
-    runtime._release_exact_live(thread_id, expected_live)
+    codex_live_fence._release_exact_live(thread_id, expected_live)
     if runtime._CODEX_THREADS.get(thread_id) == expected_live.codex_thread_id:
         runtime._CODEX_THREADS.pop(thread_id, None)
     expected_live.corsia_turn = None
@@ -177,7 +177,7 @@ async def resume_same_turn_after_checkpoint_locked(
             prepared_context=prepared_context,
             working_dir=getattr(session, "working_dir", None),
             project_id=getattr(session, "project_id", None),
-            effort=getattr(session, "effort", None), broadcast=runtime._default_broadcast,
+            effort=getattr(session, "effort", None), broadcast=codex_runtime_broadcast._default_broadcast,
             mark_accepted=mark_accepted,
             mark_ambiguous=mark_ambiguous,
             settle_delivery=settle_delivery,
@@ -195,16 +195,16 @@ async def resume_same_turn_after_checkpoint_locked(
         outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
         if settle_delivery_terminal is not None:
             await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
-        terminal = await runtime._end_owned_turn(
+        terminal = await codex_turn_settlement._end_owned_turn(
             thread_id, expected_live, identity, outcome, error=str(error),
-            bcast=runtime._default_broadcast, source="codex:checkpoint-replacement",
-            defer_drive=True,
+            bcast=codex_runtime_broadcast._default_broadcast, source="codex:checkpoint-replacement",
+            defer_drive=True, failed_start=True,
         )
         assert isinstance(terminal, TerminalSettlement)
         raise CommittedTerminalFailure(terminal, error) from error
     if resumed != identity:
         raise RuntimeError("Codex checkpoint continuation changed Turn identity")
-    await run_in_db(runtime._retire_registered_thread_artifacts, thread_id,
+    await run_in_db(codex_runtime_retire._retire_registered_thread_artifacts, thread_id, held_lock=held_lock,
                     keep_thread_id=runtime._CODEX_THREADS.get(thread_id))
     return identity
 
@@ -239,7 +239,7 @@ async def _request_stop_owner(
     expected_turn_id: str,
     expected_live: _LiveCodex | None,
 ):
-    from subagents import codex_runtime as runtime
+    from subagents import codex_runtime as runtime, codex_live_fence
     from subagents.codex_runtime_support import request_stop_checkpoint_wait
 
     current = runtime._exact_stop_live(
@@ -254,7 +254,7 @@ async def _request_stop_owner(
     if owner is None:
         return None
     live, _session, _wait_requests_idle = owner
-    if not await runtime._terminate_turn_foreground_process(thread_id, live):
+    if not await codex_live_fence._terminate_turn_foreground_process(thread_id, live):
         return None
     return owner
 
@@ -267,24 +267,24 @@ async def _settle_stop_owner(
     stop_error: PlanLimitStop | None = None,
 ) -> tuple[bool, TerminalSettlement | None]:
     from infra.db_async import run_in_db
-    from subagents import codex_runtime as runtime
+    from subagents import codex_runtime as runtime, codex_runtime_broadcast, codex_live_fence
     from subagents import codex_runtime_support
 
     live, session, _wait_requests_idle = owner
     exact_live = runtime._exact_stop_live(thread_id, expected_turn_id, live)
     if exact_live is not live or live.session is not session:
         return False, None
-    if not await runtime._fence_exact_live(thread_id, live):
+    if not await codex_live_fence._fence_exact_live(thread_id, live):
         return False, None
     await runtime._release_delivery_event_barrier(live)
     try:
         stopped, settlement = await runtime._finish_interrupted_if_still_owned(
             thread_id, live, "stop_requested",
-            broadcast or runtime._default_broadcast,
+            broadcast or codex_runtime_broadcast._default_broadcast,
             defer_drive=True, stop_error=stop_error,
         )
     except CommittedTerminalFailure:
-        runtime._release_exact_live(thread_id, live)
+        codex_live_fence._release_exact_live(thread_id, live)
         assert runtime._LIVE.get(thread_id) is not live, (
             "Codex terminal retained exact runtime"
         )
@@ -294,7 +294,7 @@ async def _settle_stop_owner(
             codex_runtime_support.turn_has_durable_terminal, expected_turn_id,
         )
     if stopped:
-        runtime._release_exact_live(thread_id, live)
+        codex_live_fence._release_exact_live(thread_id, live)
     return stopped, settlement
 
 

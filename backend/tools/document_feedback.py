@@ -48,6 +48,7 @@ def _send_feedback(
             user_id=actor["user_id"],
             db=db,
             allow_register=False,
+            own_feedback=True,
         )
         if resolved_id is None:
             raise ValueError(

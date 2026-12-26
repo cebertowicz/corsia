@@ -91,7 +91,7 @@ def _generated_source():
 
 def _record_skill_read(db: sqlite3.Connection, monkeypatch, path: Path) -> None:
     import infra.database
-    from core.guidance_manifest import record_guidance_load
+    from core.guidance_loads import record_guidance_load
 
     monkeypatch.setattr(infra.database, "write_transaction", lambda *_args, **_kwargs: nullcontext(db))
     record_guidance_load(
@@ -115,10 +115,11 @@ def test_send_effect_proposes_serious_and_lower_tier_needs_reason(tmp_path: Path
     with pytest.raises(ValueError, match="Serious is proposed"):
         record_triage(
             db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", cause="process_gap",
+            went_wrong="It used an old figure.",
             new_work="no", new_work_signal=None, target_file=str(path),
         )
     result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="serious", cause="process_gap",
+        db, thread_id=THREAD, subject_key=SUBJECT, tier="serious", cause="process_gap", went_wrong="It used an old figure.",
         new_work="no", new_work_signal=None, target_file=str(path),
     )
 
@@ -132,7 +133,7 @@ def test_generated_manifest_entry_is_not_a_correction_target() -> None:
     assert loaded_targets(db, THREAD) == ()
     with pytest.raises(ValueError, match="no manifest or load-receipt files"):
         record_triage(
-            db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap",
+            db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap", went_wrong="It used an old figure.",
             new_work="no", new_work_signal=None, target_file="corsia://runtime/envelope",
         )
 
@@ -152,7 +153,7 @@ def test_relative_manifest_and_resolved_read_share_one_target_path(tmp_path: Pat
 
     assert loaded_targets(db, THREAD) == ("skills/example/SKILL.md",)
     result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap",
+        db, thread_id=THREAD, subject_key=SUBJECT, tier="note", cause="process_gap", went_wrong="It used an old figure.",
         new_work="no", new_work_signal=None, target_file="skills/example/SKILL.md",
     )
 
@@ -277,7 +278,7 @@ def test_a_miss_needs_its_cause_but_not_a_loaded_file() -> None:
         record_triage(db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", new_work="no")
 
     result = record_triage(
-        db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", cause="cant_be_done", new_work="no",
+        db, thread_id=THREAD, subject_key=SUBJECT, tier="miss", cause="cant_be_done", new_work="no", went_wrong="It used an old figure.",
     )
 
     assert result["target_file"] is None
@@ -335,7 +336,7 @@ def test_terminal_outcome_is_immutable_and_dropped_needs_reason(tmp_path: Path) 
     result = record_terminal_outcome(db, thread_id=THREAD, subject_key=SUBJECT, outcome="fixed")
 
     assert result["outcome"] == "fixed"
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="already has its outcome"):
         record_terminal_outcome(db, thread_id=THREAD, subject_key=SUBJECT, outcome="watch")
     with pytest.raises(ValueError, match="requires reason"):
         record_terminal_outcome(db, thread_id=THREAD, subject_key="message:other", outcome="dropped")
@@ -348,6 +349,7 @@ def test_a_field_the_allowlist_drops_refuses_the_fact_instead_of_storing_it_with
     with pytest.raises(ValueError, match="serious_lowered_reason was not accepted"):
         record_triage(
             _db(), thread_id=THREAD, subject_key=SUBJECT, tier="note", new_work="no", serious_lowered_reason=too_long,
+            went_wrong="It used an old figure.",
         )
     with pytest.raises(ValueError, match="reason was not accepted"):
         record_terminal_outcome(_db(), thread_id=THREAD, subject_key=SUBJECT, outcome="dropped", reason=too_long)
@@ -365,6 +367,7 @@ def test_triage_and_outcome_run_through_the_continuity_tool(tmp_path: Path) -> N
     _record_manifest(db, _file_source(path))
     triage = {
         "subject_key": SUBJECT, "tier": "note", "cause": "process_gap", "new_work": "no",
+        "went_wrong": "It used an old figure.",
         "new_work_signal": None, "target_file": str(path),
     }
 

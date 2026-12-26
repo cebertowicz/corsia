@@ -90,6 +90,33 @@ def thread_place(db: sqlite3.Connection, thread_id: str) -> ThreadPlace:
     )
 
 
+class ClosedDestination(InvalidDecision):
+    """The answer's destination is behind a link to a file the agent can't open."""
+
+
+def open_destination(db: sqlite3.Connection, place: ThreadPlace, decision: Decision) -> Destination:
+    """Where this answer goes, refused when a link leads it to a file the agent can't open.
+
+    Everything that goes on to read or write the destination maps it here: the answer's
+    check, its Git check and the worker's save. The overflow file is judged with it,
+    because making room reads and writes that file too.
+    """
+    from core.context_links import LEFT_OUT, closed_links
+
+    destination = map_destination(place, decision)
+    if destination.path is None or place.tray is None:
+        return destination
+    files = [destination.path]
+    if destination.kind in ("context", "skill"):
+        overflow = placement_room.overflow_file(destination.kind, destination.path, place.reference_dir)
+        files += [overflow] if overflow is not None else []
+    if closed_links(files, root=place.tray.parent.parent, thread_id=place.thread_id, db=db):
+        raise ClosedDestination(
+            f"the place this lesson would go {LEFT_OUT}; choose another skill_name, q1 or q2"
+        )
+    return destination
+
+
 def history(db: sqlite3.Connection, thread_id: str, entry: dict[str, Any]) -> list[dict]:
     """Earlier decisions on the same subject, for the duplicate check (P5)."""
     from memory.checkpoint_search import search_checkpoints
@@ -145,7 +172,7 @@ def stage(
             originating_subjects=_originating_subjects(db, thread_id),
         )
         place = thread_place(db, thread_id)
-        destination = map_destination(place, decision)
+        destination = open_destination(db, place, decision)
         if require is not None and destination.kind not in _KINDS[require]:
             raise InvalidDecision(_REQUIRED[require])
         if destination.kind == "trial":
@@ -273,24 +300,15 @@ def _stage_trial(
 def _check_publishable(
     db: sqlite3.Connection, thread_id: str, entry: dict[str, Any], decision: Decision
 ) -> None:
-    """Refuse now what the worker would settle ``unplaced/p3-verbatim`` later.
-
-    The worker runs the same screen before filing; refused here, the author
-    rephrases in the same call instead of the lesson silently going nowhere.
-    """
+    """Refuse now what the worker would not publish, so the author can change it."""
     from core.placement_outcomes import entry_text
-    from core.placement_proposal import p3_problem, thread_user_names
+    from core.placement_proposal import unpublishable
 
-    names = thread_user_names(db, thread_id)
-    source = entry_text(entry)
-    for part, text in (("text", decision.text), ("rationale", decision.rationale)):
-        problem = p3_problem(text, source, names)
-        if problem:
-            raise InvalidDecision(
-                f"a proposal is published, and its {part} may not name a person "
-                f"or copy the lesson: {problem}. Rephrase it as an impersonal "
-                "rule and call again"
-            )
+    problem = unpublishable(
+        db, thread_id, entry_text(entry), text=decision.text, rationale=decision.rationale,
+    )
+    if problem:
+        raise InvalidDecision(problem)
 
 
 def load(answer: dict[str, Any]) -> tuple[Decision, Room | None]:

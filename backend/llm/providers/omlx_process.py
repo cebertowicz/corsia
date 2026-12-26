@@ -17,6 +17,8 @@ from typing import Any
 
 import psutil
 
+from infra.fs_durability import write_atomic
+from infra.process_start import start_time
 from llm.managed_omlx_binary import managed_omlx_executable, managed_omlx_install_error, omlx_command
 
 
@@ -48,6 +50,20 @@ def log_path(runtime_dir: Path, server_id: str) -> Path:
     return runtime_dir / f"omlx-{server_id}.log"
 
 
+def _is_recorded(proc: psutil.Process, record: dict[str, Any]) -> bool:
+    if "started" in record:
+        return start_time(proc) == record["started"]
+    return proc.create_time() == record["create_time"]  # an older build's record, before its first read here
+
+
+def _add_start_time(path: Path, record: dict[str, Any], proc: psutil.Process) -> None:
+    """Give an older build's record "started", so a server that kept running through an update is covered too."""
+    try:
+        write_atomic(path, json.dumps({**record, "started": start_time(proc)}).encode())
+    except OSError as exc:  # the server is still ours; the next read tries again
+        log.warning("oMLX record %s could not be updated: %s", path.name, exc)
+
+
 def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOwnerPid = PORT_OWNER_UNKNOWN,
              preserve_legacy: bool = False) -> int | None:
     """Return a live spawn record, preserving a legacy one unless a probe proves a mismatch."""
@@ -65,8 +81,10 @@ def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOw
         pid = record["pid"]
         if type(pid) is int and pid > 0:
             proc = psutil.Process(pid)
-            if (proc.create_time() == record["create_time"] and proc.is_running()
+            if (_is_recorded(proc, record) and proc.is_running()
                     and proc.status() != psutil.STATUS_ZOMBIE):
+                if "started" not in record and not preserve_legacy:
+                    _add_start_time(pid_path(runtime_dir, server_id), record, proc)
                 return pid
     except (OSError, ValueError, TypeError, KeyError, psutil.Error):
         pass
@@ -81,14 +99,15 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
-    """Bind the supervisor's spawn record to this process's creation time and, for a managed server, its build."""
+    """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
     try:
-        created = psutil.Process(pid).create_time()
+        proc = psutil.Process(pid)
+        created, started = proc.create_time(), start_time(proc)
     except psutil.Error:
         clear_pid(runtime_dir, server_id)
         return
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    record: dict[str, int | float | str] = {"pid": pid, "create_time": created}
+    record: dict[str, int | float | str] = {"pid": pid, "create_time": created, "started": started}
     if omlx_version is not None:
         record["omlx"] = omlx_version
     pid_path(runtime_dir, server_id).write_text(json.dumps(record))

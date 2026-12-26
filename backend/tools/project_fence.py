@@ -88,13 +88,24 @@ class Fence:
         ]
         return next((root for root in matches if root.local_only), matches[0] if matches else None)
 
-    def refusal(self, path: Path) -> str | None:
-        """The approved refusal naming a fenced project path, or None."""
+    def root_inside(self, folder: Path) -> FencedRoot | None:
+        """The strongest fenced root below a folder, by either form of its path."""
+        keys = {containment_key(Path(os.path.abspath(folder.expanduser()))), containment_key(canonical(folder))}
+        matches = [root for root, forms in self._root_keys if any(key_contains(key, form) for key in keys for form in forms)]
+        return next((root for root in matches if root.local_only), matches[0] if matches else None)
+
+    def refusal(self, path: Path, *, leasable: bool = True, named: str | None = None) -> str | None:
+        """The approved refusal naming a fenced project path, or None.
+
+        ``leasable=False`` is for a tool no host-access lease covers: the wording then says so
+        instead of offering a lease that would leave the call refused. ``named`` is what the caller
+        gave when it wasn't the path: a file's name often says what is in it.
+        """
         root = self.matching_root(path)
         if root is None:
             return None
         _event("refused", self.caller, local_only=root.local_only)
-        return refusal_copy(str(path), root.project, root.local_only, root.conductor)
+        return refusal_copy(named or str(path), root.project, root.local_only, root.conductor, leasable=leasable)
 
 
 def _drop_nested(roots: list[FencedRoot]) -> tuple[FencedRoot, ...]:
@@ -261,6 +272,41 @@ def fence_for_thread(thread_id: str | None, *, db=None) -> Fence:
         )
         roots.extend(FencedRoot(workspace / ".threads" / row["id"]) for row in agents)
     return Fence(_drop_nested(roots), thread_id)
+
+
+def setup_refusal(thread_id: str | None, *folders: str | Path, project_name: str | None = None, db=None) -> str | None:
+    """Why this agent may not set a project up with one of these folders, or None.
+
+    A project's agents reach every folder registered to it and other projects' agents don't, so
+    giving a project a folder that is, or holds, another project's would take it from that project.
+    ``project_name`` is a new project's name, which picks its folder under ``projects/``.
+    """
+    from infra.project_folder import project_folder
+
+    paths = [Path(folder) for folder in folders]
+    if project_name is not None:
+        try:
+            paths.append(project_folder(project_name))
+        except ValueError:
+            pass  # no such folder: creating the project refuses the name
+    if not thread_id or not paths:
+        return None
+    fence = fence_for_thread(thread_id, db=db)
+    for path in paths:
+        if refusal := fence.refusal(path, leasable=False):
+            return refusal
+        if (root := fence.root_inside(path)) is not None:
+            return f"`{path}` contains a folder outside your scope. {fence.refusal(root.path, leasable=False)}"
+    return None
+
+
+def fence_for_project(workspace: Path, db, project_id: str | None) -> Fence:
+    """Every Local only project but ``project_id``, for what is written to one project's readers, or to none's.
+
+    A folder no project claims has no id. It counts as Local only while such a project's folder is lost.
+    """
+    return Fence(tuple(_project_roots(
+        workspace, db, lambda project, local_only: local_only and (project is None or project != project_id))))
 
 
 def fence_for_local_mcp(*, db=None) -> Fence:

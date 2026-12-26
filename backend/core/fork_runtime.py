@@ -116,16 +116,33 @@ def forget(fork_id: str, task: asyncio.Task) -> None:
             logger.error("fork %s ended with an exception", fork_id, exc_info=error)
 
 
-async def shutdown_forks() -> None:
-    """Cancel and join every live disposable fork before provider shutdown."""
+def cancel_forks() -> tuple[tuple[str, ForkHandle], ...]:
+    """Tell every live disposable fork to end, and return them."""
     active = tuple(handles.items())
     for _fork_id, handle in active:
         handle.cancel_event.set()
+    return active
+
+
+async def shutdown_forks() -> None:
+    """Cancel and join every live disposable fork before provider shutdown.
+
+    One fork's failed shutdown handler never skips another fork's handler or the join;
+    the first failure is raised once every fork has ended.
+    """
+    active = cancel_forks()
+    failure: Exception | None = None
     for fork_id, handle in active:
-        await handle.kind.shutdown_handler(fork_id)
+        try:
+            await handle.kind.shutdown_handler(fork_id)
+        except Exception as error:
+            logger.warning("fork %s shutdown handler failed: %s", fork_id, error)
+            failure = failure or error
     await asyncio.gather(
         *(handle.task for _fork_id, handle in active), return_exceptions=True,
     )
+    if failure is not None:
+        raise failure
 
 
 def fork_task_count() -> int:

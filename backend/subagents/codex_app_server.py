@@ -18,7 +18,8 @@ from subagents import codex_app_server_notifications as notifications
 from subagents.codex_app_server_errors import CodexAppServerError
 from subagents.codex_app_server_reader import read_app_server
 from subagents.codex_tool_requests import ToolRequests
-from subagents.codex_process import CodexProcessGroup, cancel_reader_bounded, signal_process
+from infra.process_group import OwnedProcessGroup
+from subagents.codex_process import cancel_reader_bounded, signal_process
 from subagents.codex_dynamic_tools import dynamic_tool_values as _dynamic_tool_values
 from subagents.codex_dynamic_tools import execute_dynamic_tool
 from subagents.codex_dynamic_tools import dynamic_tool_response as _dynamic_tool_rejection
@@ -112,7 +113,7 @@ class CodexAppServerSession:
         self._on_raw_message = on_raw_message
         self._closing = False
         self._proc: asyncio.subprocess.Process | None = None
-        self._process_group: CodexProcessGroup | None = None
+        self._process_group: OwnedProcessGroup | None = None
         self._reader: asyncio.Task | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._pending_methods: dict[int, str] = {}
@@ -142,6 +143,11 @@ class CodexAppServerSession:
         """Expose the exact provider Turn currently owned by this session."""
         return self._active_turn_id
 
+    @property
+    def closing(self) -> bool:
+        """Whether a stop has begun; the process can still be exiting, but takes no new turn."""
+        return self._closing
+
     def build_cmd(self) -> list[str]:
         from subagents.codex_launch_policy import build_cmd
 
@@ -165,10 +171,7 @@ class CodexAppServerSession:
 
     def retain_completed_tool_failure(self, error: BaseException) -> None:
         """Latch ordered completed results for the existing transport-exit owner."""
-        from tools.recorded_call import (
-            CompletedToolFailure,
-            combine_completed_failures,
-        )
+        from tools.recorded_call import CompletedToolFailure, combine_completed_failures
 
         if not isinstance(error, CompletedToolFailure):
             raise TypeError("terminal tool failure must retain completed results")
@@ -220,7 +223,7 @@ class CodexAppServerSession:
         if self._closing:
             raise RuntimeError("Codex app-server terminated before process spawn")
         from infra.db_async import run_in_db
-        from subagents.codex_confinement import prepare_launch, verify_version
+        from subagents.codex_confinement import assert_captured_launch, prepare_launch, verify_version
 
         await run_in_db(prepare_launch, self)
         if self.confined:
@@ -240,7 +243,7 @@ class CodexAppServerSession:
             start_new_session=os.name == "posix",
         )
         if os.name == "posix":
-            self._process_group = CodexProcessGroup(self._proc.pid)
+            self._process_group = OwnedProcessGroup(self._proc.pid)
         if self._closing:
             await self.terminate()
             raise RuntimeError("Codex app-server terminated during process spawn")
@@ -249,6 +252,7 @@ class CodexAppServerSession:
         await self._initialize()
         if self.control_only:
             return True
+        await assert_captured_launch(self)
         await self._start_or_resume_thread()
         if self.task is not None:
             return await self.start_turn(
@@ -358,8 +362,7 @@ class CodexAppServerSession:
             params["excludeTurns"] = True
             method = "thread/resume"
         else:
-            # Dynamic tools register only on thread/start. Flatten the registry's
-            # OpenAI-nested shape into Codex DynamicToolSpec objects.
+            # Only thread/start registers dynamic tools, as flat DynamicToolSpec objects.
             if self.dynamic_tools:
                 params["dynamicTools"] = ev.to_dynamic_tool_specs(self.dynamic_tools)
             params["environments"] = []
@@ -565,7 +568,7 @@ class CodexAppServerSession:
         Returning True on an unconfirmed interrupt let callers start a new
         turn beside a still-streaming one (the 2026-07-09 concurrent-turn
         cascades). On timeout the turn stays active and the caller must
-        hard-preempt (kill the process) instead.
+        not start another turn beside it.
         """
         if not self.thread_id:
             return False
@@ -575,7 +578,7 @@ class CodexAppServerSession:
             # be emitting (the active id clears at the START of the completion
             # handler; waiters resolve at the END). True here must mean "no
             # live turn AND its terminal is fully committed", otherwise the
-            # caller hard-preempts a healthy session and writes a bogus
+            # caller terminates a healthy session and writes a bogus
             # interrupted marker beside the real terminal.
             pending = [f for f in self._completed_turns.values() if not f.done()]
             if pending:
@@ -595,9 +598,7 @@ class CodexAppServerSession:
             try:
                 await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning(
-                    "codex_app_server: interrupt did not complete in %ss", timeout
-                )
+                log.warning("codex_app_server: interrupt did not complete in %ss", timeout)
                 return False
         self._active_turn_id = None
         return True

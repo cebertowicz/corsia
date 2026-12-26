@@ -53,7 +53,7 @@
 			<span
 				class="progress"
 				class:oversize={!!plan.oversize}
-				title={plan.oversize ? `This plan has more than ${plan.oversize.budget} open tasks. Use Mark done or Won’t do on any that don’t need doing.` : undefined}
+				title={plan.oversize ? `This plan has more than ${plan.oversize.budget} open tasks. Use Done or Won’t do on any that don’t need doing.` : undefined}
 			>{plan.progress.open_above} left</span>
 		{/if}
 		{#if error}<span class="lifecycle-error" role="alert" title={error}>{error}</span>{/if}
@@ -80,7 +80,7 @@
 	.progress { color: var(--text-tertiary); font-size: var(--text-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.progress.oversize { text-decoration: underline dotted; cursor: help; }
 	.lifecycle-error {
-		min-width: 0; overflow: hidden; color: var(--red); font-size: var(--text-caption);
+		min-width: 0; overflow: hidden; color: var(--red-text); font-size: var(--text-caption);
 		text-overflow: ellipsis; white-space: nowrap;
 	}
 </style>

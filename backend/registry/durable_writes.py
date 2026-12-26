@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import logging
 from pathlib import Path
@@ -231,18 +232,18 @@ def _validated_intent_paths(
             f"Durable write intent {row['id']} has an invalid source path."
         )
     if row["operation"] == "promote":
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT project_id FROM threads WHERE id=?",
             (row["actor_thread_id"],),
         ).fetchone()
-        if session is None or source is None:
+        if thread_row is None or source is None:
             raise RuntimeError(
                 f"Durable promotion intent {row['id']} lost its owning thread."
             )
         scope_root, _project_id = _scope_root(
             workspace=workspace,
             thread_id=row["actor_thread_id"],
-            project_id=session["project_id"],
+            project_id=thread_row["project_id"],
             direct_user=False,
             db=db,
         )
@@ -501,7 +502,7 @@ def write_text(
     origin: registration_writer.RegistrationOrigin | None = None,
     notify: bool = True,
     expected_sha256: str | None = None,
-    suppress_feedback: bool = False,
+    suppress_feedback: bool = False, workflows: Callable | None = None,
 ) -> dict | WriteAuthority | None:
     """Publish governed shared text; for any other write, return the ownership decision to report.
 
@@ -524,8 +525,7 @@ def write_text(
             direct_user=direct_user,
             db=db,
             proposed_content=encoded,
-            owner=owner,
-            update_trigger=update_trigger,
+            owner=owner, update_trigger=update_trigger, workflows=workflows,
         )
         if shared is None:
             return write_authority_unless_promoted(

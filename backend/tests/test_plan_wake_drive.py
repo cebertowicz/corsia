@@ -337,6 +337,7 @@ def test_a_codex_childs_turn_end_drives_the_parent_it_woke(
     """The Codex seam reaches the same drive, for a failed and a finished Turn."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from tests.test_external_harness_plan_liveness import (
         _bind_active_turn,
         _deliver_codex_terminal,
@@ -352,7 +353,7 @@ def test_a_codex_childs_turn_end_drives_the_parent_it_woke(
     _bind_active_turn(live, "worker", metadata={"sender_kind": "agent", "from_thread": "parent"})
 
     _run(_deliver_codex_terminal(
-        codex_runtime._make_on_event(live, "worker", MagicMock()), event, live,
+        codex_turn_spawn._make_on_event(live, "worker", MagicMock()), event, live,
     ))
 
     woken = [row["id"] for row in wakes(lineage)]
@@ -379,7 +380,9 @@ async def test_deleting_a_delegated_child_drives_the_parent_it_woke(
     from api import thread_mutations
 
     delegated(lineage)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         thread_mutations.runtime_boundary, "quiesce_thread_runtimes", AsyncMock(),
     )

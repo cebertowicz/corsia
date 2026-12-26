@@ -60,12 +60,12 @@ export class BrowserPaneInput {
 	}
 
 	press(event: PointerPosition, point: PanePoint): void {
-		if (this.pressed !== null || this.touch) return;
+		if (this.pressed !== null) return;
 		this.flush();
-		if (event.pointerType === 'touch') {
-			this.touch = { start: event, last: event, point, dragging: false };
-			return;
-		}
+		// Any new press replaces a touch still held. The pane passes on only the primary finger, so a new one means the last
+		// has lifted, even if its end never arrived; an end that comes late must not click while another press is under way.
+		this.touch = event.pointerType === 'touch' ? { start: event, last: event, point, dragging: false } : null;
+		if (this.touch) return;
 		this.mouse('mouseMoved', point);
 		this.pressedButton = event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left';
 		this.pressed = event.pointerId;

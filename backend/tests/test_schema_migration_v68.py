@@ -5,9 +5,8 @@ from __future__ import annotations
 from contextlib import closing
 import sqlite3
 
-from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 
 def _tables(db: sqlite3.Connection) -> set[str]:
@@ -17,30 +16,12 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     }
 
 
-def test_schema_67_upgrades_to_current_without_changing_existing_state() -> None:
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        db.execute("DROP TABLE managed_process_retirements")
-        db.execute("DROP TABLE managed_process_handles")
-        db.execute(
-            "INSERT INTO settings(key,value,updated_at) VALUES ('sentinel','kept','t')"
-        )
-        db.execute("PRAGMA user_version=67")
-        db.commit()
-
-        result = migrate_to_current(db, 68)
-
-        assert SCHEMA_VERSION == 229
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True,
-            67,
-            68,
-        )
+def test_an_upgraded_database_has_the_managed_process_tables_and_its_settings() -> None:
+    assert_upgrade_matches_fresh("managed_process_handles", "managed_process_retirements")
+    with closing(upgraded_v041()) as db:
         assert {
             "managed_process_handles",
             "managed_process_retirements",
         } <= _tables(db)
-        assert db.execute(
-            "SELECT value FROM settings WHERE key='sentinel'"
-        ).fetchone()[0] == "kept"
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 68
+        assert db.execute("SELECT value FROM settings WHERE key='timezone'").fetchone()[0] == '"America/Denver"'
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION

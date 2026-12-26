@@ -39,12 +39,15 @@ def wake_page_holder(db, node_id: str, landed: list[tuple[Any, list[dict[str, An
     if len(contexts) > 1:
         from prompts.plan_tools import bounded_text
         roots = dict.fromkeys(str(item["parent_id"]) for _batch, item in person if item.get("thread_context"))
+        page = batch_value(landed[0][0], "artifact_id")
         marker = '… threads cut; read each with ' + ', '.join(
-            f'doc_comments_list(comment_id="{root}")' for root in roots
+            f'doc_comments_list(artifact_id="{page}", comment_id="{root}")' for root in roots
         )
-        if len(marker.encode("utf-8")) > person_input.WORDS_MAX_BYTES:
-            marker = '… threads cut; read them with doc_comments_list per thread'
-        contexts = [bounded_text("\n\n".join(contexts), person_input.WORDS_MAX_BYTES,
+        if len(marker.encode("utf-8")) > person_input.THREAD_CONTEXT_MAX_BYTES:
+            # Never the whole document's threads: an agent tagged from another project may read only its own.
+            marker = ('… threads cut; read each with '
+                      f'doc_comments_list(artifact_id="{page}", comment_id="<id of the comment on it>")')
+        contexts = [bounded_text("\n\n".join(contexts), person_input.THREAD_CONTEXT_MAX_BYTES,
                                  measure=lambda value: len(value.encode("utf-8")), marker=marker)]
 
     def blocks(part: list[tuple[Any, dict[str, Any]]]) -> str:

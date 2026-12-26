@@ -182,7 +182,12 @@ The admitted app-server versions have no full model-tool readback. The credentia
 integration capture checks the entire outgoing model request's tools array,
 including hosted entries, on cold start and process resume for each admitted
 version. An uncaptured Codex version refuses confined launches until CORSIA
-updates and repeats that proof (`backend/subagents/codex_versions.py`).
+updates and repeats that proof (`backend/subagents/codex_versions.py`). Before
+it opens or resumes a thread, a confined launch also asks the app-server which
+features are on and which settings it resolved. It refuses unless the features
+are that version's defaults or fewer, with everything CORSIA turns off still
+off, and the settings it compares are the captured ones
+(`backend/subagents/codex_confinement.py`).
 
 ### Foreground shell invocation identity
 
@@ -352,9 +357,9 @@ updates one statement per level up to the root. The fold count always
 propagates; done, failed, closed and in-work counts stop at a retired node. It
 never writes `revision` or `updated_at`, and the plan revision trigger ignores
 these columns. `plans/aggregates_rebuild.py` computes the same figures from
-scratch (the schema 106 backfill and test fixtures), and
-`plans/aggregates_recount.py` is the independent check both must equal. The
-migration asserts it before committing, and the tests use it as their oracle.
+scratch for the test fixtures, and
+`plans/aggregates_recount.py` is the independent check both must equal, which
+the tests use as their oracle.
 
 The server alone decides what folds. A pane read reports, per listed level, how
 many folded rows sit beneath it and how many it left out
@@ -412,8 +417,7 @@ schedules a task instead (`plans/scheduled_wait.py`): `arm_watch` with a
 `reason` and a deadline, any distance out, arms an ordinary watch whose
 `watch_armed` event carries `scheduled.reason`. The row reads the date, then
 the reason, and when the deadline passes the watch-expiry wake names the task,
-how long it was set aside and why. Schema 59 moved every open pause an agent
-had placed on its own plan to such a schedule, spread over the following week.
+how long it was set aside and why.
 
 ### Every wait ends
 
@@ -424,10 +428,7 @@ ends it otherwise: 24 hours when none is named (or the deadline of the same
 wait already armed on the task), and a deadline past 7 days is cut to 7 days
 with the reason in the reply. An event wait with no artifact is still
 refused. Its row reads "Waiting for <event> until <deadline>", and its expiry
-wake says the event did not arrive and what to do. Schema 60 gave every armed
-plan event wait a deadline in place (`automation/watch_deadline.py`), keeping
-its id and writing `watch_deadline_given` under `migration.59_to_60`, which
-tells no one (`plans.plan_events.from_schema_step`).
+wake says the event did not arrive and what to do.
 
 A delegated worker that stops while its only open work is held by the user
 sends its parent one `plan.child_stopped_on_user` wake
@@ -734,7 +735,9 @@ Its dollars are API-equivalent, for the model each call's turn ran
 (`core/measurement_pricing.py`); a local-model call carries no dollars and is
 not counted in `unpriced_calls`, and every other unpriced call is, including one to
 an External endpoint with no list rate, whose charge is unknown (plan cost reads
-count that call as neither priced nor unknown). The authenticated HTTP route and agent tool
+count that call as neither priced nor unknown). Its `cache_write_1h` is the part of
+`cache_write` recorded as kept 1 hour, null for a window that ends before the first
+recorded split. The authenticated HTTP route and agent tool
 call that same service; the agent tool gets its current thread from the tool
 registry, never from model arguments. The service opens a dedicated SQLite
 `mode=ro`, `query_only` connection, binds actor and rows to one read snapshot,

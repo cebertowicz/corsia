@@ -33,6 +33,7 @@ _RESERVED_EXECUTION_PREFIXES = (
     "_lease_",
     "_checkpoint_",
     "_review_",
+    "_reader_",
 )
 
 # Tool names (resolved, post-dispatch) whose own execution enters
@@ -56,11 +57,11 @@ class ToolRegistry(ToolStore):
 
     async def execute(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
-        review_reader_model: str | None = None) -> str:
-        """Execute a tool with optional backend-owned review scope."""
+        reader_model: str | None = None) -> str:
+        """Execute a tool; only the backend sets the review request and the model that reads the result."""
         try:
             result = sanitize_result(await self._execute_unredacted(
-                name, params, review_request_id=review_request_id, review_reader_model=review_reader_model,
+                name, params, review_request_id=review_request_id, reader_model=reader_model,
             ))
             if isinstance(result, ConnectedAppResult):
                 from registry.tool_result_observation import observe_in_db
@@ -202,18 +203,19 @@ class ToolRegistry(ToolStore):
         return tool
 
     @staticmethod
-    def _execution_params(model_params, thread_context, name, review_request_id, review_reader_model):
+    def _execution_params(model_params, thread_context, name, review_request_id, reader_model):
         """Add trusted execution scope only after model arguments are validated."""
         execution_params = inject_context(model_params, thread_context, tool_name=name)
         if review_request_id is not None:
             execution_params["_review_request_id"] = review_request_id
-            if name == 'doc_comments_list':
-                execution_params['_review_reader_model'] = review_reader_model
+        # A comment side run names its model too, with no review request.
+        if name == 'doc_comments_list' and (review_request_id is not None or reader_model is not None):
+            execution_params['_reader_model'] = reader_model
         return execution_params
 
     async def _execute_unredacted(
         self, name: str, params: dict[str, Any], *, review_request_id: str | None = None,
-        review_reader_model: str | None = None,
+        reader_model: str | None = None,
     ) -> str:
         """Execute once, a ``tool_call`` as the tool it names; the boundary sanitizes."""
         name, params, dispatcher = resolve_dispatch(name, params)
@@ -235,17 +237,19 @@ class ToolRegistry(ToolStore):
                 return await tool.execute(name=TOOL_CALL)
 
             # Stamped from the tool this call ran: every string it returns carries it.
-            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span)
+            result = await self._run_tool(tool, name, params, dispatcher, review_request_id, reader_model, _tool_span)
             return with_connected_app_stamp(tool, result)
 
-    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, review_reader_model, _tool_span) -> str:
+    async def _run_tool(self, tool, name, params, dispatcher, review_request_id, reader_model, _tool_span) -> str:
         """Validate, authorize and run one resolved tool; errors it does not author keep the hint."""
         _HINT = "\n\n[Analyze the error above and try a different approach.]"
         # A tool that states its own remedy gets no generic hint on the
         # errors it authors: its schema violations and its refusals name
         # the exact fix, and "try a different approach" contradicts them.
-        # Errors this registry authors below - identity, drain, an
-        # unhandled exception - are not the tool's, and keep the hint.
+        # Errors this registry authors below - identity, an unhandled
+        # exception - are not the tool's, and keep the hint. A failure whose
+        # text doesn't start with "Error" gets none: typing a verdict
+        # doesn't change what the agent reads.
         _hint_suffix = "" if tool.self_describing_errors else _HINT
         try:
             model_params = tool.decode_string_arguments(
@@ -264,14 +268,14 @@ class ToolRegistry(ToolStore):
                 return identity_error + _HINT
             if thread_context is None:
                 return (
-                    "Error: Tool execution session identity is unavailable."
+                    "Error: Tool execution thread identity is unavailable."
                     + _HINT
                 )
             reach_refusal = await mcp_reach_refusal(tool, thread_context)
             if reach_refusal is not None:
                 return reach_refusal
             execution_params = self._execution_params(
-                model_params, thread_context, name, review_request_id, review_reader_model,
+                model_params, thread_context, name, review_request_id, reader_model,
             )
 
             drain_refusal = await self._restart_drain_refusal(
@@ -284,7 +288,7 @@ class ToolRegistry(ToolStore):
                 tool, name, model_params, execution_params, thread_context,
             )
             if is_error_result(result):
-                return carry_failure(result, result + _hint_suffix)
+                return carry_failure(result, result + (_hint_suffix if result.startswith("Error") else ""))
             set_attrs(_tool_span, {
                 "tool.result_size_chars": len(result) if isinstance(result, str) else 0,
             })
@@ -307,7 +311,7 @@ class ToolRegistry(ToolStore):
         if not isinstance(thread_id, str) or not thread_id:
             return (
                 None,
-                "Error: Tool execution requires an exact current session identity.",
+                "Error: Tool execution requires an exact current thread identity.",
             )
         turn_identity = state._current_turn_identity.get(None)
         if turn_identity is not None and not isinstance(
@@ -360,7 +364,7 @@ class ToolRegistry(ToolStore):
         if not context or not context.get("user_id"):
             return (
                 None,
-                "Error: Tool execution session identity is unavailable.",
+                "Error: Tool execution thread identity is unavailable.",
             )
         if not turn_is_active:
             return (

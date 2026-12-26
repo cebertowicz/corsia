@@ -13,6 +13,7 @@ import json
 import sqlite3
 
 import pytest
+from tests.v041_database import fresh_database, upgraded_v041
 
 _QUEUED = (
     "INSERT INTO messages "
@@ -22,54 +23,17 @@ _QUEUED = (
 )
 
 
-def _schema_sixteen_database() -> sqlite3.Connection:
-    """A v16 database: queued inputs carry no collected condition."""
-    from infra.schema import SCHEMA_SQL
-
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    db.executescript(SCHEMA_SQL)
-    db.execute(
-        "INSERT INTO threads (id,user_id,created_at,updated_at) "
-        "VALUES ('owner','user-1','t','t')"
-    )
-    db.execute("ALTER TABLE messages DROP COLUMN continuation_condition")
-    db.execute(_QUEUED, ("input-1", 1))
-    db.execute("PRAGMA user_version=16")
-    db.commit()
-    return db
-
-
-def _migrated() -> sqlite3.Connection:
-    from infra.database_migrations import migrate_to_current
-
-    db = _schema_sixteen_database()
-    result = migrate_to_current(db, 17)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 16, 17)
-    return db
-
-
 def test_fresh_schema_is_current_version() -> None:
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 229
+    assert SCHEMA_VERSION == 235
 
 
-def test_an_already_queued_input_keeps_its_row_and_gains_no_condition() -> None:
-    db = _migrated()
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_the_column_holds_a_condition_object_and_refuses_anything_else(build) -> None:
+    db = build()
     try:
-        row = db.execute(
-            "SELECT delivery_state,continuation_condition FROM messages WHERE id='input-1'",
-        ).fetchone()
-
-        assert (row["delivery_state"], row["continuation_condition"]) == ("queued", None)
-    finally:
-        db.close()
-
-
-def test_the_column_holds_a_condition_object_and_refuses_anything_else() -> None:
-    db = _migrated()
-    try:
+        db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('owner','user-1','t','t')")
         db.execute(_QUEUED, ("input-2", 2))
         db.execute(
             "UPDATE messages SET continuation_condition=? WHERE id='input-2'",

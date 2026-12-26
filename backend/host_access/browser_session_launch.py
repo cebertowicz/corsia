@@ -13,15 +13,14 @@ import contextlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from host_access import (browser_cdp, browser_cli, browser_copy_state, browser_executables,
-                         browser_identity as identity, browser_launch)
+from host_access import (browser_cdp, browser_chrome_choice, browser_cli, browser_copy_state, browser_executables,
+                         browser_grant_effects, browser_identity as identity, browser_launch)
 
 logger = logging.getLogger(__name__)
 # Restoring the copied sign-in into the copy's browser before its first action; past this the copy's launch
@@ -56,10 +55,9 @@ async def _acquire_owner_lock(owner: Any) -> None:
 
 
 async def pin_native(owner: Any, *, changed_message: str) -> None:
-    """Resolve and pin both native executables before session admission."""
-    from host_access.browser_session_state import BrowserSetupError
+    """Resolve and pin agent-browser before session admission; browser_chrome_choice picks the Chrome at admission."""
     async with owner._native_lock:
-        try:
+        with browser_chrome_choice.setup_errors():
             path, fingerprint = await asyncio.to_thread(browser_cli.resolve_native, owner.binary)
             if owner._native is not None:
                 if (path, fingerprint) != owner._native_source:
@@ -81,19 +79,9 @@ async def pin_native(owner: Any, *, changed_message: str) -> None:
             version = browser_cli.admitted_version(result.stdout)
             if await asyncio.to_thread(browser_cli.resolve_native, owner.binary) != source_identity:
                 raise identity.BrowserIdentityChanged(changed_message)
-            chrome, source = await select_chrome(owner, path)
-            user_agent = browser_launch.user_agent(await asyncio.to_thread(browser_launch.chrome_major, chrome))
             await asyncio.to_thread(prepare_directories)
             owner._native_source = source_identity
             owner._native = browser_cli.NativeExecutable(path, fingerprint, version)
-            owner._chrome = chrome
-            owner._user_agent = user_agent
-            logger.info("managed Chrome resolved from %s (%s)", chrome, source)
-        except identity.BrowserIdentityError as exc:
-            # Setup refusal precedes admission; it never enters cleanup state.
-            raise BrowserSetupError(str(exc)) from exc
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise BrowserSetupError("Shared browser setup could not complete; try browser setup again") from exc
 
 
 async def start_chrome(owner: Any, runtime: Any) -> None:
@@ -115,7 +103,7 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
-        record=(owner.socket_dir, runtime.record.session))
+        record=(owner.socket_dir, runtime.record.session), site_profile=runtime.record.site_profile)
     runtime.chrome.release_stream()
     if runtime.record.profile:
         from host_access.browser_grant_cleanup import recover_launch
@@ -164,8 +152,23 @@ async def close_after_failure(runtime: Any, cause: BaseException | None = None) 
         return BrowserSessionCleanupError("managed Chrome cleanup could not be verified")
 
 
-async def resolve_profile(thread_id: str) -> tuple[str | None, str | None]:
-    """Resolve the saved profile and any notice about platform availability."""
+async def session_profiles(owner: Any, thread_id: str) -> tuple[str | None, str | None, str | None, bool]:
+    """The profile to launch on, its notice, the owner's profile the session's grants are recorded under, and
+    whether this browser stands in for one on that profile (never for a thread with no known owner)."""
+    fallback = await browser_chrome_choice.for_new_session(owner)
+    profile, notice = await resolve_profile(thread_id, fallback=fallback)
+    site_profile = await browser_grant_effects.session_profile(thread_id, profile, fallback=fallback)
+    return profile, notice, site_profile, fallback and site_profile is not None
+
+
+async def resolve_profile(thread_id: str, *, fallback: bool = False) -> tuple[str | None, str | None]:
+    """Resolve the saved profile, or None with a notice when this browser starts on a throwaway one.
+
+    ``fallback``: the downloaded Chrome stands in for the installed one. Either of the two, opened on a profile
+    the other wrote, deletes every cookie in it (#3965), so the stand-in never opens the saved profile.
+    """
+    if fallback:
+        return None, _SIGNIN_MISSED
     profile = await asyncio.to_thread(browser_launch.profile_dir, thread_id)
     if profile is not None and sys.platform == "linux":
         return None, "Saved sign-in isn't available on Linux. This browser starts signed out and forgets sign-ins when it closes."
@@ -367,29 +370,3 @@ async def apply_kept_signins(runtime: Any) -> None:
     except (OSError, ValueError):
         # The cookies are in the browser; a file left behind is applied again, harmlessly, next launch.
         logger.warning("applied browser sign-ins could not be cleared from the kept file", exc_info=True)
-
-
-async def select_chrome(owner: Any, agent_browser: str) -> tuple[str | None, str]:
-    """The Chrome agent-browser launches; with none installed, fetch agent-browser's own first."""
-    chrome, source = await asyncio.to_thread(browser_cli.chrome_executable)
-    if sys.platform == "darwin":
-        from host_access import browser_download
-        if chrome is None:
-            chrome = await asyncio.to_thread(browser_cli.downloaded_chrome_executable)
-        if chrome is not None:
-            try:
-                return await asyncio.to_thread(browser_executables.trusted_chrome, chrome), source
-            except identity.BrowserIdentityError:
-                logger.info("installed Chrome could not be authenticated; using private download")
-        return await browser_download.install(agent_browser, owner.socket_dir), "private-download"
-    if source == "default" and await asyncio.to_thread(browser_cli.chrome_download_missing):
-        # No Chrome on this Mac: agent-browser's own install fetches Chrome for Testing
-        # into the person's home, with no admin step.
-        install = await owner._invoke((agent_browser, "install"), timeout=browser_cli.CHROME_INSTALL_TIMEOUT)
-        if install.completion != "exited" or install.timed_out or install.returncode:
-            logger.warning("agent-browser install failed: completion=%s timed_out=%s exit=%s stderr=%s",
-                           install.completion, install.timed_out, install.returncode, (install.stderr or "")[-500:])
-            raise identity.BrowserIdentityError(
-                "agent-browser could not download its browser (Chrome for Testing); "
-                "try again, and tell the person if it keeps failing")
-    return chrome, source

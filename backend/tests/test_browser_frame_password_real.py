@@ -127,6 +127,14 @@ async def _until(check, seconds: float = 15):
         await asyncio.sleep(0.2)
 
 
+async def _fields_of(endpoint: str, kinds: set[str]) -> list[dict]:
+    """The field boxes, once the page and its frames have loaded and show exactly these kinds of field."""
+    async def shown() -> list[dict] | None:
+        fields = (await browser_text_fields.probe_fields(endpoint, 800, 600))[0]
+        return fields if {field['kind'] for field in fields} == kinds else None
+    return await _until(shown)
+
+
 async def _element_box(endpoint: str, element: str) -> dict:
     async with browser_cdp.CdpClient(endpoint) as cdp:
         rect = await cdp.call("Runtime.evaluate", returnByValue=True, expression=(
@@ -159,9 +167,7 @@ async def test_touch_field_boxes_contain_no_page_content_on_real_chrome():
                 <div id=host style='position:absolute;left:10px;top:50px'></div>
                 <iframe style='position:absolute;left:10px;top:100px;width:200px;height:80px' srcdoc='<input type=tel>'></iframe>`;
                 document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<input type=search>';""")
-        await asyncio.sleep(0.2)
-        fields = (await browser_text_fields.probe_fields(endpoint, 800, 600))[0]
-        assert {field['kind'] for field in fields} == {'email', 'search', 'tel'}
+        fields = await _fields_of(endpoint, {'email', 'search', 'tel'})
         assert all(set(field) == {'x', 'y', 'width', 'height', 'kind'} for field in fields)
         assert all(value not in json.dumps(fields) for value in ('private-value', 'private-name', 'private-id', 'private-placeholder', 'private-label'))
         for event_type in ('mouseMoved', 'mousePressed', 'mouseReleased'):
@@ -176,9 +182,7 @@ async def test_touch_field_boxes_contain_no_page_content_on_real_chrome():
             await cdp.call('Runtime.evaluate', expression='document.activeElement.blur()')
         assert (await browser_text_fields.probe_fields(endpoint, 800, 600))[1] is None
     with _sites('form') as url, _chrome(url) as endpoint:
-        await asyncio.sleep(0.5)
-        fields = (await browser_text_fields.probe_fields(endpoint, 800, 600))[0]
-        assert {field['kind'] for field in fields} == {'text', 'password'}
+        fields = await _fields_of(endpoint, {'text', 'password'})
         assert next(field for field in fields if field['kind'] == 'password')['y'] >= 60
 
 

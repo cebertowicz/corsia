@@ -1,7 +1,7 @@
 """Project and thread query tools.
 
-Contains GetThreadHistoryTool, ListProjectsTool, and SetConversationProjectTool
-for retrieving thread messages and managing project associations.
+Contains GetThreadHistoryTool, ListProjectsTool, and ProjectReposTool
+for retrieving thread messages and reading projects.
 """
 
 from typing import Any
@@ -10,7 +10,7 @@ from core.message_display import durable_row_text, with_model_switch_actor
 from core.reply_context import with_comment_lines
 from core.registered_repos import format_registered_repo_policy
 from infra.db_async import run_in_db
-from infra.passive_changes import append_agent_roster_transition
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.query_helpers import (
     format_projects_list,
@@ -161,9 +161,9 @@ class GetThreadHistoryTool(Tool):
         from infra.thread_confinement import RestrictedRead
 
         if isinstance(rows, RestrictedRead):
-            return rows.reason
+            return ToolResultText(rows.reason, failed=True)
         if isinstance(rows, str):
-            return rows
+            return ToolResultText(rows, failed=True)
         if not rows:
             return f"No messages found in thread '{thread_id}'"
         if not oldest_first:
@@ -269,116 +269,3 @@ class ProjectReposTool(Tool):
         for name in sorted(policies):
             lines.append(f"- {format_registered_repo_policy(name, policies[name])}")
         return "\n".join(lines)
-
-
-class SetConversationProjectTool(Tool):
-    """Attach or detach a conversation to/from a project."""
-
-    @property
-    def name(self) -> str:
-        return "conversation_set_project"
-
-    @property
-    def description(self) -> str:
-        return (
-            "Attach a conversation to a project, or detach it. "
-            "When a conversation is attached to a project, the agent gets project-scoped context "
-            "(PROJECT.md, BRIEF.md, working files) loaded into every turn.\n\n"
-            "USE THIS when:\n"
-            "- Starting work on a project in a conversation\n"
-            "- The user says 'this is for project X'\n"
-            "- You need project context loaded automatically\n\n"
-            "To detach, pass project_id as null."
-        )
-
-    @property
-    def parameters(self) -> dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "conversation_id": {
-                    "type": "string",
-                    "description": "The conversation thread ID to update. Use the current Chat ID from runtime context.",
-                },
-                "project_id": {
-                    "type": ["string", "null"],
-                    "description": "Project ID to attach to, or null to detach.",
-                },
-            },
-            "required": ["conversation_id"],
-        }
-
-    async def execute(
-        self, conversation_id: str, project_id: str | None = None, **kwargs: Any
-    ) -> str:
-        from infra.database import write_transaction
-        from infra.time import utc_now_iso
-
-        def _query():
-            with write_transaction(
-                None, scope="conversation_set_project"
-            ) as db:
-                conv = db.execute(
-                    "SELECT * FROM threads WHERE id = ?", (conversation_id,)
-                ).fetchone()
-                if not conv:
-                    return "not_found", None, None, False
-
-                project_name = None
-                if project_id:
-                    proj = db.execute(
-                        "SELECT id, name FROM projects WHERE id = ?", (project_id,)
-                    ).fetchone()
-                    if not proj:
-                        return "project_not_found", None, None, False
-                    project_name = proj["name"]
-
-                now = utc_now_iso()
-                changed = project_id != conv["project_id"]
-                if changed:
-                    from infra.project_fence import record_local_only_cut
-
-                    record_local_only_cut(db, thread_id=conversation_id, from_project_id=conv["project_id"])
-                db.execute(
-                    "UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ?",
-                    (project_id, now, conversation_id),
-                )
-                from connections.account_holds import refresh_thread_holds
-
-                refresh_thread_holds(conversation_id, db=db)
-                if changed:
-                    from plans.public import rehome
-
-                    rehome(conversation_id, db=db)
-                    updated = dict(conv)
-                    updated["project_id"] = project_id
-                    append_agent_roster_transition(
-                        db,
-                        before=conv,
-                        after=updated,
-                        summary=f"Agent responsibility map updated: {conv['title'] or 'Untitled'}",
-                    )
-                return "ok", dict(conv), project_name, changed
-
-        status, conv, project_name, changed = await run_in_db(_query)
-
-        if status == "not_found":
-            return f"Conversation '{conversation_id}' not found"
-        if status == "project_not_found":
-            return f"Project '{project_id}' not found"
-        if changed:
-            from thread.runtime_boundary import post_context_boundary_effects
-
-            await post_context_boundary_effects(
-                conversation_id,
-                user_id=None,
-                reason="thread_context_changed",
-            )
-
-        if project_id:
-            return (
-                f"Conversation '{conv['title']}' attached to project '{project_name}'. "
-                "Project context will load on next turn."
-            )
-        old_project = conv["project_id"]
-        return f"Conversation '{conv['title']}' detached from project. Was: {old_project}"

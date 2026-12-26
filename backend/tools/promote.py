@@ -9,7 +9,7 @@ from typing import Any
 from doceditor.live_move_hold import hold_for_move
 from doceditor.live_runtime import get_documents
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from registry import service
 from registry.promotion_source import promotion_source
 from registry.registration_origin import origin_from_tool_context
@@ -134,5 +134,5 @@ class PromoteArtifactTool(Tool):
                     receipt = await promote()
         except Exception as error:
             return f"Error: {error}"
-        service.notify_changed(receipt["artifact"])
+        await run_read(service.notify_changed, receipt["artifact"])
         return json.dumps(receipt, sort_keys=True)

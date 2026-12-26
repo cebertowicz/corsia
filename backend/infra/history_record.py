@@ -9,10 +9,12 @@ documents alike, so nothing sits between a save's write and its commit.
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from core.document_history_paths import is_history_text
 from infra.guidance_cas import stale_result
 from infra.guidance_history_paths import read_regular, write_bytes
 from infra.guidance_messages import REASON_PREFIX, UNRECORDED_REASON
@@ -77,8 +79,10 @@ def record(repo: Path, versions: list[Version], git_dir: Path) -> tuple[list[_Co
 
 
 def sweep(repo: Path, rels: list[str], kind: str) -> list[str]:
-    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor."""
-    return _sweep(repo, {rel: read_regular(repo / rel) for rel in rels}, kind)
+    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor, leaving out any
+    whose bytes are no longer history text. The bytes checked here are the bytes committed."""
+    files = {rel: data for rel in rels if is_history_text(data := read_regular(repo / rel))}
+    return _sweep(repo, files, kind) if files else []
 
 
 def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHead | None = None) -> list[str]:
@@ -97,7 +101,11 @@ def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHe
 
 def _read_head(repo: Path, rels: list[str], git_dir: Path):
     """One ``rev-parse`` for the repository, its object format, HEAD and HEAD's tree, and one ``ls-tree``
-    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format."""
+    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format.
+
+    Modes and blobs are kept under the path that was asked for. Git on macOS prints its own composed form of a
+    name the disk may hold decomposed. That form is not always NFC, so a name nobody asked for answers the path
+    with the same NFC. Where Git keeps such names apart, as on Linux, every name it prints was asked for."""
     from infra.guidance_git import _git
 
     lines = _git(repo, "rev-parse", "--show-toplevel", "--show-object-format", "HEAD", "HEAD^{tree}",
@@ -108,12 +116,14 @@ def _read_head(repo: Path, rels: list[str], git_dir: Path):
     known = KnownHead(git_dir, lines[2] if born else None, lines[3] if born else None, {})
     blobs: dict[str, str] = {}
     if born and rels:
+        asked, by_nfc = set(rels), {unicodedata.normalize("NFC", rel): rel for rel in rels}
         raw = _git(repo, "ls-tree", "-z", "HEAD", "--", *(f":(literal){rel}" for rel in rels))
         for entry in filter(None, raw.split("\0")):
             metadata, name = entry.split("\t", 1)
             mode, kind, blob = metadata.split()
             if kind == "blob":
-                known.modes[name], blobs[name] = mode, blob
+                rel = name if name in asked else by_nfc.get(unicodedata.normalize("NFC", name), name)
+                known.modes[rel], blobs[rel] = mode, blob
     digest = hashlib.sha256 if lines[1] == "sha256" else hashlib.sha1
 
     def blob_id(data: bytes | None) -> str | None:

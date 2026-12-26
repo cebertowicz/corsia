@@ -219,7 +219,9 @@ def test_place_proposed_queues_the_answer_for_the_worker(placing) -> None:
     )
 
     assert queued == (
-        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed."
+        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed. "
+        "If it can't be filed, for example because the project's GitHub repository "
+        "isn't private, the entry stays with you."
     )
     assert ours.startswith("Error: verdict proposed is for a project or everywhere")
     db = _connect(str(path))
@@ -265,7 +267,9 @@ def test_a_proposal_naming_someone_is_refused_while_it_can_be_rephrased(
         "or copy the lesson: it names Claude."
     )
     assert rephrased == (
-        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed."
+        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed. "
+        "If it can't be filed, for example because the project's GitHub repository "
+        "isn't private, the entry stays with you."
     )
 
 
@@ -370,34 +374,3 @@ def test_entry_fields_do_not_run_into_each_other() -> None:
     assert not p3_violation(
         "Reviewers expect a single push per change.", entry_text(entry), [],
     )
-
-
-def test_schema_53_returns_every_proposed_mark_to_review(tmp_path) -> None:
-    """In-turn proposals before #2479 kept free text and nothing filed them."""
-    from infra.database_migrations import migrate_to_current
-    from infra.placement_marks import set_mark
-
-    db = _db(str(tmp_path / "marks.db"))
-    _seed_thread(db)
-    stuck, filed, written = (
-        _add(db, "decisions", {**_lesson(text), "rationale": "r"})
-        for text in ("one", "two", "three")
-    )
-    for entry, state, detail in (
-        (stuck, "proposed", "issue 12"),
-        (filed, "proposed", "https://x/issues/1"),
-        (written, "written", "skills/a/SKILL.md"),
-    ):
-        set_mark(db, thread_id="thread-1", history_epoch=0, entry_id=entry,
-                 state=state, revision=_mark(db, entry)["revision"],
-                 detail=detail)
-    db.execute("PRAGMA user_version=52")
-    db.commit()
-
-    result = migrate_to_current(db, 53)
-
-    assert (result.from_version, result.to_version) == (52, 53)
-    assert [_mark(db, entry)["placement_state"] for entry in (stuck, filed)] == [
-        None, None,
-    ]
-    assert _mark(db, written)["placement_state"] == "written"

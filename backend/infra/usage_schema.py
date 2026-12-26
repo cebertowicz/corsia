@@ -57,6 +57,10 @@ USAGE_SCHEMA_SQL = """
         created_at TEXT NOT NULL,
         context_manifest_id TEXT,
         reasoning_effort TEXT,
+        -- Claude's 5m/1h prompt-cache write split, as the vendor reported it;
+        -- NULL means it reported none that adds up to cache_creation_tokens.
+        cache_creation_5m_tokens INTEGER,
+        cache_creation_1h_tokens INTEGER,
         CHECK (
             (plan_id IS NULL AND plan_node_id IS NULL AND plan_attempt_id IS NULL
              AND plan_commitment_id IS NULL AND plan_usage_role IS NULL)
@@ -67,7 +71,7 @@ USAGE_SCHEMA_SQL = """
         )
     );
     """ + LLM_USAGE_TURN_INDEX + """;
-    CREATE INDEX IF NOT EXISTS idx_llm_usage_session
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_thread
         ON llm_usage(thread_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_llm_usage_commitment
         ON llm_usage(plan_commitment_id, created_at);

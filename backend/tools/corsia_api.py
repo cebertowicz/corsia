@@ -6,12 +6,13 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from starlette.routing import Match
 
 from infra.db_async import run_in_db
 from infra.internal_principal import internal_request
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.conductor_api_policy import (
     contains_forbidden_fields,
@@ -110,6 +111,10 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     restriction = await run_in_db(internal_route_restriction, Reader.agent(actor), user_id, route, scope)
     if restriction is not None:
         return {"status": 200, "data": restriction.payload()}
+    from tools.conductor_api_documents import document_route_refusal
+
+    if refusal := await run_in_db(document_route_refusal, actor, user_id, route, scope, payload):
+        raise ApiCallError(refusal.removesuffix("."))  # the caller adds the full stop
     status = 500
     response = bytearray()
     response_headers: dict[bytes, bytes] = {}
@@ -142,12 +147,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     if status >= 400:
         result: dict[str, Any] = {"status": status, "error": "API request failed; check the route schema, target and current state"}
         if status == 403 and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
-            try:
-                text = remedy.decode("ascii")
-            except UnicodeDecodeError:
-                text = ""
-            if text and len(text) <= 512 and text.isprintable():
-                result["remedy"] = text
+            result["remedy"] = unquote(remedy.decode("latin-1"))  # percent-encoded where it can hold a name
         if status == 422:
             try:
                 details = json.loads(response).get("detail", [])
@@ -163,7 +163,17 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
         data = json.loads(response)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ApiCallError("Route did not return JSON; use its native file or download tool") from exc
+    from tools.conductor_api_words import withhold_words
+
+    data = await run_in_db(withhold_words, actor, route, scope, data)
     return {"status": status, "data": safe_response(data)}
+
+
+def call_failed(result: dict) -> bool:
+    """An error status, or a read refused by the confinement guard or by the route itself."""
+    data = result.get("data")
+    refused = isinstance(data, dict) and data.get("restricted") is True and "restriction_reason" in data
+    return result["status"] >= 400 or refused
 
 
 class CorsiaApiTool(Tool):
@@ -216,7 +226,7 @@ class CorsiaApiTool(Tool):
             from main import app
 
             result = await call_application(app, scope, payload, user_id, actor)
-            return json.dumps(result, ensure_ascii=False)
+            return ToolResultText(json.dumps(result, ensure_ascii=False), failed=call_failed(result))
         except ApiCallError as exc:
             return f"Error: {exc}."
         except TimeoutError:

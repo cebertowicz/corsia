@@ -269,6 +269,42 @@ def test_only_a_401_or_403_in_the_shown_chain_is_an_endpoint_failure() -> None:
     assert endpoint_failure_of(_raised(RuntimeError(), _request(401), suppress=True)) is None
 
 
+def test_reading_a_status_never_imports_a_client_library(monkeypatch) -> None:
+    # The provider-error path runs on the event loop; a cold import there froze it.
+    import sys
+
+    from llm.server_observation import http_status_of
+
+    for name in ("anthropic", "openai", "litellm"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    request = httpx.Request("POST", f"{_CLOUD_BASE}/chat/completions")
+    refused = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(403, request=request),
+    )
+    assert http_status_of(RuntimeError("boom")) is None
+    assert http_status_of(refused) == 403
+    assert not {"anthropic", "openai", "litellm"} & set(sys.modules)
+
+
+def test_a_status_is_read_while_another_thread_is_still_importing_a_library(monkeypatch) -> None:
+    # A half-imported module is already in sys.modules, without its classes.
+    import sys
+    import types
+
+    from llm.server_observation import http_status_of
+
+    for name in ("anthropic", "openai", "litellm"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+
+    request = httpx.Request("POST", f"{_CLOUD_BASE}/chat/completions")
+    refused = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(403, request=request),
+    )
+    assert http_status_of(RuntimeError("boom")) is None
+    assert http_status_of(refused) == 403
+
+
 @pytest.mark.asyncio
 async def test_an_auth_offline_endpoint_recovers_by_rediscovery_restoring_only_listed_rows(
     isolated_db, listing, monkeypatch,

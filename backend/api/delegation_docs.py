@@ -10,7 +10,7 @@ from doceditor import agent_comment_writes, comments as store, doc_sections, fee
 from doceditor.comment_create_db import CommentAccessDenied, CommentInput
 from doceditor.comment_recipients import TagValidationError, trim_mentions
 from infra.app_loop import AppLoopUnavailable
-from api.doc_comments import comment_action_status, decision_refusal
+from api.doc_comment_decisions import action_exception, decision_refusal
 from api.doc_comment_models import TaggedAgentMention
 from api.files import document_save_http_exception
 from doceditor.document_save import DocumentSaveError
@@ -18,24 +18,39 @@ from doceditor.comment_actions import SUGGESTION_REASON_MAX_CHARS, CommentAction
 from doceditor.comment_action_errors import decision_only_error, not_active_message
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError, validate_client_id
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import authenticate, may_access_artifact
+from infra.auth import authenticate_async, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models as registry_models
 from registry import service as registry_service
+from tools.artifact_tool_helpers import artifact_file
+from tools.document_comment_target import comment_refusal, document_refusal
 
 router = APIRouter(prefix="/api/delegation/docs", tags=["delegation-docs"])
 
 
-def _resolve_target(body: "AgentCommentCreate", user_id: str, db) -> tuple[str | None, str | None, dict | None]:
-    """Resolve the comment target without writing registry rows."""
+def _refuse_other_project(refusal: str | None) -> None:
+    if refusal is not None:
+        raise action_exception(CommentActionError("other_project", refusal))
+
+
+def _resolve_target(
+    body: "AgentCommentCreate | AgentFeedbackAction", user_id: str, db,
+    *, agent_id: str | None, own_feedback: bool = False,
+) -> tuple[str | None, str | None, dict | None]:
+    """Resolve the comment target without writing registry rows.
+
+    ``agent_id`` is held to the document tools' project rule; None is for a target already checked.
+    """
     if body.artifact_id:
         art = registry_models.get_artifact(body.artifact_id, db=db)
         if art is None or art["state"] != "active":
             raise HTTPException(422, not_active_message(body.artifact_id))
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise HTTPException(404, "Artifact not found")
+        _refuse_other_project(document_refusal(
+            art, artifact_file(art), agent_id, db, named=body.artifact_id, own_feedback=own_feedback))
         return art["id"], art["path"], None
 
     normalized = registry_service.normalize_file_path(body.doc_path, db=db)
@@ -43,6 +58,7 @@ def _resolve_target(body: "AgentCommentCreate", user_id: str, db) -> tuple[str |
         raise HTTPException(400, f"doc_path is outside the registrable roots: {body.doc_path}")
     canonical, _zone, _tmp = normalized
     art = registry_service.resolve_file_identity(canonical, db=db)
+    _refuse_other_project(document_refusal(art, canonical, agent_id, db, own_feedback=own_feedback))
     if art is not None:
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise HTTPException(404, "Artifact not found")
@@ -59,9 +75,11 @@ def _resolve_reply_target(body: "AgentCommentCreate", user_id: str, db) -> str:
     if parent is None or parent_art is None or not may_access_artifact(
             parent_art["parent_thread_id"], user_id, db=db):
         raise HTTPException(404, "parent_id does not reference an accessible comment")
+    _refuse_other_project(comment_refusal(db, parent_art, parent, body.as_session_id))
     artifact_id = parent["artifact_id"]
     if body.doc_path or body.artifact_id:
-        supplied_id, _dp, supplied_spec = _resolve_target(body, user_id, db)
+        # Only the parent's own document passes the comparison below, and the parent was just checked.
+        supplied_id, _dp, supplied_spec = _resolve_target(body, user_id, db, agent_id=None)
         if supplied_spec is not None or supplied_id != artifact_id:
             raise HTTPException(
                 400, "a reply's doc_path/artifact_id must match its parent's doc")
@@ -126,7 +144,7 @@ def _validate_create_shape(body: AgentCommentCreate) -> None:
 @router.post("/comments")
 async def create_agent_comment(token: str, body: AgentCommentCreate):
     """Author a doc comment as an agent thread (top / reply / review)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     _validate_create_shape(body)
@@ -142,7 +160,7 @@ async def create_agent_comment(token: str, body: AgentCommentCreate):
             author = (authoring["title"] or "").strip() or body.as_session_id
             if is_reply:
                 return author, _resolve_reply_target(body, user["id"], db), None, None
-            return (author, *_resolve_target(body, user["id"], db))
+            return (author, *_resolve_target(body, user["id"], db, agent_id=body.as_session_id))
         finally:
             db.close()
 
@@ -177,7 +195,7 @@ async def create_agent_comment(token: str, body: AgentCommentCreate):
             409, "client_id collides with another artifact's comment — re-mint and retry"
         ) from exc
     except CommentActionError as exc:
-        raise HTTPException(comment_action_status(exc), exc.message) from exc
+        raise action_exception(exc) from exc
     except ValueError as exc:
         detail = str(exc)
         status = 413 if "too large" in detail else 415 if "binary" in detail else 422
@@ -209,7 +227,7 @@ async def agent_feedback_action(action: str, token: str, body: AgentFeedbackActi
         raise HTTPException(404, "Unknown feedback action")
     if bool(body.doc_path) == bool(body.artifact_id):
         raise HTTPException(400, "exactly one of doc_path / artifact_id is required")
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -218,7 +236,8 @@ async def agent_feedback_action(action: str, token: str, body: AgentFeedbackActi
         try:
             if get_thread_for_user(body.as_session_id, user["id"], db=db) is None:
                 raise HTTPException(403, "as_session_id is not owned by the authenticated principal")
-            artifact_id, _path, register_spec = _resolve_target(body, user["id"], db)
+            artifact_id, _path, register_spec = _resolve_target(
+                body, user["id"], db, agent_id=body.as_session_id, own_feedback=True)
             if register_spec is not None or artifact_id is None:
                 raise HTTPException(404, "No registered document feedback to deliver")
             with write_transaction(db, scope=f"agent_doc_feedback_{action}") as connection:
@@ -278,7 +297,7 @@ class AgentCommentPatch(BaseModel):
 async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPatch):
     """Resolve / ack / edit a comment as an agent thread (mirrors PATCH
     /api/comments/{id})."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.as_session_id:
@@ -303,7 +322,7 @@ async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPat
         updated = await agent_comment_writes.update(
             comment_id, fields, thread_id=body.as_session_id, user_id=user["id"], regions=False)
     except CommentActionError as exc:
-        raise HTTPException(comment_action_status(exc), exc.message) from exc
+        raise action_exception(exc) from exc
     if isinstance(updated, agent_comment_writes.Queued):
         return _queued(updated)
     if updated is None:
@@ -333,7 +352,7 @@ async def _post_as_is(comment_id: str, body: AgentCommentPatch, user: dict) -> d
     try:
         posted = await agent_comment_writes.post_as_is(comment_id, thread_id=body.as_session_id, user_id=user["id"])
     except CommentActionError as exc:
-        raise HTTPException(comment_action_status(exc), exc.message) from exc
+        raise action_exception(exc) from exc
     return _queued(posted) if isinstance(posted, agent_comment_writes.Queued) else posted
 
 

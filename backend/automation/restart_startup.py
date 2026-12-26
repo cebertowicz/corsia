@@ -139,10 +139,9 @@ async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operatio
     async def drive() -> None:
         await harness_task
         if rolled_back_operation is not None:
-            from automation.restart import _RESUME_TASKS
             from automation.update_failure_notice import tell_conductor_detached
 
-            tell_conductor_detached(rolled_back_operation, _RESUME_TASKS)
+            tell_conductor_detached(rolled_back_operation)
         await drive_startup_continuity(recovered, wakes, logger)
 
     phase_started = time.monotonic()
@@ -290,6 +289,7 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     from infra.thread_input_types import HeldAdmission
     from infra.carry_in_drain import request_drain
     from infra.turn_admission_driver import drive_turn_admission
+    from infra.turn_usage_receipts import finish_pending_turn_usage
 
     # Recovery has settled prior-boot Turns, so an open C1 claim is now interrupted work.
     request_drain()
@@ -317,6 +317,7 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
         *((f"wake for {thread_id}", partial(drive_thread, thread_id))
           for thread_id in wake_threads if thread_id not in claimed_threads),
         ("held webhooks", _replay_held_webhooks),
+        ("pending usage receipts", finish_pending_turn_usage),
     ]
     results = await asyncio.gather(
         *(_drive_recovered_item(label, action, logger) for label, action in actions),

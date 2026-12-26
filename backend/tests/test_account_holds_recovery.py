@@ -212,7 +212,10 @@ async def test_actual_model_route_completion_keeps_same_brief_and_conditional_cl
         return batch
 
     monkeypatch.setattr('infra.thread_execution.execute_claimed_batch', paid_edge)
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     result = await set_thread_model('worker', 'synthetic-route-auth', {
         'model': model, 'from_thread_id': 'parent', 'reason': 'authorized same-child recovery'})
     if same_vendor:
@@ -245,7 +248,10 @@ async def test_actual_route_rejects_unowned_sender_without_changing_hold(held_wo
     queue(db)
     mark(db)
     before = tuple(db.iterdump())
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'different-user'})
+    async def _auth(_):
+        return {'id': 'different-user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     with pytest.raises(HTTPException) as exc:
         await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert exc.value.status_code == 403
@@ -267,7 +273,10 @@ async def test_actual_route_pending_receipt_keeps_input_unclaimed_until_source_f
     begin_batch_write(batch, attempt_id='ambiguous', started_at='t', db=db)
     queue(db)
     model = seed_destination(db)
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     result = await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert result.status_code == 202
     body = json.loads(result.body)
@@ -293,7 +302,10 @@ async def test_denied_target_and_public_queued_rebind_moves_unwritten_hold_only(
     # Actor and destination both belong to this project; denial is the actual policy owner.
     set_legacy_policy('destination-project', 'codex', allowlist=[], default_account_id=None, db=db)
     before = tuple(db.iterdump())
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     with pytest.raises(HTTPException) as exc:
         await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert exc.value.status_code == 409 and 'account_project_denied' in exc.value.detail

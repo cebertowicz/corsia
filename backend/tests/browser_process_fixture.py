@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_chrome, browser_cli, browser_executables, browser_session_launch
+from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_session_launch
 from host_access import browser_identity as identity, browser_sessions as sessions
 
 # Bounds only a child that never starts; a healthy one returns at once. Loaded CI runners took >3 s (#2679).
@@ -100,6 +100,7 @@ class SyntheticBrowser:
         self.code = DAEMON
         self.calls = []
         self.chrome_calls = []
+        self.site_profiles = []  # for each Chrome launched, the profile its sites are recorded on
         self.result = sessions.CommandResult(0, 'ok', '')
         self.real_socket = False
         self.socket_connect = asyncio.open_unix_connection
@@ -177,15 +178,18 @@ def synthetic_browser(monkeypatch):
     # The server starts this fixture's Chrome on every platform, so a failed close can confirm it gone.
     monkeypatch.setattr(browser_session_reap, 'SERVER_STARTS_CHROME', True)
 
-    async def chrome_launch(executable, *, profile, headless, ua, record):
+    async def chrome_launch(executable, *, profile, headless, ua, record, site_profile):
         target = Path(profile) if profile else root / f'ephemeral-{len(fake.chrome_calls)}'
         argv = browser_chrome.chrome_argv(executable, 39400, target, headless=headless, ua=ua)
         fake.chrome_calls.append(argv)
+        fake.site_profiles.append(site_profile)
         return SimpleNamespace(cdp_port=39400, endpoint='ws://127.0.0.1:39400/devtools/browser/fixture',
-                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False)
+                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None,
+                               temporary_profile=None if profile else target)
 
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))
+    monkeypatch.setattr(browser_chrome_choice, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
     monkeypatch.setattr(asyncio, 'open_unix_connection', fake.connect)
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)

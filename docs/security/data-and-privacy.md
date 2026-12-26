@@ -16,12 +16,14 @@ CORSIA runs on your computer. Data leaves it in the cases below. "Agent's choice
 | Apple Messages on this computer | Texts that passed the send gate, sent by the Messages app to their recipients | When an agent sends a text | Switch CORSIA off under Full Disk Access and Automation in **System Settings → Privacy & Security** |
 | Connected apps you add | What the agent passes to the tool | When an agent calls the tool | Remove the app |
 | GitHub, if you connect it | Pull requests, comments, pushes | When an agent uses it | Disconnect it |
+| GitHub, for a lesson an agent proposes for its whole project or the workspace | An issue in the project's registered repository: the lesson reworded as a general rule, and why it belongs there | When the project's lead agent names a backlog label in its notes, GitHub reports the repository as private, the chat isn't set to **Local only**, its project isn't set to **Local models only**, and the chat has never been moved out of such a project. Choosing a local model for the chat doesn't stop it (`backend/core/placement_proposal.py`) | Turn on **Local only** (below), or disconnect GitHub |
 | GitHub, for update checks | An anonymous request: `git fetch` of your branch's upstream for a source install; the release manifest for the desktop app | While the app is open, at most once every five minutes | No setting at this commit |
 | GitHub, for LiteLLM's model price list | An anonymous download of LiteLLM's public price list, made by the server after it starts | Each time the server starts | Set `LITELLM_LOCAL_MODEL_COST_MAP=true` in the server's environment; the server then uses the price list bundled with LiteLLM |
 | GitHub, for the skill library index | An anonymous download of the public index | Daily, and when an agent searches or installs | No setting at this commit |
 | GitHub, for the corrections classifier | A one-time download of the pinned classifier files, checked against hashes in the source | First run, and when a new version is pinned | Don't install the classifier |
 | models.dev | An anonymous download of a public model catalog | When CORSIA discovers models on an OpenAI-compatible endpoint you added | Set `CORSIA_MODEL_CATALOG_URL` to empty |
 | Download hosts for setup | Anonymous downloads of pinned runtimes, command-line tools and local models | When you set them up | Don't set them up |
+| A measurement relay, only if one was set up through CORSIA's API; none is built in and no screen offers one | The connection's public key with a signature, and for each batch received, a receipt with the number of records refused. Measurements come in over it; none of yours go out | While connected | Remove the connection (`DELETE /api/relay/connection`) |
 
 **Not sent:**
 
@@ -43,6 +45,7 @@ CORSIA runs on your computer. Data leaves it in the cases below. "Agent's choice
 | Messages to other chats | A message from a Local only chat to a chat on a cloud model is held until you approve its exact text in the app; declining delivers nothing (`backend/infra/local_only.py`): CORSIA code |
 | Other agents (whole project) | Every other agent's shell and file tools are fenced out of the project and its repositories, and no lease opens it. The exception is the CORSIA agent while its own chat is Local only. On macOS, local connected apps are fenced out of the project too. On Linux, local connected apps [don't start](connected-apps.md#local-and-remote-connected-apps). Other agents' chat tools still reach its chats ([Agent sandbox](agent-sandbox.md#projects)) |
 | Reviewer | The lease reviewer must also be a model the chat may use |
+| Lessons for the whole project or workspace | Not posted to GitHub as an issue, also after the chat is moved out of a **Local models only** project; the agent is told why and keeps the lesson (`backend/core/placement_answer.py`): CORSIA code |
 
 Local only does **not** stop the chat's agent from using the web, email, connected apps, GitHub or the shell's network access. Content those tools send goes where they send it. A Local only chat on a local model with no network-facing tools sends nothing, but nothing in CORSIA enforces that combination.
 
@@ -61,7 +64,7 @@ The state folder is `~/Library/Application Support/CORSIA/state` for the desktop
 
 **At rest:** CORSIA adds no encryption of its own. Turn on FileVault (macOS) or disk encryption (Linux) to protect the disk when the machine is off or locked. While you are signed in, anything running as your user can read these files.
 
-**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more, and their messages are deleted 180 days after archiving. Pinned chats and persistent agents are never purged. Long tool outputs are trimmed after 30 days once a checkpoint covers them. Source: `backend/core/thread_lifecycle.py`. Lease and review records are kept; see [Audit](audit.md).
+**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more. CORSIA never deletes a chat's messages because of its age, archived or not. Deleting a chat from the sidebar deletes its messages. A chat you archive yourself leaves the sidebar, and the app can't list, restore or delete it. Each tool result, short or long, is replaced by a note of its size after 30 days once a checkpoint covers it. What agents recorded about a correction is erased with its chat, or 30 days after the file of the document it was made on is gone. Source: `backend/core/thread_lifecycle.py`, `backend/core/correction_erase.py`. Lease and review records are kept; see [Audit](audit.md).
 
 ## Removing everything
 

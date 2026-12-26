@@ -19,6 +19,7 @@ from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.continuation_schema import CONTINUATION_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
+from infra.dead_letter_schema import DEAD_LETTER_SCHEMA_SQL
 from infra.delivery_foundation_schema import DELIVERY_FOUNDATION_SCHEMA_SQL
 from infra.artifact_relocation_schema import ARTIFACT_RELOCATION_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
@@ -44,7 +45,7 @@ from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 229
+SCHEMA_VERSION = 235
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -132,8 +133,8 @@ SCHEMA_SQL = f"""
     {LESSON_PLACEMENT_CHECK_SCHEMA_SQL}
     {PROVIDER_AVAILABILITY_TABLE_SQL};
     {MODEL_PROFILES_SCHEMA_SQL}
-        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq
+        CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_thread_seq
         ON messages(thread_id, seq);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_input_order
         ON messages(thread_id, input_order) WHERE input_order IS NOT NULL;
@@ -200,7 +201,7 @@ SCHEMA_SQL = f"""
         )
     );
     CREATE INDEX IF NOT EXISTS idx_active_turns_status ON active_turns(status);
-    CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_active_turns_thread ON active_turns(thread_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_turns_one_active
         ON active_turns(thread_id)
         WHERE status IN ('running','waiting_retry');
@@ -316,17 +317,7 @@ SCHEMA_SQL = f"""
     );
     {WEBHOOK_DELIVERY_SCHEMA_SQL}
 
-    CREATE TABLE IF NOT EXISTS dead_letter_events (
-        id TEXT PRIMARY KEY,
-        internal_event TEXT NOT NULL,
-        external_id TEXT,
-        reason TEXT NOT NULL,
-        payload_json TEXT,
-        status TEXT NOT NULL DEFAULT 'parked',
-        created_at TEXT NOT NULL, code_named INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_dead_letter_status
-        ON dead_letter_events(status, created_at);
+    {DEAD_LETTER_SCHEMA_SQL}
     {CONNECTION_SCHEMA_SQL}
     {VENDOR_SUBSCRIPTION_SCHEMA_SQL}
     {EXPECTED_EVENT_WATCH_SCHEMA_SQL}
@@ -436,7 +427,7 @@ SCHEMA_SQL = f"""
         ON artifact_registration_events(affected_thread_id, created_at DESC);
 
     -- Idempotent receipts for artifact_reconcile apply: one row per
-    -- (artifact, identity version, owner session) action so a replayed apply
+    -- (artifact, identity version, owner thread) action so a replayed apply
     -- never double-mutates lifecycle.
     CREATE TABLE IF NOT EXISTS artifact_reconcile_receipts (
         id TEXT PRIMARY KEY,
@@ -449,7 +440,7 @@ SCHEMA_SQL = f"""
         created_at TEXT NOT NULL,
         UNIQUE(artifact_id, identity_version, thread_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_session
+    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_thread
         ON artifact_reconcile_receipts(thread_id, created_at DESC);
 
     {ARTIFACT_RELOCATION_SCHEMA_SQL}

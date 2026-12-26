@@ -219,7 +219,8 @@ def test_an_unsynced_index_commit_still_records_its_saved_target(c1, monkeypatch
     real = guidance_git._git
 
     def failing(repo, *args, env=None, **kwargs):
-        if args[0] == "update-index" and env is None:
+        # The save's own sync, then its repair, which works on a copy of the real index.
+        if args[0] == "update-index" and (env is None or "corsia-index-" in env["GIT_INDEX_FILE"]):
             raise guidance_git.GitFault("index.lock exists")
         return real(repo, *args, env=env, **kwargs)
 

@@ -17,6 +17,7 @@
 		insertTextAtCaret,
 		placeCaretAtEnd,
 		resizeInputBar,
+		publishSettledHeight,
 		uploadThreadAttachment,
 	} from './inputBarHelpers';
 	import { createComposerDrafts, sendAndRestoreDraft, type ComposerDraft } from './composerDrafts';
@@ -167,6 +168,7 @@
 				placeCaretAtEnd(inputEl);
 			}
 		}
+		publishSettledHeight(inputAreaEl);
 	}
 
 	function resetComposer() {
@@ -176,6 +178,7 @@
 		uploadError = '';
 		if (inputEl) inputEl.style.height = 'auto';
 		isMultiLine = false;
+		publishSettledHeight(inputAreaEl);
 	}
 
 	async function handleSend(deliveryIntent: ComposerDeliveryIntent = 'apply_now'): Promise<SendOutcome> {
@@ -285,6 +288,7 @@
 	});
 
 	export function getInputText() { return inputText; }
+	export const hasUnsentDraft = () => currentComposerDraft() !== null;
 	export function getDrafts() { return drafts.threadDrafts; }
 	export function setAndSend(text: string, preserveDraft = false): Promise<SendOutcome> {
 		const draft = preserveDraft ? { content: inputText, attachments: [...pendingAttachments] } : null;

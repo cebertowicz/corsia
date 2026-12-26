@@ -33,30 +33,39 @@ _STAMP = "metadata=json_set(metadata, '$.recovered', json('true'))"
 
 
 def stamp_at_turn_start(
-    db: sqlite3.Connection, thread_id: str, claimed: Iterable[sqlite3.Row],
+    db: sqlite3.Connection, thread_id: str, turn_id: str, claimed: Iterable[sqlite3.Row],
 ) -> list[str]:
     """Stamp the thread's open errors when a turn starts; returns their ids.
 
-    `claimed` are the inputs the turn starts with. If any of them is a row Focus
-    shows on its own (a message from the user), the user was addressed after the
-    error and nothing is stamped. The caller publishes the stamped rows, so a live
-    client reads `recovered` without a reload.
+    `turn_id` is the turn now starting and `claimed` the inputs it starts with. If any
+    of them is a row Focus shows on its own (a message from the user), the user was
+    addressed after the error and nothing is stamped. The caller publishes the stamped
+    rows, so a live client reads `recovered` without a reload.
     """
     if any(is_focus_visible(dict(row), hide_usage_limit=False) for row in claimed):
         return []
-    # An error at or before the newest blocking row can never be stamped, so find that
-    # row walking back from the tail and touch only the rows after it. Cost follows the
-    # rows since the user was last addressed, not the thread's length.
+    # The previous turn's start settled every error placed before it: stamped, or left for the
+    # user. An input takes its place while its turn runs, so the first input of the turn before
+    # that one is a place such a start has passed. Reading back only to there keeps a thread
+    # that never addresses the user from being read whole under the write lock. Places are
+    # compared, never times: a row's `created_at` can predate its wait for this lock.
+    passed = db.execute(
+        """SELECT (SELECT MIN(seq) FROM messages WHERE thread_id=t.thread_id AND active_turn_id=t.id) AS first_seq
+             FROM active_turns t WHERE t.thread_id=? AND t.id<>? AND first_seq IS NOT NULL
+             ORDER BY t.rowid DESC LIMIT 1 OFFSET 1""", (thread_id, turn_id),
+    ).fetchone()
+    settled = passed[0] if passed else 0
+    # An error at or before the newest blocking row can never be stamped either.
     newest_blocking = db.execute(
         f"""SELECT seq FROM messages
-             WHERE thread_id=? AND seq IS NOT NULL AND ({_BLOCKING})
+             WHERE thread_id=? AND seq > ? AND ({_BLOCKING})
              ORDER BY seq DESC LIMIT 1""",
-        (thread_id,),
+        (thread_id, settled),
     ).fetchone()
     return [str(row[0]) for row in db.execute(
         f"""UPDATE messages SET {_STAMP}
              WHERE thread_id=? AND seq > ? AND {_OPEN_ERROR} RETURNING id""",
-        (thread_id, newest_blocking[0] if newest_blocking else 0),
+        (thread_id, newest_blocking[0] if newest_blocking else settled),
     )]
 
 

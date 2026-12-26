@@ -1,8 +1,10 @@
 """Drafts of outbound actions (email, calendar invites, texts) awaiting the person's reply.
 
-``recorded_revision`` and ``recorded_at`` are written only by
-``tools.action_drafts``; the action gate compares the document's current bytes
-and the person's newest message against them, never against a file timestamp.
+``recorded_revision`` and ``recorded_at`` are written only by ``tools.action_drafts``.
+While a draft is ``open``, ``recorded_revision`` is the version the agent last saved; the
+action gate compares the document's current bytes and the person's newest message against
+it, never against a file timestamp. A send claims the row in one statement, recording the
+hash of the bytes that go out, so after a send the record names what actually went out.
 
 ``state`` is the one lifecycle fact; ``discarded_by`` only says who closed a
 ``discarded`` draft, and is NULL while the draft is not discarded.
@@ -18,6 +20,12 @@ ACTION_DRAFTS_DISCARDED_BY_COLUMN_SQL = (
     "ALTER TABLE action_drafts ADD COLUMN discarded_by TEXT"
     " CHECK (discarded_by IN ('person', 'agent'))"
 )
+
+#: Whether draft ``d`` in thread ``t`` still waits for the person: it is open, or its send is
+#: unconfirmed and the person has not marked it Done. Activity lists by this and cleanup holds by it.
+WAITING_DRAFT_SQL = """(d.state='open' OR (d.state='sending' AND NOT EXISTS (
+    SELECT 1 FROM activity_draft_acknowledgements ack
+     WHERE ack.user_id=t.user_id AND ack.draft_id=d.id)))"""
 
 ACTION_DRAFTS_SCHEMA_SQL = """
     CREATE TABLE IF NOT EXISTS action_drafts (

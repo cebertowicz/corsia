@@ -35,6 +35,11 @@ describe('MeasurementCost', () => {
 		const card = render({ data: data({ coverage: { priced_records: 200, usage_records: 200 }, excluded: [] }) });
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('200 of 200 usage records in Sep 28 to Oct 4 are priced.');
 	});
+	it('marks a period with nothing priced and says that is why, not that too little stands behind it', () => {
+		const card = render({ data: data({ series: [period('2026-09-21', null, 100, 0), second] }) });
+		expect(card.querySelectorAll('.dsk svg path.none')).toHaveLength(1);
+		expect(card.querySelector('.lg i.m')?.parentElement?.textContent).toMatch(/^No priced usage that (day|week)$/);
+	});
 	it('explains the remainder when some usage records are unpriced', () => {
 		const card = render();
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('160 of 200 usage records in Sep 28 to Oct 4 are priced; the rest are local, unlisted or unproven prices and are not in any dollar figure.');
@@ -354,7 +359,7 @@ describe('MeasurementCost', () => {
 		const periods = render({ data: withAverage });
 		expect(periods.querySelectorAll('.cost .mob svg circle.ma')).toHaveLength(1);
 		expect(periods.querySelector('.cost .lg')?.textContent).toContain('4-week moving average');
-		expect([...periods.querySelectorAll('.cost table.sr-only tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
+		expect([...periods.querySelectorAll('.cost .sr-only > table tbody tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent).join(' '))).toEqual(['2026-09-21 2.50 25 none', '2026-09-28 5.00 25 3.75']);
 		unmount(component!); host?.remove();
 		const days = render({ data: { ...withAverage, averagePeriods: 7, period: { ...withAverage.period!, grain: 'days' } } });
 		expect(days.querySelector('.cost .lg')?.textContent).toContain('7-day moving average');
@@ -371,15 +376,14 @@ describe('MeasurementCost', () => {
 		expect(() => decodeMeasurementCost(body('1.5'))).toThrow('cost average shape');
 		expect(() => decodeMeasurementCost(body(Number.NaN))).toThrow('cost average shape');
 	});
-	it('draws a period under the minimum n hollow with its spend over hours and low n, and withholds nothing else', () => {
+	it('draws a period under the minimum n hollow with its spend over hours, and withholds nothing else', () => {
 		const thinPeriod = period('2026-09-21', 5_300, 100, 80, 100, 2120, 12);
 		expect(thinPeriod.per_hour).toBeNull();
 		const markup = render({ data: data({ series: [thinPeriod, period('2026-09-28', 10_600), period('2026-10-05', 9_000)], latest: pooled(period('2026-10-05', 9_000)), previous: pooled(period('2026-09-28', 10_600)) }) });
 		const svg = markup.querySelector('.cost .mob svg')!;
 		expect(svg.querySelectorAll('rect.bar.low')).toHaveLength(1);
 		expect([...svg.querySelectorAll('text.vl')].map((label) => label.textContent)).toEqual(['2.50', '5.00', '4.25']);
-		expect([...svg.querySelectorAll('text.lo')].map((label) => label.textContent)).toEqual(['low n']);
-		expect(markup.querySelector('.cost .lg')?.textContent).not.toContain('too few');
+		expect(markup.querySelector('.cost .lg i.m')).toBeNull();
 		// A period with no priced spend, or no rated hours, stays unknown: no bar, never zero.
 		const unknown = render({ data: data({ series: [period('2026-09-21', null), { ...thinPeriod, period: '2026-09-28', hours: 0 }, period('2026-10-05', 9_000)] }) });
 		expect(unknown.querySelectorAll('.cost .mob svg rect.bar')).toHaveLength(1);
@@ -392,5 +396,48 @@ describe('MeasurementCost', () => {
 		expect(card.querySelector('.spendcard')).not.toBeNull();
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('160 of 200 usage records in Sep 28 to Oct 4 are priced; the rest are local, unlisted or unproven prices and are not in any dollar figure.');
 		expect(markup.querySelector('.missing')).toBeNull();
+	});
+	/** A minimal served payload with no usage in it: marks are decoded on their own, whatever the series holds. */
+	const bare = { definition_version: 1, series: [], latest: null, previous: null, coverage: { priced_records: 0, usage_records: 0 }, not_api_priced_records: 0, excluded: [], actual: { subscription_records: 0, unknown_charge_records: 0, external_unset_records: 0, direct_api_dollars: 0, complete: false, workspace_subscription: null } };
+	it('decodes counted-differently marks, reading a payload without them as none and null', () => {
+		expect(decodeMeasurementCost(bare).marks).toEqual([]);
+		expect(decodeMeasurementCost(bare).notCompared).toBeNull();
+		const mark = { period: '2026-12-21', date: '2026-12-23', reason: 'calculation changed' };
+		expect(decodeMeasurementCost({ ...bare, marks: [mark], not_compared: mark })).toMatchObject({ marks: [mark], notCompared: mark });
+		expect(decodeMeasurementCost({ ...bare, not_compared: null }).notCompared).toBeNull();
+	});
+	it('rejects a malformed mark or not_compared before the chart can claim a wrong reason', () => {
+		const mark = { period: '2026-12-21', date: '2026-12-23', reason: 'calculation changed' };
+		for (const bad of [
+			{ marks: 'none' },
+			{ marks: [{ period: '2026-12-21', date: '2026-12-23' }] },
+			{ marks: [{ period: '2026-02-30', date: '2026-12-23', reason: 'calculation changed' }] },
+			{ marks: [{ period: '2026-12-21', date: '2026-12-23', reason: 5 }] },
+			{ not_compared: 'none' },
+			{ not_compared: { period: '2026-12-21', date: 'nope', reason: 'calculation changed' } },
+		]) expect(() => decodeMeasurementCost({ ...bare, ...bad })).toThrow('cost mark shape');
+		expect(decodeMeasurementCost({ ...bare, marks: [mark] }).notCompared).toBeNull();
+	});
+	it('replaces the change with the served reason when the windows do not compare, naming the period on weeks', () => {
+		const stat = text(render({ data: data({ notCompared: { period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' } }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('$5.00 per person-hour of work delivered, Sep 28 to Oct 4, n 25, not compared: calculation changed, week of Sep 28');
+		expect(stat).not.toContain('+100%');
+	});
+	it('names the day the change happened on Days when the windows do not compare', () => {
+		const days = { grain: 'days' as const, timezone: 'America/Los_Angeles', current: '2026-10-05', range: { from: '2026-09-21', to: '2026-10-04' }, latest: { from: '2026-09-28', to: '2026-10-04' }, previous: { from: '2026-09-21', to: '2026-09-27' } };
+		const stat = text(render({ grain: 'days', data: data({ period: days, notCompared: { period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' } }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('not compared: calculation changed, Dec 23');
+		expect(stat).not.toContain('+100%');
+	});
+	it('keeps the served change text when the server reports the windows as comparable', () => {
+		const stat = text(render({ data: data({ notCompared: null }) }).querySelector('.stat') as HTMLElement);
+		expect(stat).toContain('+100% vs Sep 21 to Sep 27 (n 25)');
+	});
+	it('draws a served mark on the Cost chart with its reason in the legend key, dated as the headline dates it, and in the screen-reader row', () => {
+		const markup = render({ data: data({ marks: [{ period: '2026-09-28', date: '2026-12-23', reason: 'calculation changed' }] }) });
+		expect(markup.querySelectorAll('line.cmp-break')).toHaveLength(2);
+		expect(text(markup)).toContain('Dotted line: calculation changed, week of Sep 28; weeks on each side don’t compare');
+		expect(text(markup)).not.toContain('Dec 23');
+		expect([...markup.querySelectorAll('.sr-only table tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed, week of Sep 28']);
 	});
 });

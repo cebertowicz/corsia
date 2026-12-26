@@ -7,7 +7,8 @@ import json
 import sqlite3
 from typing import Any, Iterable, NamedTuple
 
-from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
+from core.correction_attribution import (SERVED_STEP, attributed_facts, run_parents, run_roots, served_cte,
+                                         served_step_sql, workflow_run_of)
 from core.cost_identity import IdentityResolver
 from core.measurement_pricing import classify_usage_rows, endpoint_listings, grouped_usage_sql
 from core.measurement_scope import MeasurementScope, scope_cte
@@ -48,7 +49,8 @@ class Prepared(NamedTuple):
 
 #: Every field of a ``scoped_runs`` row that names another plan node, with the SQL that reads it from
 #: node ``n``. The read selects them and the bounded read closes over them, so a link added here reaches
-#: both at once.
+#: both at once. The whole-scope read takes ``served_step`` from ``served_cte`` instead: the same answer,
+#: worked out once per plan.
 _NODE_LINKS = {"parent_id": "n.parent_id", "follow_up_of": "n.follow_up_of", "served_step": served_step_sql("n")}
 
 #: ``:above`` (a JSON list of node ids) and every node reachable from it along ``_NODE_LINKS``.
@@ -74,12 +76,16 @@ def scoped_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope, *
     tasks' runs passes them, so its read grows with those tasks, their depth and their follow-up
     history, never with every node the scope has ever had.
     """
-    chains, bound, params = "", "", scope.params(user_id)
-    if above is not None:
-        chains, bound = _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
+    params = scope.params(user_id)
+    if above is None:
+        links, bound = {**_NODE_LINKS, "served_step": SERVED_STEP}, ""
+        chains = "," + served_cte("SELECT id FROM plans WHERE owner_kind='thread'"
+                                  " AND owner_id IN (SELECT id FROM scope_threads)")
+    else:
+        links, chains, bound = _NODE_LINKS, _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
         params = {**params, "above": json.dumps(sorted(set(above)))}
     rows = fetch_all(db, scope_cte() + chains + f"""
-        SELECT n.id,{",".join(f"{sql} AS {name}" for name, sql in _NODE_LINKS.items())},n.workflow_ref,n.workflow_version,n.created_at
+        SELECT n.id,{",".join(f"{sql} AS {name}" for name, sql in links.items())},n.workflow_ref,n.workflow_version,n.created_at
         FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
         WHERE p.owner_kind='thread' AND p.owner_id IN (SELECT id FROM scope_threads)
     """ + bound, params)

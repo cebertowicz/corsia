@@ -21,6 +21,7 @@ from tools.action_delivery import deliver_claimed
 from tools.action_drafts import DraftError
 from tools.action_gate import Approved, check_action
 from tools.base import Tool
+from tools.messages_tools import NOT_A_MAC
 from tools.reviewed_drafts import DraftStorageRefused, draft_target, open_draft, save_draft
 
 log = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ class MessagesDraftTool(Tool):
 
     async def execute(self, **kwargs: Any) -> str:
         if not messages_db.is_mac():
-            return texts.NOT_A_MAC
+            return NOT_A_MAC
         thread_id = kwargs.get("_thread_id")
         row = await account.usable_for_thread(thread_id)
         if row is None:
@@ -149,7 +150,7 @@ class MessagesSendTool(Tool):
         if not isinstance(draft_id, str) or not draft_id or not isinstance(revision, str) or not revision:
             return "Error: Pass the draft_id and revision messages_draft returned."
         if not messages_db.is_mac():
-            return texts.NOT_A_MAC
+            return NOT_A_MAC
         try:
             prepared = await self._prepare(kwargs.get("_thread_id"), draft_id, revision)
         except Exception:
@@ -157,13 +158,13 @@ class MessagesSendTool(Tool):
             return texts.NOT_CHECKED
         if isinstance(prepared, str):
             return prepared
-        target, body = prepared
+        approved, target, body = prepared
 
         async def acquire() -> None:
             return None
 
         return await deliver_claimed(
-            draft_id,
+            approved,
             acquire=acquire,
             provider_errors=(messages_send.SendFailed,),
             send=lambda _: messages_send.send(target.get("chat_guid"), target.get("handle"), body),
@@ -178,8 +179,8 @@ class MessagesSendTool(Tool):
             label="messages_send",
         )
 
-    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[dict, str] | str:
-        """The approved draft's target and text, or the error to return."""
+    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[Approved, dict, str] | str:
+        """The approval, its target and its text, or the error to return."""
         row = await run_in_db(open_draft, str(thread_id), draft_id, "message")
         if row is not None and row["state"] == "sending":
             return f"Error: {texts.STILL_SENDING}"
@@ -196,4 +197,4 @@ class MessagesSendTool(Tool):
             body = parse_body(verdict.data)
         except UnicodeDecodeError:
             body = None
-        return f"Error: {texts.BAD_DOCUMENT}" if body is None else (target, body)
+        return f"Error: {texts.BAD_DOCUMENT}" if body is None else (verdict, target, body)

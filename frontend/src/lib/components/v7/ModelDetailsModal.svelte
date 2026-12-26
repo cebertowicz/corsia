@@ -77,7 +77,7 @@
 	const pillLabel = $derived(labelEditable ? (model.state === 'loaded' ? 'Shown' : 'Hidden') : undefined);
 </script>
 
-<Modal size="sm" onClose={onClose}>
+<Modal size="sm" ariaLabel={model.name} onClose={onClose}>
 	{#snippet head()}
 		<header class="head">
 			<div class="title">
@@ -208,7 +208,7 @@
 		text-align: right;
 		overflow-wrap: anywhere;
 	}
-	.row.err .v { color: var(--red); }
+	.row.err .v { color: var(--red-text); }
 	.row code { font-family: 'SF Mono', monospace; font-size: var(--text-footnote); color: var(--text-secondary); }
 
 	.cap-row {

@@ -6,7 +6,9 @@ import functools
 import random
 import re
 from datetime import datetime, timedelta, timezone
+from infra.usage_rollup_schema import invalidate_rollup
 from pathlib import Path
+from tests.v041_database import v041_database
 
 import pytest
 
@@ -205,10 +207,9 @@ def test_refresh_writes_in_chunks_that_each_move_built_through(isolated_db, monk
     assert _served(db) == _raw(db)
 
 
-def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_db):
+def test_a_step_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_db):
     from api.usage_rollup import rollup_through
     from infra.database import get_db
-    from infra.migration_92_to_93_host_access_subscription_costs import migrate_92_to_93
 
     db = get_db()
     _seed(db, random.Random(9))
@@ -217,7 +218,9 @@ def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_d
     _build(db)
     before = rollup_through(db)
     assert before
-    migrate_92_to_93(db)
+    # What a step that rewrites old usage does.
+    db.execute("UPDATE llm_usage SET cost_usd=NULL WHERE model GLOB 'claude-code/*'")
+    invalidate_rollup(db)
     expected = _raw(db)
     assert rollup_through(db) == ""
     assert _served(db) == expected
@@ -226,30 +229,23 @@ def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_d
     assert _served(db) == expected
 
 
-def test_a_plan_only_migration_keeps_the_rollup_covered(isolated_db):
+def test_an_upgrade_that_leaves_usage_alone_keeps_the_rollup_covered():
     from api.usage_rollup import rollup_through
-    from infra.database import get_db
-    from infra.migration_93_to_94_turn_usage_binding_backfill import migrate_93_to_94
+    from infra.database_migrations import migrate_to_current
+    from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
+    from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
+    from infra.schema import SCHEMA_VERSION
 
-    db = get_db()
+    db = v041_database()
+    # Today's builder writes the 1-hour sum, so the old database needs its columns before a build.
+    migrate_230_to_231(db)
+    migrate_234_to_235(db)
     _seed(db, random.Random(9))
-    bound, unbound = [row[0] for row in db.execute("SELECT id FROM llm_usage LIMIT 2")]
-    db.execute(
-        """UPDATE llm_usage
-           SET thread_id='migration-thread', turn_id='migration-turn',
-               plan_id='plan', plan_node_id='node', plan_attempt_id='attempt',
-               plan_commitment_id='commitment', plan_usage_role='execution'
-           WHERE id=?""",
-        (bound,),
-    )
-    db.execute(
-        "UPDATE llm_usage SET thread_id='migration-thread', turn_id='migration-turn' WHERE id=?",
-        (unbound,),
-    )
     _build(db)
     before = rollup_through(db)
-    migrate_93_to_94(db)
-    assert db.execute("SELECT plan_id FROM llm_usage WHERE id=?", (unbound,)).fetchone()[0] == "plan"
+    assert before
+    db.commit()
+    migrate_to_current(db, SCHEMA_VERSION)
     assert rollup_through(db) == before
     assert _served(db) == _raw(db)
 
@@ -412,21 +408,6 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
     """
     backend = Path(__file__).resolve().parents[1]
     dispositions = {
-        # Before schema 100 the rollup did not exist; invalidate_rollup would no-op.
-        "migration_7_to_8_plans.py": False,
-        "migration_30_to_31_plan_node_cost_indexes.py": False,
-        "migration_46_to_47_guidance_manifests.py": False,
-        "migration_80_to_81_vendor_accounts.py": False,
-        # cost_usd is one of api.usage_rollup.COLUMNS, so the cache becomes stale.
-        "migration_92_to_93_host_access_subscription_costs.py": True,
-        # plan fields are deliberately absent from the rollup grain.
-        "migration_93_to_94_turn_usage_binding_backfill.py": False,
-        # reasoning_effort is not an hourly aggregate dimension or value.
-        "migration_97_to_98_effort_and_limit_history.py": False,
-        # creates the rollup itself; it starts empty and builds from scratch.
-        "migration_99_to_100_usage_rollup.py": False,
-        # adds Measurement-only boundaries and an index; it does not mutate a rollup grain or value.
-        "migration_146_to_147_measure_breaks.py": False,
         # The turn index changes no usage rows or rollup values.
         "migration_193_to_194_llm_usage_turn_index.py": False,
         # Adds the per-node usage groups and their triggers; no ledger row or rollup value changes.
@@ -437,6 +418,12 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_223_to_224_fork_usage_index.py": False,
         # Adds a covering index on the per-node usage columns; no ledger row or rollup value changes.
         "migration_226_to_227_usage_node_covering.py": False,
+        # Renames the thread index on llm_usage; no ledger row or rollup value changes.
+        "migration_229_to_230_thread_names.py": False,
+        # Adds two nullable cache-write split columns; not a rollup grain or value.
+        "migration_230_to_231_cache_write_split.py": False,
+        # Adds a ledger index and summary columns without changing existing ledger rows.
+        "migration_234_to_235_one_hour_writes.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()

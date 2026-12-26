@@ -16,6 +16,7 @@ async def test_transport_exit_preserves_durable_resume_identity(
 ) -> None:
     from core.turn_core import TurnTerminalResult
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-transport-exit"
     session = object()
@@ -25,9 +26,9 @@ async def test_transport_exit_preserves_durable_resume_identity(
         parent_thread_id=None,
         name="codex",
     )
-    monkeypatch.setattr(codex_runtime, "_settle_live_tool_debt", AsyncMock())
+    monkeypatch.setattr(codex_turn_settlement, "_settle_live_tool_debt", AsyncMock())
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_settlement,
         "_finish_process_exit",
         AsyncMock(return_value=TurnTerminalResult.APPLIED),
     )
@@ -35,7 +36,7 @@ async def test_transport_exit_preserves_durable_resume_identity(
     codex_runtime._APP_SESSIONS[thread_id] = session
     codex_runtime._CODEX_THREADS[thread_id] = "provider-thread"
     try:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id,
             live,
             session,
@@ -56,19 +57,20 @@ async def test_transport_exit_retires_live_after_committed_publication_failure(
 ) -> None:
     """A post-commit publication failure cannot strand an exited owner."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-transport-exit-publication-failure"
     session = _FenceSession(thread_id)
     live = _active_live(thread_id, session, pending_tool=False)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_settlement,
         "_publish_claimed_terminal",
         AsyncMock(side_effect=RuntimeError("publication failed after commit")),
     )
     try:
         with pytest.raises(RuntimeError, match="publication failed after commit"):
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 
@@ -84,6 +86,8 @@ async def test_transport_exit_retires_after_commit_without_durability_probe(
 ) -> None:
     """A committed publication failure retires without re-reading terminal state."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
     thread_id = "codex-transport-exit-no-durability-probe"
@@ -91,19 +95,25 @@ async def test_transport_exit_retires_after_commit_without_durability_probe(
     live = _active_live(thread_id, session, pending_tool=False)
     publication_error = RuntimeError("publication failed after commit")
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_settlement,
         "_publish_claimed_terminal",
         AsyncMock(side_effect=publication_error),
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_spawn,
+        "run_in_db",
+        AsyncMock(side_effect=AssertionError("durability probe must not run")),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        codex_turn_settlement,
         "run_in_db",
         AsyncMock(side_effect=AssertionError("durability probe must not run")),
         raising=False,
     )
     try:
         with pytest.raises(RuntimeError) as raised:
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 
@@ -123,6 +133,7 @@ async def test_transport_exit_retires_before_driving_committed_successor(
     from infra.thread_driver import admit_input
     from infra.time import utc_now_iso
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-transport-exit-drives-after-retirement"
@@ -150,7 +161,7 @@ async def test_transport_exit_retires_before_driving_committed_successor(
         codex_runtime.turn_core, "drive_turn_settlement", record_drive,
     )
     try:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, 1, "provider exited", lambda *_args: None,
         )
 
@@ -171,6 +182,7 @@ async def test_transport_exit_retires_before_raising_successor_drive(
     from infra.thread_driver import admit_input
     from infra.time import utc_now_iso
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
     from subagents.codex_runtime_errors import CodexLiveTurnBusy
 
     _reset_runtime()
@@ -199,7 +211,7 @@ async def test_transport_exit_retires_before_raising_successor_drive(
     )
     try:
         with pytest.raises(CodexLiveTurnBusy, match="successor dispatch attempted"):
-            await codex_runtime._finish_transport_exit(
+            await codex_turn_settlement._finish_transport_exit(
                 thread_id, live, session, 1, "provider exited", lambda *_args: None,
             )
 
@@ -217,6 +229,7 @@ async def test_dead_generation_settlement_retains_live_after_precommit_exit_fail
 ) -> None:
     """Pre-commit exit finalization failures retain the owner for retry."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-dead-generation-exit-failure"
@@ -224,13 +237,13 @@ async def test_dead_generation_settlement_retains_live_after_precommit_exit_fail
     session.returncode = 1
     live = _active_live(thread_id, session, pending_tool=False)
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_settlement,
         "_finish_process_exit",
         AsyncMock(side_effect=RuntimeError("unexpected exit finalization failure")),
     )
     try:
         with pytest.raises(RuntimeError, match="unexpected exit finalization failure"):
-            await codex_runtime.settle_dead_live_generation_if_observed(thread_id)
+            await codex_turn_settlement.settle_dead_live_generation_if_observed(thread_id)
 
         assert codex_runtime._LIVE.get(thread_id) is live
         assert codex_runtime._APP_SESSIONS.get(thread_id) is session
@@ -244,6 +257,7 @@ async def test_dead_generation_settlement_retires_live_after_committed_exit_fail
 ) -> None:
     """A deferred committed publication failure cannot strand an exited owner."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-dead-generation-committed-exit-failure"
@@ -252,13 +266,13 @@ async def test_dead_generation_settlement_retires_live_after_committed_exit_fail
     live = _active_live(thread_id, session, pending_tool=False)
     publication_error = RuntimeError("committed exit publication failure")
     monkeypatch.setattr(
-        codex_runtime,
+        codex_turn_settlement,
         "_publish_claimed_terminal",
         AsyncMock(side_effect=publication_error),
     )
     try:
         with pytest.raises(RuntimeError) as raised:
-            await codex_runtime.settle_dead_live_generation_if_observed(thread_id)
+            await codex_turn_settlement.settle_dead_live_generation_if_observed(thread_id)
 
         assert raised.value is publication_error
         assert codex_runtime._LIVE.get(thread_id) is None
@@ -274,6 +288,7 @@ async def test_interrupted_turn_settles_tool_debt_before_terminal(
     """Stop/retire/preempt terminals settle durable debt before the claim."""
     from core.turn_core import TurnIdentity, TurnTerminalResult
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-interrupt-settles-debt"
     live = codex_runtime._LiveCodex(
@@ -292,10 +307,10 @@ async def test_interrupted_turn_settles_tool_debt_before_terminal(
         order.append("claim")
         return TurnTerminalResult.CONFLICTING_TERMINAL
 
-    monkeypatch.setattr(codex_runtime, "_settle_live_tool_debt", record_settle)
-    monkeypatch.setattr(codex_runtime, "_claim_live_terminal", record_claim)
+    monkeypatch.setattr(codex_turn_settlement, "_settle_live_tool_debt", record_settle)
+    monkeypatch.setattr(codex_turn_settlement, "_claim_live_terminal", record_claim)
 
-    result = await codex_runtime._finish_interrupted_turn(
+    result = await codex_turn_settlement._finish_interrupted_turn(
         thread_id, live, "test-interrupt", lambda *_args: None,
     )
 

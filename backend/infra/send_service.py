@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable
 from functools import wraps
@@ -10,6 +11,7 @@ from typing import Any, Callable
 from infra.db_async import run_in_db
 from infra.send_broadcast import broadcast_input_row, broadcast_newest_error
 from infra.send_post_admission import (
+    fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
     request_boundary_for_admission,
@@ -19,6 +21,7 @@ from infra.send_post_admission import (
 from infra.send_types import InboxQueuedInput, SendRejected, SendResult
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
+from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
 from llm.resolution import ExecutionTarget, resolve_execution_target
 
@@ -93,7 +96,7 @@ def _delivery_options(
         "reasoning_effort": reasoning_effort,
         "accepted_effects": accepted_effects,
         "broadcast_input": broadcast_input,
-        "touch_session_on_insert": touch_thread_on_insert,
+        "touch_thread_on_insert": touch_thread_on_insert,
     }
 
 
@@ -205,7 +208,6 @@ async def _deliver_admission(
     target: ExecutionTarget | None,
     user: dict | None,
     ws: Any | None,
-    dispatch_content: str | None,
     after_persist_before_dispatch: Callable | None,
     text: str,
     metadata: dict | None,
@@ -216,11 +218,16 @@ async def _deliver_admission(
     human_origin: bool,
 ) -> SendResult | InboxQueuedInput:
     delivery_after_failed_prefix = await _raise_if_committed_failure(admission)
-    queued = await publish_accepted_admission(
-        admission, text, metadata, role=role,
-        broadcast_input=broadcast_input, broadcast_exclude_ws=broadcast_exclude_ws,
-        delivery_after_failed_prefix=delivery_after_failed_prefix, on_admitted=on_admitted,
-    )
+    try:
+        queued = await publish_accepted_admission(
+            admission, text, metadata, role=role,
+            broadcast_input=broadcast_input, broadcast_exclude_ws=broadcast_exclude_ws,
+            delivery_after_failed_prefix=delivery_after_failed_prefix, on_admitted=on_admitted,
+        )
+    except asyncio.CancelledError as cancelled:
+        if isinstance(admission.batch, ClaimedBatch):
+            await fail_unrun_claim(admission, cancelled)
+        raise
     held = queued.admission_hold is not None
     limited = queued.held
     if limited is not None:
@@ -266,7 +273,6 @@ async def _deliver_admission(
         target=resolved,
         user=user,
         ws=ws,
-        dispatch_content=dispatch_content,
         after_persist_before_dispatch=after_persist_before_dispatch,
     )
 
@@ -285,7 +291,6 @@ async def send_thread_input(
     idempotency_key: str | None = None,
     input_id: str | None = None,
     native_mode: str,
-    dispatch_content: str | None = None,
     persist_input: bool = True,
     broadcast_input: bool = True,
     touch_thread_on_insert: bool | None = None,
@@ -345,7 +350,6 @@ async def send_thread_input(
         admission, thread_row,
         delivery_intent=delivery_intent,
         target=target, user=user, ws=ws,
-        dispatch_content=dispatch_content,
         after_persist_before_dispatch=after_persist_before_dispatch,
         text=text, metadata=metadata, role=role,
         broadcast_input=broadcast_input,

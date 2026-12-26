@@ -16,6 +16,7 @@ from infra import presence, state
 from infra.database import get_db
 from infra.tool_result_errors import is_error_result, reported_failure
 from registry import models as registry_models
+from tests.test_artifact_tools_project_fence import two_projects, workspace  # noqa: F401 - fixtures
 from tools.document_feedback import DocFeedbackSendTool
 from tools.document_open import DocumentOpenTool
 from tools.registry import ToolRegistry
@@ -75,8 +76,17 @@ async def test_a_refused_open_is_failed(db):
     db.execute("UPDATE threads SET user_id='someone-else' WHERE id='author'")
     db.commit()
     no_access = await DocumentOpenTool().execute(artifact_id=artifact_id, _thread_id="author")
-    assert json.loads(no_access) == {"outcome": "refused", "reason": "no_access"}
+    assert json.loads(no_access) == {"outcome": "refused", "reason": "no_access", "message": "Artifact not found"}
     _failed(no_access)
+
+
+async def test_an_open_refused_for_another_projects_file_is_failed(two_projects):  # noqa: F811 - the imported fixture
+    path = two_projects / "projects" / "beta" / "working" / "notes.md"
+    result = await DocumentOpenTool(two_projects).execute(path=str(path), _thread_id="alpha-agent")
+    answer = json.loads(result)
+    assert (answer["outcome"], answer["reason"]) == ("refused", "no_access")
+    assert "is in project `beta`, outside your scope." in answer["message"]
+    _failed(result)
 
 
 @pytest.mark.parametrize("seen, outcome", [

@@ -7,6 +7,7 @@ from dataclasses import asdict
 import pytest
 
 from infra.schema import ARTIFACT_IDENTITY_SCHEMA_SQL
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 
 
 def _db() -> sqlite3.Connection:
@@ -40,6 +41,7 @@ def _db() -> sqlite3.Connection:
         );
         """
         + ARTIFACT_IDENTITY_SCHEMA_SQL
+        + SCOPED_HISTORY_INDEX_SQL
     )
     db.execute("INSERT INTO threads (id, history_epoch) VALUES ('thread-1', 7)")
     return db

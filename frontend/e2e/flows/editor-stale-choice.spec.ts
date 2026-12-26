@@ -5,6 +5,7 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { expectContrast, TEXT } from '../support/contrast';
 import { openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
+import { enterDocumentEdit } from '../support/documentReading';
 
 const original = '# Proof\n\nThe original sentence is here.\n';
 const outside = '# Proof\n\nThe sentence an outside edit wrote.\n';
@@ -21,6 +22,8 @@ async function refused(page: Page, request: Parameters<typeof openSuggestionDocu
 	await setEvidenceViewport(page, info);
 	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
 	fs.writeFileSync(doc.docPath, outside);
+	// A touch opening is Reading; press Edit before the first keystroke.
+	await enterDocumentEdit(page);
 	await doc.editor.click();
 	await page.keyboard.press('ControlOrMeta+End');
 	await page.keyboard.type('\nTyped after the outside edit.');
@@ -109,6 +112,8 @@ for (const choice of ['Use the file’s text', 'Keep your text']) {
 		await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 		const reload = page.locator('.stale-control');
 		await expect(reload).toBeVisible();
+		// A touch opening is Reading; press Edit before the first keystroke.
+		await enterDocumentEdit(page);
 		await doc.editor.click();
 		await page.keyboard.press('ControlOrMeta+End');
 		await page.keyboard.type('\nTyped after the outside edit.');

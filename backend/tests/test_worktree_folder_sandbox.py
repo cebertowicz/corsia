@@ -19,6 +19,9 @@ import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import shell_worktree_guard
+from tools import repo_sandbox_profile
+from tools import git_command_shape
 from tools.base_git_paths import base_git_control_paths, base_git_identity_paths
 
 
@@ -40,11 +43,11 @@ LAUNCH_PROOF = 'printf %s "$1" > "$2" && cat "$2" > "$3"; exec /bin/bash -c "$4"
 def test_worktree_profile_is_identical_at_zero_and_400_worktrees(tmp_path, monkeypatch):
     repo = tmp_path.resolve() / "repo"
     policy = RepoPolicy("project", "repo", repo, "main", True)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
     profiles = []
     for count in (0, 400):
         trees = [repo / ".worktrees" / f"tree-{i:04d}" for i in range(count)]
-        monkeypatch.setattr(shell_guard, "_has_verified_worktree", lambda *_: bool(trees))
+        monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: bool(trees))
         profiles.append(shell_guard.pinned_repo_sandbox_profile(
             "printf probe", str(repo), policies=[policy],
         ))
@@ -122,8 +125,8 @@ def stand_in_sandbox(tmp_path, monkeypatch):
     """The harness around a stand-in launcher: checks its launch proof, not confinement."""
     root = tmp_path.resolve() / "root"
     repo = root / "repo"
-    monkeypatch.setattr(shell_guard, "_has_verified_worktree", lambda *_: True)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: True)
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
 
     def make(launch):
         launcher = tmp_path / "launcher"
@@ -251,8 +254,9 @@ def repository_sandbox(monkeypatch, repo_name, protect_base):
             sandbox.setup_git("commit", "-m", "Initial fixture")
             sandbox.setup_git("worktree", "add", "-b", "own", str(sandbox.own))
             sandbox.setup_git("worktree", "add", "-b", "peer", str(sandbox.peer))
-            monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
-            monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+            monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
             return sandbox
         yield make()
 

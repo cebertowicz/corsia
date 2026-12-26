@@ -3,6 +3,17 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 
 export type DocSaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 
+export interface DocSaveFailure {
+	/** The refusal's code, or null when it named none. */
+	code: string | null;
+	/** Whether the failure said nothing specific. */
+	generic: boolean;
+	/** For a file that is gone (`docSaveGone`): the message about this text has been in front of the person long enough to read. */
+	read?: boolean;
+	/** For a file that is gone: a pressed close was held, and the message has yet to be brought into view. */
+	bringIntoView?: boolean;
+}
+
 export interface DocSaveDraft {
 	target: DocViewerTarget;
 	editText: string;
@@ -14,8 +25,8 @@ export interface DocSaveDraft {
 	 * Set only by that refusal; a failure for another reason (the network) leaves it as it was, and it ends only by a save or a choice.
 	 */
 	stale?: boolean;
-	/** How the last save failed, for a surface that must act on the cause: the refusal's code, and whether the failure said anything specific. */
-	failure?: { code: string | null; generic: boolean };
+	/** How the last save of this text failed, for a surface that must act on the cause. */
+	failure?: DocSaveFailure;
 	/** Revision the server reported for this draft's last successful write. */
 	savedRevision: string | null;
 }

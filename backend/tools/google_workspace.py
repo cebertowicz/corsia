@@ -20,6 +20,7 @@ from connections.google import accounts as google_accounts
 from connections.google import client
 from infra.constants import READ_FILE_OUTPUT_CHAR_CAP
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 import tools.gws_check as gws_check
 from tools import gws_messages
 from tools.base import Tool
@@ -43,13 +44,19 @@ def _account(selector: object, thread_id: object) -> dict:
     )
 
 
-def _text(done: Completed) -> str:
+def _refused(text: str) -> ToolResultText:
+    """A command that was refused or failed; most refusals don't start with "Error"."""
+    return ToolResultText(text, failed=True)
+
+
+def _text(done: Completed) -> ToolResultText:
+    """gws's own answer, failed only by its exit code: its output may start with any word."""
     if done.code != 0:
-        return f"Error: {failure_text(done)}"
+        return _refused(f"Error: {failure_text(done)}")
     out = done.stdout.strip()
     if len(out) > READ_FILE_OUTPUT_CHAR_CAP:
         out = out[:READ_FILE_OUTPUT_CHAR_CAP] + gws_messages.CUT.format(cap=READ_FILE_OUTPUT_CHAR_CAP)
-    return out
+    return ToolResultText(out, failed=False)
 
 
 class GoogleWorkspaceTool(Tool):
@@ -95,29 +102,25 @@ class GoogleWorkspaceTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         args = kwargs.get("args")
         if not isinstance(args, list) or not args or not all(isinstance(word, str) for word in args):
-            return gws_messages.BAD_ARGS
+            return _refused(gws_messages.BAD_ARGS)
         if "auth" in args:
-            return gws_messages.NO_PREVIEW
+            return _refused(gws_messages.NO_PREVIEW)
         if any(word.startswith(_PATH_FLAGS) for word in args):
-            return gws_messages.PATHS
+            return _refused(gws_messages.PATHS)
         try:
             account = await run_in_db(_account, kwargs.get("account"), kwargs.get("_thread_id"))
             upload = await self._workspace_path(kwargs.get("upload"), for_write=False)
             output = await self._workspace_path(kwargs.get("output"), for_write=True)
         except (AccountError, ValueError) as error:
-            return str(error)
+            return _refused(str(error))
         words = build_args(args, kwargs.get("params"), kwargs.get("body"), upload, output)
         try:
             return await self._run(account, args, words, kwargs)
-        except GwsUnavailable as error:
-            return str(error)
-        except NotSaved as error:
-            return str(error)
-        except AccountError as error:
-            return str(error)
+        except (GwsUnavailable, NotSaved, AccountError) as error:
+            return _refused(str(error))
         except Exception:
             log.exception("google_workspace failed")
-            return gws_messages.FAILED
+            return _refused(gws_messages.FAILED)
 
     async def _run(self, account: dict, args: list[str], words: list[str], kwargs: dict[str, Any]) -> str:
         account_id = str(account["id"])
@@ -128,10 +131,10 @@ class GoogleWorkspaceTool(Tool):
             return _text(previewed)
         preview = gws_check.parse_preview(previewed.stdout)
         if preview is None:
-            return gws_messages.NO_PREVIEW
+            return _refused(gws_messages.NO_PREVIEW)
         decision = gws_check.decide(preview)
         if decision.refusal:
-            return decision.refusal
+            return _refused(decision.refusal)
         return await self._checked(account, words, kwargs, preview, decision)
 
     async def _checked(

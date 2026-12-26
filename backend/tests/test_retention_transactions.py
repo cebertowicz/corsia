@@ -1,4 +1,4 @@
-"""Retention commits irreversible truth before cleanup, never across filesystem work."""
+"""Retention holds no write across filesystem work, and retirement is all or nothing."""
 
 from contextlib import closing
 from datetime import timedelta
@@ -11,17 +11,16 @@ from core import thread_lifecycle as lifecycle
 from core import thread_lifecycle_paths as lifecycle_paths
 from core import thread_lifecycle_trims as lifecycle_trims
 from infra.database import TransactionOwnershipError
+from registry import models as registry_models
 from registry import service
 from tests.test_thread_lifecycle import (
-    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_thread,
-    _db, _peer_db, _thread_root,
+    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_purged_thread,
+    _add_thread, _db, _peer_db, _thread_root,
 )
 
 
-def _purge_candidate(db, workspace):
-    _add_thread(db, "owner", state="archived", archived_reason="dormancy",
-                 archived_at=NOW - timedelta(days=181),
-                 last_activity=NOW - timedelta(days=250))
+def _purged_owner(db, workspace):
+    _add_purged_thread(db, "owner")
     root = _thread_root(workspace, "owner")
     (root / "working" / "owned.txt").write_text("retained until physical cleanup")
     return root
@@ -76,17 +75,15 @@ def test_working_sweep_batches_retirement_for_all_threads(tmp_path):
 
 
 @pytest.mark.parametrize("stage", ("resolve", "remove"))
-def test_purge_filesystem_observes_committed_truth_and_a_free_writer(tmp_path, monkeypatch, stage):
+def test_purged_folder_cleanup_leaves_the_writer_free(tmp_path, monkeypatch, stage):
     path = tmp_path / "lifecycle.sqlite"
     with closing(_db(path)) as db, closing(_peer_db(path)) as peer:
-        root = _purge_candidate(db, tmp_path)
+        root = _purged_owner(db, tmp_path)
         peer.execute("PRAGMA busy_timeout=0")
         observations = []
 
         def observe():
             assert not db.in_transaction
-            assert peer.execute("SELECT lifecycle_state FROM threads WHERE id='owner'").fetchone()[0] == "purged"
-            assert peer.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
             peer.execute("UPDATE threads SET updated_at='peer wrote' WHERE id='owner'")
             peer.commit()
             observations.append(stage)
@@ -108,7 +105,7 @@ def test_purge_filesystem_observes_committed_truth_and_a_free_writer(tmp_path, m
 
             monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", remove)
 
-        assert _sweep(db, tmp_path).purged == ["owner"]
+        _sweep(db, tmp_path)
         assert observations == [stage]
         assert not root.exists()
 
@@ -116,14 +113,14 @@ def test_purge_filesystem_observes_committed_truth_and_a_free_writer(tmp_path, m
 def test_sweep_rejects_foreign_transaction_before_deleting_files(tmp_path):
     path = tmp_path / "lifecycle.sqlite"
     with closing(_db(path)) as db, closing(_peer_db(path)) as peer:
-        root = _purge_candidate(db, tmp_path)
+        root = _purged_owner(db, tmp_path)
         db.execute("UPDATE threads SET updated_at='foreign pending' WHERE id='owner'")
         try:
             with pytest.raises(TransactionOwnershipError):
                 _sweep(db, tmp_path)
             assert db.in_transaction
             assert root.exists()
-            assert peer.execute("SELECT lifecycle_state FROM threads WHERE id='owner'").fetchone()[0] == "archived"
+            assert peer.execute("SELECT lifecycle_state FROM threads WHERE id='owner'").fetchone()[0] == "purged"
             assert db.execute("SELECT updated_at FROM threads WHERE id='owner'").fetchone()[0] == "foreign pending"
         finally:
             db.rollback()
@@ -208,11 +205,11 @@ def test_missing_reconciliation_revalidates_current_identity_and_owner(tmp_path,
 
 
 @pytest.mark.parametrize("interrupted", (False, True))
-def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, monkeypatch, interrupted):
+def test_a_later_sweep_finishes_a_purged_folder_after_connection_restart(tmp_path, monkeypatch, interrupted):
     path = tmp_path / "lifecycle.sqlite"
     original = lifecycle_paths.shutil.rmtree
     with closing(_db(path)) as db:
-        root = _purge_candidate(db, tmp_path)
+        root = _purged_owner(db, tmp_path)
         for name, retention, owner, backing in (
             ("owned", "ephemeral", "owner", root / "working" / "owned.txt"),
             ("pathless", "ephemeral", "owner", None),
@@ -221,10 +218,13 @@ def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, mon
         ):
             _add_artifact_identity(db, name, path=backing, retention=retention)
             _add_artifact_registration(db, name, owner)
+        # The release that purged the thread archived its temporary files' identities then.
+        registry_models.retire_owned_temporary("owner", db=db)
         db.commit()
+
         def stop_cleanup(*args, **kwargs):
             if interrupted:
-                raise KeyboardInterrupt("interrupted after purge commit")
+                raise KeyboardInterrupt("interrupted during cleanup")
 
         monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", stop_cleanup)
         if interrupted:
@@ -239,41 +239,11 @@ def test_same_sweep_finishes_failed_purge_after_connection_restart(tmp_path, mon
         }
     monkeypatch.setattr(lifecycle_paths.shutil, "rmtree", original)
     with closing(_peer_db(path)) as reopened:
-        assert _sweep(reopened, tmp_path).purged == []
+        assert _sweep(reopened, tmp_path).purge_cleanup_errors == 0
         assert not root.exists()
         assert dict(reopened.execute("SELECT id,state FROM artifact_identities")) == {
             "owned": "tombstone", "pathless": "archived", "durable": "active", "foreign": "active",
         }
-        assert reopened.execute("SELECT history_epoch FROM threads WHERE id='owner'").fetchone()[0] == 1
-
-
-class _FailedCommit:
-    def __init__(self, db):
-        self.db = db
-
-    def __getattr__(self, name):
-        return getattr(self.db, name)
-
-    def commit(self):
-        raise sqlite3.OperationalError("retention commit failed")
-
-
-def test_failed_purge_commit_preserves_files_history_and_identity(tmp_path):
-    path = tmp_path / "lifecycle.sqlite"
-    with closing(_db(path)) as db, closing(_peer_db(path)) as peer:
-        root = _purge_candidate(db, tmp_path)
-        _add_artifact_identity(db, "owned", path=root / "working" / "owned.txt", retention="ephemeral")
-        _add_artifact_registration(db, "owned", "owner")
-        db.commit()
-        with pytest.raises(sqlite3.OperationalError, match="retention commit failed"):
-            _sweep(_FailedCommit(db), tmp_path)
-        assert not db.in_transaction
-        assert (root / "working" / "owned.txt").exists()
-        assert peer.execute("SELECT lifecycle_state,history_epoch FROM threads WHERE id='owner'").fetchone()[:] == ("archived", 0)
-        assert peer.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
-        assert peer.execute("SELECT state FROM artifact_identities").fetchone()[0] == "active"
-        peer.execute("UPDATE threads SET updated_at='writer free'")
-        peer.commit()
 
 
 def test_late_missing_retirement_failure_rolls_back_the_whole_batch(tmp_path):
@@ -295,7 +265,7 @@ def test_late_missing_retirement_failure_rolls_back_the_whole_batch(tmp_path):
 @pytest.mark.parametrize("operation", ("cc", "missing_cc", "codex"))
 def test_provider_retirement_obeys_caller_rollback(isolated_db, operation):
     from infra.database import get_db, write_transaction
-    from subagents import cc_resume_transition, cc_shutdown, codex_runtime
+    from subagents import cc_resume_transition, cc_shutdown, codex_runtime_retire
     from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
@@ -321,7 +291,7 @@ def test_provider_retirement_obeys_caller_rollback(isolated_db, operation):
                     owner, current["external_id"], db,
                 )
             else:
-                assert codex_runtime._retire_registered_thread_artifacts(owner, db=db)
+                assert codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db)
             assert db.in_transaction
             assert db.execute("SELECT COUNT(*) FROM artifact_identities WHERE state='archived'").fetchone()[0] > 0
             raise RuntimeError("caller rolled back")
@@ -355,7 +325,7 @@ def test_missing_cc_retirement_keeps_a_replaced_registration(isolated_db):
 
 def test_codex_retirement_batch_does_not_commit_a_successful_prefix(isolated_db):
     from infra.database import get_db
-    from subagents import codex_runtime
+    from subagents import codex_runtime_retire
     from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
@@ -368,14 +338,14 @@ def test_codex_retirement_batch_does_not_commit_a_successful_prefix(isolated_db)
                "WHEN new.id='second' BEGIN SELECT RAISE(FAIL, 'second retirement failed'); END")
     db.commit()
     with pytest.raises(sqlite3.IntegrityError, match="second retirement failed"):
-        codex_runtime._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
+        codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
     assert not db.in_transaction
     assert dict(db.execute("SELECT id,state FROM artifact_identities")) == {
         "first": "active", "second": "active", "keep": "active",
     }
     db.execute("DROP TRIGGER reject_second")
     db.commit()
-    assert codex_runtime._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
+    assert codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
     assert dict(db.execute("SELECT id,state FROM artifact_identities")) == {
         "first": "archived", "second": "archived", "keep": "active",
     }

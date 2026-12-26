@@ -27,6 +27,13 @@ NEXT_WAITING = (
     "on the account's row in Settings › Connected apps, press Set key and paste the app password. CORSIA checks it "
     "and the account shows Connected in Connected apps. {extra}"
 )
+NEXT_WAITING_NO_PAGE = (
+    "CORSIA has no app-password page for this host: don't post or guess one, and never ask for, read or repeat the "
+    "password. Tell them with post_update: make an app password in their account settings on that host, or use the "
+    "account's own password if the host has no app passwords (their IT may need to allow it). Then, on the account's "
+    "row in Settings › Connected apps, press Set key and paste it. CORSIA checks it and the account shows Connected in "
+    "Connected apps. {extra}"
+)
 NEXT_EXISTING = (
     "This address already has an account, so nothing was changed: its servers stay as they were. Status: {status}. "
     "The person fixes it on its row in Settings › Connected apps."
@@ -39,8 +46,9 @@ def _next(result: dict[str, Any]) -> str:
         extra = result.get("first_turn_on_imap", "")
         destinations = result.get("password_goes_to")
         if destinations:
-            extra = f"{extra} Tell them the app password goes to: {', '.join(destinations)}.".strip()
-        return NEXT_WAITING.format(extra=extra).strip()
+            extra = f"{extra} Tell them the password goes to: {', '.join(destinations)}.".strip()
+        waiting = NEXT_WAITING if result["app_password_url"] else NEXT_WAITING_NO_PAGE
+        return waiting.format(extra=extra).strip()
     if result["status"] in store.CONNECTED_STATUSES:
         return NEXT_CONNECTED
     return NEXT_EXISTING.format(status=result["status"])

@@ -17,20 +17,23 @@
 	import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 	import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 	import { reopenLiveSession } from '$lib/stores/liveDocuments';
+	import { readsGoneRefusal } from '$lib/stores/docSaveGone';
 	import { LIVE_UNAVAILABLE_NOTICE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 	import type { HeldDocument } from '$lib/stores/documentWire';
 	import type { DeviceRecovery } from '$lib/stores/deviceRecovery';
 
-	let { session = null, openRefusal = null, liveUnavailable = null, tabText = '', onReopen, onRead, connectionStatusId }: {
+	let { session = null, openRefusal = null, liveUnavailable = null, tabText = '', tabKey = null, onReopen, onRead, connectionStatusId }: {
 		session?: LiveDocumentSession | null;
 		openRefusal?: DocOpenRefusal | null;
 		liveUnavailable?: LiveUnavailable | null;
 		tabText?: string;
+		/** The tab's key, under which its save drafts are kept. */
+		tabKey?: string | null;
 		onReopen?: () => void;
 		onRead?: () => void;
 		connectionStatusId?: string;
 	} = $props();
-	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[];
+	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[]; goneLines: string[]; goneLine: string | undefined; retryable: boolean;
 		pending: boolean; held: HeldDocument | null; recovery: DeviceRecovery[]; text: string; writable: boolean; refusal: DocOpenRefusal | null };
 	/** The connection line's wording, as a value a held copy can be compared with rather than an object rebuilt on every read. */
 	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | null;
@@ -57,10 +60,18 @@
 		if (!current) { view = null; return; }
 		return current.subscribe(value => {
 			view = { connection: value.connection, deviceUnsaved: value.deviceWatch.unsaved, deviceError: value.deviceError,
-				failureLines: value.failureLines, pending: value.pending, held: value.held,
+				...failures(value), pending: value.pending, held: value.held,
 				recovery: value.recovery, text: value.text.toString(), writable: value.writable, refusal: value.refusal };
 		});
 	});
+	/** A file removed outside CORSIA leads the lines, so "+N more" never hides it. A retried save can't bring it back, so Retry shows only beside another line. */
+	function failures(value: LiveDocumentSession): Pick<Snapshot, 'failureLines' | 'goneLines' | 'goneLine' | 'retryable'> {
+		const goneLines = value.blockingFailures.filter(row => row.kind === 'file_gone').map(row => row.message);
+		const others = value.failureLines.filter(line => !goneLines.includes(line));
+		// The line whose reading lets the person close the document (`docSaveGone`).
+		const goneLine = goneLines[0] ?? others.find(line => line === value.goneSaveLine);
+		return { failureLines: [...goneLines, ...others], goneLines, goneLine, retryable: others.length > 0 };
+	}
 	// A line appears as soon as the connection says so, and so does the unsaved wording: the person is told at once that
 	// their changes aren't saved. Once a line shows it stays the minimum from when it appeared before a calmer wording
 	// replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads as a line and not a flash.
@@ -148,10 +159,10 @@
 	{#if view.held}<div class="live-block" role="status">Couldn’t save because this document changed during the save. Open Details to choose which text to keep.</div>{/if}
 	{#if view.recovery.length}<div class="live-block" role="status">This document was reset on the server. Your unsaved text is on this device.</div>{/if}
 	{#if view.failureLines.length}
-		<div class="live-block" role="status">
-			{#each view.failureLines.slice(0, 2) as line}<span>{line}</span>{/each}
+		<div class="live-block" role="status" use:readsGoneRefusal={{ key: view.goneLine ? tabKey ?? '' : '', message: view.goneLine ?? '' }}>
+			{#each view.failureLines.slice(0, 2) as line}<span class:gone={view.goneLines.includes(line)}>{line}</span>{' '}{/each}
 			{#if view.failureLines.length > 2}<span>+{view.failureLines.length - 2} more</span>{/if}
-			<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>
+			{#if view.retryable}<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>{/if}
 			<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>
 		</div>
 	{/if}
@@ -195,6 +206,7 @@
 	.live-line { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
 	.live-block { padding: 8px 0; color: var(--text-primary); font-size: var(--text-subhead); line-height: 1.5; }
 	.live-block p { margin: 4px 0; }
+	.gone { color: var(--red-text); }
 	section { margin-block: 12px; }
 	h3 { font-size: var(--text-subhead); margin: 0 0 6px; }
 	.live-details { border: 0; background: none; padding: 0; color: var(--text-secondary); font: inherit; font-size: var(--text-caption); text-decoration: underline; cursor: pointer; }

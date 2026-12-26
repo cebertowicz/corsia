@@ -893,6 +893,7 @@ async def test_codex_initial_boundary_replaces_bound_attempt_before_turn_start(
     """Codex sends the current input only from the adopted checkpoint attempt."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents import codex_turn_transitions
     from subagents import harness_checkpoint_resume
 
@@ -939,6 +940,6 @@ async def test_codex_initial_boundary_replaces_bound_attempt_before_turn_start(
     )
     monkeypatch.setattr(codex_turn_transitions, "_require_provider_fit", lambda *_a: None)
 
-    result = await codex_runtime._maintain_codex_initial_boundary(spec, live)
+    result = await codex_turn_spawn._maintain_codex_initial_boundary(spec, live)
     assert result == identity
     assert calls == ["boundary", "write"]

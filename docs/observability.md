@@ -28,7 +28,10 @@ event) because the two surfaces answer different questions.
 ## Wrappers (the only public surface)
 
 - **Backend:** `backend/infra/product_events.py` →
-  `emit_product_event(category, action, *, thread_id, user_id, properties)`
+  `emit_product_event(category, action, *, thread_id, user_id, properties)`.
+  It queues the event for one writer thread and returns, so no caller waits
+  for the analytics store. A caller that must know whether the event was saved uses
+  `record_product_event`, with the same arguments: it writes before it returns.
 - **Frontend:** `frontend/src/lib/product_events.ts` →
   `emitProductEvent(category, action, properties)`
 - **Dev tooling (CLI):** `tools/antipatterns/` uses a small
@@ -74,7 +77,7 @@ Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 | `model.load.failed` | Load attempt returned an error | backend |
 | `model.unloaded` | Model unloaded | backend |
 | `model.pin` / `model.unpin` | Per-model pin toggled on the daemon | backend |
-| `model.switched` | Active model for a session changed | backend + frontend |
+| `model.switched` | Active model for a thread changed | backend + frontend |
 
 ### Local model server restart
 
@@ -175,12 +178,14 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 |---|---|---|
 | `measure_key.minted` | An agent minted a key an outside tool sends its measures with; no properties beyond the defaults | backend |
 | `otlp_intake.request_accepted` | An outside tool's OTLP/HTTP logs request was accepted; `records` is how many records it held, `rejected` how many were refused | backend |
+| `otlp_intake.relay_batch_taken` | A batch that arrived over the relay connection was stored or refused for good; `records` is how many records it held, `rejected` how many were refused | backend |
 
 ### Project fence
 
 | Event | When it fires | Surface |
 |---|---|---|
-| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, repository registration, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
+| `project_fence.refused` | CORSIA named a refusal for a path in a project the agent is fenced from (a shell denial it could attribute, a file-tool or other path argument, a file an artifact or document tool or a `corsia_api` call names, a folder given to a project, or workspace history); a sandbox denial whose path isn't in the command's output isn't counted. `local_only` says whether that project is Local only | backend |
+| `project_fence.move_refused` | CORSIA refused an agent's call to move a chat to another project, or out of one. `local_only` is true when the CORSIA agent was refused because of a project set to Local models only, and false when another agent called | backend |
 | `project_fence.failed_closed` | A project, repository or caller row couldn't be read. `reason` is `local_only_folder_unresolved` or `caller_unknown`, which fence the agent from more, or `repo_path_unreadable`, which means a registered repository's path couldn't be fenced | backend |
 
 ### UI
@@ -205,7 +210,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 | `activity.tab_opened` | A person switches Activity tabs | frontend |
 | `activity.dismissed` | A notification is dismissed | frontend |
 | `activity.marked_all_read` | Mark all read succeeds | frontend |
-| `activity.acted` | A press in an item's band (answer, send, don't send, done), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
+| `activity.acted` | A press in an item's band (answer, send, don't send, done, won't do, approve, reject) or its row's menu (done, won't do, dismiss all), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
 | `plan.decision_opened` | A press on a plan's decision row or count opens or focuses that decision beside the chat | frontend |
 
 ### Documents
@@ -343,7 +348,7 @@ Caller-supplied properties merge with defaults. Caller properties win on key col
 | `activity.tab_opened` | `tab` ∈ `tasks \| notifications` |
 | `activity.dismissed` | No properties. |
 | `activity.marked_all_read` | `count` (documents marked read) |
-| `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
+| `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done \| wont_do \| approve \| reject \| dismiss_comments`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
 | `plan.decision_opened` | `from` ∈ `row \| count`; no title, id, key or thread |
 | `navigation.thread_open` | `click_to_first_page_ms`, `click_to_settled_ms` (null when the open never reached it); `outcome` ∈ `settled \| abandoned \| error`; `source` ∈ `sidebar \| link \| history \| other`; `artifacts_awaited` (whether the open waited on an artifact pane's list); `message_count_bucket` ∈ `0 \| 1-50 \| 51-500 \| 500+` (what the open actually loaded). No thread id, title, or content. |
 | `navigation.artifact_open` | `click_to_content_ms` (null on error or abandonment); `outcome` ∈ `settled \| abandoned \| error`; `kind` (artifact type only, e.g. `document`) |
@@ -366,8 +371,11 @@ Both wrappers read environment variables; nothing is hard-coded.
 
 The DuckDB file is `analytics.duckdb` in the state root (`backend/infra/platform_paths.py`). Schema +
 indexes are bootstrapped lazily by `analytics_db.get_db()` on first
-emit. No daemon, no Colima, no API key — the wrapper writes to a local
-file synchronously; the `qh-query` CLI reads the same file.
+emit. No daemon, no Colima, no API key: the wrapper writes to a local
+file, which the `qh-query` CLI also reads. Called on an event loop,
+`emit_product_event` hands the write to the loop's default executor and
+returns, and shutdown waits for those writes (`flush`). Anywhere else it
+writes in place.
 
 The Slice-0 swap retired the `POSTHOG_*` backend env vars.
 
@@ -527,7 +535,7 @@ transactional, exact, and survives an analytics store that was never enabled.
 | wake admission (attempts) | `continuation_triggers.attempt` |
 | delivery outcome | `continuation_triggers.state` / `.reason` |
 | wake deferral and failure | `continuation_triggers.state` / `.deferrals` / `.reason` |
-| wake cost | `llm_usage.cost_usd`, joined through `sessions` |
+| wake cost | `llm_usage.cost_usd`, joined through `threads` |
 | dedupe | **not observable** — see below |
 | rollup freshness | `plans.revision`, `plan_nodes.updated_at` |
 
@@ -698,8 +706,7 @@ give: how many calls ran without a row and why, when recording or settlement
 failed, and how many calls a Turn terminal had to close as unknown (the
 `plan_dispatch.terminal_unknown` product event). One module outside the plans
 domain owns them, `backend/infra/plan_dispatch_events.py`, and writes every one
-off the event loop, because a product event is a synchronous analytics write:
-the tool boundary (`backend/tools/dispatch_ownership.py`, reached from
+off the event loop: the tool boundary (`backend/tools/dispatch_ownership.py`, reached from
 `backend/tools/recorded_call.py`) emits in the database
 worker right after the write it reports commits or fails, and the terminal
 settlement driver hands the count to that worker after the terminal write

@@ -485,6 +485,7 @@ def persist_tool_result(
         raise ValueError("tool results require a bound live Turn")
     from core.tool_result_delivery import (
         persist_tool_execution_result,
+        refuse_stand_in_for_answered_call,
         synthetic_result_identity,
     )
 
@@ -493,16 +494,15 @@ def persist_tool_result(
             tool_use_id=tool_use_id, reason=synthetic_reason,
         )
     else:
-        invocation_id = f"provider:{tool_use_id}"
-        extra_metadata = {}
+        invocation_id, extra_metadata = f"provider:{tool_use_id}", {}
     owns_db = db is None
     _db = get_db() if owns_db else db
     if owns_db and _db.in_transaction:
-        raise RuntimeError(
-            "owned replay insert requires a clean pooled connection"
-        )
+        raise RuntimeError("owned replay insert requires a clean pooled connection")
     try:
         with write_transaction(_db, scope="persist_child_tool_result"):
+            if synthetic_tool_result:
+                refuse_stand_in_for_answered_call(_db, child_thread_id, assistant_step_id, tool_use_id)
             result = persist_tool_execution_result(
                 thread_id=child_thread_id,
                 turn_id=turn_id or "",

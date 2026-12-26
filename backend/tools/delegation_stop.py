@@ -1,10 +1,14 @@
 """A parent stops the temporary workers it spawned, through the existing Stop path."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+
+log = logging.getLogger(__name__)
 
 
 def _stop_plan(caller: str, target: str, user_id: str) -> tuple[list[str], list[str], str | None, str | None]:
@@ -122,6 +126,53 @@ def _running_turn(sid: str) -> str | None:
     return None if row is None else str(row["id"])
 
 
+async def _stop_one(sid: str, why: str | None, notify_parent: bool) -> tuple[str, bool, str | None]:
+    """Archive one thread, then stop its turn.
+
+    Returns (its result line, an open step still delegates to it, the stop's outcome or None when idle).
+    """
+    from ws.stop_control import stop_turn_for_cause
+
+    archived, held, open_step = await run_in_db(_retire, sid, why, notify_parent)
+    turn_id = await run_in_db(_running_turn, sid)
+    outcome = None
+    if turn_id is None:
+        what = "was idle" if archived else "was idle and already archived"
+    else:
+        outcome = (await stop_turn_for_cause(sid, turn_id, plan_limit=False)).outcome
+        what = "stopped mid-turn" if outcome == "stopped" else f"could not stop (stop outcome: {outcome})"
+    return f"{sid}: {what}; {held} queued input(s) left held", open_step, outcome
+
+
+async def _stop_all(
+    caller: str, target: str, user_id: str, stop: list[str], skipped: list[str], why: str | None, notify_parent: bool,
+) -> tuple[list[str], bool, list[str | None]]:
+    """Stop each thread once: the ones listed, then any started while those were being stopped.
+
+    A standing agent that a later look finds is added to ``skipped``.
+    Returns (the result lines, an open step still delegates to the target, each stop's outcome).
+    """
+    lines: list[str] = []
+    outcomes: dict[str, str | None] = {}
+    step_open = False
+    while stop:
+        for sid in stop:
+            line, open_step, outcomes[sid] = await _stop_one(sid, why, notify_parent and sid == target)
+            step_open = step_open or (sid == target and open_step)
+            lines.append(line)
+        # A worker lower in the list ran on while those above it were stopped, so it may have
+        # started another. Look again until every thread beneath the target has been handled.
+        beneath, standing, _, refused = await run_in_db(_stop_plan, caller, target, user_id)
+        stop = [sid for sid in beneath if sid not in outcomes]
+        skipped += [sid for sid in standing if sid not in skipped]
+        if refused:
+            # The refusal is worded for a first look, before anything was stopped, so it goes only to the log.
+            log.warning("delegate_stop could not look again beneath %s: %s", target, refused)
+            lines.append(
+                f"Could not check for workers started beneath {target} during the stop, so one may still be running.")
+    return lines, step_open, list(outcomes.values())
+
+
 def _record_stop(caller: str, workers: int, mid_turn: int, not_stopped: int, skipped: int, own: bool) -> None:
     """One ``delegate_stop.stopped`` event per call (docs/observability.md)."""
     from infra.product_events import emit_product_event
@@ -161,7 +212,6 @@ class DelegateStopTool(Tool):
 
     async def execute(self, thread_id: str, reason: str | None = None, **kwargs: Any) -> str:
         from tools import delegation
-        from ws.stop_control import stop_turn_for_cause
 
         context = delegation._require_context(kwargs)
         if isinstance(context, str):
@@ -171,23 +221,11 @@ class DelegateStopTool(Tool):
         stop, skipped, parent, refusal = await run_in_db(_stop_plan, caller, target, current["user_id"])
         if refusal:
             return refusal
-        lines: list[str] = []
-        step_open = False
-        mid_turn = not_stopped = 0
-        for sid in stop:
-            archived, held, open_step = await run_in_db(
-                _retire, sid, (reason or "").strip() or None, sid == target and caller != parent)
-            step_open = step_open or (sid == target and open_step)
-            turn_id = await run_in_db(_running_turn, sid)
-            if turn_id is None:
-                what = "was idle" if archived else "was idle and already archived"
-            else:
-                outcome = (await stop_turn_for_cause(sid, turn_id, plan_limit=False)).outcome
-                mid_turn += 1
-                not_stopped += outcome != "stopped"
-                what = "stopped mid-turn" if outcome == "stopped" else f"could not stop (stop outcome: {outcome})"
-            lines.append(f"{sid}: {what}; {held} queued input(s) left held")
-        _record_stop(caller, len(stop), mid_turn, not_stopped, len(skipped), caller == parent)
+        lines, step_open, outcomes = await _stop_all(
+            caller, target, current["user_id"], stop, skipped, (reason or "").strip() or None, caller != parent)
+        ended = [outcome for outcome in outcomes if outcome is not None]
+        _record_stop(caller, len(outcomes), len(ended), sum(outcome != "stopped" for outcome in ended),
+                     len(skipped), caller == parent)
         for sid in skipped:
             lines.append(f"{sid}: skipped, a standing agent beneath {target}; only the person stops it")
         if caller == parent:
@@ -197,4 +235,5 @@ class DelegateStopTool(Tool):
                     "close it or re-delegate it.")
         elif parent:
             lines.append(f"{parent} (its spawner) was told it was stopped.")
-        return "\n".join(lines)
+        # Another turn holds the thread; a turn that already ended, or none, left nothing running.
+        return ToolResultText("\n".join(lines), failed="stale_active" in ended)

@@ -52,17 +52,6 @@ def _later_with_live_helper(db, scene):
     return _operation("edit", {"node_id": NODE, "expected_revision": REV, "later": True})(db, scene)
 
 
-def _workflow_fields_before_migration(db, scene):
-    """A mid-ladder database cannot persist the v51 workflow columns yet."""
-    db.execute("DROP INDEX idx_plan_nodes_workflow_ref")
-    db.execute("ALTER TABLE plan_nodes DROP COLUMN workflow_ref")
-    db.commit()
-    return partial(
-        service.add_node, scene.plan_id, kind="task", title="T",
-        acceptance_criteria="DOD", workflow_ref="sample", db=db,
-    )
-
-
 def _child_of_non_agent_step(db, scene, *, by):
     step = service._create_node(
         db, scene.plan_id, kind="task", title="Other step", acceptance_criteria="Answered",
@@ -192,30 +181,6 @@ def _step_off_its_items_side(db, scene):
         "kind": "task", "title": "T", "acceptance_criteria": "DOD", "size": "S",
         "intent": "Do the work", "parent_id": branch.id, "later": True,
     })(db, scene)
-
-
-def _size_before_migration(db, scene):
-    """A pre-v51 plan-node table cannot persist a declared size yet."""
-    db.execute("DROP INDEX idx_plan_nodes_workflow_ref")
-    for column in ("size", "workflow_ref", "workflow_version", "workflow_step", "difficulty"):
-        db.execute(f"ALTER TABLE plan_nodes DROP COLUMN {column}")
-    db.commit()
-    return partial(
-        service.add_node, scene.plan_id, kind="task", title="T",
-        acceptance_criteria="DOD", size="M", db=db,
-    )
-
-
-def _intent_before_migration(db, scene):
-    """A pre-v138 plan-node table cannot persist a task's intent yet."""
-    db.execute("DROP INDEX idx_plan_nodes_intent_node")
-    for column in ("intent_node_id", "intent"):
-        db.execute(f"ALTER TABLE plan_nodes DROP COLUMN {column}")
-    db.commit()
-    return partial(
-        service.add_node, scene.plan_id, kind="task", title="T",
-        acceptance_criteria="DOD", intent="Keep the request", db=db,
-    )
 
 
 def _agent_plan_change(operation: str):
@@ -682,7 +647,7 @@ def _missing_intent(_db, _scene):
 
 
 def _oversized_intent(_db, _scene):
-    return partial(intent_creation.validate_intent, "x" * (intent_creation.MAX_INTENT_BYTES + 1))
+    return partial(intent_creation.validate_intent, "x" * (intent_creation.MAX_INTENT_CHARS + 1))
 
 
 def _missing_task_intent(db, scene):
@@ -772,7 +737,7 @@ _CASES = {
     ),
     # --- plans/intent_creation.py ---
     ("intent_creation.py", '"intent is required"'): _missing_intent,
-    ("intent_creation.py", 'f"intent exceeds the {MAX_INTENT_BYTES}-byte limit"'): _oversized_intent,
+    ("intent_creation.py", 'f"intent exceeds the {MAX_INTENT_CHARS}-character limit"'): _oversized_intent,
     # --- plans/boundary_dispatch.py ---
     # --- plans/boundary_fields.py ---
     ("boundary_fields.py", '"task creation requires size and intent"'): _missing_task_size_and_intent,
@@ -790,8 +755,6 @@ _CASES = {
         _wrong_type_instructions_document,
     ("user_step_instructions.py", '"instructions_artifact_id must name a document this thread owns"'):
         _foreign_instructions_document,
-    # --- plans/node_creation.py ---
-    ("node_creation.py", '"size requires schema version 91"'): _size_before_migration,
     # --- plans/size_fields.py ---
     ("size_fields.py", "TASK_SIZE_REQUIRED"): _operation(
         "add", {"kind": "task", "title": "T", "acceptance_criteria": "DOD"},
@@ -904,9 +867,6 @@ _CASES = {
         partial(_child_of_non_agent_step, by="reviewer"),
     ("node_creation.py", 'f"A workflow step holds tasks only, not a {kind}: add its smaller pieces as tasks."'):
         _phase_under_agent_step,
-    ("node_creation.py", '"workflow fields require schema version 51"'):
-        _workflow_fields_before_migration,
-    ("node_creation.py", '"task intent requires schema version 138"'): _intent_before_migration,
     # --- plans/workflow_fields.py ---
     ("workflow_fields.py", 'f"{field} must be a non-empty string or null"'):
         _operation("add", {
@@ -972,7 +932,7 @@ _CASES = {
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "deliverable": "   "},
     ),
-    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit"'): _operation(
+    ("boundary_fields.py", 'f"{name} exceeds the {MAX_INTENT_CHARS}-character limit"'): _operation(
         "add", {"kind": "task", "title": "Write it", "acceptance_criteria": "Done",
                 "no_workflow_reason": "x" * 601},
     ),

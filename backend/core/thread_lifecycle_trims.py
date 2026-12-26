@@ -16,6 +16,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from core.correction_erase import erase_gone_documents
 from core.thread_lifecycle import (
     LifecycleConfig,
     RetentionReport,
@@ -88,8 +89,11 @@ def run_trims(db, now: datetime, cfg: LifecycleConfig, workspace: Path, report: 
     """Each trim in turn, the Activity placement-row pass last."""
     _trim_tool_payloads(db, now, cfg, report)
     _trim_working_tmp(db, now, cfg, workspace, report)
+    erase_gone_documents(db, now, cfg, report)
     from core.thread_lifecycle_ask_places import trim_ask_places
+    from core.thread_lifecycle_waiting_drafts import record_missing_draft_files
 
+    record_missing_draft_files(db, workspace)
     trim_ask_places(db, now, report)
 
 

@@ -1,0 +1,359 @@
+"""Schema 229 -> 230: session-named indexes carry thread names on every database.
+
+``infra.usage_schema`` declares ``idx_llm_usage_thread`` and ``infra.schema`` declares
+``idx_artifact_reconcile_receipts_thread``, ``idx_active_turns_thread`` and, with
+``infra.delivery_foundation_schema``, the three ``messages`` thread indexes; a database built
+before 230 carries each of them under a ``session`` name. SQLite has no ``RENAME INDEX``, so the step
+drops the old name and creates the new one. These cases hold that a fresh database declares each
+new index name and not the old one, that an upgraded database ends with the fresh index's own
+stored text, that a second run changes nothing, that a database without the table is left alone,
+that a canonical dev schema taken through the ladder ends with the same indexes a fresh database
+has on the ledger and on the receipts and messages tables, and that the reads which force one of
+these indexes by name still seek it after the upgrade.
+
+The names are written out here rather than imported from the step: a test that reads them from the
+module it tests follows that module's mistakes instead of failing on them.
+"""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from api.audit_tool_results import read_tool_results
+from core.installed_context import INSTALLED_SOURCES, _superseded_sources_drop_sql
+from history.scoped_source import ScopedSource, scan_before_scope
+from infra.audit_plan_activity import _activity_daily
+from infra.migration_229_to_230_thread_names import migrate_229_to_230
+from infra.schema import SCHEMA_SQL
+from infra.tool_retention_marker import TOOL_TRIM_MARKER
+from jobs.machinery_cost import TOOL_ROWS_SQL
+from tests.v041_database import upgraded_v041
+from thread.model_row import _model_switch_transcript_version
+
+THREAD = "idx_llm_usage_thread"
+SESSION = "idx_llm_usage_session"
+#: The old index as ``infra.usage_schema`` declared it at 229.
+OLD_DECLARED = (
+    "CREATE INDEX IF NOT EXISTS idx_llm_usage_session\n"
+    "        ON llm_usage(thread_id, created_at)"
+)
+RECEIPTS = "idx_artifact_reconcile_receipts_thread"
+RECEIPTS_SESSION = "idx_artifact_reconcile_receipts_session"
+#: The receipts index as ``infra.schema`` declared it at 229, ``DESC`` and all.
+OLD_RECEIPTS_DECLARED = (
+    "CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_session\n"
+    "        ON artifact_reconcile_receipts(thread_id, created_at DESC)"
+)
+RECEIPTS_TABLE = "artifact_reconcile_receipts"
+ACTIVE_TURNS = "idx_active_turns_thread"
+ACTIVE_TURNS_SESSION = "idx_active_turns_session"
+#: The active-turns index as ``infra.schema`` declared it at 229, and as step 224 -> 225 creates it.
+OLD_ACTIVE_TURNS_DECLARED = (
+    "CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id)"
+)
+#: The three ``messages`` indexes as 229 declared them: new name, old name, old declaration.
+MESSAGES = (
+    ("idx_messages_thread", "idx_messages_session",
+     "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at)"),
+    ("idx_messages_thread_seq", "idx_messages_session_seq",
+     "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq\n        ON messages(thread_id, seq)"),
+    ("idx_messages_id_thread", "idx_messages_id_session",
+     "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_id_session\n        ON messages(id, thread_id)"),
+)
+
+
+def _fresh() -> sqlite3.Connection:
+    db = sqlite3.connect(":memory:")
+    db.executescript(SCHEMA_SQL)
+    return db
+
+
+def _index_sql(db: sqlite3.Connection, name: str) -> str | None:
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (name,)).fetchone()
+    return None if row is None else row[0]
+
+
+def _ledger_indexes(db: sqlite3.Connection) -> set[str]:
+    return {
+        row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='llm_usage'")
+    }
+
+
+def _indexes_on(db: sqlite3.Connection, table: str) -> set[str]:
+    return {
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?", (table,)
+        )
+    }
+
+
+def _as_229(db: sqlite3.Connection, new: str, old: str, declared_old: str) -> str:
+    """Put one of the indexes back on the name 229 carried, and return the fresh definition.
+
+    The returned text is what the fresh declaration stores, which is what an upgraded database
+    must end with.
+    """
+    declared = _index_sql(db, new)
+    assert declared is not None
+    db.execute(f"DROP INDEX {new}")
+    db.execute(declared_old)
+    assert _index_sql(db, old) is not None
+    return declared
+
+
+def test_llm_usage_a_fresh_database_has_the_thread_index_and_not_the_session_one() -> None:
+    with closing(_fresh()) as db:
+        assert _index_sql(db, THREAD) is not None
+        assert _index_sql(db, SESSION) is None
+
+
+def test_llm_usage_an_upgraded_database_gets_the_fresh_index_in_the_declared_definition() -> None:
+    db = _fresh()
+    declared = _index_sql(db, THREAD)
+    assert declared is not None
+    # The database as 229 left it: the same index under its old name.
+    db.execute(f"DROP INDEX {THREAD}")
+    db.execute(OLD_DECLARED)
+    assert _index_sql(db, SESSION) is not None
+
+    migrate_229_to_230(db)
+
+    assert _index_sql(db, SESSION) is None
+    # Raw strings, no normalizing: SQLite stores the statement as written, so this compares the
+    # step's frozen copy with the declaration's own whitespace and line break.
+    assert _index_sql(db, THREAD) == declared
+
+
+def test_llm_usage_a_second_run_changes_nothing() -> None:
+    db = _fresh()
+    migrate_229_to_230(db)
+    before = list(db.iterdump())
+    migrate_229_to_230(db)
+    assert list(db.iterdump()) == before
+
+
+def test_llm_usage_a_database_without_the_ledger_is_left_alone() -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        migrate_229_to_230(db)
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name IN (?, ?)", (THREAD, SESSION)).fetchone() is None
+
+
+def test_llm_usage_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
+        assert _ledger_indexes(db) == _ledger_indexes(fresh)
+
+
+def test_artifact_receipts_a_fresh_database_has_the_thread_index_and_not_the_session_one() -> None:
+    with closing(_fresh()) as db:
+        assert _index_sql(db, RECEIPTS) is not None
+        assert _index_sql(db, RECEIPTS_SESSION) is None
+
+
+def test_artifact_receipts_an_upgraded_database_gets_the_fresh_index_in_the_declared_definition() -> None:
+    db = _fresh()
+    declared = _as_229(db, RECEIPTS, RECEIPTS_SESSION, OLD_RECEIPTS_DECLARED)
+
+    migrate_229_to_230(db)
+
+    assert _index_sql(db, RECEIPTS_SESSION) is None
+    # Raw strings, no normalizing: this compares the step's frozen copy with the declaration's own
+    # whitespace, line break and DESC.
+    assert _index_sql(db, RECEIPTS) == declared
+
+
+def test_artifact_receipts_a_second_run_changes_nothing() -> None:
+    db = _fresh()
+    migrate_229_to_230(db)
+    before = list(db.iterdump())
+    migrate_229_to_230(db)
+    assert list(db.iterdump()) == before
+
+
+def test_artifact_receipts_a_database_without_the_table_is_left_alone() -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        migrate_229_to_230(db)
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name IN (?, ?)", (RECEIPTS, RECEIPTS_SESSION)
+        ).fetchone() is None
+
+
+def test_artifact_receipts_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
+        assert _indexes_on(db, RECEIPTS_TABLE) == _indexes_on(fresh, RECEIPTS_TABLE)
+
+
+def test_active_turns_a_fresh_database_has_the_thread_index_and_not_the_session_one() -> None:
+    with closing(_fresh()) as db:
+        assert _index_sql(db, ACTIVE_TURNS) is not None
+        assert _index_sql(db, ACTIVE_TURNS_SESSION) is None
+
+
+def test_active_turns_an_upgraded_database_gets_the_fresh_index_in_the_declared_definition() -> None:
+    db = _fresh()
+    declared = _as_229(db, ACTIVE_TURNS, ACTIVE_TURNS_SESSION, OLD_ACTIVE_TURNS_DECLARED)
+
+    migrate_229_to_230(db)
+
+    assert _index_sql(db, ACTIVE_TURNS_SESSION) is None
+    assert _index_sql(db, ACTIVE_TURNS) == declared
+
+
+def test_active_turns_a_second_run_changes_nothing() -> None:
+    db = _fresh()
+    migrate_229_to_230(db)
+    before = list(db.iterdump())
+    migrate_229_to_230(db)
+    assert list(db.iterdump()) == before
+
+
+def test_active_turns_a_database_without_the_table_is_left_alone() -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+        migrate_229_to_230(db)
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name IN (?, ?)", (ACTIVE_TURNS, ACTIVE_TURNS_SESSION)
+        ).fetchone() is None
+
+
+def test_active_turns_the_plan_activity_read_seeks_the_thread_index_after_the_upgrade() -> None:
+    db = _fresh()
+    db.row_factory = sqlite3.Row
+    _as_229(db, ACTIVE_TURNS, ACTIVE_TURNS_SESSION, OLD_ACTIVE_TURNS_DECLARED)
+
+    migrate_229_to_230(db)
+
+    bounds = ("2026-01-01", "2026-02-01", "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        _activity_daily(db, "u", bounds)
+    finally:
+        db.set_trace_callback(None)
+    # The statement the read forces the index by name, taken from the module rather than copied
+    # here, so a change to it cannot leave this case passing on stale text.
+    forced = [sql for sql in statements if "active_turns a INDEXED BY" in sql]
+    assert len(forced) == 1
+    # The trace callback hands back the statement with its parameters substituted, so it takes none.
+    plan = db.execute("EXPLAIN QUERY PLAN " + forced[0]).fetchall()
+    detail = " ".join(str(row[3]) for row in plan)
+    assert "USING INDEX idx_active_turns_thread" in detail
+
+
+def _messages_at_229() -> tuple[sqlite3.Connection, dict[str, str]]:
+    """A database with all three ``messages`` indexes under their 229 names, and two messages."""
+    db = _fresh()
+    declared = {new: _as_229(db, new, old, sql) for new, old, sql in MESSAGES}
+    db.execute("INSERT INTO threads (id,user_id,title,model,next_message_seq,created_at,updated_at) "
+               "VALUES ('t-1','u','T','m',3,'2026-01-02T00:00:00','2026-01-02T00:00:00')")
+    db.executemany(
+        "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
+        "VALUES (?,'t-1','tool','r','{\"tool_name\":\"read_file\"}','2026-01-02T00:00:01',?)",
+        [("m-1", 1), ("m-2", 2)])
+    return db, declared
+
+
+def test_messages_a_fresh_database_has_the_thread_indexes_and_not_the_session_ones() -> None:
+    with closing(_fresh()) as db:
+        assert all(_index_sql(db, new) for new, _, _ in MESSAGES)
+        assert [old for _, old, _ in MESSAGES if _index_sql(db, old)] == []
+
+
+def test_messages_an_upgraded_database_gets_the_fresh_indexes_and_keeps_its_rows() -> None:
+    db, declared = _messages_at_229()
+    rows = db.execute("SELECT * FROM messages ORDER BY id").fetchall()
+
+    migrate_229_to_230(db)
+
+    assert [old for _, old, _ in MESSAGES if _index_sql(db, old)] == []
+    # Raw strings, no normalizing: the frozen copies against the declarations' own whitespace.
+    assert {new: _index_sql(db, new) for new, _, _ in MESSAGES} == declared
+    assert db.execute("SELECT * FROM messages ORDER BY id").fetchall() == rows and len(rows) == 2
+    with pytest.raises(sqlite3.IntegrityError, match="messages.thread_id, messages.seq"):
+        db.execute("UPDATE messages SET seq=1 WHERE id='m-2'")
+
+
+def test_messages_a_second_run_changes_nothing() -> None:
+    db, _ = _messages_at_229()
+    migrate_229_to_230(db)
+    before = list(db.iterdump())
+    migrate_229_to_230(db)
+    assert list(db.iterdump()) == before
+
+
+def test_messages_an_upgraded_database_has_the_same_indexes_as_a_fresh_one() -> None:
+    with closing(upgraded_v041()) as db, closing(_fresh()) as fresh:
+        assert _indexes_on(db, "messages") == _indexes_on(fresh, "messages")
+
+
+def test_messages_the_installed_sources_drop_seeks_its_partial_index_after_the_upgrade() -> None:
+    """The step rebuilds three indexes, which puts them ahead of the partial one in SQLite's order.
+
+    The drop runs inside the write lock, so losing the partial index reads the whole chat there.
+    """
+    db, _ = _messages_at_229()
+    migrate_229_to_230(db)
+
+    order = [row[1] for row in db.execute("PRAGMA index_list(messages)")]
+    assert order.index("idx_messages_thread_seq") < order.index("idx_messages_installed_boundaries")
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN " + _superseded_sources_drop_sql(),
+        (f'$."{INSTALLED_SOURCES}"', "t-1", "m-1"),
+    ).fetchall()
+    assert [row[3] for row in plan] == [
+        "SEARCH messages USING INDEX idx_messages_installed_boundaries (thread_id=?)"
+    ]
+
+
+def test_messages_the_retention_stub_reads_seek_their_partial_index_after_the_upgrade() -> None:
+    """The same tie, for the reads a checkpoint install and a model switch run under the write lock."""
+    db, _ = _messages_at_229()
+    db.row_factory = sqlite3.Row
+    migrate_229_to_230(db)
+
+    scope = ScopedSource(
+        rows=({"seq": 2, "role": "checkpoint"},), predecessor=None, starts_bound_turn=True,
+    )
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        assert scan_before_scope(db, "t-1", scope) == ()
+        assert _model_switch_transcript_version(db, "t-1") == (3, 2, 2, 0)
+    finally:
+        db.set_trace_callback(None)
+    # Taken from the reads as they ran, so a change to either cannot leave this on stale text.
+    stub_reads = [sql for sql in statements if TOOL_TRIM_MARKER in sql]
+    assert len(stub_reads) == 2
+    for sql in stub_reads:
+        detail = " ".join(str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "USING INDEX idx_messages_retention_stub (thread_id=?" in detail, detail
+
+
+def test_messages_the_reads_that_force_an_index_refuse_the_old_name_and_seek_the_new_one() -> None:
+    db, _ = _messages_at_229()
+    db.row_factory = sqlite3.Row
+    window = ("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
+    tool_rows = ("t-1", "2026-01-01", "2026-02-01")
+    with pytest.raises(sqlite3.OperationalError, match="no such index: idx_messages_thread"):
+        read_tool_results(db, "u", *window, 10)
+    with pytest.raises(sqlite3.OperationalError, match="no such index: idx_messages_thread"):
+        db.execute(TOOL_ROWS_SQL, tool_rows)
+
+    migrate_229_to_230(db)
+
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        assert read_tool_results(db, "u", *window, 10)[0]["totals"]["calls"] == 2
+        assert len(db.execute(TOOL_ROWS_SQL, tool_rows).fetchall()) == 2
+    finally:
+        db.set_trace_callback(None)
+    # Taken from the reads as they ran, so a change to either cannot leave this on stale text.
+    forced = [sql for sql in statements if "messages INDEXED BY" in sql]
+    assert len(forced) == 2
+    for sql in forced:
+        detail = " ".join(str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "USING INDEX idx_messages_thread (thread_id=?" in detail, detail

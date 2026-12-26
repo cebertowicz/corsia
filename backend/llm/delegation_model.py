@@ -1,9 +1,11 @@
 """Selection-only eligibility for agent-selected delegation models.
 
 This deliberately does not alter ``resolve_execution_target``: existing pinned
-threads may continue on an operator-hidden harness row. New selection resolves
-aliases to a public canonical catalog row and accepts only its current ready
-status.
+threads may continue on an operator-hidden harness row. New selection starts on
+a public catalog row whose current status is ready: the row an alias points to,
+or the alias itself when only it is ready (``_row_to_start``). A model a newer
+release took out of the list still starts by name; one a person switched off does not, except as
+the chat's ``own`` model, which a rule-started worker runs on as the chat itself does.
 """
 
 from __future__ import annotations
@@ -59,26 +61,34 @@ def _usage_summary(row: dict) -> str:
 
 
 def _ready_alternatives(rows: list[dict]) -> str:
-    """Every row ready on the account its turn would run on; a harness row names no usage, its account does."""
+    """Every row ready on the account its turn would run on; a harness row names no usage, its account does.
+
+    A second name for a listed model (``alias_of``) is left out, so each model is suggested once.
+    """
     from llm.account_catalog import effective_status
 
     ready = [
         row["id"] if "runs_on" in row else f"{row['id']} ({_usage_summary(row)})"
-        for row in rows if effective_status(row)[0] == "ready"
+        for row in rows if effective_status(row)[0] == "ready" and not row.get("alias_of")
     ][:8]
     return "; ".join(ready) if ready else "none"
 
 
-def _scoped_rows(thread_id, project_id, account_id) -> tuple[list[dict] | None, str | None]:
-    """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default."""
+def _scoped_rows(thread_id, project_id, account_id, **kept) -> tuple[list[dict] | None, str | None]:
+    """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default.
+
+    ``kept`` also reads rows left out of the list: ``named=<id>`` one a newer release replaced,
+    ``own=<id>`` a chat's own model whoever switched it off.
+    """
     from llm.model_status import get_model_status_rows, scoped_status_rows
 
     if thread_id is None and project_id is None and account_id is None:
-        return get_model_status_rows(), None
+        return get_model_status_rows(**kept), None
     from connections.vendor_accounts import AccountError
 
     try:
-        return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id), None
+        return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id,
+                                  **kept), None
     except AccountError as exc:
         return None, f"account {account_id!r} cannot be used: {exc}"
 
@@ -121,14 +131,37 @@ def _account_label(account_id: str) -> str:
     return account_label(get_account(account_id))["text"]
 
 
+def _row_to_start(original: dict, canonical: dict, rows: list[dict]) -> tuple[str, dict | None]:
+    """The catalog row a start uses: the listed name, or the exact name asked for when only that one can run.
+
+    Both names run the same model. The listed one can be hidden, or missing on the account the
+    dispatch runs on, while the name asked for is offered as ready: a Claude Code update moves which
+    of a model's names it lists, and a hidden row or an account not read since then stays behind.
+    """
+    from llm.account_catalog import effective_status
+
+    by_id = {row.get("id"): row for row in rows}
+    canonical_id, asked_id = str(canonical["id"]), str(original["id"])
+    listed, asked = by_id.get(canonical_id), by_id.get(asked_id)
+    if asked is not None and effective_status(asked)[0] == "ready" and (
+            listed is None or effective_status(listed)[0] != "ready"):
+        return asked_id, asked
+    return canonical_id, listed
+
+
 def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None,
+    account_id: str | None = None, own: bool = False,
 ) -> tuple[str | None, dict | None, str | None]:
-    """Return the canonical ready catalog id with its status row, or a repairable no-op refusal.
+    """Return the ready catalog id a start uses with its status row, or a repairable no-op refusal.
+
+    That id is the row ``selector`` is an alias of, or ``selector``'s own row when only that one is
+    ready, so it can carry ``alias_of``: pass it on as it is, never resolve it again.
 
     A thread, project or explicit ``account_id`` scopes the read to the account
     the dispatch will run on; without one, harness rows read the workspace Default.
+    ``own`` says ``selector`` is the starting chat's own model, not a choice: a Claude Code or
+    Codex model that is switched off still starts, as it does for the chat (``resolution._dispatchable``).
     """
     requested = str(selector or "").strip()
     if not requested:
@@ -136,13 +169,18 @@ def eligible_delegation_row(
 
     from infra.database import get_db
     from llm.account_catalog import effective_status, turn_entry
+    from llm.harness_catalog import off_only_by_default
 
     db = get_db()
     try:
         original, canonical, resolution_error = _canonical_row(requested, db)
     finally:
         db.close()
-    rows, account_error = _scoped_rows(thread_id, project_id, account_id)
+    kept = {"named": str(canonical["id"])} if canonical is not None and off_only_by_default(canonical) else {}
+    own = own and original is not None and original["harness"] in ("claude-code", "codex")
+    if own and original is not None:
+        kept["own"] = str(original["id"])
+    rows, account_error = _scoped_rows(thread_id, project_id, account_id, **kept)
     if rows is None:
         return None, None, account_error
     alternatives = _ready_alternatives(rows)
@@ -155,16 +193,15 @@ def eligible_delegation_row(
             f"model {requested!r} cannot resolve to a canonical selector "
             f"({resolution_error}); choose a ready selector: {alternatives}."
         )
-    canonical_id = str(canonical["id"])
-    if not bool(original.get("enabled")):
+    start_id, status_row = _row_to_start(original, canonical, rows)
+    if not original.get("enabled") and not own and not off_only_by_default(original):
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
+            f"model {requested!r} resolves to {start_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
-    status_row = next((row for row in rows if row.get("id") == canonical_id), None)
     if status_row is None:
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
+            f"model {requested!r} resolves to {start_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
     on_account = f" on account {_account_label(account_id)!r} ({account_id})" if account_id is not None else ""
@@ -176,19 +213,19 @@ def eligible_delegation_row(
     if status != "ready":
         reason = status_reason or status or "unknown"
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is "
+            f"model {requested!r} resolves to {start_id!r} but is "
             f"{status}{on_account} ({reason}); choose a ready selector: "
             f"{alternatives}."
         )
-    return canonical_id, status_row, None
+    return start_id, status_row, None
 
 
 def eligible_delegation_model(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
-    account_id: str | None = None,
+    account_id: str | None = None, own: bool = False,
 ) -> tuple[str | None, str | None]:
-    """Return the canonical ready catalog id, or a repairable no-op refusal."""
-    canonical_id, _row, refusal = eligible_delegation_row(
-        selector, thread_id=thread_id, project_id=project_id, account_id=account_id,
+    """``eligible_delegation_row`` without its status row: the ready catalog id a start uses, or a refusal."""
+    start_id, _row, refusal = eligible_delegation_row(
+        selector, thread_id=thread_id, project_id=project_id, account_id=account_id, own=own,
     )
-    return canonical_id, refusal
+    return start_id, refusal

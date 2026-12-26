@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_cli, browser_pane, browser_screencast
+from host_access import browser_cdp, browser_cli, browser_control, browser_pane, browser_screencast
 from host_access import browser_identity as identity
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
@@ -93,6 +93,114 @@ async def test_display_secret_and_sign_in_are_distinguished_in_chrome(native_own
         await cdp.call('Runtime.evaluate', expression="""document.body.innerHTML = `
           <div><input type="password" readonly onfocus="this.readOnly=false"><button>Sign in</button></div>`""")
     assert len((await browser_cdp.page_password_probe(endpoint, {})).visible_nodes) == 1
+
+
+async def test_a_filled_pages_snapshot_hides_each_value_and_name_that_repeats_it_in_chrome(native_owner, monkeypatch):
+    """Chrome names a table cell and a label's checkbox after what the fields inside them hold."""
+    thread_id = 'native-filled-names'
+    assert not (await native_owner.run(thread_id, ['open', 'about:blank'])).startswith('Error:')
+    async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+        await cdp.call('Runtime.evaluate', expression="""document.body.innerHTML = `
+          <table><tr><td>Email</td><td><input value="Typed1"></td></tr></table>
+          <table border="1"><tr><th>User name</th><td><input value="Typed2"></td></tr>
+          <tr><th>Notes</th><td><textarea>Typed3&#10;Typed4&#10;- Typed6&#10;- buy Typed7</textarea>
+          <button>Save note</button></td></tr>
+          <tr><th>Draft</th><td><div contenteditable>Typed8<br>- see <a href="#rules">rules</a> Typed9</div><button>Save draft</button></td></tr>
+          <tr><th>Code</th><td>${[7, 1, 7].map(digit => `<input size="1" value="${digit}">`).join('')}</td></tr></table>
+          <label><input type="checkbox">Send <input value="Typed5"> copies</label><button>Sign in</button>`""")
+    # A page that isn't restricted prints them all.
+    shown = await native_owner.run(thread_id, ['snapshot'], session='existing', notice=False)
+    assert re.search(r'cell "Typed2"', shown) and re.search(r'checkbox "Send Typed5 copies"', shown), shown
+    monkeypatch.setattr(browser_control.browser_step_lifecycle, 'finished_visit', lambda *_: True)
+    for args in (['snapshot'], ['snapshot', '-i']):
+        hidden = await native_owner.run(thread_id, args, session='existing', notice=False)
+        assert 'Typed' not in hidden and not re.search(r'cell "7', hidden), hidden
+        assert all(f'"{name}"' in hidden for name in ('Sign in', 'User name', 'Save note', 'Draft', 'Save draft', 'Code')), hidden
+    # The checkbox lost its name, not its ref.
+    checkbox = re.search(r'- checkbox \[name hidden\] \[checked=false, ref=(e\d+)\]', hidden)
+    assert checkbox, hidden
+    pressed = await native_owner.run(thread_id, ['click', f'@{checkbox[1]}'], session='existing', notice=False)
+    assert not pressed.startswith('Error:'), pressed
+    async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+        checked = await cdp.call('Runtime.evaluate', expression="document.querySelector('[type=checkbox]').checked")
+    assert checked['result']['value'] is True
+
+
+async def test_get_text_on_a_filled_page_reads_a_heading_and_refuses_editable_areas_in_chrome(native_owner, monkeypatch):
+    """The area, an element in it, a cell around it, one in a frame, four in closed shadow roots, and design mode.
+
+    A textarea counts when it has text of its own: alone, held by a cell or a hidden section, in a frame, in a closed root.
+    """
+    framed = b'<h2>Framed title</h2><div contenteditable><h3>Framed note</h3></div><textarea aria-label="Framed area">Typed</textarea>'
+
+    async def serve(reader, writer):
+        body = framed if b' /framed ' in await reader.readuntil(b'\r\n\r\n') else b'<p>Page</p>'
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' % (len(body), body))
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def get_text(shown, line):
+        ref = re.search(line + r'.*?ref=(e\d+)', shown)
+        assert ref, shown
+        return await native_owner.run(thread_id, ['get', 'text', f'@{ref[1]}'], session='existing', notice=False)
+
+    thread_id = 'native-editable-text'
+    server = await asyncio.start_server(serve, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert not (await native_owner.run(thread_id, ['open', f'http://127.0.0.1:{port}/'])).startswith('Error:')
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+            made = await cdp.call('Runtime.evaluate', awaitPromise=True, expression="""new Promise((done) => {
+              document.body.innerHTML = `<h1>Page title</h1>
+              <div contenteditable role="textbox" aria-label="Note">Typed <b role="heading" aria-level="3">Inner</b></div>
+              <table border="1"><tr><th>Plain</th><td>Cell <p contenteditable>Typed</p></td></tr></table>
+              <div><p-1 style="display: contents"></p-1></div>
+              <section style="position: relative; width: 300px; height: 60px"><p-2 style="display: contents"></p-2></section>
+              <section style="position: relative; width: 300px; height: 60px"><p-3 style="position: absolute; left: 0; top: 0"></p-3></section>
+              <p-0></p-0>
+              <textarea aria-label="Kept area" class="kept"></textarea>
+              <table border="1"><tr><td aria-label="Holder"><textarea class="kept"></textarea></td>
+              <td aria-label="Form"><form>Sign in <textarea id="token" style="display: none"></textarea></form></td></tr></table>
+              <section aria-label="Hidden later"><textarea class="kept"></textarea></section>
+              <iframe width="400" height="200"></iframe><div style="height: 3000px"></div><h2>Far title</h2>`;
+              document.querySelector('p-0').attachShadow({mode: 'open'}).innerHTML = '<div><p-4 style="display: contents"></p-4></div>';
+              for (const at of [1, 2, 3, 4]) {
+                const host = (at === 4 ? document.querySelector('p-0').shadowRoot : document).querySelector(`p-${at}`);
+                const place = at === 2 || at === 3 ? 'position: absolute; left: 0; top: 0; width: 300px; height: 60px' : '';
+                host.attachShadow({mode: 'closed'}).innerHTML =
+                  `<div contenteditable role="textbox" aria-label="Closed ${at}" style="${place}">Typed</div><h2>Beside ${at}</h2>`
+                  + (at === 1 ? '<textarea aria-label="Closed area">Typed</textarea>' : '');
+              }
+              for (const area of document.querySelectorAll('.kept')) area.value = area.defaultValue = 'Typed';
+              document.querySelector('#token').value = 'Set by the page';
+              const frame = document.querySelector('iframe');
+              frame.onload = () => done(true);
+              frame.src = 'http://localhost:%d/framed';
+            })""" % port)
+            assert 'exceptionDetails' not in made, made
+        shown = await native_owner.run(thread_id, ['snapshot'], session='existing', notice=False)
+        # A page that isn't restricted reads them all.
+        assert 'Typed' in await get_text(shown, 'textbox "Note"')
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+            await cdp.call('Runtime.evaluate', expression="document.querySelector('[aria-label=\"Hidden later\"]').style.visibility = 'hidden'")
+        monkeypatch.setattr(browser_control.browser_step_lifecycle, 'finished_visit', lambda *_: True)
+        for line, text in (('heading "Page title"', 'Page title'), ('rowheader "Plain"', 'Plain'), ('cell "Form"', 'Sign in'),
+                           ('heading "Framed title"', 'Framed title'), ('heading "Far title"', 'Far title'),
+                           *((f'heading "Beside {at}"', f'Beside {at}') for at in range(1, 5))):
+            assert text in await get_text(shown, line)
+        for line in ('textbox "Note"', 'heading "Inner"', '- cell ', r'paragraph (?=.*editable)', 'heading "Framed note"',
+                     'textbox "Kept area"', 'cell "Holder"', 'region "Hidden later"', 'textbox "Framed area"', 'textbox "Closed area"',
+                     *(f'textbox "Closed {at}"' for at in range(1, 5))):
+            with pytest.raises(BrowserSessionError, match='get text is refused'):
+                await get_text(shown, line)
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+            await cdp.call('Runtime.evaluate', expression="document.designMode = 'on'")
+        with pytest.raises(BrowserSessionError, match='get text is refused'):
+            await get_text(shown, 'heading "Page title"')
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 async def test_pane_open_is_the_stock_clients_current_page(native_owner, monkeypatch):
@@ -311,6 +419,96 @@ async def test_native_pane_open_writes_reach_targets_a_smooth_scroll_brings_into
         finally:
             browser_control.pane_disconnected(thread, 'pane')
             browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+@pytest.mark.parametrize('pane', ['closed', 'open'])
+async def test_a_click_opens_a_link_that_wraps_around_a_blank_middle_in_chrome(native_owner, monkeypatch, pane):
+    """The middle of the link's outline is on neither of its lines, on the page and in a frame.
+
+    The page also has a frame that isn't displayed and a display: contents wrapper, neither of which has a box.
+    """
+    from host_access import browser_control
+    thread = f'native-wrapped-link-{pane}'
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
+    with popup_fixture() as base:
+        for name, title in (('Read more', 'page link'), ('See all', 'frame link')):
+            assert not (await native_owner.run(thread, ('open', f'{base}/wrapped'))).startswith('Error:')
+            blank = await native_owner.run(thread, ('eval', 'blankMiddle()'), session='existing')
+            assert 'true' in blank, blank
+            snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
+            ref = re.search(rf'"{name}" \[ref=(e\d+)\]', snapshot)
+            assert ref, snapshot
+            if pane == 'open':
+                await browser_pane.match_pane(thread, browser_pane.PaneAppearance(700, 900, 2, 'light'))
+                browser_control.pane_connected(thread, 'pane')
+            try:
+                await native_owner.run(thread, ('click', '@' + ref.group(1)), session='existing')
+                assert title in await native_owner.run(thread, ('get', 'title'), session='existing')
+            finally:
+                if pane == 'open':
+                    browser_control.pane_disconnected(thread, 'pane')
+                    browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+async def test_a_click_opens_a_wrapped_link_inside_a_frame_from_another_site_in_chrome(native_owner):
+    from host_access.browser_dom_frames import walk_frames
+    thread = 'native-wrapped-far-frame'
+
+    async def title_becomes(expected):
+        async with asyncio.timeout(10):
+            while expected not in (said := await native_owner.run(thread, ('get', 'title'), session='existing')):
+                assert not said.startswith('Error:'), said
+                await asyncio.sleep(0.1)
+
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-far'))).startswith('Error:')
+        await title_becomes('blank middle true')
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            # Frames in the page's own process would prove nothing here, so each must attach as a target of its own:
+            # the one that isn't displayed, and the one with the link.
+            walk = await walk_frames(cdp)
+            assert sorted((frame.cross_process, frame.viewport is not None) for frame in walk.frames) == [(True, False), (True, True)]
+        snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
+        ref = re.search(r'"See all" \[ref=(e\d+)\]', snapshot)
+        assert ref, snapshot
+        said = await native_owner.run(thread, ('click', '@' + ref.group(1)), session='existing')
+        assert not said.startswith('Error:'), said
+        await title_becomes('far link')
+
+
+async def test_a_click_on_a_wrapped_link_that_opens_a_confirm_box_says_so_and_returns_in_chrome(native_owner):
+    thread = 'native-wrapped-confirm'
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped#confirm'))).startswith('Error:')
+        blank = await native_owner.run(thread, ('eval', 'blankMiddle()'), session='existing')
+        assert 'true' in blank, blank
+        async with asyncio.timeout(15):  # the click's own limit is 30 s
+            said = await native_owner.run(thread, ('click', '#ask'), session='existing')
+        assert '"dialogOpened": true' in said, said
+
+
+async def test_a_click_on_a_wrapped_link_with_its_own_image_at_the_middle_stays_a_real_press_in_chrome(native_owner):
+    """No line of the link holds its middle, but its image does, so the click must reach the page as the browser's own input.
+
+    That is decided by the look at the page, before the link is searched for, so it holds when the link can't be found.
+    """
+    from host_access import browser_dom_hit
+    thread = 'native-wrapped-image'
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-image'))).startswith('Error:')
+        shape = await native_owner.run(thread, ('eval', 'imageMiddle()'), session='existing')
+        assert 'true' in shape, shape
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            async def lines(style):
+                box = (await cdp.call('Runtime.evaluate', returnByValue=True, expression=f"""(() => {{
+                    document.querySelector('svg').style.cssText = 'background: #ccc; {style}';
+                    const {{x, y, width, height}} = document.querySelector('#pic').getBoundingClientRect();
+                    return {{x, y, width, height}}; }})()"""))['result']['value']
+                return bool(await browser_dom_hit.blank_centre_lines(cdp, box))
+            # An image that takes no press leaves the middle blank.
+            assert [await lines('visibility: hidden'), await lines('pointer-events: none'), await lines('')] == [True, True, False]
+        said = await native_owner.run(thread, ('click', '#pic'), session='existing')
+        assert 'trusted true' in await native_owner.run(thread, ('get', 'title'), session='existing'), said
 
 
 async def test_native_pane_open_writes_on_a_stale_or_off_page_ref_say_why(native_owner, monkeypatch):
@@ -617,6 +815,44 @@ def popup_fixture():
         '/popup': b'''<!doctype html><title>Popup</title><label>Account<input id="account"></label>
                        <button id="finish" onclick="window.opener.postMessage(document.querySelector('#account').value, '*');
                        setTimeout(() => window.close())">Finish</button>''',
+        # Links whose first line starts far right and whose second ends far left, so the middle of each is blank.
+        '/wrapped': b'''<!doctype html><title>Wrapped</title>
+            <p><span style="display: inline-block; width: 300px">Notice</span><a href="#" id="ask"
+              onclick="if (location.hash) confirm('Open it?'); document.title = 'page link'; return false">Read <br>more</a></p>
+            <iframe style="width: 500px; height: 120px" srcdoc="<div style='display: contents'><p><span
+              style='display: inline-block; width: 200px'>List</span><a href='#'
+              onclick='top.document.title = &quot;frame link&quot;; return false'>See <br>all</a></p></div>"></iframe>
+            <iframe style="display: none" srcdoc="<p>Helper</p>"></iframe>
+            <script>function blankMiddle() {
+              return [document, document.querySelector('iframe').contentDocument].every(page => {
+                const link = page.querySelector('a'), box = link.getBoundingClientRect();
+                return !link.contains(page.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }); }</script>''',
+        # The same kind of link in a frame from another site, which Chrome runs in a process of its own.
+        '/wrapped-far': b'''<!doctype html><title>Far</title><script>
+            addEventListener('message', event => { document.title = event.data; });
+            const far = location.origin.replace('127.0.0.1', 'localhost');
+            const helper = document.createElement('iframe'), frame = document.createElement('iframe');
+            helper.style = 'display: none';
+            helper.src = far + '/popup';
+            // The link's frame comes after the helper has loaded, so its message means both are in place.
+            helper.onload = () => document.documentElement.append(frame);
+            frame.style = 'display: block; width: 500px; height: 120px';
+            frame.src = far + '/wrapped-far-child';
+            document.documentElement.append(helper);</script>''',
+        '/wrapped-far-child': b'''<!doctype html><div style="display: contents"><p><span style="display: inline-block; width: 200px">List</span><a href="#"
+            onclick="parent.postMessage('far link', '*'); return false">See <br>all</a></p></div>
+            <script>const link = document.querySelector('a'), box = link.getBoundingClientRect();
+              const middle = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+              parent.postMessage('blank middle ' + !link.contains(middle), '*');</script>''',
+        # A link of text, a line break and a tall image: its middle is on the image and on none of its line boxes.
+        '/wrapped-image': b'''<!doctype html><title>Image</title><p style="font: 16px/20px sans-serif"><a href="#" id="pic"
+            onclick="document.title = 'trusted ' + event.isTrusted; return false">Read<br><svg width="120" height="200"
+              style="background: #ccc"></svg></a></p>
+            <script>function imageMiddle() {
+              const link = document.querySelector('a'), box = link.getBoundingClientRect();
+              const x = box.x + box.width / 2, y = box.y + box.height / 2;
+              return link.contains(document.elementFromPoint(x, y)) && !Array.from(link.getClientRects()).some(line =>
+                x > line.left && x < line.right && y > line.top && y < line.bottom); }</script>''',
         # A smooth-scrolling page: scrollintoview returns before its targets stop moving.
         '/smooth': b'''<!doctype html><title>Smooth</title><style>html { scroll-behavior: smooth }
             li { height: 40px } #cover { position: fixed; top: 0; right: 0; width: 160px; height: 60px;

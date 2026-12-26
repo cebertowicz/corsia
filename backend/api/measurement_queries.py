@@ -53,14 +53,14 @@ def _rejection_periods(grain: Grain | None) -> str:
 def rejection_ctes(grain: Grain | None = None) -> str:
     """Return ``spawned_roots`` and ``rejection_periods`` for the scope's ``top_plans``.
 
-    ``outcome_ctes`` carries the same two CTEs; a reader that wants only the send-backs appends these and
+    ``outcome_ctes`` shares only ``spawned_roots``; a reader that wants only the send-backs appends these and
     never names the settlement.
     """
     return _SPAWNED_ROOTS + _rejection_periods(grain)
 
 
-def outcome_ctes(grain: Grain | None = None, *, plans: str = "top_plans", limited_to_range: bool = True) -> str:
-    """Return the canonical accepted-task CTEs for one eligible-plan set.
+def outcome_ctes(grain: Grain | None = None, *, limited_to_range: bool = True) -> str:
+    """Return the canonical accepted-task CTEs for the scope's ``top_plans``.
 
     With a ``grain`` each task is tagged with its period as ``period`` (NULL outside the
     completed range) and, when ``limited_to_range``, only tasks accepted in that range are
@@ -98,12 +98,10 @@ def outcome_ctes(grain: Grain | None = None, *, plans: str = "top_plans", limite
           FROM plan_nodes n JOIN settle s ON s.node_id=n.id
           LEFT JOIN plans p ON p.id=n.plan_id
           WHERE n.kind='task' AND n.state IN ('accepted','accepted_with_followup')
-            AND n.plan_id IN (SELECT id FROM {plans})
+            AND n.plan_id IN (SELECT id FROM top_plans)
             AND COALESCE(n.assignee,'')<>'user' AND n.id NOT IN (SELECT node_id FROM corrections)
             AND p.owner_id NOT IN (SELECT id FROM spawned_roots)
-        ), outcome_periods AS (
-          SELECT period, COUNT(*) AS outcomes, SUM(first_try) AS first_try FROM outcome_rows GROUP BY period
-        ){_rejection_periods(grain)}
+        )
     """
 
 
@@ -184,6 +182,10 @@ def _token_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
     """
 
 
+# A task blocked on the person asks for their time. A user-owned 'paused' hold is the person's own pause, not an ask.
+ASKS_THE_PERSON = "h.owner_kind='user' AND h.kind='blocked'"
+
+
 def decision_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
     return f"""
       WITH scoped_decisions AS (
@@ -197,7 +199,7 @@ def decision_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
       ), hold_periods AS (
         SELECT {grain.bucket('h.created_at')} AS period,COUNT(*) AS user_holds
         FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id JOIN plans p ON p.id=n.plan_id
-        WHERE h.owner_kind='user' AND p.owner_id IN (SELECT id FROM {scope_threads})
+        WHERE {ASKS_THE_PERSON} AND p.owner_id IN (SELECT id FROM {scope_threads})
           AND {range_filter("h.created_at")} GROUP BY period
       ), answered_periods AS (
         SELECT {grain.bucket("json_extract(metadata,'$.plan_decision.answered_at')")} AS period,
@@ -258,7 +260,7 @@ def root_decision_family_sql(grain: Grain, scope_threads: str, root_outcomes: st
         SELECT s.root_id AS root_id,{grain.bucket('h.created_at')} AS period,COUNT(*) AS user_holds
         FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id JOIN plans p ON p.id=n.plan_id
         JOIN {scope_threads} s ON s.id=p.owner_id
-        WHERE h.owner_kind='user' AND {range_filter("h.created_at")} GROUP BY s.root_id,period
+        WHERE {ASKS_THE_PERSON} AND {range_filter("h.created_at")} GROUP BY s.root_id,period
       ) SELECT o.root_id,o.period,o.outcomes,o.first_try,COALESCE(d.raised,0) AS raised,
           COALESCE(h.user_holds,0) AS user_holds
         FROM {root_outcomes} o LEFT JOIN ask_roots d ON d.root_id=o.root_id AND d.period=o.period

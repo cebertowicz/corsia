@@ -14,8 +14,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots  # noqa: F401
 
-pytestmark = pytest.mark.integration
-
 BODY = "# Team notes\n\nReplies stay short.\n\nDates use the ISO format.\n"
 
 

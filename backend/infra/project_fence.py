@@ -18,9 +18,9 @@ the union of two rules over the thread it belongs to:
   carries earlier continuity entries and narrative forward whatever message number
   it was written at.
 
-The cut fences everyone but the person, including the thread's own project: moving
-out of a Local only project is something an agent can do to its own thread, so a
-cut that hid only from outsiders would hide nothing. A cut only ever fences more.
+The cut fences everyone but the person, including the thread's own project: a chat
+can leave a Local only project for one whose agents run on cloud models, so a cut
+that hid only from outsiders would not hide it from them. A cut only ever fences more.
 
 A person's own session (no thread) is never fenced. A caller thread that cannot be
 read fences every thread that has a project, never nothing.
@@ -64,14 +64,15 @@ _WORKSPACE_AGENT_COPY = (
     "`{subject}` is in a workspace agent's private folder, outside your scope. "
     "Ask the CORSIA agent, or use `request_host_access` for reviewed temporary access."
 )
-# A history read has no lease that opens it: chat history and checkpoints come from
-# CORSIA's own database, not from project files a reviewed lease covers. So the thread
-# wording says what is true instead of offering a route that stays refused (row R5).
-_THREAD_ORDINARY_COPY = (
+# No lease opens a history read (chat history and checkpoints come from CORSIA's own
+# database, not from project files a reviewed lease covers) or a file an artifact or
+# document tool names. So this wording says what is true instead of offering a route
+# that stays refused (row R5).
+_UNLEASABLE_ORDINARY_COPY = (
     "`{subject}` is in project `{name}`, outside your scope. "
     "Host access doesn't open it. Ask the CORSIA agent."
 )
-_THREAD_UNKNOWN_SCOPE_COPY = (
+_UNLEASABLE_UNKNOWN_SCOPE_COPY = (
     "`{subject}` is outside your scope. "
     "Host access doesn't open it. Ask the CORSIA agent."
 )
@@ -82,6 +83,7 @@ _LOCAL_ONLY_COPY = (
 #: Row R15: one fixed line on a search the wall narrowed, with no count to leak.
 HISTORY_NOTICE = "History from projects this agent can't read was left out."
 WITHHELD_LOCAL_ONLY = "Withheld: this project is Local only."
+WITHHELD_LOCAL_ONLY_CHAT = "Withheld: this chat is Local only."
 
 
 def refusal_copy(
@@ -90,18 +92,18 @@ def refusal_copy(
     local_only: bool,
     conductor: str | None,
     *,
-    history: bool = False,
+    leasable: bool = True,
 ) -> str:
     """The approved refusal wording for one fenced subject, whether a path or a thread.
 
-    ``history`` marks a read of a thread's history, where no host-access lease applies:
-    the two wordings that offer one swap for the thread variants, and Local only, which
-    already says host access does not open it, stays identical.
+    ``leasable=False`` is for a call no host-access lease covers: the two wordings that
+    offer one swap for variants that don't, and Local only, which already says host
+    access does not open it, stays identical.
     """
     if project is None:
-        return (_THREAD_UNKNOWN_SCOPE_COPY if history else _WORKSPACE_AGENT_COPY).format(subject=subject)
+        return (_WORKSPACE_AGENT_COPY if leasable else _UNLEASABLE_UNKNOWN_SCOPE_COPY).format(subject=subject)
     if not local_only:
-        template = _THREAD_ORDINARY_COPY if history else _ORDINARY_COPY
+        template = _ORDINARY_COPY if leasable else _UNLEASABLE_ORDINARY_COPY
         return template.format(subject=subject, name=project)
     who = f" (`{conductor}`)" if conductor else ""
     return _LOCAL_ONLY_COPY.format(subject=subject, name=project, conductor=who)
@@ -114,7 +116,7 @@ def thread_refusal(subject: FencedSubject, thread_id: str, *, caller: str | None
     emit_product_event(
         "project_fence", "refused", thread_id=caller, properties={"local_only": subject.local_only}
     )
-    return refusal_copy(thread_id, subject.project, subject.local_only, subject.conductor, history=True)
+    return refusal_copy(thread_id, subject.project, subject.local_only, subject.conductor, leasable=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +258,20 @@ class HistoryFence:
             local_only=row["cloud_models_off"] == 1,
             conductor=row["conductor_thread_id"],
         )
+
+    def fenced_project(self, db, project_id: str) -> FencedSubject | None:
+        """What the refusal copy needs when a whole project is fenced from here."""
+        if not self.fences_project(project_id):
+            return None
+        row = db.execute(
+            "SELECT p.name, p.conductor_thread_id, pi.cloud_models_off FROM projects p"
+            " LEFT JOIN project_inference_policies pi ON pi.project_id = p.id WHERE p.id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            return FencedSubject()
+        return FencedSubject(
+            project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
 
     def hidden_below(self, cut: int | None) -> int | None:
         """The message number at and below which a thread's messages are hidden here.

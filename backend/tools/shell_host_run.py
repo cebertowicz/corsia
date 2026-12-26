@@ -25,6 +25,7 @@ from automation.script_items import ItemUse, RunItems
 from host_access import command_items
 from host_access.processes import BackgroundProcessResult, ForegroundProcessResult
 from host_access.socket_peer import in_command
+from infra.db_async import run_off_db
 from infra.host_access_lease_types import LeaseError
 from infra.host_access_leases import get_lease
 import tools.shell_sandbox as shell_sandbox
@@ -60,7 +61,7 @@ async def _item_socket(
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         socket_path = socket_dir / "v"
         await stack.enter_async_context(given_items(socket_path, run, peer=in_command(consumed.permit_id)))
-        client_dir = install_client(stack, thread_id, "command-client-")
+        client_dir = await install_client(stack, thread_id, "command-client-")
         yield {**env, GIVEN_SOCKET_ENV: str(socket_path), "PATH": os.pathsep.join(
             part for part in (str(client_dir), env.get("PATH", "")) if part)}
 
@@ -172,4 +173,4 @@ async def _spawn(
         return owned, shared_write_started_at_ns
     finally:
         if profile_path is not None:
-            profile_path.unlink(missing_ok=True)
+            await run_off_db(profile_path.unlink, missing_ok=True)

@@ -169,7 +169,9 @@ async def test_person_and_self_keep_private_status_and_transcript(deleg_db, monk
     assert own_status["title"] == INJECTION
     assert own_status["last_turn"]["error"] == INJECTION
     assert INJECTION in await GetThreadHistoryTool().execute("isolated", _thread_id="isolated", tool_output="full")
-    monkeypatch.setattr(api, "authenticate", lambda _: {"id": "u-test", "token_kind": "session"})
+    async def _auth_stub(_):
+        return {"id": "u-test", "token_kind": "session"}
+    monkeypatch.setattr(api, "authenticate_async", _auth_stub)
     person_status = await api.thread_status("isolated", token="test", messages=5)
     assert person_status == own_status
 

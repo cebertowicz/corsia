@@ -78,8 +78,8 @@ def _open_document(
                 db=db,
                 allow_register=False,
             )
-        except PermissionError:
-            return _refused("no_access")
+        except PermissionError as exc:
+            return {**_refused("no_access"), "message": str(exc)}
         except ValueError:
             return _refused("not_found")
         if resolved_id is None or resolved_path is None:

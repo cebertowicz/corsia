@@ -17,10 +17,12 @@ from connections.microsoft.errors import MicrosoftError, PROVIDER_UNAVAILABLE, S
 from infra.database import get_db
 from registry.service import register_write
 from delegation_fixtures import deleg_db  # noqa: F401
+from tests.httpx_stand_in import replace_async_client
 from tests.test_action_gate import THREAD, _admit, _bind, workspace  # noqa: F401
 from tests.test_email_drafts_api import _shown
 from tests.test_microsoft_refresh import Response, connect
 from tools import action_delivery, microsoft_calendar_invites
+from tools.action_gate import Approved
 from tools.action_gate import Approved
 from tools.action_drafts import create_draft
 from tools.microsoft_actions import (
@@ -90,7 +92,7 @@ def microsoft(deleg_db, workspace, monkeypatch):  # noqa: F811
 def _graph(monkeypatch: pytest.MonkeyPatch, responses: list[object]) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
     http = GraphHttp(responses, calls)
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: http)
+    replace_async_client(monkeypatch, client, lambda **_kwargs: http)
     return calls
 
 
@@ -383,7 +385,7 @@ async def test_refresh_lost_race_uses_winner_token_without_disabling_account(del
             calls.append((url, kwargs))
             return Response(200, {"access_token": "candidate", "expires_in": 3600})
 
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: TokenHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: TokenHttp())
 
     def lose_race(account_id: str, _held: str, _updated: dict[str, Any], *, db) -> bool:
         current = client._usable_credentials(account_id, db=db)
@@ -408,8 +410,9 @@ async def test_delivery_logs_only_unexpected_credential_failures(monkeypatch, ca
     async def acquire() -> str: raise raised
     async def send(_token: str) -> str: raise AssertionError("must not send without credentials")
     monkeypatch.setattr(action_delivery, "run_in_db", db_call)
+    approved = Approved({"id": "draft", "recorded_revision": "r", "target_json": "{}"}, b"body")
     out = await action_delivery.deliver_claimed(
-        "draft", acquire=acquire, provider_errors=(MicrosoftError,), send=send, result_id=lambda r: r,
+        approved, acquire=acquire, provider_errors=(MicrosoftError,), send=send, result_id=lambda r: r,
         success=lambda _r, _i: "sent", sign_in_error=lambda _e: "sign in", request_error=str,
         never_sent=lambda _e: False, still_sending="busy", claim_error="claim", unconfirmed="unknown", label="test",
     )

@@ -84,7 +84,8 @@ def locality_disposition(
     """
     from infra.local_only import send_held_text, send_needs_hold
 
-    recipient = db.execute("SELECT id,model,pending_model,title FROM threads WHERE id=?", (recipient_id,)).fetchone()
+    recipient = db.execute("SELECT id,model,pending_model,switch_status,title FROM threads WHERE id=?",
+                           (recipient_id,)).fetchone()
     name = (recipient["title"] if recipient else None) or recipient_id
     if sender is None:
         # The writing agent's row is gone, so its locality can't be read: fail closed.
@@ -119,6 +120,44 @@ def save_tags(db, comment: dict, agent_ids: list[str]) -> None:
     if agent_ids and comment.get("parent_id"):
         from doceditor.comments import reopen_unless_agreed
         reopen_unless_agreed(db, root_id(comment))
+
+
+def started_or_tagged_on_thread(db, artifact_id: str, comment_id: str, agent_id: str) -> bool:
+    """Whether the agent started, or is tagged in, the thread this comment of this document belongs to.
+
+    ``comment_id`` is any comment in the thread: a delivered reply names its own id, not the first comment's.
+    Writing a reply is not enough.
+    """
+    asked = db.execute(
+        "SELECT COALESCE(parent_id, id) AS root_id FROM doc_comments WHERE id=? AND artifact_id=?",
+        (comment_id, artifact_id),
+    ).fetchone()
+    if asked is None:
+        return False
+    root = asked["root_id"]
+    return db.execute(
+        """SELECT 1 FROM doc_comments WHERE id=? AND author_kind='agent' AND author_thread_id=?
+           UNION ALL
+           SELECT 1 FROM doc_comments c JOIN doc_comment_tags t ON t.comment_id=c.id
+           WHERE (c.id=? OR c.parent_id=?) AND t.agent_id=? LIMIT 1""",
+        (root, agent_id, root, root, agent_id),
+    ).fetchone() is not None
+
+
+def was_sent_thread(db, comment: dict, agent_id: str) -> bool:
+    """Whether any comment in this comment's thread was delivered to the agent.
+
+    ``CROSS JOIN`` starts from the thread's comments (idx_doc_feedback_batch_items_comment): with no
+    ANALYZE the planner otherwise starts from every delivered batch.
+    """
+    root = root_id(comment)
+    return db.execute(
+        """SELECT 1 FROM doc_comments c
+             CROSS JOIN doc_feedback_batch_items i ON i.comment_id=c.id
+             CROSS JOIN doc_feedback_batches b ON b.id=i.batch_id
+           WHERE (c.id=? OR c.parent_id=?) AND b.recipient_id=? AND b.state='delivered' LIMIT 1""",
+        (root, root, agent_id),
+    ).fetchone() is not None
 
 
 def _person_names(db, rows: list[dict]) -> dict[str, str]:
@@ -232,8 +271,8 @@ def filter_stopped_replies(db, items: list[dict], agent_id: str, *, person_owner
 
 
 def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None) -> set[str]:
-    """Agent authors whose own comment to this recipient would be refused under Local only."""
-    from infra.local_only import send_needs_hold
+    """Local only agent authors whose words this recipient may not read on the models it runs on."""
+    from infra.local_only import reads_on_cloud
 
     authors = {str(row["author_thread_id"]) for row in rows
                if row["author_kind"] == "agent" and row["author_thread_id"]}
@@ -245,12 +284,11 @@ def _withheld_authors(db, rows, recipient_id: str, *, reader: dict | None = None
         (json.dumps(list(authors)),),
     ).fetchall()
     withheld = {row['author'] for row in rows if row['id'] is None}
-    candidates = [dict(row) for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])]
-    if candidates:
-        recipient = db.execute('SELECT id,model,pending_model,title FROM threads WHERE id=?', (recipient_id,)).fetchone()
-        recipient = {**dict(recipient), **(reader or {})} if recipient else None
-        withheld.update(sender['id'] for sender in candidates if recipient is None
-                        or send_needs_hold(sender, recipient, db=db, emit_hold_event=False))
+    local_only = {row['author'] for row in rows if row['id'] and (row['local_only'] or row['cloud_models_off'])}
+    if local_only:
+        recipient = db.execute('SELECT model,pending_model FROM threads WHERE id=?', (recipient_id,)).fetchone()
+        if reads_on_cloud({**dict(recipient), **(reader or {})} if recipient else None, db=db):
+            withheld |= local_only
     return withheld
 
 
@@ -274,7 +312,7 @@ def visible_comment_threads(db, threads: list[dict], recipient_id: str, *, reade
 
 def thread_context(db, item: dict, recipient_id: str) -> str:
     """Render earlier comments as bounded context for a tagged reply, never a Local only agent's text."""
-    from plans.public import WORDS_MAX_BYTES
+    from plans.public import THREAD_CONTEXT_MAX_BYTES
     from prompts.plan_tools import bounded_text
 
     root = root_id(item)
@@ -295,23 +333,24 @@ def thread_context(db, item: dict, recipient_id: str) -> str:
         prior.append(f'- {row["author"]}: ' + ("(not shown: this agent is Local only)" if hidden else row["body"]))
     measure = lambda value: len(value.encode("utf-8"))
     def marker(count: int) -> str:
-        return f'… {count} earlier comments not shown; read them all with doc_comments_list(comment_id="{root}")'
+        return (f'… {count} earlier comments not shown; read them all with '
+                f'doc_comments_list(artifact_id="{item["artifact_id"]}", comment_id="{root}")')
 
     selected: list[str] = []
     for index in range(len(prior) - 1, -1, -1):
         candidate = [prior[index], *selected]
         dropped = index
         lines = header + ([marker(dropped)] if dropped else []) + candidate
-        if measure("\n".join(lines)) <= WORDS_MAX_BYTES:
+        if measure("\n".join(lines)) <= THREAD_CONTEXT_MAX_BYTES:
             selected = candidate
             continue
         dropped = index + 1
-        while selected and measure("\n".join(header + [marker(dropped)] + selected)) > WORDS_MAX_BYTES:
+        while selected and measure("\n".join(header + [marker(dropped)] + selected)) > THREAD_CONTEXT_MAX_BYTES:
             selected.pop(0)
             dropped += 1
-        return bounded_text("\n".join(header + [marker(dropped)] + selected), WORDS_MAX_BYTES,
+        return bounded_text("\n".join(header + [marker(dropped)] + selected), THREAD_CONTEXT_MAX_BYTES,
                             measure=measure, marker=marker(dropped))
-    return bounded_text("\n".join(header + selected), WORDS_MAX_BYTES,
+    return bounded_text("\n".join(header + selected), THREAD_CONTEXT_MAX_BYTES,
                         measure=measure, marker=marker(len(prior)))
 
 

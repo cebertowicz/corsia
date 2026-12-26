@@ -59,6 +59,7 @@ const EMPTY_AMOUNT: OperatorCostAmount = {
 	tokens: { known: null, unknown_rows: 0 },
 	model_cost_usd: { known: null, unknown_rows: 0 },
 	usage_recording_failures: 0,
+	priceable_recording_failures: 0,
 	execution: { settled_seconds: 0, open_starts: [], unknown_turns: 0, turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 } },
 	waiting: { settled_seconds: 0, open_starts: [] },
 };
@@ -71,7 +72,7 @@ export function foldedNode(item: FoldedItem, depth: number, parentId: string | n
 		intent: null, intent_is_person_comment: false, intent_parent_title: null, intent_owner_name: null, intent_run_title: null,
 		unmet_dependencies: [], held_by: null, assignee: null,
 		revision: 0, requirements_revision: 0, commitment_id: '',
-		updated_at: item.folded_at, last_transition_at: item.folded_at, folded: true, container: false, requires_user_action: false,
+		updated_at: item.folded_at, last_transition_at: item.folded_at, folded: true, container: false, requires_user_action: false, ask_open: false,
 		executor: { thread_id: '', label: '' },
 		execution: {
 			condition: 'terminal', primary_reason: null, causes: [], selection: null, conflict: null,

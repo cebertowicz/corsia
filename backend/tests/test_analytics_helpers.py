@@ -153,77 +153,6 @@ def test_before_after_handles_empty_sides(tmp_db):
 
 
 
-def test_time_series_daily_count(tmp_db):
-    _seed([
-        (_T(day=1, hour=12), "turn", "started", {}, "s1", "corsia"),
-        (_T(day=2, hour=12), "turn", "started", {}, "s2", "corsia"),
-        (_T(day=3, hour=12), "turn", "started", {}, "s3", "corsia"),
-    ])
-    out = analytics.time_series(
-        metric="*",
-        bucket="day",
-        since=None,
-        filters={"category": "turn", "action": "started"},
-        agg="count",
-    )
-    values = [v for _ts, v in out]
-    assert sum(values) == 3.0  # all 3 events landed somewhere
-    assert all(v == 1.0 for v in values)  # one per day → one per bucket
-    assert len(out) == 3
-    timestamps = [t for t, _v in out]
-    assert timestamps == sorted(timestamps)
-
-
-def test_time_series_avg(tmp_db):
-    _seed([
-        (_T(day=1, hour=1), "turn", "completed", {"duration_ms": 100},
-         "s1", "corsia"),
-        (_T(day=1, hour=2), "turn", "completed", {"duration_ms": 200},
-         "s2", "corsia"),
-    ])
-    out = analytics.time_series(
-        metric="properties->>'duration_ms'",
-        bucket="day",
-        since=None,
-        filters={"category": "turn", "action": "completed"},
-        agg="avg",
-    )
-    assert len(out) == 1
-    assert out[0][1] == pytest.approx(150.0)
-
-
-
-
-def test_distribution_compare_two_models(tmp_db):
-    _seed([
-        (_T(day=1), "turn", "completed", {"model": "haiku", "duration_ms": 100},
-         "h1", "corsia"),
-        (_T(day=2), "turn", "completed", {"model": "haiku", "duration_ms": 120},
-         "h2", "corsia"),
-        (_T(day=3), "turn", "completed", {"model": "haiku", "duration_ms": 130},
-         "h3", "corsia"),
-        (_T(day=4), "turn", "completed", {"model": "opus", "duration_ms": 800},
-         "o1", "corsia"),
-        (_T(day=5), "turn", "completed", {"model": "opus", "duration_ms": 850},
-         "o2", "corsia"),
-        (_T(day=6), "turn", "completed", {"model": "opus", "duration_ms": 900},
-         "o3", "corsia"),
-    ])
-    out = analytics.distribution_compare(
-        filter_a={"category": "turn", "model": "haiku"},
-        filter_b={"category": "turn", "model": "opus"},
-        metric="properties->>'duration_ms'",
-    )
-    assert out["a"]["n"] == 3
-    assert out["b"]["n"] == 3
-    assert out["a"]["mean"] == pytest.approx(116.6666, abs=0.1)
-    assert out["b"]["mean"] == pytest.approx(850.0)
-    assert out["ttest"]["t"] is not None
-    assert out["ttest"]["effect_size"] is not None
-
-
-
-
 def test_top_n_count_leaderboard(tmp_db):
     _seed([
         (_T(day=1), "turn", "completed", {}, "s1", "corsia"),
@@ -262,6 +191,7 @@ def test_roundtrip_emit_then_query(tmp_db, monkeypatch):
         thread_id="round-trip-sess",
         properties={"model": "haiku", "duration_ms": 250},
     )
+    product_events.flush()
     leaderboard = analytics.top_n(
         group_by="category", metric="*", since=None,
     )

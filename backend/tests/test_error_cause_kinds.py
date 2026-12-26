@@ -66,6 +66,8 @@ def test_the_table_only_names_listed_kinds():
     (_status(openai.PermissionDeniedError, 403), "provider_auth_rejected"),
     (_status(openai.RateLimitError, 429), "provider_rate_limited"),
     (_status(openai.APIStatusError, 529, "overloaded"), "provider_rate_limited"),
+    (_status(anthropic.AuthenticationError, 401), "provider_auth_rejected"),
+    (_status(anthropic.RateLimitError, 429), "provider_rate_limited"),
     (httpx.ConnectError("refused"), "provider_server_unreachable"),
     (httpx.ConnectTimeout("no answer"), "provider_server_unreachable"),
     (ConnectionRefusedError(61, "refused"), "provider_server_unreachable"),

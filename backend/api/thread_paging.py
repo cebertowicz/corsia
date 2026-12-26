@@ -144,7 +144,7 @@ def _fetch_display_anchors(
         db, thread_id,
     ):
         # Positions are unique per thread, so position order alone is display
-        # order and the page reads straight down idx_messages_session_seq
+        # order and the page reads straight down idx_messages_thread_seq
         # instead of sorting every row in the thread.
         position_clause = ""
         if cursor_seq is not None:

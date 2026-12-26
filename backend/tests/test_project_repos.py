@@ -150,7 +150,10 @@ async def _run_now(callback):
 
 
 def _configure_repo_api(monkeypatch, module, workspace: Path, db) -> None:
-    monkeypatch.setattr(module, "authenticate", lambda _token: True)
+    async def _auth(_token):
+        return True
+
+    monkeypatch.setattr(module, "authenticate_async", _auth)
     monkeypatch.setattr(module, "_workspace_dir_for", lambda _id: workspace)
     monkeypatch.setattr(module, "run_in_db", _run_now)
     monkeypatch.setattr(module, "get_db", lambda: _NoClose(db))
@@ -207,7 +210,9 @@ async def test_list_repos_loads_full_policies_once(monkeypatch, tmp_path):
             )
         }
 
-    monkeypatch.setattr(project_repos, "authenticate", lambda _token: True)
+    async def _auth_stub(_token):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _id: tmp_path)
     monkeypatch.setattr(project_repos, "list_source_repos", lambda _path: repos)
     monkeypatch.setattr(project_repos, "run_in_db", _run_now)
@@ -1275,7 +1280,9 @@ async def test_repo_mutations_for_same_project_are_serialized(
         db.row_factory = sqlite3.Row
         return db
 
-    monkeypatch.setattr(project_repos, "authenticate", lambda _token: True)
+    async def _auth_stub2(_token):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _id: workspace)
     monkeypatch.setattr(project_repos, "run_in_db", _run_in_thread)
     monkeypatch.setattr(project_repos, "get_db", _connection)
@@ -1849,7 +1856,6 @@ def test_link_outside_home_rejected_at_helper(tmp_path):
         link_repo_into_source(ws, target)
 
 
-@pytest.mark.integration
 class TestRepoEndpoints:
     def _mk_project(self, client) -> str:
         r = client.post(f"/api/projects?token={_TOKEN}", json={"name": _unique_name("repos")})
@@ -2049,7 +2055,6 @@ class TestRepoEndpoints:
         assert r.status_code == 404
 
 
-@pytest.mark.integration
 class TestFsBrowse:
     def test_browse_home_default_and_gate(self, integration_client):
         r = integration_client.get(f"/api/fs/browse?token={_TOKEN}")
@@ -2076,6 +2081,22 @@ class TestFsBrowse:
         links = {d["name"]: d["is_link"] for d in r.json()["dirs"]}
         assert links["real"] is False
         assert links["linked"] is True
+
+    def test_browse_lists_every_entry_of_a_big_folder(
+        self,
+        integration_client,
+        tmp_path,
+        home_is_tmp,
+    ):
+        big = tmp_path / "big"
+        big.mkdir()
+        for number in range(600):
+            (big / f"d{number:04}").mkdir()
+            (big / f"f{number:04}.md").touch()
+        r = integration_client.get(f"/api/fs/browse?token={_TOKEN}&path={big}&files=1&ext=.md")
+        assert r.status_code == 200, r.text
+        assert [d["name"] for d in r.json()["dirs"]] == [f"d{n:04}" for n in range(600)]
+        assert [f["name"] for f in r.json()["files"]] == [f"f{n:04}.md" for n in range(600)]
 
     def test_browse_files_mode_with_ext_filter(
         self,

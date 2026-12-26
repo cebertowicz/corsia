@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
-	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
+	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import { duration, owner, remaining } from '$lib/hostAccess/leaseFormat';
 	import type { HostAccessTimed } from '$lib/api/hostAccess';
 
@@ -12,7 +12,6 @@
 		deciding,
 		notice = null,
 		onRevoke,
-		onClose,
 	}: {
 		lease: HostAccessTimed;
 		nowMs: number;
@@ -21,16 +20,14 @@
 		/** The server's line when it refused the last Revoke. */
 		notice?: string | null;
 		onRevoke: (event: MouseEvent) => void;
-		/** Done, on the sheet's own head row. */
-		onClose: () => void;
 	} = $props();
 </script>
 
-<!-- The same head as the pending request (kind label over the agent's name) and the same §0.1
-     rows: a section label over plain text. -->
+<!-- The drawer's own head carries the kind and Done; the body opens on the agent's name, then the same
+     §0.1 rows as the request sheets: a section label over plain text. -->
 <div class="active-drawer">
-	<HostAccessDrawerHead label={lease.kind === 'fill' ? (lease.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login') : 'Temporary host access'} title={owner(lease)} {onClose} />
 	<div class="active-drawer-body">
+		<HostAccessOwnerLine name={owner(lease)} />
 		{#if lease.kind === 'fill'}
 			<p>{lease.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>
 			<dl>
@@ -68,7 +65,7 @@
 
 <style>
 	/* Sticky within AdaptiveDrawer's own .drawer-body scroll, not a second
-	   nested scroller, so the header stays in this shared drawer's one
+	   nested scroller, so the pinned footer stays in this shared drawer's one
 	   scroll. A percentage/flex height chain
 	   through .drawer-body's max-height-capped flex item does not reliably
 	   resolve (verified empirically), so sticky is the robust fix. */
@@ -77,7 +74,6 @@
 		flex-direction: column;
 		min-height: 0;
 	}
-	/* The head is HostAccessDrawerHead, the same opaque sticky row as the request sheets'. */
 	.section-label {
 		display: block;
 		color: var(--text-tertiary);

@@ -50,7 +50,7 @@ MEASUREMENT_INDEXES = (
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_thread_children
         ON threads(parent_thread_id, user_id) WHERE parent_thread_id IS NOT NULL""",
-    # Recorded by the v77 -> v78 migration. Measurement no longer reads it
+    # Measurement no longer reads this one
     # (attention is presence time); dropping it needs its own migration.
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_human_messages_time
@@ -64,6 +64,9 @@ MEASUREMENT_INDEXES = (
     f"""
     CREATE INDEX IF NOT EXISTS idx_llm_usage_priceable_measurement_start ON llm_usage(created_at)
     WHERE {priceable_usage_predicate()}""",
+    """
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_cache_write_split_start ON llm_usage(created_at)
+    WHERE cache_creation_1h_tokens IS NOT NULL""",
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_decisions_thread
         ON artifact_identities(json_extract(metadata, '$.plan_decision.thread_id'))

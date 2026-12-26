@@ -22,9 +22,9 @@ from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
 from doceditor.document_scope import UI_THREAD
 from doceditor import health_records
 from infra import config
-from infra.auth import authenticate, owns_thread
+from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 from registry import service as registry_service
 from registry.path_access import path_allowed
 
@@ -49,7 +49,7 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
     A chat link only resolves its target against the root paths, so it asks for
     these and the walk, the artifact index and the annotation never run.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -57,13 +57,20 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
         db = get_db()
         try:
             roots = tree_roots(project_id, db)
+            # An agent's own call (corsia_api) lists no folder its file tools can't open.
+            closed = {}
+            if user.get("token_kind") == "internal":
+                from tools.project_fence import fence_for_thread
+
+                closed = {"closed": fence_for_thread(user["thread_id"], db=db).matching_root}
+                roots = [root for root in roots if not closed["closed"](Path(root["path"]))]
             if not nodes:
                 return {"roots": roots}
             by_path = artifact_index(db)
             project = shared_projector(db, user_id=user["id"])
             for r in roots:
                 path = Path(r["path"])
-                walked, capped = walk(path)
+                walked, capped = walk(path, **closed)
                 annotate(walked, path, by_path, project)
                 r["nodes"] = walked
                 r["capped"] = capped
@@ -80,7 +87,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 
     ``raw`` serves an image file's bytes with its image Content-Type instead.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -110,8 +117,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         result["history"] = False
     notification = result.pop("_notification")
     if thread_id:
-        # Outside the db worker: the WS nudge needs the running event loop.
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result
 
 
@@ -119,7 +125,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 async def document_history(token: str, path: str, project_id: str | None = None,
                            thread_id: str | None = None, commit: str | None = None):
     """Recorded versions or the text of one version, without changing the workspace."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import history
@@ -138,7 +144,7 @@ class RestoreBody(BaseModel):
 @router.post("/history/restore")
 async def restore_version(token: str, body: RestoreBody):
     """Record an earlier version as the newest one, if the document is still what the person saw."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import restore
@@ -198,7 +204,7 @@ async def write_content(token: str, body: WriteBody):
     hash) the write is a plain overwrite, as it always was. Registers the write to the
     thread when one is in scope (register-on-write, registry §0.0 1.4).
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     fields = body.model_dump()
@@ -210,7 +216,8 @@ async def write_content(token: str, body: WriteBody):
         if word := _REFUSED_SAVE_WORDS.get(exc.kind):
             await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
-            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+            # The tab keys on the code: once the person has read this, closing drops the text, as it says.
+            raise HTTPException(404, {"code": exc.kind, "message": MISSING_SAVE_MESSAGE}) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.
             # Typed text is different: nothing retries, the tab keeps it, and the person decides.
@@ -228,9 +235,11 @@ class RegisterBody(BaseModel):
 @router.post("/register")
 async def register(token: str, body: RegisterBody):
     """Materialize an artifact row for a path (first-comment / explicit pin)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
+
+    from api.files_load import missing_file
 
     def _register():
         db = get_db()
@@ -241,7 +250,7 @@ async def register(token: str, body: RegisterBody):
             try:
                 p = Path(body.path).expanduser().resolve(strict=True)
             except OSError as e:
-                raise HTTPException(404, f"No such file: {e}") from e
+                raise missing_file(e) from e
             if not path_allowed(p, bases, db=db):
                 raise HTTPException(400, "Path is outside this scope's roots")
             row = registry_service.register_write_strict(
@@ -263,5 +272,5 @@ async def register(token: str, body: RegisterBody):
     result = await run_in_db(_register)
     notification = result.pop("_notification")
     if body.thread_id:
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result

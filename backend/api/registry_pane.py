@@ -22,9 +22,9 @@ from loguru import logger
 from pydantic import BaseModel
 
 from doceditor import feedback_state
-from infra.auth import authenticate, is_owner_sentinel, may_access_artifact
+from infra.auth import authenticate_async, is_owner_sentinel, may_access_artifact
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service, view
 from registry.doc_freshness import mark_verified
@@ -94,7 +94,7 @@ async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPa
     workspace or project file (sentinel owner) is readable by any signed-in
     person, so its access is this thread's own row.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.thread_id.strip():
@@ -124,7 +124,7 @@ async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPa
     row = await run_in_db(_keep)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}
 
 
@@ -133,7 +133,7 @@ async def get_thread_artifacts(
     thread_id: str, token: str, background: BackgroundTasks,
 ):
     """Return the artifact pane for a thread the caller owns."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -159,7 +159,7 @@ async def get_thread_artifacts(
 @router.get("/threads/{thread_id}/artifacts/reconcile")
 async def reconcile_thread_artifacts(thread_id: str, token: str):
     """Return a dry-run of known artifact pane repairs for a thread."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -175,7 +175,7 @@ async def reconcile_thread_artifacts(thread_id: str, token: str):
 @router.post("/threads/{thread_id}/artifacts/reconcile")
 async def apply_thread_artifact_reconcile(thread_id: str, token: str):
     """Idempotently apply known artifact pane repairs for a thread."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -191,7 +191,7 @@ async def apply_thread_artifact_reconcile(thread_id: str, token: str):
 @router.post("/artifacts/{artifact_id}/verify")
 async def verify_artifact_endpoint(artifact_id: str, token: str):
     """Mark one accessible shared document verified by the direct user."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -220,7 +220,7 @@ async def verify_artifact_endpoint(artifact_id: str, token: str):
         raise HTTPException(403, result)
     if status == "bad_request":
         raise HTTPException(400, result)
-    service.notify_changed(result)
+    await run_read(service.notify_changed, result)
     return {"artifact": result}
 
 
@@ -234,7 +234,7 @@ async def relocate_artifact_endpoint(
     artifact_id: str, token: str, body: ArtifactRelocateBody,
 ):
     """Move an artifact's backing file, preserving its identity."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

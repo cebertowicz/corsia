@@ -16,8 +16,6 @@ import pytest
 
 from tests.event_routing_helpers import mk_thread
 
-pytestmark = pytest.mark.integration
-
 
 # A hang guard, not a pacing budget: a loaded shard must not cross it while a
 # script that sleeps for seconds is still behaving correctly.
@@ -739,7 +737,7 @@ def test_terminal_event_is_idempotent_and_foreground_prune_unlinks_log(
     assert len(_events("thread-a")) == 1
 
     owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime", prune_settled_at=1)
-    log_path = owner._log_path_for("foreground")
+    log_path = processes.prepare_log_path(owner.process_dir, "foreground", ())
     log_path.write_bytes(b"")
     record = processes.ProcessRecord(
         handle="foreground",
@@ -759,5 +757,5 @@ def test_terminal_event_is_idempotent_and_foreground_prune_unlinks_log(
         record=record,
         process=object(),
     )
-    owner._prune_terminal_records()
+    processes.prepare_log_path(owner.process_dir, "next", owner._prune_terminal_records())
     assert not log_path.exists()

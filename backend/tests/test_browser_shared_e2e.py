@@ -365,7 +365,7 @@ async def test_a_saved_sign_in_selects_an_option_and_submits_with_enter(tmp_path
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
     from host_access import browser_session_launch
 
-    async def saved_profile(_thread_id):
+    async def saved_profile(_thread_id, *, fallback=False):
         # Linux refuses a saved profile at admission, so the job's browser would run without one. The record
         # still carries it, and that is what puts a session behind the saved-sign-in command rules.
         return str(tmp_path / "profile"), None
@@ -485,7 +485,7 @@ async def test_back_to_a_fragment_address_after_a_held_page_loads_a_new_document
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
     from host_access import browser_session_launch
 
-    async def saved_profile(_thread_id):
+    async def saved_profile(_thread_id, *, fallback=False):
         return str(tmp_path / "profile"), None
 
     monkeypatch.setattr(browser_session_launch, "resolve_profile", saved_profile)
@@ -527,7 +527,7 @@ async def test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on(tmp
     from host_access import browser_session_launch
 
     # The person's shared browser runs on its saved profile; back and forward load a held page fresh only there.
-    async def saved_profile(_thread_id):
+    async def saved_profile(_thread_id, *, fallback=False):
         return str(tmp_path / "profile"), None
 
     monkeypatch.setattr(browser_session_launch, "resolve_profile", saved_profile)
@@ -641,7 +641,7 @@ async def test_a_saved_sign_in_shows_an_agent_no_page_text_in_a_target_verbs_err
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
     from host_access import browser_agent_verbs as verbs, browser_session_launch
 
-    async def saved_profile(_thread_id):
+    async def saved_profile(_thread_id, *, fallback=False):
         return str(tmp_path / "profile"), None
 
     monkeypatch.setattr(browser_session_launch, "resolve_profile", saved_profile)

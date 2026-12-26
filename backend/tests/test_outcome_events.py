@@ -9,15 +9,13 @@ import pytest
 
 import infra.outcome_event_attributes as attribute_module
 from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS, MAX_ATTRIBUTES_BYTES
 from infra.outcome_events import (
     count_outcome_event,
     record_outcome_event,
     retract_outcome_event,
 )
-from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
+from tests.v041_database import assert_upgrade_matches_fresh, fresh_database
 
 EVENT = "test.outcome.recorded"
 TS = "2026-09-30T00:00:00+00:00"
@@ -56,33 +54,13 @@ def _outcome_schema(conn):
     }
 
 
-def test_startup_migration_from_76_matches_the_fresh_schema(tmp_path):
-    path = tmp_path / "v76.db"
-    with closing(sqlite3.connect(path)) as conn:
-        initialize_schema(conn)
-        conn.execute("DROP TABLE outcome_events")
-        conn.execute("DROP TABLE outcome_event_counters")
-        rewind_to_v88_policy(conn)
-        conn.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        conn.execute("DROP TABLE system_bulletins")
-        conn.execute("DROP TABLE system_bulletin_identity")
-        conn.execute("PRAGMA user_version=76")
-        conn.commit()
-    with closing(sqlite3.connect(path)) as conn:
-        result = migrate_to_current(conn, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 76, SCHEMA_VERSION,
-        )
-        migrated = _outcome_schema(conn)
-        assert not migrate_to_current(conn, SCHEMA_VERSION).migrated
-    with closing(sqlite3.connect(":memory:")) as conn:
-        initialize_schema(conn)
-        fresh = _outcome_schema(conn)
-    assert migrated == fresh
-    assert set(fresh) >= {
-        "outcome_events", "idx_outcome_events_name_ts", "idx_outcome_events_agent_ts",
-        "idx_outcome_events_project_ts", "idx_outcome_events_subject",
-    }
+def test_an_upgrade_matches_the_fresh_outcome_schema():
+    assert_upgrade_matches_fresh("outcome_events", "outcome_event_counters")
+    with closing(fresh_database()) as conn:
+        assert set(_outcome_schema(conn)) >= {
+            "outcome_events", "idx_outcome_events_name_ts", "idx_outcome_events_agent_ts",
+            "idx_outcome_events_project_ts", "idx_outcome_events_subject",
+        }
 
 
 def test_first_write_wins_and_duplicates_are_counted(db):
@@ -310,7 +288,8 @@ def test_only_registered_events_are_the_test_seed_and_the_github_intake():
         "measurement.machinery.thread_day",
         "document.side_run.ended", "document.comment.received", "document.comment.answered",
         "document.writer_line.ended", "document.comment.reanchored", "document.save.refused",
-        "document.comment.posted",
+        "document.comment.posted", "document.file.gone_while_open",
+        "document.waiting_draft.file_missing", "document.file_cleanup.attempted",
         "activity.ask.placed", "activity.ask.left",
     }
 

@@ -191,9 +191,11 @@ async def test_retry_uses_the_standalone_timestamp_owner(owner, foreign_owner):
 
 
 @pytest.mark.asyncio
-async def test_native_safe_boundary_commits_touch_before_provider_write(owner):
+@pytest.mark.parametrize("saved_before_upgrade", [False, True])
+async def test_native_safe_boundary_commits_touch_before_provider_write(owner, saved_before_upgrade):
     from infra.input_admission import accept_thread_input
     from infra.input_writes import begin_batch_write, settle_batch_write
+    from infra.migration_232_to_233_stored_thread_names import migrate_232_to_233
     from infra.thread_inputs import start_idle_turn
     from ws.native_inbox_batch import native_safe_boundary_input
 
@@ -209,8 +211,13 @@ async def test_native_safe_boundary_commits_touch_before_provider_write(owner):
     settle_batch_write("initial-write", outcome="accepted")
     accept_thread_input(
         "owner", role="user", content="steer", intent="apply_now",
-        message_id="steer", delivery_options={"touch_session_on_insert": True},
+        message_id="steer", delivery_options={
+            "touch_session_on_insert" if saved_before_upgrade else "touch_thread_on_insert": True,
+        },
     )
+    with closing(sqlite3.connect(str(owner))) as db:
+        migrate_232_to_233(db)
+        db.commit()
     candidate = await native_safe_boundary_input(
         thread_id="owner", thread_row={"id": "owner", "user_id": "user"},
         owner_turn_id="running-turn", max_input_tokens=100_000,

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from infra.database import write_transaction
 from llm.local_downloads import settle_listed
+from llm.local_window_cap import lift_earlier_cap
 from llm.model_metadata import extract_context_length
 from llm.network_row_identity import catalog_model_id, served_model_id
 from llm.omlx_capabilities import apply_admin_model, apply_metadata, capture_reported
@@ -47,6 +48,7 @@ def _parse_omlx_status(response) -> dict[str, dict]:
             "loaded": bool(model.get("loaded")),
             "engine_type": (model.get("engine_type") or "").lower(),
             "context_length": extract_context_length(model),
+            "native_context_length": model.get("model_context_length"),
             "size_bytes": int(model.get("estimated_size") or 0) or None,
             "pinned": bool(model.get("pinned")),
         }
@@ -364,6 +366,10 @@ async def discover_network_models(server_id: str) -> dict:
         canonical_models, status_data = await _fetch_omlx_canonical_models(
             api_base, mgmt_base, None, server_id,
         )
+        if await lift_earlier_cap(server_id, canonical_models):
+            canonical_models, status_data = await _fetch_omlx_canonical_models(
+                api_base, mgmt_base, None, server_id,
+            )
     except Exception as exc:
         result["error"] = f"Connection failed: {exc}"
         return result

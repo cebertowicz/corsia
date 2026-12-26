@@ -7,6 +7,7 @@ status feed (a scripted sequence of readings) and the one local row are stubbed.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,6 +53,24 @@ def _status_seat(monkeypatch, readings, *, timeout=None, running=(False,)):
     return seen
 
 
+def _pinned_clock(monkeypatch):
+    """One clock for the wait and the sample's deadline, moved only by the wait's sleeps, with one second
+    between tries: how many tries fit the bound no longer depends on how fast the host runs one."""
+    from infra import carry_in_capacity, carry_in_drain
+    from llm import provider_overflow
+
+    now = [0.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    loop = SimpleNamespace(time=lambda: now[0])
+    pinned = SimpleNamespace(sleep=sleep, get_running_loop=lambda: loop)
+    monkeypatch.setattr(carry_in_capacity, "asyncio", pinned)
+    monkeypatch.setattr(carry_in_drain, "asyncio", pinned)
+    monkeypatch.setattr(provider_overflow, "GUARD_QUIET_INTERVAL_SECONDS", 1.0)
+
+
 def _reading(active=0, waiting=0, total=5):
     return {"active_requests": active, "waiting_requests": waiting, "total_requests": total}
 
@@ -90,8 +109,9 @@ async def test_ready_idle_returns_at_the_bound_on_a_seat_that_stays_busy(monkeyp
     from infra import carry_in_capacity
 
     seen = _status_seat(monkeypatch, [BUSY])
-    assert await carry_in_capacity.ready_idle(MODEL, wait=0.05) is None
-    assert len(seen) >= 2
+    _pinned_clock(monkeypatch)
+    assert await carry_in_capacity.ready_idle(MODEL, wait=3.0) is None
+    assert len(seen) == 4  # at 0, 1, 2 and 3 seconds; the next try would pass the bound
 
 
 @pytest.mark.asyncio
@@ -129,8 +149,9 @@ async def test_ready_idle_returns_at_the_bound_on_a_local_turn_that_keeps_runnin
     from infra import carry_in_capacity
 
     seen = _status_seat(monkeypatch, [QUIET], running=[True])
-    assert await carry_in_capacity.ready_idle(MODEL, wait=0.05) is None
-    assert len(seen.turns) >= 2 and len(seen) == 0
+    _pinned_clock(monkeypatch)
+    assert await carry_in_capacity.ready_idle(MODEL, wait=3.0) is None
+    assert len(seen.turns) == 4 and len(seen) == 0
 
 
 @pytest.mark.asyncio
@@ -257,14 +278,16 @@ async def test_a_local_turn_still_running_past_the_bound_ends_the_sample_without
     from infra import carry_in_drain
 
     fact = await _pending(c1)
-    seen = _status_seat(monkeypatch, [QUIET], timeout=0.05, running=[True])
+    seen = _status_seat(monkeypatch, [QUIET], timeout=3.0, running=[True])
+    _pinned_clock(monkeypatch)
     dispatched: list = []
     monkeypatch.setattr(endpoint, "run_eval_turn", _admitting_turn(dispatched))
     monkeypatch.setattr(turn_result, "read_turn_result", lambda *_a: pytest.fail("read an undispatched turn"))
 
     with pytest.raises(carry_in_drain._Unavailable):
         await carry_in_drain._sample(fact, OWNER, MODEL, ACTIONS, _arm(c1, fact, deliver=False), "b1", [])
-    assert dispatched == [] and len(seen) == 0 and len(seen.turns) >= 2
+    assert dispatched == [] and len(seen) == 0
+    assert len(seen.turns) == 5  # the dispatch check, then the wait's tries at 0, 1, 2 and 3 seconds
 
 
 @pytest.mark.asyncio

@@ -119,7 +119,7 @@ async def test_registry_rejects_execution_without_task_local_thread():
         state._current_thread_id.reset(token)
 
     assert result.startswith(
-        "Error: Tool execution requires an exact current session identity."
+        "Error: Tool execution requires an exact current thread identity."
     )
     assert tool.calls == []
 
@@ -159,7 +159,7 @@ async def test_registry_rejects_task_local_thread_missing_from_database(
         state._current_thread_id.reset(token)
 
     assert result.startswith(
-        "Error: Tool execution session identity is unavailable."
+        "Error: Tool execution thread identity is unavailable."
     )
     assert tool.calls == []
 

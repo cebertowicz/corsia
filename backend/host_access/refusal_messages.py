@@ -31,6 +31,8 @@ from host_access.credential_sanitizer import (
     sanitize_credential_text,
 )
 from host_access.redaction import CommandRedactionError
+from host_access.shell_view import MAX_COMMAND_WORDS
+from infra.host_access_lease_types import MAX_ACTION_DESCRIPTOR_CHARS
 
 REVIEWER_REASON_LIMIT = 600
 
@@ -112,6 +114,11 @@ _NORMALIZATION_FIXES = {
         "output"
     ),
     "command text is unparseable": "balance its quotes and escapes",
+    "command descriptor values are invalid": (
+        f"a reviewed command holds at most {MAX_COMMAND_WORDS:,} words; split "
+        "it, or put the long script or list in a file and have the command "
+        "read that file"
+    ),
 }
 
 
@@ -123,6 +130,19 @@ def normalization_refusal(exc: CommandRedactionError) -> str:
         f"Bash command could not be safely normalized: {cause}. Nothing ran. "
         f"To fix: {fix}, then retry. This checks the command's shape, not "
         "your permissions; host access does not change it."
+    )
+
+
+def length_refusal(chars: int) -> str:
+    """Explain a host action too long, as recorded, for one review."""
+    return (
+        f"Host action is too long to review: its review record is {chars:,} "
+        f"characters and the limit is {MAX_ACTION_DESCRIPTOR_CHARS:,}. Nothing "
+        "ran. The record adds a few characters for each word or edit, so it is "
+        "longer than what you sent. To fix: split the action into smaller ones, "
+        "or, for a command, put the long script or list in a file and have the "
+        "command read that file, then retry. Host access does not change this "
+        "limit."
     )
 
 

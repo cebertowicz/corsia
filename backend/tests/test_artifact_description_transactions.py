@@ -159,7 +159,6 @@ def test_failed_description_commit_rolls_back_and_releases_writer(isolated_db):
         _assert_writer_available(isolated_db)
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["http", "tool"])
 async def test_description_callers_preserve_authorization_and_durable_result(

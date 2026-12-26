@@ -1650,8 +1650,8 @@ async def test_corsia_write_and_edit_tools_use_durable_shared_seam(
     ]
     assert producers == ["write_file", "edit_file", "multi_edit"]
     artifact_id = json.loads(multiple)["artifact"]["id"]
-    # The write runs off the loop, but the socket nudge must come from the loop.
-    assert announced == [(artifact_id, True)] * 3
+    # The nudge reads who follows the document, so it runs on the worker that saved it.
+    assert announced == [(artifact_id, False)] * 3
 
 
 def _working_text(text: str, *, stale: bool) -> str:

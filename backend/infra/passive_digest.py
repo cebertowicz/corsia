@@ -10,6 +10,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 
 
 DETAIL_LIMIT = 100
+NOTE_LINE_LIMIT = 2000
 CLOCK_INTERVAL = timedelta(hours=2)
 
 
@@ -120,22 +121,23 @@ def clock_event(
     """Return the periodic local-time context event when the interval elapsed.
 
     A stamp only suppresses a repeat while the model still sees its row, so one
-    at or before the installed checkpoint boundary counts as absent.
+    at or before the installed checkpoint boundary counts as absent. The newest
+    stamp alone decides: this runs under the write lock, and a search for one past
+    the boundary read every input the thread ever had whenever there was none.
     """
     now = _aware(observed_at).astimezone(UTC)
     local_now = now.astimezone()
     folded_through = current_installed_through_seq(thread_id, db=db) or 0
     previous = db.execute(
-        "SELECT json_extract(metadata,'$.context_clock_at') AS context_clock_at "
+        "SELECT seq,json_extract(metadata,'$.context_clock_at') AS context_clock_at "
         "FROM messages WHERE thread_id=? AND input_order IS NOT NULL "
         "AND delivery_state IN ('queued','delivered','ambiguous') "
-        "AND (seq IS NULL OR seq>?) "
         "AND json_valid(metadata) "
         "AND json_type(metadata,'$.context_clock_at')='text' "
         "ORDER BY input_order DESC LIMIT 1",
-        (thread_id, folded_through),
+        (thread_id,),
     ).fetchone()
-    if previous is not None:
+    if previous is not None and (previous["seq"] is None or previous["seq"] > folded_through):
         last = _aware(str(previous["context_clock_at"]))
         elapsed = now - last.astimezone(UTC)
         same_local_context = (

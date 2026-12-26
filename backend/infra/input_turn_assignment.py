@@ -34,7 +34,7 @@ def assign_turn(
     if initial:
         receipt = stamp_initial_claim(db, turn_id, message_ids[0])
         # The agent moves past any turn-ending error here, in the claim that starts its turn.
-        recovered = tuple(stamp_recovered_errors(db, thread_id, rows))
+        recovered = tuple(stamp_recovered_errors(db, thread_id, turn_id, rows))
         if held_error_id is not None and held_error_id not in recovered:
             recovered = (*recovered, held_error_id)
     stamps = record_human_turn(db, thread_id, turn_id, rows, {'plan_paused_since': since})
