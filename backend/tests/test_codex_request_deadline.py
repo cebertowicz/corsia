@@ -17,6 +17,10 @@ from subagents.codex_app_server_errors import CodexAppServerError
 
 pytestmark = pytest.mark.usefixtures("admitted_writes")  # the transport is under test, not account binding
 
+# Only ends a test that hangs. It never competes with a deadline under test: each of those is
+# set to 0.05 seconds or less, or expired by the test itself.
+HANG_GUARD_SECONDS = 30
+
 
 @pytest.fixture(autouse=True)
 def inline_admission(monkeypatch):
@@ -29,14 +33,17 @@ def inline_admission(monkeypatch):
 
 @asynccontextmanager
 async def _unread_pipe_session():
-    # A ready, live app-server stand-in that never reads stdin. Use the actual
-    # asyncio subprocess transport so write backpressure is not mocked away.
+    # A ready, live app-server stand-in that leaves stdin unread until SIGUSR1, then
+    # reads one request and answers it. Use the actual asyncio subprocess transport
+    # so write backpressure is not mocked away.
+    # The signal is blocked before "ready", so one sent any time after it is kept for
+    # sigwait. A handler with signal.pause() can lose one that lands just before the pause.
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-c",
         "import json, signal, sys; "
-        "signal.signal(signal.SIGUSR1, lambda *_: print(json.dumps({"
-        "'id': json.loads(sys.stdin.readline())['id'], 'result': {}}), flush=True)); "
-        "print('ready', flush=True); signal.pause()",
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1}); "
+        "print('ready', flush=True); signal.sigwait({signal.SIGUSR1}); "
+        "print(json.dumps({'id': json.loads(sys.stdin.readline())['id'], 'result': {}}), flush=True)",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
     session = CodexAppServerSession(binary="codex", task=None)
@@ -44,16 +51,16 @@ async def _unread_pipe_session():
     session.thread_id = "provider-thread"
     session._track_active_turn("provider-turn")
     try:
-        assert await asyncio.wait_for(proc.stdout.readline(), 3) == b"ready\n"
+        assert await asyncio.wait_for(proc.stdout.readline(), HANG_GUARD_SECONDS) == b"ready\n"
         session.set_callbacks(on_exit=AsyncMock())
         session._reader = asyncio.create_task(session._read_loop())
         yield session
     finally:
         if proc.returncode is None:
             proc.kill()
-        await asyncio.wait_for(proc.wait(), 3)
+        await asyncio.wait_for(proc.wait(), HANG_GUARD_SECONDS)
         if session._reader is not None:
-            await asyncio.wait_for(session._reader, 3)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
         proc.stdin.close()
 
 
@@ -87,8 +94,8 @@ async def test_request_deadline_includes_stopped_reader_drain(monkeypatch, metho
             on_write_observed=written.set, on_drain_confirmed=drained.set,
         ))
         try:
-            await asyncio.wait_for(written.wait(), 1)
-            done, _ = await asyncio.wait({task}, timeout=0.5)
+            await asyncio.wait_for(written.wait(), HANG_GUARD_SECONDS)
+            done, _ = await asyncio.wait({task}, timeout=HANG_GUARD_SECONDS)
             assert done, "request hung in stdin drain before its response timer"
             with pytest.raises(CodexAppServerError, match=method):
                 task.result()
@@ -97,7 +104,7 @@ async def test_request_deadline_includes_stopped_reader_drain(monkeypatch, metho
             assert not session._write_lock.locked()
             # Failure must leave the reader's on_exit enabled for retirement.
             assert not session._closing
-            await asyncio.wait_for(session._reader, 1)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
             assert session._proc.returncode is not None
             session._on_exit.assert_awaited_once()
         finally:
@@ -135,7 +142,7 @@ async def _late_lock_writer(session, method, deadlines):
         # writer acquires the lock, writes, then stalls in a real pipe drain.
         session._write_lock.release()
         deadlines[0][1].reschedule(asyncio.get_running_loop().time())
-        await asyncio.wait_for(written.wait(), 2)
+        await asyncio.wait_for(written.wait(), HANG_GUARD_SECONDS)
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         yield task
@@ -156,7 +163,7 @@ async def test_late_lock_brief_drain_does_not_kill(controlled_deadlines, method,
             # Admission, then the drain, whose kill threshold is the same for every write.
             assert [value for value, _ in controlled_deadlines] == [budget, 120]
             session._proc.send_signal(signal.SIGUSR1)
-            assert await asyncio.wait_for(asyncio.shield(task), 2) == {}
+            assert await asyncio.wait_for(asyncio.shield(task), HANG_GUARD_SECONDS) == {}
             session._kill_process.assert_not_called()
             assert session._pending == session._pending_methods == {}
             assert not session._write_lock.locked()
@@ -173,9 +180,9 @@ async def test_late_lock_full_drain_budget_kills_and_retires(controlled_deadline
             assert [value for value, _ in controlled_deadlines] == [budget, 120]
             controlled_deadlines[-1][1].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(CodexAppServerError, match=method):
-                await asyncio.wait_for(asyncio.shield(task), 2)
+                await asyncio.wait_for(asyncio.shield(task), HANG_GUARD_SECONDS)
             session._kill_process.assert_called_once()
-            await asyncio.wait_for(session._reader, 2)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
             session._on_exit.assert_awaited_once()
             assert session._proc.returncode is not None
             assert session._pending == session._pending_methods == {}
@@ -197,7 +204,7 @@ async def test_request_deadline_includes_lock_behind_unread_pipe(controlled_dead
             assert budget == 10
             deadline.reschedule(asyncio.get_running_loop().time())
             with pytest.raises(CodexAppServerError, match="turn/steer"):
-                await asyncio.wait_for(asyncio.shield(task), 2)
+                await asyncio.wait_for(asyncio.shield(task), HANG_GUARD_SECONDS)
             written.assert_not_called()
             session._kill_process.assert_not_called()
             assert not owner.done() and session._proc.returncode is None
@@ -205,9 +212,9 @@ async def test_request_deadline_includes_lock_behind_unread_pipe(controlled_dead
             assert [budget for budget, _ in controlled_deadlines] == [120, 10]
             controlled_deadlines[0][1].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(CodexAppServerError, match="stdin drain timed out: initialized"):
-                await asyncio.wait_for(asyncio.shield(owner), 2)
+                await asyncio.wait_for(asyncio.shield(owner), HANG_GUARD_SECONDS)
             session._kill_process.assert_called_once()
-            await asyncio.wait_for(session._reader, 2)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
             session._on_exit.assert_awaited_once()
             assert not session._closing
         finally:
@@ -230,15 +237,15 @@ async def test_steer_waiter_preserves_stalled_start_own_budget(controlled_deadli
             assert [budget for budget, _ in controlled_deadlines] == [120, 120, 10]
             controlled_deadlines[2][1].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(CodexAppServerError, match="turn/steer"):
-                await asyncio.wait_for(asyncio.shield(steer), 2)
+                await asyncio.wait_for(asyncio.shield(steer), HANG_GUARD_SECONDS)
             session._kill_process.assert_not_called()
             assert not start.done() and session._proc.returncode is None
             assert not controlled_deadlines[1][1].expired()
             controlled_deadlines[1][1].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(CodexAppServerError, match="turn/start"):
-                await asyncio.wait_for(asyncio.shield(start), 2)
+                await asyncio.wait_for(asyncio.shield(start), HANG_GUARD_SECONDS)
             session._kill_process.assert_called_once()
-            await asyncio.wait_for(session._reader, 2)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
             session._on_exit.assert_awaited_once()
             assert session._pending == session._pending_methods == {}
             assert not session._closing
@@ -264,9 +271,9 @@ async def test_nonrequest_writer_bounds_own_stalled_drain(controlled_deadlines, 
             # The kill names the stalled write instead of surfacing a bare TimeoutError.
             named = "initialized" if writer == "notify" else "response to request 42"
             with pytest.raises(CodexAppServerError, match=f"stdin drain timed out: {named}"):
-                await asyncio.wait_for(asyncio.shield(task), 2)
+                await asyncio.wait_for(asyncio.shield(task), HANG_GUARD_SECONDS)
             session._kill_process.assert_called_once()
-            await asyncio.wait_for(session._reader, 2)
+            await asyncio.wait_for(session._reader, HANG_GUARD_SECONDS)
             session._on_exit.assert_awaited_once()
             assert session._proc.returncode is not None
             assert not session._closing and not session._write_lock.locked()
