@@ -16,14 +16,20 @@ from tools.delegation import _require_context, _tool_schema
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 
-def _delivery_text(pending: bool, undelivered: list[dict]) -> str:
+def _delivery_text(undelivered: list[dict], delivered: bool, held_back: list[str]) -> ToolResultText:
+    """What happened to the feedback; failed when some can still be retried, or when none of it arrived."""
     if undelivered:
         reason = undelivered[0]["undelivered_reason"].replace("_", " ")
-        return (
+        text = (
             f"Feedback is still undelivered: {reason}. Retry with "
             "doc_feedback_send once the owner can receive it."
         )
-    return "Feedback was delivered to the owner." if pending else "Nothing was pending for this document."
+    elif held_back:
+        text = "Part of the feedback was delivered." if delivered else "The feedback was not delivered."
+    else:
+        text = "Feedback was delivered to the owner." if delivered else "Nothing was pending for this document."
+    failed = bool(undelivered or (held_back and not delivered))
+    return ToolResultText(" ".join([text, *held_back]), failed=failed)
 
 
 def _send_feedback(
@@ -55,15 +61,17 @@ def _send_feedback(
                 "doc_path is not registered; register it first or retry with its artifact_id"
             )
         with write_transaction(db, scope="send_agent_doc_feedback") as connection:
+            waiting = review_feedback.waiting_comments(connection, actor_thread_id, resolved_id)
             if review_request_id is not None:
-                pending, woken, undelivered = review_feedback.submit_fork_feedback(
+                _pending, woken, undelivered = review_feedback.submit_fork_feedback(
                     connection, review_request_id, actor_thread_id, resolved_id,
                 )
             else:
-                pending, woken, undelivered = review_feedback.send_document_feedback(
+                _pending, woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
-        result = _delivery_text(pending, undelivered)
+            delivered, held_back = review_feedback.held_back(connection, actor_thread_id, waiting)
+        result = _delivery_text(undelivered, delivered, held_back)
         return {
             "artifact_id": resolved_id,
             "woken": woken,
@@ -127,4 +135,4 @@ class DocFeedbackSendTool(Tool):
             from plans import public
 
             await public.drive_threads(result["woken"])
-        return ToolResultText(_json(result), failed=bool(result["undelivered_batches"]))
+        return ToolResultText(_json(result), failed=result["result"].failed)

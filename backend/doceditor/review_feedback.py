@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from doceditor import feedback_batches, feedback_state
+import json
+from collections import defaultdict
+
+from doceditor import comment_recipients, feedback_batches, feedback_state
 from doceditor.review_lifecycle import admit_feedback, submit_without_batch
 
 
@@ -18,6 +21,49 @@ def send_document_feedback(db, reviewer_id: str, artifact_id: str) -> tuple[bool
     if not undelivered:
         woken.extend(submit_without_batch(db, artifact_id, reviewer_id).woken)
     return pending, woken, undelivered
+
+
+def waiting_comments(db, reviewer_id: str, artifact_id: str) -> dict[str, set[str]]:
+    """The comments in each batch a send would take, read before it; a batch of edits alone has none."""
+    waiting: dict[str, set[str]] = defaultdict(set)
+    for row in db.execute(
+        """SELECT b.id,i.comment_id FROM doc_feedback_batches b
+             LEFT JOIN doc_feedback_batch_items i ON i.batch_id=b.id
+            WHERE b.state IN ('open','undelivered') AND b.author_kind='agent' AND b.author_id=? AND b.artifact_id=?""",
+        (reviewer_id, artifact_id),
+    ):
+        waiting[row["id"]].update([row["comment_id"]] if row["comment_id"] else [])
+    return dict(waiting)
+
+
+def held_back(db, reviewer_id: str, waiting: dict[str, set[str]]) -> tuple[bool, list[str]]:
+    """Whether a send delivered anything `waiting_comments` read, and what it dropped: one sentence per reason.
+
+    Delivery takes a comment it won't deliver out of its batch and keeps the ones it delivered.
+    """
+    after = db.execute(
+        """SELECT b.id,b.recipient_id,b.delivery_outcome,
+                  (SELECT json_group_array(i.comment_id) FROM doc_feedback_batch_items i WHERE i.batch_id=b.id) AS kept
+             FROM doc_feedback_batches b WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.opened_at,b.id""",
+        (json.dumps(list(waiting)),),
+    ).fetchall()
+    sender = db.execute("SELECT id,local_only,project_id FROM threads WHERE id=?", (reviewer_id,)).fetchone()
+    by_reason: dict[str, list[str]] = defaultdict(list)
+    for batch in after:
+        for comment_id in sorted(waiting[batch["id"]] - set(json.loads(batch["kept"]))):
+            by_reason[_drop_reason(db, comment_id, batch["recipient_id"], sender)].append(comment_id)
+    delivered = any(batch["delivery_outcome"] in ("node", "ui") for batch in after)
+    return delivered, [f"Comment{'s' if len(ids) > 1 else ''} {', '.join(ids)}: {reason}" for reason, ids in by_reason.items()]
+
+
+def _drop_reason(db, comment_id: str, recipient_id: str, sender) -> str:
+    comment = db.execute("SELECT id,parent_id FROM doc_comments WHERE id=?", (comment_id,)).fetchone()
+    refusal = comment_recipients.locality_disposition(db, dict(comment), recipient_id, sender, emit=False)
+    if refusal:
+        return refusal
+    recipient = db.execute("SELECT title FROM threads WHERE id=?", (recipient_id,)).fetchone()
+    name = (recipient["title"] if recipient else None) or recipient_id
+    return f"{name} has left or acknowledged that comment thread, so the reply wasn't delivered."
 
 
 def submit_fork_feedback(db, request_id: str, reviewer_thread_id: str,
