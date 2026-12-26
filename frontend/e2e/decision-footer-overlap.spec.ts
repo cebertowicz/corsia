@@ -11,10 +11,10 @@ const detail = {
  order_key: 0, revision: 3, raised_at: '2026-11-24T10:00:00Z', source,
 };
 const item = { key: 'decision:footer', external_id: detail.id, renderer: 'decision', kind: 'decision', title: detail.title, raised_at: detail.raised_at, source, open: null, rank: null, detail };
-async function openDecision(page: Page, width: number) {
+async function openDecision(page: Page, width: number, shown = item) {
  await page.route('**/api/attention/queue**', async route => {
   if (!route.request().url().includes('view=activity')) return route.fallback();
-  await route.fulfill({ json: { count: 1, items: [item], ranker: null, notifications: { count: 0, items: [] } } });
+  await route.fulfill({ json: { count: 1, items: [shown], ranker: null, notifications: { count: 0, items: [] } } });
  });
  await openAppPastLanding(page);
  if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
@@ -62,4 +62,41 @@ for (const [name, keyboard] of [['keyboard-closed', 0], ['keyboard-open', 336]] 
   }).toBe(true);
   await page.screenshot({ path: info.outputPath(`decision-other-${name}.png`), animations: 'disabled' });
  });
+}
+// One unbroken string in every text an agent writes on the card, as a folder path is (#5087).
+const long = (name: string) => `/Users/person/Documents/${name}${'ClientProjectsSpringLaunch'.repeat(4)}/Budget`;
+/** Every text that runs past the card's edge, and every part of the card that scrolls sideways. */
+const cutOff = (page: Page) => page.locator('fieldset.options').evaluate(options => {
+ const card = options.closest('[data-notice-scroll]')!;
+ const edge = card.getBoundingClientRect().right;
+ const found: string[] = [];
+ const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+ while (texts.nextNode()) {
+  const range = document.createRange();
+  range.selectNodeContents(texts.currentNode);
+  if ([...range.getClientRects()].some(box => box.right > edge + 1)) found.push(`text: ${texts.currentNode.textContent!.slice(0, 40)}`);
+ }
+ for (const part of [card, ...card.querySelectorAll('*')]) {
+  if (part.scrollWidth > part.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(part).overflowX)) found.push(`scrolls: ${part.className}`);
+ }
+ return found;
+});
+for (const [width, height] of [[1440, 900], [393, 852]] as const) {
+ for (const [where, recommendation] of [['under its option', 'A'], ['on its own', '']] as const) {
+  test(`@surface:attention a long path wraps inside the decision card, reason ${where} (${width})`, async ({ page }, info) => {
+   test.skip(info.project.name !== 'chromium-desktop');
+   await page.setViewportSize({ width, height });
+   await page.emulateMedia({ reducedMotion: 'reduce' });
+   await openDecision(page, width, { ...item, detail: {
+    ...detail, recommendation, context: long('context'), tradeoff: long('tradeoff'), rationale: long('reason'),
+    options: [{ id: 'A', label: 'Proceed', detail: long('detail') }, { id: 'B', label: long('label'), detail: '' }],
+   } });
+   await page.screenshot({ path: info.outputPath(`decision-long-${width}.png`), animations: 'disabled' });
+   expect.soft(await cutOff(page)).toEqual([]);
+   await page.getByRole('radio', { name: 'Something else' }).check();
+   await page.getByRole('textbox', { name: 'Your answer' }).fill(long('answer'));
+   await page.screenshot({ path: info.outputPath(`decision-long-${width}-typed.png`), animations: 'disabled' });
+   expect(await cutOff(page)).toEqual([]);
+  });
+ }
 }
