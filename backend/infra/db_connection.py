@@ -9,6 +9,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from infra.db_hold_sql import SqlCalls, timed
 from infra.db_row_count import CountingCursor, row_counter, stop_counting
 from infra.db_wal_checkpoint import WalCheckpoint
 
@@ -137,6 +138,7 @@ class PooledConnection(sqlite3.Connection):
 
     db_lane: str | None = None  # set by apply_thread_lane on a read or bulk lane
     wal_checkpoint: WalCheckpoint | None = None
+    sql_calls: SqlCalls | None = None  # set by db_hold_spans while this connection holds a write
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -162,6 +164,8 @@ class PooledConnection(sqlite3.Connection):
                     getattr(_jobs, "scope", None), self._owner_name,
                     threading.current_thread().name, _describe(producer),
                 )
+        if self.sql_calls is not None and issubclass(factory, CountingCursor):
+            factory = timed(factory)
         cursor = super().cursor(factory)
         cursors = getattr(_jobs, "cursors", None)
         if cursors is not None:
