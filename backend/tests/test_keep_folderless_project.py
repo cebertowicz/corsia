@@ -15,6 +15,7 @@ from loguru import logger
 import pytest
 
 from core.thread_lifecycle import run_retention_sweep
+from core.thread_lifecycle_keep import NOT_KEPT, UNKNOWN, keep_verdicts
 from registry.keep_areas import WorkAreas
 from tests.test_deleters_honor_keep import DAY, _now
 from tests.test_keep_file_tool import (  # noqa: F401  (fixtures and helpers)
@@ -125,3 +126,32 @@ def test_a_place_that_cannot_be_read_still_stops_removals(db, workspace, monkeyp
 
     assert not areas.valid
     assert isinstance(areas.error, PermissionError)
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_project_renamed_after_its_folder_was_listed_keeps_its_files(db, workspace, stored):
+    """The deleters list folders first and ask second; a rename can land between the two."""
+    folder = _project(db, workspace, "garden")
+    if not stored:
+        db.execute("UPDATE projects SET path = NULL")
+    listed = folder / ".threads" / "owner" / "working" / "report"
+    listed.mkdir(parents=True)
+    assert keep_verdicts(db, workspace, _now(), [listed]) == {listed: NOT_KEPT}
+
+    moved = workspace / "projects" / "orchard"
+    if stored:
+        moved.mkdir()
+    db.execute("UPDATE projects SET name = 'orchard', path = ?", (str(moved) if stored else None,))
+    db.commit()
+
+    assert WorkAreas(db, workspace=workspace).valid
+    assert keep_verdicts(db, workspace, _now(), [listed]) == {listed: UNKNOWN}
+
+
+def test_a_link_out_of_a_work_folder_is_still_judged_by_where_it_sits(db, workspace, tmp_path):
+    owner = _thread(db, "owner")
+    link = _file(workspace, owner, "working/a.md").parent / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    db.commit()
+
+    assert keep_verdicts(db, workspace, _now(), [link]) == {link: NOT_KEPT}

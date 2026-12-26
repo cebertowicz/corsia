@@ -105,10 +105,12 @@ def _has_no_folder(workspace: Path, row) -> bool:
     """Whether a project row names no folder and nothing stands where its folder would be.
 
     True also when the name gives no usable folder name, or the folder has another name.
-    Skipping such a project is safe because the cleanups find folders through the same
-    resolver, so they never reach it. A stored path that does not resolve, or a link or
-    file in the folder's place, is not that: files may be there that cannot be placed.
-    A place that cannot be read raises.
+    The cleanups find folders through the same resolver, so they don't reach such a
+    project. One renamed since they listed its folder is answered by ``covers_place``:
+    the listed paths are in no scope, so nothing there may be removed.
+
+    A stored path that does not resolve, or a link or file in the folder's place, is not
+    that: files may be there that cannot be placed. A place that cannot be read raises.
     """
     if row["path"]:
         return False
@@ -293,6 +295,11 @@ class WorkAreas:
             if len(parts) == 3 and parts[0] == '.threads' and parts[2] == 'working':
                 return True
         return False
+
+    def covers_place(self, path: Path, index: EntryIndex) -> bool:
+        """Whether a scope read here holds the place ``path`` sits, wherever a link there points."""
+        place = resolve_with_memo(path.parent, index.memo) / path.name
+        return self._entry(place, platform=True) is not None
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))
