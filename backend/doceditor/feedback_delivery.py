@@ -131,6 +131,16 @@ def _live_document(db, batch: Any, artifact: dict | None, items: list[dict[str, 
     return batch, artifact, DeliveryResult(reason=UNREACHABLE)
 
 
+def _drop_comments(db, batch: Any, items: list[dict[str, Any]], comment_ids: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Take these comments out of the batch for good; returns the items left in it."""
+    for comment_id in comment_ids:
+        db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
+                   (_value(batch, "id"), comment_id))
+    db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
+               (len(comment_ids), _value(batch, "id")))
+    return [item for item in items if item.get("kind") != "comment" or str(item["id"]) not in comment_ids]
+
+
 def deliver_claimed(db, batch: Any) -> DeliveryResult:
     """Deliver a batch already conditionally claimed by its state owner."""
     items = load_feedback_items(db, batch)
@@ -149,13 +159,8 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
         and artifact.get("parent_thread_id") == recipient,
     )
     left_out = tuple(LeftOut(recipient, (comment_id,), reason) for comment_id, reason in stopped.items())
-    for comment_id in stopped:
-        db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
-                   (_value(batch, "id"), comment_id))
     if stopped:
-        items = [item for item in items if item.get("kind") != "comment" or item["id"] not in stopped]
-        db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
-                   (len(stopped), _value(batch, "id")))
+        items = _drop_comments(db, batch, items, tuple(stopped))
     if not items:
         # Every item was a reply to a thread the recipient left; their item rows are deleted above,
         # so the batch settles as empty, the same as a batch that never had items.
@@ -174,22 +179,16 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
                 refusal = item_refusal
                 refused.append(item)
         if refused:
-            remaining = [item for item in items if item not in refused]
+            refused_ids = tuple(str(item["id"]) for item in refused)
             document = (artifact.get("path") or artifact.get("title") or str(_value(batch, "artifact_id"))) if artifact else str(_value(batch, "artifact_id"))
-            comment_ids = ", ".join(str(item["id"]) for item in refused)
             # A Local only refusal can't clear on retry, so the author hears it once and the refused rows
             # leave the batch; a batch left with nothing settles as empty instead of waiting for a retry.
-            undelivered_note(db, batch, f"Comment not delivered: {document}, comment {comment_ids}. {refusal}",
+            undelivered_note(db, batch, f"Comment not delivered: {document}, comment {', '.join(refused_ids)}. {refusal}",
                              items=refused, final=True)
-            for item in refused:
-                db.execute("DELETE FROM doc_feedback_batch_items WHERE batch_id=? AND comment_id=?",
-                           (_value(batch, "id"), item["id"]))
-            db.execute("UPDATE doc_feedback_batches SET item_count=item_count-? WHERE id=?",
-                       (len(refused), _value(batch, "id")))
-            left_out += (LeftOut(recipient, tuple(str(item["id"]) for item in refused), "local_only"),)
-            if not remaining:
+            items = _drop_comments(db, batch, items, refused_ids)
+            left_out += (LeftOut(recipient, refused_ids, "local_only"),)
+            if not items:
                 return DeliveryResult(outcome="empty", left_out=left_out)
-            items = remaining
     if problem is not None:
         undelivered_note(db, batch, problem, items=items)
         return DeliveryResult(reason=problem, left_out=left_out)

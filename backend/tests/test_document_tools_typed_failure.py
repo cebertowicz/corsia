@@ -142,7 +142,7 @@ REFUSED = "owner is cloud-bound or has no model selected, and Local only applies
 
 async def test_feedback_refused_as_local_only_is_failed_and_says_so(db, monkeypatch):
     artifact_id = seed_document(db, "owner")
-    ids = sorted(add_comment(db, artifact_id)[0]["id"] for _ in range(2))
+    ids = [add_comment(db, artifact_id)[0]["id"] for _ in range(2)]  # named oldest first
     _stop_local_only(monkeypatch, "owner")
     refused = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
     answer = json.loads(refused)
