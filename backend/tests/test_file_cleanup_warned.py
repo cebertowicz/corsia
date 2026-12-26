@@ -177,12 +177,29 @@ def the_corsia_agents_own(db, workspace, corsia):
     return Case(folder_of(workspace, corsia), corsia, above)
 
 
+def left_in_another_project(db, workspace, *, parent_in, active=False):
+    alpha, lead = conducted(db, workspace, "alpha")
+    owner, parent = chain(db, "owner", "parent", projects={"parent": parent_in})
+    finish(db, *([] if active else [owner]))
+    return folder_of(alpha, owner), parent, lead
+
+
 def folder_in_the_wrong_project(db, workspace, corsia):
-    """A folder with the agent's id in a project the agent isn't in is nobody's: the ones above it aren't asked."""
-    alpha = _project(db, workspace, "alpha")
-    owner, parent = chain(db, "owner", "parent", projects={"parent": "alpha"})
-    finish(db, owner)
-    return Case(folder_of(alpha, owner), corsia, parent)
+    """A finished agent's folder in a project it isn't in still goes to the agent above it first."""
+    folder, parent, lead = left_in_another_project(db, workspace, parent_in="alpha")
+    return Case(folder, parent, lead)
+
+
+def wrong_project_closed_to_the_agent_above(db, workspace, corsia):
+    _project(db, workspace, "beta")
+    folder, parent, lead = left_in_another_project(db, workspace, parent_in="beta")
+    return Case(folder, lead, parent)
+
+
+def wrong_project_of_an_active_agent(db, workspace, corsia):
+    """An agent that moved and is still active hasn't finished, so nobody above it is asked."""
+    folder, parent, lead = left_in_another_project(db, workspace, parent_in="alpha", active=True)
+    return Case(folder, lead, parent)
 
 
 CASES = {
@@ -204,6 +221,8 @@ CASES = {
     "an active agent's folder in a project it left": an_active_agents_folder_in_a_project_it_left,
     "the CORSIA agent's own": the_corsia_agents_own,
     "folder in the wrong project": folder_in_the_wrong_project,
+    "wrong project, closed to the agent above": wrong_project_closed_to_the_agent_above,
+    "wrong project, agent still active": wrong_project_of_an_active_agent,
 }
 
 

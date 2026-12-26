@@ -53,8 +53,8 @@ class WarnedAgents:
         """The agent warned about the files in ``folder``, an agent's own ``.threads/<id>``.
 
         The first of these that is active and may open the folder: the agent itself, the nearest agent
-        above it, the conductor of the project that holds the folder, and the CORSIA agent. A folder that
-        is not where its agent's files are kept now, or whose agent has no row, has nobody above it. None
+        above it, the conductor of the project that holds the folder, and the CORSIA agent. Nobody above is
+        asked about a folder an active agent left in another project, or one whose agent has no row. None
         when there is no such agent: what is in the folder can then be kept by none of them.
         """
         agent = self._agent(folder.name)
@@ -70,7 +70,7 @@ class WarnedAgents:
 
         if agent is not None:
             yield agent
-            above = self._agent(agent.above) if self._is_home(agent, folder) else None
+            above = None if agent.active and not self._is_home(agent, folder) else self._agent(agent.above)
             passed = {agent.id}
             while above is not None and above.id not in passed:
                 yield above
