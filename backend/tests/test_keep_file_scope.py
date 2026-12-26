@@ -66,7 +66,7 @@ async def test_a_parent_keeps_its_workers_file_before_and_after_archive(
     assert archive_settled_worker(db, worker)
     after = json.loads(await _keep(path, caller, folder))
 
-    assert before["entry"] == after["entry"] == str(folder / ".threads" / worker / "scratch")
+    assert before["entry"] == after["entry"] == str(path)
     assert len(_marks(db)) == 1
 
 
@@ -157,8 +157,8 @@ async def test_an_unreadable_work_area_says_so_rather_than_denying(
     path = _file(workspace, caller)
     db.execute(
         "INSERT INTO projects (id, name, path, status, created_at, updated_at)"
-        " VALUES (?, ?, NULL, 'active', 't', 't')",
-        ("broken", "Broken"),
+        " VALUES (?, ?, ?, 'active', 't', 't')",
+        ("broken", "Broken", "/nowhere/projects/broken"),
     )
     db.commit()
 

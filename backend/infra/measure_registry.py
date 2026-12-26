@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from collections import deque
@@ -16,7 +17,7 @@ import yaml
 from loguru import logger
 
 from infra.database import write_transaction
-from infra.measure_validation import STAMPED_ATTRIBUTES, Lines, keep_days, load, validate
+from infra.measure_validation import STAMPED_ATTRIBUTES, Lines, load, validate
 from infra.outcome_event_attributes import AttributeSpec
 
 REFUSAL_LIMIT = 20
@@ -82,7 +83,6 @@ class DeclaredEvent:
     specs: dict[str, AttributeSpec]
     dedupe: tuple[str, ...]
     declared: dict[str, Any]
-    keep_days: int
     use: str = "record"
     since: dict[str, Any] | None = None
     default_delivery: str = "owner"  # "none": rule 0 adds no owner target; only rules deliver it
@@ -173,7 +173,7 @@ def _declared(owner: str, spec: dict[str, Any]) -> DeclaredEvent:
     attributes = spec["attributes"]
     return DeclaredEvent(
         owner, {**_attribute_specs(attributes), **_STAMPED_SPECS},
-        tuple(spec["dedupe"]), attributes, keep_days(spec), spec.get("use", "record"), spec.get("since"),
+        tuple(spec["dedupe"]), attributes, spec.get("use", "record"), spec.get("since"),
         spec.get("default_delivery", "owner"), spec.get("event_class", "informational"),
     )
 
@@ -239,18 +239,36 @@ def _latest(rows: Any) -> Latest:
     return latest
 
 
-def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str]], sha: str, now: str) -> tuple[list[tuple[Any, ...]], list[dict[str, str]]]:
+def _has_moved(stored: str, path: str, owner: str, workflows: Mapping[str, WorkflowOwner]) -> bool:
+    """True when ``path`` takes over from a stored file that ``owner`` can no longer sync: it is gone, as when
+    its folder is renamed, or its workflow is no longer the owner's. While the owner can still sync the stored
+    file, ``path`` is a second copy declaring the same names, not a move."""
+    if stored == path:
+        return False
+    if not os.path.exists(stored):
+        return True
+    try:
+        _check_agent_file(stored, owner)
+        return False
+    except ValueError:
+        return workflow_for_file(stored, owner, workflows) is None
+
+
+def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str]], sha: str, now: str, workflows: Mapping[str, WorkflowOwner]) -> tuple[list[tuple[Any, ...]], list[dict[str, str]]]:
     """The rows to insert and every item's status, from one read of the owner's latest versions."""
     inserts: list[tuple[Any, ...]] = []
     changes: list[dict[str, str]] = []
     for kind, name, normalized in items:
         row = latest.get((kind, name))
+        verb = "changed"
         if row and row[1] == normalized and not row[2]:
-            changes.append({"name": name, "status": "unchanged"})
-            continue
+            if not _has_moved(row[3], path, owner, workflows):
+                changes.append({"name": name, "status": "unchanged"})
+                continue
+            verb = "moved"  # a new version of the same definition, naming the new path
         version = 1 if row is None else row[0] + 1
         inserts.append((owner, kind, name, version, normalized, path, sha, now, 0))
-        changes.append({"name": name, "status": "added" if row is None or row[2] else f"changed v{row[0]}→v{version}"})
+        changes.append({"name": name, "status": "added" if row is None or row[2] else f"{verb} v{row[0]}→v{version}"})
     declared = {(kind, name) for kind, name, _ in items}
     for (kind, name), (version, last_spec, removed, file) in sorted(latest.items()):
         if file == path and not removed and (kind, name) not in declared:
@@ -291,11 +309,11 @@ def _claim_namespace(connection: sqlite3.Connection, namespace: str, owner: str,
     return retire, taken
 
 
-def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None = None) -> dict[str, Any]:
+def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None = None, workflows: Mapping[str, WorkflowOwner] | None = None) -> dict[str, Any]:
     """Plan from one read outside the transaction, then write the finished rows in one short transaction."""
     now = datetime.now(timezone.utc).isoformat()
     latest = _latest(db.execute(_OWNER_ROWS, (owner,)))
-    inserts, changes = _plan(latest, owner, path, items, sha, now)
+    inserts, changes = _plan(latest, owner, path, items, sha, now, workflows or {})
     held = sorted({name.split(".", 1)[0] for (kind, name), row in latest.items() if kind == "event" and not row[2]} - {namespace})
     # Holding a namespace comes from live event rows, so a file that declares no event (KPIs over the events
     # CORSIA records) holds none: it neither claims its namespace nor takes it over from a departed holder.
@@ -335,18 +353,11 @@ def sync(
         _check_workflow_file(path, workflow, owner_thread_id, workflows or {})
     else:
         _check_agent_file(path, owner_thread_id)
-        for kind, name, spec in items:
-            if kind == 'kpi':
-                if spec['formula'] == 'rate_per_run':
-                    raise ValueError(f'kpi {name}: rate_per_run requires a workflow')
-                for side in ('num', 'den'):
-                    if 'builtin' in spec.get(side, {}):
-                        raise ValueError(f'kpi {name}: {side}.builtin requires a workflow')
     sha = hashlib.sha256(text.encode()).hexdigest()
     normalized = [(kind, name, json.dumps(spec, sort_keys=True, separators=(",", ":"))) for kind, name, spec in items]
     for attempt in (1, 2):
         try:
-            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"))
+            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"), workflows)
             break
         except sqlite3.IntegrityError:
             if attempt == 2:

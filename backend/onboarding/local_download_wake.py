@@ -90,6 +90,7 @@ async def flush_pending_local_download(conductor_id: str | None = None) -> bool:
             delivered = await deliver_to_thread(
                 current, EVENT, SUMMARY, delivery_id=delivery_id, chip=chip_for(outcome),
                 notice="## Local model download\n\n" + json.dumps(payload, sort_keys=True, ensure_ascii=False),
+                resend_failed=True,
             )
         except Exception:
             log.error("Could not deliver local-download wake %s", delivery_id, exc_info=True)

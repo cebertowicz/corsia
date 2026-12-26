@@ -76,7 +76,8 @@ export function failed(reason: 'account' | 'unreadable', over: Partial<ServerCon
  */
 export async function mockEmailDraftContext(page: Page, answer: (artifactId: string, reads: number) => ServerContext | 'hold') {
 	const reads = new Map<string, number>();
-	await page.route((url) => /^\/api\/email-drafts\/[^/]+\/context$/.test(url.pathname), async (route) => {
+	// A pattern, not a function: Playwright hands a function every request of the page, and each page then opens more slowly than the last.
+	await page.route(/\/api\/email-drafts\/[^/]+\/context(?:\?|$)/, async (route) => {
 		const artifactId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3]);
 		const count = reads.get(artifactId) ?? 0;
 		reads.set(artifactId, count + 1);
@@ -116,8 +117,8 @@ export function serverHeader(doc: string, refused: readonly string[] = []) {
  * so after an edit the marks keep moving with the text, as they do between two server readings.
  */
 export async function markEmailDraft(page: Page, docPath: string, refused: readonly string[] = []) {
-	await page.route((url) => url.pathname === '/api/files/content' && url.searchParams.get('path') === docPath, async (route) => {
-		if (route.request().method() !== 'GET') return route.fallback();
+	await page.route(/\/api\/files\/content\?/, async (route) => {
+		if (route.request().method() !== 'GET' || new URL(route.request().url()).searchParams.get('path') !== docPath) return route.fallback();
 		const response = await route.fetch();
 		const body = await response.json();
 		await route.fulfill({ response, json: { ...body, email_draft: { id: 'draft-frames', header: serverHeader(body.text ?? '', refused) } } });

@@ -2,7 +2,7 @@
 
 How people and programs sign in to CORSIA, how agents act, and what a project or an account does and doesn't separate.
 
-**In short:** CORSIA is built for one person per install. Sign-in protects the server from other devices and other people on the network. It doesn't separate agents from each other or accounts on the same install from each other. Projects are separated only for agents' shells.
+**In short:** CORSIA is built for one person per install. Sign-in protects the server from other devices and other people on the network. It doesn't separate agents from each other or accounts on the same install from each other. Projects are only partly separated ([Agent sandbox](agent-sandbox.md#projects)).
 
 ## Signing in
 
@@ -39,16 +39,16 @@ What an agent can reach through tools:
 | | Reach |
 |---|---|
 | Files | The whole workspace and registered repositories, minus the projects it is fenced from and the workspace's Git history, for both its file tools and its shell ([Agent sandbox](agent-sandbox.md#projects)) |
-| Other chats | Any chat's messages by its id, in any project, except an [isolated worker's](untrusted-content.md#isolated-workers) (`backend/tools/query_projects.py`) |
+| Other chats | The messages of chats in its own project and of chats outside any project, except an [isolated worker's](untrusted-content.md#isolated-workers). The CORSIA agent also reads other projects' chats, except in projects set to Local models only while its own chat isn't Local only (`backend/infra/project_fence.py`) |
 | Connected apps | Those whose reach includes its project ([Connected apps](connected-apps.md)) |
 | Host access | Only through a reviewed lease ([Host access](host-access.md)) |
-| CORSIA's own API | The CORSIA agent and project conductors only. Their `corsia_api` tool calls API routes inside the server with no token, as the account, and the tool doesn't hold a conductor to its project. Every route is open except a person-only list: sign-in and tokens, host-access approval, stored keys, answering your decisions, naming conductors, account sign-ins, webhooks, and handlers that record you as the actor (`backend/tools/conductor_api_policy.py`). Loading or unloading a model on a local model server is kept to the CORSIA agent alone: a project conductor that tries is told to ask it |
+| CORSIA's own API | The CORSIA agent and project conductors only. Their `corsia_api` tool calls API routes inside the server with no token, as the account, and the tool holds each of them to the same projects as its other tools for files opened, saved or listed by path, shared documents with their records and comments, chats' messages and checkpoints, the instruction files and skills of a project or chat, what a project's agents are responsible for, and the folders and repositories a project has (`backend/tools/conductor_api_projects.py`). The agent list, the chat list, the running turns, a project's page and the spending summary still show which agents and chats another project has; a line saying the text is withheld stands in for an agent's responsibilities and notes and a chat's title and words. Every route is open except a person-only list: sign-in and tokens, host-access approval, stored keys, answering your decisions, naming conductors, account sign-ins, webhooks, and handlers that record you as the actor (`backend/tools/conductor_api_policy.py`). Loading or unloading a model on a local model server is kept to the CORSIA agent alone: a project conductor that tries is told to ask it |
 
 ## What a project does and doesn't separate
 
 A **project** decides what an agent is given by default: its project's context and instructions, which connected apps it can use, and whether Local only applies.
 
-It also fences the shells and file tools of other projects' agents out of its folder and repositories; the CORSIA agent is fenced only from projects set to Local models only, which stay closed even under a lease, and from none while its own chat is Local only ([Agent sandbox](agent-sandbox.md#projects)). It does **not** stop an agent's chat tools from reading another project's chats.
+It also fences other projects' agents out of its folder, repositories, shared documents and chats; the CORSIA agent is fenced only from projects set to Local models only, which stay closed even under a lease, and from none while its own chat is Local only ([Agent sandbox](agent-sandbox.md#projects)).
 
 To keep two bodies of work apart, give each its own workspace and CORSIA install, ideally under separate macOS users.
 

@@ -13,7 +13,7 @@ from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
 from infra.schema import SCHEMA_SQL
 from tools.action_drafts import claim_for_send, release_claim
 from tests.test_email_drafts_api import _artifact, _owner
-from tests.test_google_email import _draft, client_file, conductor, google, mail  # noqa: F401
+from tests.test_google_email import _draft, _row, client_file, conductor, google, mail  # noqa: F401
 from tests.test_google_sign_in import _REAL_CLIENT
 
 
@@ -72,11 +72,12 @@ async def test_acknowledgement_does_not_hide_a_later_send(mail):
     draft_id = saved['draft_id']
     owner = _owner(mail.thread)['id']
     db = get_db()
-    claim_for_send(draft_id, db=db)
+    data = (mail.workspace / saved["path"]).read_bytes()
+    claim_for_send(_row(draft_id), data, db=db)
     assert _acknowledge_draft(draft_id, owner) == 204
     assert not draft_rows(db, owner)
-    release_claim(draft_id, db=db)
-    claim_for_send(draft_id, db=db)
+    release_claim(draft_id, _row(draft_id)["recorded_revision"], db=db)
+    claim_for_send(_row(draft_id), data, db=db)
     assert [row['external_id'] for row in draft_rows(db, owner)] == [draft_id]
 
 
@@ -86,11 +87,12 @@ async def test_rolled_back_release_keeps_acknowledgement(mail):
     draft_id = saved['draft_id']
     owner = _owner(mail.thread)['id']
     db = get_db()
-    claim_for_send(draft_id, db=db)
+    data = (mail.workspace / saved["path"]).read_bytes()
+    claim_for_send(_row(draft_id), data, db=db)
     assert _acknowledge_draft(draft_id, owner) == 204
     with pytest.raises(RuntimeError, match='rollback'):
         with write_transaction(db, scope='test_release_rollback'):
-            release_claim(draft_id, db=db)
+            release_claim(draft_id, _row(draft_id)["recorded_revision"], db=db)
             raise RuntimeError('rollback')
     assert db.execute('SELECT state FROM action_drafts WHERE id=?', (draft_id,)).fetchone()['state'] == 'sending'
     assert db.execute('SELECT 1 FROM activity_draft_acknowledgements WHERE user_id=? AND draft_id=?', (owner, draft_id)).fetchone()

@@ -97,6 +97,10 @@
 		void loadMeasurementWhereToLook();
 	});
 
+	/** Why Cost does not compare its two windows, or null when it does, for the same scope and grain the Models table shows; undefined until Cost has answered. */
+	const costNotCompared = $derived($measurementCost.data && $measurementCost.scopeKey === $measurementModels.scopeKey && $measurementCost.grain === $measurementModels.grain
+		? $measurementCost.data.notCompared : undefined);
+
 	function agentProjects(): Map<string, string | null> {
 		return new Map($threads.filter(isNavAgent).map((agent) => [agent.id, agent.project_id ?? null]));
 	}
@@ -143,7 +147,7 @@
 	{/if}
 
 	<section aria-label="Cost"><MeasurementCost state={$measurementCost} onRetry={() => void loadMeasurementCost()} scoped={!isAllWork} onOpenAllWork={() => measurementScope.set({ project: 'all', agent: null })}>
-		<section aria-label="Models comparison"><MeasurementModels state={$measurementModels} /></section>
+		<section aria-label="Models comparison"><MeasurementModels state={$measurementModels} notCompared={costNotCompared} /></section>
 	</MeasurementCost></section>
 
 	{#if !noActivity}

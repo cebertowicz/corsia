@@ -6,7 +6,7 @@ an acknowledgement and resolves the thread once everyone in it has one
 (``feedback_comments.participants`` says who is in it). Two state changes take acknowledgements
 back: re-opening the thread clears them all (``comments.update``), and a tag that brings an agent
 back clears its own (``comment_recipients.reinstate``). An acknowledged agent gets no more wakes for
-the thread (``feedback_comments.recipients``, ``comment_recipients.filter_stopped_replies``); the
+the thread (``feedback_comments.recipients``, ``comment_recipients.stopped_replies``); the
 person's acknowledgement never stops replies reaching them.
 """
 

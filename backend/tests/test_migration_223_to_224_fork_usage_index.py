@@ -27,7 +27,7 @@ def _index_sql(db: sqlite3.Connection) -> str:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 234 and MIGRATIONS[223] is migrate_223_to_224
+    assert SCHEMA_VERSION == 236 and MIGRATIONS[223] is migrate_223_to_224
 
 
 def test_rebuild_lets_the_start_lookup_use_the_index() -> None:

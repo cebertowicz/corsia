@@ -19,6 +19,7 @@
 	import { isLater } from './activityPlace';
 	import { createPlacing } from './activityPlacing.svelte';
 	import { createNoteActions } from './activityNoteActions.svelte';
+	import { createFinish } from './activityFinish';
 	import ActivityHeadAside from './ActivityHeadAside.svelte';
 	/**
 	 * Activity: two lists beside the pane the chat uses. Your tasks holds everything waiting on the person, ranked by
@@ -39,6 +40,7 @@
 	} = $props();
 
 	let paneWidth = $state(0);
+	let paneCol = $state<HTMLElement>();
 	$effect(() => {
 		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
 		return () => onHeaderInset(null);
@@ -96,6 +98,7 @@
 	});
 	const todayCount = $derived(store.queue?.count ?? 0);
 	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
+	const finish = createFinish({ openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
 	const tasks = $derived(keepInPlace(store.queue?.items ?? [], keptIn('tasks'), seen.tasks));
 	const notifications = $derived(keepInPlace(store.queue?.notifications.items ?? [], keptIn('notifications'), seen.notifications));
 	const loading = $derived(store.status === 'loading');
@@ -171,11 +174,16 @@
 		});
 	});
 
-	/** After the open item leaves, focus that went with it lands on the row now open, never on the page. */
+	/**
+	 * After the open item leaves, focus that went with it lands on the row now open, never on the page. A phone
+	 * showing the next item hides the list behind it, so there focus lands on that item's own heading.
+	 */
 	async function refocus() {
 		await tick();
 		const active = typeof document === 'undefined' ? null : document.activeElement;
-		if (!active || active === document.body) list?.focusOpen();
+		if (active && active !== document.body) return;
+		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1[tabindex]') ?? paneCol)?.focus();
+		else list?.focusOpen();
 	}
 
 	/** Opening another row is moving on: a kept item is let go. */
@@ -306,6 +314,7 @@
 				taskCount={todayCount}
 				today={placing.today}
 				onSetAside={(item, choice) => placing.choose(item, choice)}
+				onFinish={finish}
 				notificationCount={store.queue?.notifications.count ?? 0}
 				ranker={store.queue?.ranker ?? null}
 				{openKey}
@@ -326,7 +335,7 @@
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" data-notice-clear={$isMobile ? undefined : ''} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" tabindex="-1" data-notice-clear={$isMobile ? undefined : ''} bind:this={paneCol} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}

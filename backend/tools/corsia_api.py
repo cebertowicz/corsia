@@ -6,8 +6,9 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
+from fastapi.dependencies.utils import get_flat_dependant
 from starlette.routing import Match
 
 from infra.db_async import run_in_db
@@ -96,6 +97,18 @@ def _scope(method: str, path: str, query: dict, body: dict | None, *, actor: str
     }, payload
 
 
+def _too_big(route) -> str:
+    """The refusal of a too-big answer, naming the query parameters its route takes so a caller can narrow it."""
+    refusal = "Response exceeds the native tool size limit; request a smaller page or summary"
+    dependant = getattr(route, "dependant", None)
+    if dependant is None:
+        return refusal
+    # Its dependencies' parameters too, each by the name a caller sends.
+    names = dict.fromkeys(field.alias for field in get_flat_dependant(dependant, skip_repeats=True).query_params)
+    names.pop("token", None)  # callers never pass it here
+    return f"{refusal}. This route accepts: {', '.join(names)}" if names else refusal
+
+
 async def call_application(app, scope: dict, payload: bytes, user_id: str, actor: str) -> dict:
     route = next((route for route in registered_routes(app) if route.matches(scope)[0] == Match.FULL), None)
     if route is None:
@@ -111,6 +124,10 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     restriction = await run_in_db(internal_route_restriction, Reader.agent(actor), user_id, route, scope)
     if restriction is not None:
         return {"status": 200, "data": restriction.payload()}
+    from tools.conductor_api_projects import project_route_refusal
+
+    if refusal := await run_in_db(project_route_refusal, actor, user_id, route, scope, payload):
+        raise ApiCallError(refusal.removesuffix("."))  # the caller adds the full stop
     status = 500
     response = bytearray()
     response_headers: dict[bytes, bytes] = {}
@@ -132,7 +149,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
             response_headers = dict(message.get("headers", []))
         elif message["type"] == "http.response.body":
             if len(response) + len(message.get("body", b"")) > MAX_RESPONSE_BYTES:
-                raise ApiCallError("Response exceeds the native tool size limit; request a smaller page or summary")
+                raise ApiCallError(_too_big(route))
             response.extend(message.get("body", b""))
             if not message.get("more_body", False):
                 completed.set()
@@ -143,12 +160,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     if status >= 400:
         result: dict[str, Any] = {"status": status, "error": "API request failed; check the route schema, target and current state"}
         if status == 403 and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
-            try:
-                text = remedy.decode("ascii")
-            except UnicodeDecodeError:
-                text = ""
-            if text and len(text) <= 512 and text.isprintable():
-                result["remedy"] = text
+            result["remedy"] = unquote(remedy.decode("latin-1"))  # percent-encoded where it can hold a name
         if status == 422:
             try:
                 details = json.loads(response).get("detail", [])

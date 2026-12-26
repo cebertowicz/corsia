@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -97,8 +99,8 @@ def _script(world, name: str, owner: str = OWNER, cadence: int | None = None) ->
         db.close()
 
 
-def _rule(script_id: str, event_type: str = "route", **kwargs) -> dict:
-    return json.loads(_tool(OWNER, operation="create", connector="qa", event_type=event_type,
+def _rule(script_id: str, event_type: str = "route", owner: str = OWNER, **kwargs) -> dict:
+    return json.loads(_tool(owner, operation="create", connector="qa", event_type=event_type,
                             action="run_script", script_id=script_id,
                             match=[{"field": "code", "op": "present"}], **kwargs))
 
@@ -604,16 +606,40 @@ def test_a_scheduled_run_gets_no_repository(world, spawned):
     assert "CORSIA_SCRIPT_GITHUB_SOCKET" not in spawned["envs"][0]
 
 
-def test_a_rules_queue_is_capped_and_a_skip_shows_in_explain_and_list(runs, monkeypatch):
+def test_every_match_is_queued_past_the_worker_bound_and_runs_oldest_first(runs):
     from events import rule_runs
 
-    monkeypatch.setattr(rule_runs, "QUEUE_CAP", 2)
-    rule = _rule(_script(runs, "capped.sh"))
-    events = [_emit(code=f"c{i}") for i in range(3)]
-    assert _outcomes(rule["id"]) == [("queued", None), ("queued", None), ("skipped", "queue full")]
-    assert _explained(events[2]) == [("skipped", f"rule {rule['id']} did not run {OWNER}'s script: queue full")]
+    rule = _rule(_script(runs, "burst.sh"))
+    codes = [f"c{i}" for i in range(rule_runs.QUEUE_CAP + 3)]
+    events = [_emit(code=code) for code in codes]
+    assert _outcomes(rule["id"]) == [("queued", None)] * len(codes)
+    assert _explained(events[-1])[0][0] == "queued"
     [listed] = json.loads(_tool(OWNER, operation="list"))["rules"]
-    assert (listed["starts_24h"], listed["skips_24h"]) == (2, 1)
+    assert (listed["starts_24h"], listed["skips_24h"]) == (len(codes), 0)
+    _sweep()
+    assert [event["facts"]["code"] for _, event in runs["calls"]] == codes
+    assert _outcomes(rule["id"]) == [("ran", None)] * len(codes)
+
+
+def test_an_unsettled_run_outlives_retention_and_a_settled_one_does_not(runs):
+    from events import rule_runs, rules
+
+    rule = _rule(_script(runs, "old.sh"))
+    for code in ("waits", "runs", "settled"):
+        _emit(code=code)
+    db = get_db()
+    try:
+        _, running, settled = [row["id"] for row in db.execute(
+            "SELECT id FROM event_route_decisions WHERE rule_id=? ORDER BY id", (rule["id"],))]
+        assert rule_runs.start(db, running) is not None
+        rule_runs.finish(db, settled)
+        old = (datetime.now(timezone.utc) - rules.RETENTION - timedelta(days=1)).isoformat()
+        db.execute("UPDATE event_route_decisions SET at=? WHERE rule_id=?", (old, rule["id"]))
+        db.commit()
+    finally:
+        db.close()
+    _emit(code="new")  # the next write of outcomes runs the delete
+    assert _outcomes(rule["id"]) == [("queued", None), ("running", None), ("queued", None)]
 
 
 def test_a_sweep_reads_only_its_free_capacity_of_the_queue(runs, monkeypatch):
@@ -713,3 +739,215 @@ def test_a_run_refused_before_it_starts_is_skipped_and_explain_says_it_did_not_r
     _sweep()
     assert runs["calls"] == [] and _outcomes(rule["id"]) == [("skipped", reason)]
     assert _explained(event_id) == [("skipped", f"rule {rule['id']} did not run {OWNER}'s script: {reason}")]
+
+
+def _claim(capacity: int = 2, live: set[str] | None = None) -> list:
+    """One call of the sweep's claim for rule runs."""
+    from automation import script_rule_runs
+
+    db = get_db()
+    try:
+        return script_rule_runs.claim(datetime.now(timezone.utc).isoformat(), capacity, live or set(), db)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("refusal", ["rule off", "script paused", "owner paused", "owner gone"])
+def test_one_claim_settles_every_waiting_run_of_a_refused_rule_and_starts_the_next(runs, monkeypatch, refusal):
+    from events import rule_runs
+
+    script_id = _script(runs, "dead.sh")
+    dead = _rule(script_id)
+    live = _rule(_script(runs, "live.sh", owner=OTHER), "two", owner=OTHER)
+    for index in range(7):
+        _emit(code=f"d{index}")
+    _emit("qa.two", "behind")
+    if refusal == "rule off":
+        _write("UPDATE event_rules SET enabled=0 WHERE id=?", dead["id"])
+        reason = rule_runs.TURNED_OFF
+    elif refusal == "script paused":
+        _write("UPDATE automation_schedules SET state='paused' WHERE id=?", script_id)
+        reason = "its script schedule is paused"
+    elif refusal == "owner paused":
+        monkeypatch.setattr("plans.public.thread_paused_since",
+                            lambda _db, thread: "2026-01-01T00:00:00+00:00" if thread == OWNER else None)
+        reason = rule_runs.OWNER_PAUSED
+    else:
+        _write("UPDATE threads SET lifecycle_state='purged' WHERE id=?", OWNER)
+        reason = rule_runs.OWNER_GONE
+
+    [(_schedule, run)] = _claim()
+
+    assert run.rule_id == live["id"]
+    assert _outcomes(dead["id"]) == [("skipped", reason)] * 7
+    db = get_db()
+    try:
+        assert db.execute("SELECT COUNT(*) FROM event_route_decisions WHERE run_input IS NOT NULL").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def _read_work() -> int:
+    """The SQLite instructions one read of the run queue takes."""
+    from events import rule_runs
+
+    steps: list[None] = []
+    db = get_db()
+    try:
+        db.set_progress_handler(lambda: steps.append(None), 1)
+        rule_runs.queued(db, 2)
+    finally:
+        db.set_progress_handler(None, 0)
+        db.close()
+    return len(steps)
+
+
+def _copy_waiting_run(rule_id: str, copies: int) -> None:
+    """Deepen one rule's backlog with copies of its waiting run."""
+    columns = "at, event_id, connector, event_type, watch_event, rule_id, thread_id, outcome, via, run_input"
+    _write(f"INSERT INTO event_route_decisions ({columns}) "
+           "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) "
+           f"SELECT {columns} FROM n, (SELECT {columns} FROM event_route_decisions "
+           "WHERE rule_id=? AND outcome='queued' LIMIT 1)", copies, rule_id)
+
+
+def test_a_busy_scripts_backlog_neither_holds_back_another_rule_nor_grows_the_queue_read(runs):
+    busy = _rule(_script(runs, "busy.sh"))
+    other = _rule(_script(runs, "other.sh"), "two")
+    _emit(code="in-flight")
+    [(_schedule, first)] = _claim()
+    _emit(code="waiting")
+    _copy_waiting_run(busy["id"], 9)
+    _emit("qa.two", "behind")
+    shallow = _read_work()
+    _copy_waiting_run(busy["id"], 1990)
+    deep = _read_work()
+
+    # 10 and then 2000 waiting rows: a read that visits each one costs many times more at
+    # the second depth, a read that seeks each rule's oldest costs about the same.
+    # Measured, SQLite instructions (shallow, deep): the read that walked the queue 264 and
+    # 40064, the read that seeks 324 and 324.
+    assert deep < 2 * shallow, (shallow, deep)
+    [(_schedule, run)] = _claim(live={first.key})
+    assert run.rule_id == other["id"]
+
+
+def test_the_rule_whose_oldest_run_is_older_starts_first(runs):
+    _rule(_script(runs, "made-first.sh"))
+    queued_first = _rule(_script(runs, "queued-first.sh"), "two")
+    _emit("qa.two", "older")
+    _emit(code="newer")
+    [(_schedule, run)] = _claim(capacity=1)
+    assert run.rule_id == queued_first["id"]
+
+
+def test_a_run_waiting_under_a_rules_earlier_writer_is_still_read(runs):
+    """A shipped rule's writer changes with its project's conductor; a run queued before the
+    change keeps the earlier one."""
+    rule = _rule(_script(runs, "handed.sh"))
+    _emit(code="before")
+    _write('UPDATE event_rules SET created_by=?, "to"=? WHERE id=?', OTHER, f"thread:{OTHER}", rule["id"])
+    _emit(code="after")
+    [(_schedule, run)] = _claim()
+    assert json.loads(run.stdin)["facts"]["code"] == "before"
+    assert _outcomes(rule["id"]) == [("running", None), ("queued", None)]
+
+
+def _watch_claim_transactions(monkeypatch, between=None) -> list[int]:
+    """The runs each of the claim's write transactions settled skipped; ``between(n)`` is
+    called before the next one opens, once ``n`` have committed."""
+    from automation import script_rule_runs
+
+    real = script_rule_runs.write_transaction
+    sizes: list[int] = []
+    count = "SELECT COUNT(*) FROM event_route_decisions WHERE outcome='skipped'"
+
+    @contextmanager
+    def watched(db, *, scope):
+        if between and sizes:
+            between(len(sizes))
+        with real(db, scope=scope) as connection:
+            before = connection.execute(count).fetchone()[0]
+            yield connection
+            settled = connection.execute(count).fetchone()[0] - before
+        sizes.append(settled)
+
+    monkeypatch.setattr(script_rule_runs, "write_transaction", watched)
+    return sizes
+
+
+def _dead_backlog_and_one_behind(world, monkeypatch) -> tuple[dict, dict]:
+    """A turned-off rule with seven waiting runs, a batch of three, and another rule's run after."""
+    from events import rule_runs
+
+    monkeypatch.setattr(rule_runs, "SETTLE_LIMIT", 3)
+    dead = _rule(_script(world, "dead.sh"))
+    live = _rule(_script(world, "live.sh", owner=OTHER), "two", owner=OTHER)
+    for index in range(7):
+        _emit(code=f"d{index}")
+    _emit("qa.two", "behind")
+    _write("UPDATE event_rules SET enabled=0 WHERE id=?", dead["id"])
+    return dead, live
+
+
+# With one slot the run behind is reached only after the backlog; with two it is claimed by the
+# first transaction, and the later ones must not take it for a run the backend lost.
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_one_claim_settles_a_backlog_a_batch_to_a_transaction(runs, monkeypatch, capacity):
+    from events import rule_runs
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    sizes = _watch_claim_transactions(monkeypatch)
+
+    [(_schedule, run)] = _claim(capacity)
+
+    assert sizes == [3, 3, 1]
+    assert run.rule_id == live["id"]
+    assert _outcomes(live["id"]) == [("running", None)]
+    assert _outcomes(dead["id"]) == [("skipped", rule_runs.TURNED_OFF)] * 7
+
+
+def test_a_refusal_lifted_between_transactions_keeps_the_runs_still_waiting(runs, monkeypatch):
+    from events import rule_runs
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    sizes = _watch_claim_transactions(
+        monkeypatch, between=lambda _done: _write("UPDATE event_rules SET enabled=1 WHERE id=?", dead["id"]))
+
+    [(_schedule, run)] = _claim(capacity=1)
+
+    assert sizes == [3, 0]
+    assert json.loads(run.stdin)["facts"]["code"] == "d3"  # the oldest still waiting
+    assert _outcomes(dead["id"]) == (
+        [("skipped", rule_runs.TURNED_OFF)] * 3 + [("running", None)] + [("queued", None)] * 3)
+    assert _outcomes(live["id"]) == [("queued", None)]
+
+
+def test_a_failed_later_transaction_still_returns_the_runs_already_claimed(runs, monkeypatch):
+    def fail(_done):
+        raise sqlite3.OperationalError("database is locked")
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    _watch_claim_transactions(monkeypatch, between=fail)
+
+    [(_schedule, run)] = _claim()
+
+    assert run.rule_id == live["id"]
+    assert [outcome for outcome, _reason in _outcomes(dead["id"])] == ["skipped"] * 3 + ["queued"] * 4
+
+
+@pytest.mark.parametrize("asked, settled", [(-1, 0), (0, 0), (2, 2), (10**9, 3)])
+def test_no_caller_settles_more_than_a_batch(runs, monkeypatch, asked, settled):
+    from events import rule_runs
+
+    monkeypatch.setattr(rule_runs, "SETTLE_LIMIT", 3)
+    rule = _rule(_script(runs, "many.sh"))
+    for index in range(5):
+        _emit(code=f"m{index}")
+    db = get_db()
+    try:
+        assert rule_runs.skip_waiting(db, rule["id"], "over", limit=asked) == settled
+        db.commit()
+    finally:
+        db.close()
+    assert _outcomes(rule["id"]) == [("skipped", "over")] * settled + [("queued", None)] * (5 - settled)

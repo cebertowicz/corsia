@@ -32,18 +32,18 @@ stateDiagram-v2
     active --> closed
     review_requested --> accepted
     review_requested --> accepted_with_followup
-    review_requested --> active: sent back
+    review_requested --> active
     review_requested --> failed
-    review_requested --> closed
+    review_requested --> closed: sent back, or no longer wanted
 ```
 
 - `pending`, `active`: not yet started, or being worked.
 - `review_requested`: the work is handed back with evidence, awaiting acceptance.
 - `accepted`, `accepted_with_followup`: verified complete; the second records a required follow-up.
 - `failed`: the objective could not be met, kept on the plan as that record.
-- `closed`: no longer wanted. It stays on the plan but leaves the work.
+- `closed`: no longer wanted, or sent back and replaced by its revision. It stays on the plan but leaves the work.
 
-`accepted`, `accepted_with_followup`, `failed` and `closed` have no way out. A task cannot be reopened; a new task is added instead. A reviewer sending work back returns it to `active`. A pending task whose delegated worker already returned can move straight to `review_requested`; only the delegation harvest writes that edge.
+`accepted`, `accepted_with_followup`, `failed` and `closed` have no way out. A task cannot be reopened; a new task is added instead. A reviewer sending work back closes the submitted task as sent back and adds one revision task beside it, which carries the feedback (`backend/plans/rejection.py`). Whatever waited on the submitted task then waits on the revision. A pending task whose delegated worker already returned can move straight to `review_requested`; only the delegation harvest writes that edge.
 
 ### Delegated work
 
@@ -62,6 +62,8 @@ An agent's decision goes through draft, parent review, raised, then answered, or
 
 - If an asking thread is archived but the owning plan remains, the question stays and still lands on that plan.
 - If the owning plan goes away, including when its owner thread is archived, or the task it came from is closed, or the person marks that task done (or the agent marks the person's own step done), or the person chooses Won't do on the question, the question is withdrawn as `invalidated` and not counted as a failure.
+- A task sent back for changes is the exception: its work goes on in its revision, so its open questions move there and can still be answered. A question already answered stays with the task it was about.
+- When the task it came from is closed and the question had been raised, one `plan.decision_withdrawn` input naming the question and the task is also sent to the owning plan's thread, so the question can be raised again from an open task if its answer is still needed. It is sent even when that thread closed the task itself, because a close's result names the task and not the question. Only that path sends it, since nothing else in a close tells the agent its question went away. A question that was never raised sends none: the person never saw it. While the owning plan is paused the input starts no turn and becomes one line in that agent's digest. An owner with no model selected keeps the input queued until a model is chosen, as it keeps the question's answer.
 
 ### Liveness
 

@@ -164,14 +164,16 @@ async function capture(page: Page, request: APIRequestContext, name: string, out
 
 test.use({ seedPerTest: true });
 test.skip(!process.env.CONTACT_SHEET_SCENARIO, 'Run through scripts/contact-sheet');
-test('capture contact sheet', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_REGRESSION === '1', 'Regression test only');
+
+// Which tests run is settled as they are declared: a skip inside the body comes after the fixture that restarts the backend.
+const testWhen = (wanted: boolean) => wanted ? test : test.skip;
+
+testWhen(process.env.CONTACT_SHEET_REGRESSION !== '1')('capture contact sheet', async ({ page, request }) => {
   test.setTimeout(1_800_000);
   await capture(page, request, process.env.CONTACT_SHEET_SCENARIO ?? '', process.env.CONTACT_SHEET_OUT ?? '');
 });
 
-test('chat composer initializes at the captured width', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_SCENARIO !== 'chat', 'Chat regression only');
+testWhen(process.env.CONTACT_SHEET_SCENARIO === 'chat')('chat composer initializes at the captured width', async ({ page, request }) => {
   test.setTimeout(120_000);
   const output = path.join(process.env.CONTACT_SHEET_OUT ?? '', 'regression');
   const captured = await capture(page, request, 'chat', output, [1440, 1440, 393]);

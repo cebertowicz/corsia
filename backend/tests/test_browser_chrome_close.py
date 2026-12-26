@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 
 import pytest
 
@@ -113,3 +114,79 @@ def test_close_keeps_probing_while_the_group_is_denied(monkeypatch, tmp_path):
     asyncio.run(owned.close())
 
     assert owned.closed and len(probes) == 3
+
+
+def _saved_profile(tmp_path):
+    """A saved profile holding a record of open pages and a cookie database."""
+    default = tmp_path / "saved" / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Sessions" / "Tabs_1").write_text("open pages")
+    (default / "Cookies").write_text("cookie database")
+    return default
+
+
+def test_close_deletes_the_saved_profiles_open_pages_only_once_the_whole_group_has_gone(monkeypatch, tmp_path):
+    """A helper that outlives the leader can still write to the profile, so the record stays until it is gone too."""
+    default = _saved_profile(tmp_path)
+    leader = _ExitedLeader()
+    leader.returncode = 0
+    record_seen: list[bool] = []
+
+    def killpg(pgid: int, selected: int) -> None:
+        if not selected:  # the existence probe: a helper is still there for the first two
+            record_seen.append((default / "Sessions").exists())
+            if len(record_seen) == 3:
+                raise ProcessLookupError
+
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(browser_chrome.asyncio, "sleep", no_wait)
+    owned = browser_chrome.ChromeProcess(
+        leader, 0, 0, None, None, saved_profile=str(default.parent))  # type: ignore[arg-type]
+
+    asyncio.run(owned.close())
+
+    assert record_seen == [True, True, True]
+    assert owned.closed and not (default / "Sessions").exists()
+    assert (default / "Cookies").read_text() == "cookie database"
+
+
+def test_a_group_that_never_goes_keeps_the_open_pages_record(monkeypatch, tmp_path):
+    default = _saved_profile(tmp_path)
+    leader = _ExitedLeader()
+    leader.returncode = 0
+
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(os, "killpg", lambda _pgid, _selected: None)
+    monkeypatch.setattr(browser_chrome.asyncio, "sleep", no_wait)
+    owned = browser_chrome.ChromeProcess(
+        leader, 0, 0, None, None, saved_profile=str(default.parent))  # type: ignore[arg-type]
+
+    with pytest.raises(RuntimeError, match="has not exited"):
+        asyncio.run(owned.close())
+
+    assert not owned.closed and (default / "Sessions" / "Tabs_1").exists()
+
+
+def test_a_record_that_cannot_be_deleted_is_logged_by_type_and_does_not_fail_the_close(
+        monkeypatch, tmp_path, caplog):
+    default = _saved_profile(tmp_path)
+    leader = _ExitedLeader()
+    monkeypatch.setattr(os, "killpg", _darwin_group(leader, []))
+
+    def refuse(path, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", refuse)
+    owned = browser_chrome.ChromeProcess(
+        leader, 0, 0, None, None, saved_profile=str(default.parent))  # type: ignore[arg-type]
+
+    asyncio.run(owned.close())
+
+    assert owned.closed
+    logged = [item.getMessage() for item in caplog.records if item.name == browser_chrome.__name__]
+    assert len(logged) == 1 and "PermissionError" in logged[0] and str(tmp_path) not in logged[0]

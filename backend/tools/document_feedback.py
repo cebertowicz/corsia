@@ -5,24 +5,29 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from doceditor import review_feedback
+from doceditor import feedback_withheld, review_feedback
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
+from infra.tool_result_errors import ToolResultText
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 
-def _delivery_text(pending: bool, undelivered: list[dict]) -> str:
+def _delivery_text(undelivered: list[dict], reached: bool, left_out: str) -> str:
     if undelivered:
         reason = undelivered[0]["undelivered_reason"].replace("_", " ")
+        what = f"{left_out} Other feedback" if left_out else "Feedback"
         return (
-            f"Feedback is still undelivered: {reason}. Retry with "
+            f"{what} is still undelivered: {reason}. Retry with "
             "doc_feedback_send once the owner can receive it."
         )
-    return "Feedback was delivered to the owner." if pending else "Nothing was pending for this document."
+    if left_out:
+        return f"{left_out} The rest of your feedback was delivered." if reached else f"Nothing was delivered. {left_out}"
+    # An edit that was put back before the send leaves a batch with nothing in it to deliver.
+    return "Feedback was delivered to the owner." if reached else "Nothing was pending for this document."
 
 
 def _send_feedback(
@@ -53,22 +58,27 @@ def _send_feedback(
             raise ValueError(
                 "doc_path is not registered; register it first or retry with its artifact_id"
             )
-        with write_transaction(db, scope="send_agent_doc_feedback") as connection:
+        with (feedback_withheld.reporting() as report,
+              write_transaction(db, scope="send_agent_doc_feedback") as connection):
             if review_request_id is not None:
-                pending, woken, undelivered = review_feedback.submit_fork_feedback(
+                _pending, woken, undelivered = review_feedback.submit_fork_feedback(
                     connection, review_request_id, actor_thread_id, resolved_id,
                 )
             else:
-                pending, woken, undelivered = review_feedback.send_document_feedback(
+                _pending, woken, undelivered = review_feedback.send_document_feedback(
                     connection, actor_thread_id, resolved_id,
                 )
-        result = _delivery_text(pending, undelivered)
-        return {
+        left_out = feedback_withheld.told(db, actor_thread_id, report, in_fork=review_request_id is not None)
+        answer = {
             "artifact_id": resolved_id,
             "woken": woken,
             "undelivered_batches": undelivered,
-            "result": result,
+            "result": _delivery_text(undelivered, report.reached, left_out),
         }
+        if report.left_out:
+            answer["withheld_comments"] = [comment_id for item in report.left_out for comment_id in item.comment_ids]
+            answer["nothing_delivered"] = not report.reached
+        return answer
     finally:
         db.close()
 
@@ -126,4 +136,5 @@ class DocFeedbackSendTool(Tool):
             from plans import public
 
             await public.drive_threads(result["woken"])
-        return _json(result)
+        failed = bool(result["undelivered_batches"]) or result.get("nothing_delivered", False)
+        return ToolResultText(_json(result), failed=failed)

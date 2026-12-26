@@ -10,7 +10,7 @@ from infra.schema import SCHEMA_VERSION
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 234
+    assert SCHEMA_VERSION == 236
 
 
 def test_fresh_schema_creates_the_measurement_table():

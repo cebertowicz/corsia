@@ -34,7 +34,7 @@ CORSIA runs on your computer. Data leaves it in the cases below. "Agent's choice
 
 ## Local only
 
-**Local only** (a chat setting) and **Local models only** (the same control for a whole project) decide which models may run and hold messages bound for cloud models. Local models only also closes the project to other agents' shells. It doesn't stop traffic from tools.
+**Local only** (a chat setting) and **Local models only** (the same control for a whole project) decide which models may run and hold messages bound for cloud models. Local models only also closes the project's files, shared documents and chats to other agents. It doesn't stop traffic from tools.
 
 | | |
 |---|---|
@@ -43,7 +43,7 @@ CORSIA runs on your computer. Data leaves it in the cases below. "Agent's choice
 | What it allows | Models whose every endpoint is a loopback address on this machine, and models on a server you marked **Trusted device** in its provider settings (the mark is yours to set; it isn't checked). An External endpoint counts as local only with that mark, even if it runs on your machine (`backend/llm/locality.py`) |
 | Inherited by | Every worker the chat starts, and their workers |
 | Messages to other chats | A message from a Local only chat to a chat on a cloud model is held until you approve its exact text in the app; declining delivers nothing (`backend/infra/local_only.py`): CORSIA code |
-| Other agents (whole project) | Every other agent's shell and file tools are fenced out of the project and its repositories, and no lease opens it. The exception is the CORSIA agent while its own chat is Local only. On macOS, local connected apps are fenced out of the project too. On Linux, local connected apps [don't start](connected-apps.md#local-and-remote-connected-apps). Other agents' chat tools still reach its chats ([Agent sandbox](agent-sandbox.md#projects)) |
+| Other agents (whole project) | Every other agent's shell and file tools are fenced out of the project and its repositories, and no lease opens it. The exception is the CORSIA agent while its own chat is Local only. On macOS, local connected apps are fenced out of the project too. On Linux, local connected apps [don't start](connected-apps.md#local-and-remote-connected-apps). Its shared documents and chats are closed to the same agents ([Agent sandbox](agent-sandbox.md#projects)) |
 | Reviewer | The lease reviewer must also be a model the chat may use |
 | Lessons for the whole project or workspace | Not posted to GitHub as an issue, also after the chat is moved out of a **Local models only** project; the agent is told why and keeps the lesson (`backend/core/placement_answer.py`): CORSIA code |
 
@@ -64,7 +64,7 @@ The state folder is `~/Library/Application Support/CORSIA/state` for the desktop
 
 **At rest:** CORSIA adds no encryption of its own. Turn on FileVault (macOS) or disk encryption (Linux) to protect the disk when the machine is off or locked. While you are signed in, anything running as your user can read these files.
 
-**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more, and their messages are deleted 180 days after archiving. Pinned chats and persistent agents are never purged. Long tool outputs are trimmed after 30 days once a checkpoint covers them. What agents recorded about a correction is erased with its chat, or 30 days after the file of the document it was made on is gone. Source: `backend/core/thread_lifecycle.py`, `backend/core/correction_erase.py`. Lease and review records are kept; see [Audit](audit.md).
+**Retention:** chats that are not persistent agents become dormant after 14 idle days, archived after 30 more. CORSIA never deletes a chat's messages because of its age, archived or not. Deleting a chat from the sidebar deletes its messages. A chat you archive yourself leaves the sidebar, and the app can't list, restore or delete it. Each tool result, short or long, is replaced by a note of its size after 30 days once a checkpoint covers it. What agents recorded about a correction is erased with its chat, or 30 days after the file of the document it was made on is gone. Source: `backend/core/thread_lifecycle.py`, `backend/core/correction_erase.py`. Lease and review records are kept; see [Audit](audit.md).
 
 ## Removing everything
 

@@ -7,10 +7,12 @@ import sqlite3
 
 from loguru import logger
 
+from core.context_links import closed_links
 from core.legacy_context_origin import normalize_skill_scope as _legacy_normalize_skill_scope
 from core.role_context_sources import RoleContextResolution, role_directory, resolve_role_context
 from core.skill_registry_types import SkillResolution, SkillRow, SkillScope
 from core.skill_scanning import (
+    closed_skill_row,
     mark_duplicate_scope_errors,
     resolve_winners,
     role_skill_root_error,
@@ -132,39 +134,50 @@ def local_skill_inventory(
     db,
     project_id: str | None = None,
     thread_id: str | None = None,
+    reader_id: str | None = None,
 ) -> list[SkillRow]:
-    """Return only skills physically present at one requested scope."""
+    """Return only skills physically present at one requested scope.
+
+    ``reader_id`` is the agent the list is for; None is the person, who sees every row.
+    """
     if scope == "system":
         root = system_skills_root(workspace)
         return scan_scope(root, "system", SYSTEM_VERSION) if root else []
     if scope == "workspace":
         from core.workspace_layout import resolve_workspace_root
 
-        return mark_duplicate_scope_errors(
-            scan_scope(resolve_workspace_root(workspace), "workspace", "workspace")
-        )
+        root = resolve_workspace_root(workspace)
+        return _scan_for_thread(root, "workspace", "workspace", thread_id=reader_id, db=db)
     if scope == "project":
         resolved_project_dir = project_dir(project_id, workspace, db)
-        return mark_duplicate_scope_errors(
-            scan_scope(resolved_project_dir, "project", project_id or "project")
-            if resolved_project_dir
-            else []
-        )
+        if resolved_project_dir is None:
+            return []
+        return _scan_for_thread(
+            resolved_project_dir, "project", project_id or "project", thread_id=reader_id, db=db)
     if not thread_id:
         return []
     resolved_project_dir = project_dir(project_id, workspace, db)
     if project_id and resolved_project_dir is None:
         return []
-    return mark_duplicate_scope_errors(
-        scan_scope(
-            thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace),
-            "thread",
-            thread_id,
-        )
-    )
+    root = thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace)
+    return _scan_for_thread(root, "thread", thread_id, thread_id=reader_id, db=db)
 
 
-def _scan_role_roots(scope_root, roles) -> list[SkillRow]:
+def _scan_for_thread(
+    root: Path, scope: SkillScope, scope_id: str, *, thread_id: str | None, db, role=None,
+) -> list[SkillRow]:
+    """Scan one root as ``thread_id`` may read it: a skill linked to a file closed to it is left out."""
+    rows = scan_scope(root, scope, scope_id, role=role)
+    if scope == "system":
+        return mark_duplicate_scope_errors(rows)
+    closed = closed_links([row.found_at for row in rows], root=root, thread_id=thread_id, db=db)
+    return [
+        *mark_duplicate_scope_errors([row for row in rows if row.found_at not in closed]),
+        *(closed_skill_row(row) for row in rows if row.found_at in closed),
+    ]
+
+
+def _scan_role_roots(scope_root, roles, *, thread_id: str, db) -> list[SkillRow]:
     """Scan each role's skill directory under one scope root."""
     rows: list[SkillRow] = []
     for role in roles:
@@ -175,13 +188,8 @@ def _scan_role_roots(scope_root, roles) -> list[SkillRow]:
             rows.append(role_skill_root_error(scope_root, role, error))
             continue
         rows.extend(
-            mark_duplicate_scope_errors(
-                scan_scope(
-                    role_root,
-                    scope_root.scope,
-                    scope_root.scope_id,
-                    role=role,
-                )
+            _scan_for_thread(
+                role_root, scope_root.scope, scope_root.scope_id, thread_id=thread_id, db=db, role=role,
             )
         )
     return rows
@@ -203,8 +211,6 @@ def resolve_effective_skills(
         workspace=workspace,
         db=db,
     )
-    base_roots = [root for root in roots if root[1] != "thread"]
-    thread_roots = [root for root in roots if root[1] == "thread"]
     resolution = role_context or resolve_role_context(
         thread_id=thread_id,
         project_id=project_id,
@@ -216,20 +222,20 @@ def resolve_effective_skills(
         (scope_root.scope, scope_root.scope_id): scope_root
         for scope_root in resolution.scope_roots
     }
-    for root, scope, scope_id in base_roots:
-        rows.extend(mark_duplicate_scope_errors(scan_scope(root, scope, scope_id)))
+    # Thread roots come last and hold no role folders.
+    for root, scope, scope_id in roots:
+        rows.extend(_scan_for_thread(root, scope, scope_id, thread_id=thread_id, db=db))
         scope_root = role_roots_by_scope.get((scope, scope_id))
         if scope_root is not None:
-            rows.extend(_scan_role_roots(scope_root, resolution.roles))
-
-    for root, scope, scope_id in thread_roots:
-        rows.extend(mark_duplicate_scope_errors(scan_scope(root, scope, scope_id)))
+            rows.extend(_scan_role_roots(scope_root, resolution.roles, thread_id=thread_id, db=db))
 
     errors = [row for row in rows if row.status == "error"]
-    valid = [row for row in rows if row.status != "error"]
+    closed = [row for row in rows if row.status == "omitted"]
+    valid = [row for row in rows if row.status == "included"]
     included, omitted = resolve_winners(
         valid, system_skill_names() if system_unavailable else frozenset()
     )
+    omitted = [*omitted, *closed]
     emit_product_event(
         "skill_registry",
         "resolved",

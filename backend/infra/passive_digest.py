@@ -10,6 +10,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 
 
 DETAIL_LIMIT = 100
+NOTE_LINE_LIMIT = 2000
 CLOCK_INTERVAL = timedelta(hours=2)
 
 
@@ -49,6 +50,16 @@ def _collapse_key(row: sqlite3.Row) -> tuple:
             details.get("node_id"), details.get("message_id"))
 
 
+def _oldest_spare(rows: list[sqlite3.Row]) -> sqlite3.Row:
+    """The oldest of these rows, newest first, that a full digest can lose: a note to the
+    thread or an input held while it was paused is said nowhere else."""
+    return next(
+        (row for row in reversed(rows)
+         if row["object_kind"] != "thread_context" and row["change_kind"] != "held"),
+        rows[-1],
+    )
+
+
 def _bullet(text: str) -> str:
     """Render one event as a bullet whose continuation lines stay inside it."""
     return "- " + text.replace("\n", "\n  ")
@@ -72,11 +83,13 @@ def build_digest(
 ) -> tuple[str, list[dict]]:
     """Format unseen journal rows into one passive context digest."""
     latest = {}
-    detail_rows = rows[:DETAIL_LIMIT]
+    detail_rows = list(rows[:DETAIL_LIMIT])
     if roster_change is not None and all(
         row["seq"] != roster_change["seq"] for row in detail_rows
     ):
-        detail_rows = [*rows[: DETAIL_LIMIT - 1], roster_change]
+        if len(detail_rows) == DETAIL_LIMIT:
+            detail_rows.remove(_oldest_spare(detail_rows))
+        detail_rows = [*detail_rows, roster_change]
     for row in reversed(detail_rows):
         latest[_collapse_key(row)] = row
     events = [_event(row) for row in sorted(latest.values(), key=lambda item: item["seq"])]

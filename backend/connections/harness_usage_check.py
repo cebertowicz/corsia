@@ -296,11 +296,13 @@ def _commit_check(provider: str, receipt, ok: bool) -> None:
     """
     from connections.account_holds import refresh_account_holds
     from infra.database import write_transaction
+    from infra.db_hold_spans import span
 
     with write_transaction(None, scope='account_login_check') as connection:
         if not mark_check(receipt.account_id, receipt, ok=ok, db=connection):
             return
-        refresh_account_holds(receipt.account_id, db=connection)
+        with span('account_holds'):
+            refresh_account_holds(receipt.account_id, db=connection)
         if ok:
             # A login that answered is a destination again, for every scope waiting on one.
             from connections.account_rollover import offer_destination

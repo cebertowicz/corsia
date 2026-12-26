@@ -140,6 +140,7 @@ class HeadCheckAggregator:
                     log.warning("github-head-checks: could not keep %s@%s across a restart", *key, exc_info=True)
             response = None
             for attempt in range(1, MAX_ATTEMPTS + 1):
+                reason: str | None = "exception"
                 await self.sleep(DEBOUNCE_SECONDS * attempt)
                 try:
                     # A newer suite cancels this task; gated_read still counts the request that went out.
@@ -154,7 +155,7 @@ class HeadCheckAggregator:
                 if response is not None and response.status == 200:
                     break
             else:
-                log.warning("github-head-checks: aggregate read kept for restart after retries for %s@%s", *key)
+                log.warning("github-head-checks: aggregate read kept for restart after retries for %s@%s: %s", *key, reason)
                 keep = True
                 return
             assert response is not None

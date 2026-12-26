@@ -8,6 +8,7 @@ from pathlib import Path
 from infra.database import write_transaction
 from registry import models, service
 from registry.file_identity import MovedFileRecovery, external_identity_for_path
+from registry.holding import surely_gone
 from registry.identity_metadata import sha256_file
 from registry import relocate
 from registry.relocation_identity import target_identity
@@ -26,7 +27,8 @@ def _missing_hash_candidates(db, *, zone: str, digest: str) -> list[dict]:
            ORDER BY id""",
         (zone, digest),
     ).fetchall()
-    return [dict(row) for row in rows if not Path(row["path"]).exists()]
+    return [dict(row) for row in rows
+            if not Path(row["path"]).exists() and surely_gone(row["path"])]
 
 
 def _validated_move(

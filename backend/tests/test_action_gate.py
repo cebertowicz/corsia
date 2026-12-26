@@ -89,6 +89,14 @@ def _draft(db, workspace, data=BODY, kind="email", thread_id=THREAD):
     return made
 
 
+def _checked(db, draft_id):
+    """The stored row a send would check: same id, recorded revision and target."""
+    row = db.execute(
+        "SELECT id, recorded_revision, target_json FROM action_drafts WHERE id=?", (draft_id,),
+    ).fetchone()
+    return {"id": row[0], "recorded_revision": row[1], "target_json": row[2]}
+
+
 async def _gate(draft, kind="email", revision=None):
     from tools.action_gate import check_action
 
@@ -185,7 +193,7 @@ async def test_sent_draft_is_refused(deleg_db, workspace):
     draft = _draft(deleg_db, workspace)
     _admit(deleg_db, "t1")
     _bind(deleg_db, "t1")
-    claim_for_send(draft["draft_id"], db=deleg_db)
+    claim_for_send(_checked(deleg_db, draft["draft_id"]), BODY, db=deleg_db)
     mark_sent(draft["draft_id"], "gmail-1", db=deleg_db)
     deleg_db.commit()
     assert _text(await _gate(draft)) == action_gate.ALREADY_DONE
@@ -287,23 +295,26 @@ def test_send_claim_is_taken_once_then_released_or_completed(deleg_db, workspace
     from tools.action_drafts import DraftError, claim_for_send, mark_sent, release_claim
 
     draft_id = _draft(deleg_db, workspace)["draft_id"]
-    claim_for_send(draft_id, db=deleg_db)
+    checked = _checked(deleg_db, draft_id)
+    claim_for_send(checked, BODY, db=deleg_db)
     with pytest.raises(DraftError):
-        claim_for_send(draft_id, db=deleg_db)         # a parallel or retried send
-    release_claim(draft_id, db=deleg_db)
+        claim_for_send(checked, BODY, db=deleg_db)    # a parallel or retried send
+    release_claim(draft_id, checked["recorded_revision"], db=deleg_db)
     with pytest.raises(DraftError):
-        release_claim(draft_id, db=deleg_db)          # no longer claimed
+        release_claim(draft_id, checked["recorded_revision"], db=deleg_db)  # no longer claimed
     with pytest.raises(DraftError):
         mark_sent(draft_id, "gmail-1", db=deleg_db)   # must be claimed first
-    claim_for_send(draft_id, db=deleg_db)
+    claim_for_send(checked, BODY, db=deleg_db)
     mark_sent(draft_id, "gmail-1", db=deleg_db)
     row = deleg_db.execute(
         "SELECT state, external_id, sent_at FROM action_drafts WHERE id=?", (draft_id,),
     ).fetchone()
     assert (row[0], row[1]) == ("sent", "gmail-1") and row[2]
-    for transition in (claim_for_send, release_claim):
-        with pytest.raises(DraftError):
-            transition(draft_id, db=deleg_db)
+    # A settled draft refuses both again: a send after it is not open, and nothing is sending.
+    with pytest.raises(DraftError):
+        claim_for_send(checked, BODY, db=deleg_db)
+    with pytest.raises(DraftError):
+        release_claim(draft_id, checked["recorded_revision"], db=deleg_db)
 
 
 @pytest.mark.asyncio
@@ -314,6 +325,6 @@ async def test_draft_being_sent_is_refused_by_the_gate(deleg_db, workspace):
     draft = _draft(deleg_db, workspace)
     _admit(deleg_db, "t1")
     _bind(deleg_db, "t1")
-    claim_for_send(draft["draft_id"], db=deleg_db)
+    claim_for_send(_checked(deleg_db, draft["draft_id"]), BODY, db=deleg_db)
     deleg_db.commit()
     assert _text(await _gate(draft)) == action_gate.ALREADY_DONE

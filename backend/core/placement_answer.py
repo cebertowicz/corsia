@@ -90,6 +90,35 @@ def thread_place(db: sqlite3.Connection, thread_id: str) -> ThreadPlace:
     )
 
 
+class ClosedDestination(InvalidDecision):
+    """The answer's destination is behind a link to a file the agent can't change."""
+
+
+def open_destination(db: sqlite3.Connection, place: ThreadPlace, decision: Decision) -> Destination:
+    """Where this answer goes, refused when a link leads it to a file the agent can't change.
+
+    Everything that goes on to read or write the destination maps it here: the answer's
+    check, its Git check and the worker's save. The overflow file is judged with it,
+    because making room reads and writes that file too.
+    """
+    from core.context_links import NOT_WRITABLE, closed_links
+
+    destination = map_destination(place, decision)
+    if destination.path is None or place.tray is None:
+        return destination
+    files = [destination.path]
+    if destination.kind in ("context", "skill"):
+        overflow = placement_room.overflow_file(destination.kind, destination.path, place.reference_dir)
+        files += [overflow] if overflow is not None else []
+    if closed_links(
+        files, root=place.tray.parent.parent, thread_id=place.thread_id, db=db, for_write=True,
+    ):
+        raise ClosedDestination(
+            f"the place this lesson would go {NOT_WRITABLE}; choose another skill_name, q1 or q2"
+        )
+    return destination
+
+
 def history(db: sqlite3.Connection, thread_id: str, entry: dict[str, Any]) -> list[dict]:
     """Earlier decisions on the same subject, for the duplicate check (P5)."""
     from memory.checkpoint_search import search_checkpoints
@@ -145,7 +174,7 @@ def stage(
             originating_subjects=_originating_subjects(db, thread_id),
         )
         place = thread_place(db, thread_id)
-        destination = map_destination(place, decision)
+        destination = open_destination(db, place, decision)
         if require is not None and destination.kind not in _KINDS[require]:
             raise InvalidDecision(_REQUIRED[require])
         if destination.kind == "trial":

@@ -27,7 +27,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from plans import service
+from plans import decision_lifecycle, service
+from prompts import plan_wakes
 from tests.test_attention_queue import (  # noqa: F401 - shared fixtures
     _mid,
     _seed,
@@ -387,6 +388,313 @@ def test_changing_a_question_on_a_closed_task_names_the_real_cause(db, monkeypat
             mutation_id=_mid(), actor=PlanActor("child", "user-1", "project-1"),
             provenance="p", db=db, title="Changed",
         )
+
+
+# --- 2d. the agent that asked is told; its parent is not (#3504) -------------
+
+
+# The wake's own event type, spelled out here so a missing one reads as none.
+_WITHDRAWN_EVENT = "plan.decision_withdrawn"
+
+
+def _owner_wakes(db, thread_id: str) -> list[dict]:
+    """Every withdrawn-decision wake in one thread's own FIFO, in arrival order."""
+    rows = db.execute(
+        "SELECT id, thread_id, content, metadata FROM messages"
+        " WHERE thread_id=? AND json_extract(metadata,'$.event_type')=? ORDER BY rowid",
+        (thread_id, _WITHDRAWN_EVENT),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _delegate(db, parent: str = "root", worker: str = "child"):
+    """The parent holds an open delegated step naming the worker: a live delegation."""
+    from plans import mutations
+
+    plan = service.ensure_plan("thread", parent, db=db)
+    step = service.add_node(
+        plan.id, kind="task", title=f"Delegate to {worker}",
+        acceptance_criteria="Reviewed", spawn_kind="claude-code", db=db,
+    )
+    service.transition_node(step.id, "active", db=db)
+    service.ensure_plan("thread", worker, db=db)
+    mutations.attach_spawned_thread(step.id, worker, db=db)
+    db.commit()
+    return step
+
+
+def _mark_done(client, db, decision):
+    """The exact request the pane's Mark done posts for a decision's own task."""
+    source = db.execute(
+        "SELECT plan_id, revision FROM plan_nodes WHERE id=?",
+        (decision["source_node_id"],),
+    ).fetchone()
+    return client.post(
+        f"/api/plans/{source['plan_id']}/mutations",
+        json={
+            "operation": "mark_done", "mutation_id": _mid(),
+            "params": {
+                "node_id": decision["source_node_id"],
+                "expected_revision": source["revision"],
+                "evidence": "Marked done by the user.",
+            },
+        },
+    )
+
+
+def test_closing_the_source_task_tells_the_agent_that_asked_the_question(db):
+    """The close reports the task; only this wake says the question went away."""
+    decision = raise_decision(db, "child", "child")
+
+    _close_source(db, decision)
+
+    wakes = _owner_wakes(db, "child")
+    assert len(wakes) == 1
+    metadata = json.loads(wakes[0]["metadata"])
+    assert metadata["event_type"] == _WITHDRAWN_EVENT
+    # The person's line leads with the verdict and names the question, so two
+    # withdrawals read apart and a cut-short line still says what happened.
+    assert metadata["summary"] == "Decision withdrawn: “" + decision["title"] + "”"
+    # The whole input: the news and nothing else. It is written before the close
+    # frees its slot and starts the next task, so it carries no next-work block.
+    assert wakes[0]["content"] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
+        decision_title=decision["title"], source_title="Work in child",
+    )
+
+
+def test_a_workers_withdrawn_question_tells_the_worker(db):
+    """Delegated work: the worker's plan holds the question, so the worker is the one told.
+
+    The parent holding the worker reads nothing of it from this change. The approved
+    design shows one notice, to the agent whose plan holds the question; who else
+    hears a worker's decision news is its own design (cebertowicz/corsia#4510).
+    """
+    _delegate(db)
+    decision = raise_decision(db, "child", "child")
+
+    _close_source(db, decision)
+
+    assert len(_owner_wakes(db, "child")) == 1
+    assert _owner_wakes(db, "root") == []
+    assert db.execute(
+        "SELECT COUNT(*) FROM context_change_journal WHERE change_kind='plan.child_decision_withdrawn'",
+    ).fetchone()[0] == 0
+
+
+
+def test_root_work_is_told_once(db):
+    """Root work reviews and raises its own question: one thread, one input."""
+    decision = raise_decision(db, "root", "root")
+
+    from plans import closure
+
+    closure.close_node(
+        decision["source_node_id"], reason="Not needed", actor_id="root",
+        provenance="test", db=db,
+    )
+    db.commit()
+
+    assert len(_owner_wakes(db, "root")) == 1
+    assert _owner_wakes(db, "child") == []
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_a_question_the_person_never_saw_sends_no_wake(db, reviewed):
+    """The notice says the person no longer sees the question. A draft, reviewed
+    or not, never reached their queue, so its withdrawal reports nothing gone."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor
+
+    service.ensure_plan("thread", "root", db=db)
+    drafted = _draft(db)
+    if reviewed:
+        drafted = decisions.parent_review(
+            drafted["id"], expected_revision=drafted["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+        db.commit()
+        assert drafted["state"] == "parent_reviewed"
+
+    _close_source(db, drafted)
+
+    assert _state(db, drafted["id"]) == "invalidated"
+    assert _owner_wakes(db, "child") == [] and _owner_wakes(db, "root") == []
+
+
+def test_two_questions_from_one_task_read_the_task_and_the_plan_once(db):
+    """What a close reads to tell the owner does not grow with the questions it withdraws."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor, _body
+
+    _delegate(db)
+    first = raise_decision(db, "child", "child", title="FIRST")
+    second = decisions.draft(
+        first["plan_id"], source_node_id=first["source_node_id"], mutation_id=_mid(),
+        actor=_actor("child"), provenance="p", db=db, **_body(title="SECOND"),
+    ).result["decision"]
+    for step in (decisions.parent_review, decisions.raise_to_user):
+        second = step(
+            second["id"], expected_revision=second["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+    db.commit()
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+
+    _close_source(db, first)
+
+    db.set_trace_callback(None)
+    assert len(_owner_wakes(db, "child")) == 2
+    # Each question's review node closes through the same hook and asks once for
+    # itself; the task and its plan's owner are read once however many it withdrew.
+    source_reads = [
+        s for s in statements
+        if s.startswith("SELECT n.plan_id, n.title, p.owner_kind") and first["source_node_id"] in s
+    ]
+    assert len(source_reads) == 1, source_reads
+
+
+def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
+    decision = raise_decision(db, "child", "child", title="Ship on Monday?\n  Or wait")
+
+    _close_source(db, decision)
+
+    metadata = json.loads(_owner_wakes(db, "child")[0]["metadata"])
+    assert metadata["summary"] == "Decision withdrawn: “Ship on Monday? Or wait”"
+
+
+def test_a_retried_close_never_sends_the_owner_a_second_wake(db):
+    decision = raise_decision(db, "child", "child")
+    _close_source(db, decision)
+    first = _owner_wakes(db, "child")
+    assert len(first) == 1
+
+    # The same withdrawal again: nothing is left open to withdraw, and the wake's
+    # own identity names this decision and its revision, so neither adds an input.
+    assert decision_lifecycle.withdraw_for_closed_source(
+        db, decision["source_node_id"], service.CLOSED,
+        actor_id="child", provenance="test",
+    ) == 0
+    db.commit()
+
+    assert _owner_wakes(db, "child") == first
+
+
+def _withdrawn_input(db, thread_id: str):
+    """The one withdrawn-decision input in a thread's FIFO, as its delivery row."""
+    [wake] = _owner_wakes(db, thread_id)
+    return db.execute("SELECT * FROM messages WHERE id=?", (wake["id"],)).fetchone()
+
+
+def test_an_owner_with_no_model_keeps_the_notice_waiting_for_one(db):
+    """Nothing offers a withdrawal again, so it is held as the question's answer is.
+
+    ``test_model_less_author_keeps_the_answer_waiting_for_a_model`` pins the same
+    row for the answer (#2909): queued, aimed at no model, never written.
+    """
+    decision = raise_decision(db, "child", "child")
+    db.execute("UPDATE threads SET model=NULL WHERE id='child'")
+    db.commit()
+
+    _close_source(db, decision)
+
+    assert _state(db, decision["id"]) == "invalidated"
+    row = _withdrawn_input(db, "child")
+    assert row["delivery_state"] == "queued"
+    assert row["target_model"] is None
+    assert row["write_outcome"] == "proved_no_write"
+    assert row["delivery_error"] == "no_model_selected"
+
+
+def test_the_kept_notice_starts_the_owners_turn_once_it_has_a_model(db):
+    """Choosing the first model releases the same row; the active plan then claims it."""
+    from infra.model_switch_inputs import adopt_first_model
+    from infra.thread_inputs import start_idle_turn
+
+    decision = raise_decision(db, "child", "child")
+    plan = service.ensure_plan("thread", "child", db=db)
+    service.add_node(
+        plan.id, kind="task", title="Still to do", acceptance_criteria="DOD", db=db,
+    )
+    db.execute("UPDATE threads SET model=NULL WHERE id='child'")
+    db.commit()
+    _close_source(db, decision)
+    held = _withdrawn_input(db, "child")
+
+    db.execute("BEGIN IMMEDIATE")
+    adopted = adopt_first_model(db, "child", "claude-code/sonnet", now="t2")
+    db.commit()
+
+    assert held["id"] in adopted
+    released = _withdrawn_input(db, "child")
+    assert released["id"] == held["id"]
+    assert released["input_order"] == held["input_order"]
+    assert released["target_model"] == "claude-code/sonnet"
+    assert released["delivery_error"] is None
+    batch = start_idle_turn("child", turn_id="turn-1", boot_epoch="test", started_at="t3", db=db)
+    assert batch is not None
+    assert held["id"] in [item.message_id for item in batch.items]
+
+
+def test_each_raised_question_holds_a_node_of_its_own_on_the_tasks_plan(db):
+    """What bounds one close on one plan: it withdraws no more questions than that plan has nodes."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor, _body
+
+    first = raise_decision(db, "child", "child", title="FIRST")
+    second = decisions.draft(
+        first["plan_id"], source_node_id=first["source_node_id"], mutation_id=_mid(),
+        actor=_actor("child"), provenance="p", db=db, **_body(title="SECOND"),
+    ).result["decision"]
+    for step in (decisions.parent_review, decisions.raise_to_user):
+        second = step(
+            second["id"], expected_revision=second["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+    db.commit()
+
+    looked_up = ("plan-decision", first["plan_id"], first["source_node_id"])
+    rows = db.execute(decision_lifecycle._FROM_SOURCE_SQL, looked_up).fetchall()
+
+    # It reads this task's decisions, never every decision on the install.
+    read = [row[3] for row in db.execute(
+        "EXPLAIN QUERY PLAN " + decision_lifecycle._FROM_SOURCE_SQL, looked_up,
+    )]
+    assert any("SEARCH i USING INDEX idx_artifact_identities_decision_source" in line for line in read), read
+    assert len(rows) == 2
+    nodes = {row["node_id"] for row in rows}
+    assert len(nodes) == 2 and first["source_node_id"] not in nodes
+    assert {row["plan_id"] for row in rows} == {first["plan_id"]}
+
+
+def test_the_users_mark_done_on_the_source_sends_no_wake(db, monkeypatch):
+    """SOURCE_DONE settles a task the user settled themselves; the close path is
+    the one whose result says nothing about the question."""
+    decision = raise_decision(db, "child", "child")
+
+    response = _mark_done(_client(db, monkeypatch), db, decision)
+
+    assert response.status_code == 200, response.text
+    assert _state(db, decision["id"]) == "invalidated"
+    assert _owner_wakes(db, "child") == []
+
+
+def test_a_question_that_already_left_the_queue_sends_no_wake(db, monkeypatch):
+    """Only a decision this close withdraws is news: one already answered, or
+    already withdrawn by the user's Won't do, is not."""
+    client = _client(db, monkeypatch)
+    answered = raise_decision(db, "child", "child", title="ANSWERED")
+    dropped = raise_decision(db, "child", "child", title="WONT DO")
+    assert _answer(client, answered).status_code == 200
+    assert _wont_do(client, db, dropped).status_code == 200
+    db.commit()
+
+    _close_source(db, answered)
+    _close_source(db, dropped)
+
+    assert _state(db, answered["id"]) == "answered"
+    assert _state(db, dropped["id"]) == "invalidated"
+    assert _owner_wakes(db, "child") == []
 
 
 # --- 3. read-side safety net (a row that escaped the hook) -------------------

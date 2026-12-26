@@ -329,6 +329,73 @@ def test_a_name_synced_from_another_file_is_not_removed_by_this_one(tmp_path: Pa
     assert "mail.triaged" in REGISTRY.events and "mail.other" in REGISTRY.events
 
 
+def moved_skill(tmp_path: Path, name: str, text: str) -> str:
+    """A workflow file at ``tmp_path/<name>/measures.yaml``, beside its SKILL.md."""
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    (folder / "measures.yaml").write_text(text)
+    return str(folder / "measures.yaml")
+
+
+MOVED_KPI = "rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1"
+MOVED_TEXT = small(MOVED_KPI)
+
+
+def test_a_moved_file_syncs_a_new_version_from_its_new_path(tmp_path: Path) -> None:
+    connection = db()
+    old = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
+    assert {item["status"] for item in sync_skill(connection, old, MOVED_TEXT)["items"]} == {"added"}
+    Path(old).parent.rename(tmp_path / "llm-pr-review-v2")  # the folder, file and all, moves
+    new = str(tmp_path / "llm-pr-review-v2" / "measures.yaml")
+    moved = sync_skill(connection, new, MOVED_TEXT)
+    assert {item["status"] for item in moved["items"]} == {"moved v1→v2"}
+    rows = connection.execute(
+        "SELECT version,spec_json,file_path,file_sha256,removed FROM measure_definitions WHERE name='rate' ORDER BY version"
+    ).fetchall()
+    assert [row[0] for row in rows] == [1, 2]
+    assert rows[0][2] == old and rows[0][4] == 0  # the older row keeps its old path, untouched
+    assert (rows[1][1], rows[1][2], rows[1][3], rows[1][4]) == (rows[0][1], new, rows[0][3], 0)
+    again = sync_skill(connection, new, MOVED_TEXT)
+    assert {item["status"] for item in again["items"]} == {"unchanged"}
+    assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("agent_level", [False, True])
+def test_the_same_content_from_a_second_path_is_unchanged_while_the_first_file_is_still_the_agents(tmp_path: Path, agent_level: bool) -> None:
+    connection = db()
+    if agent_level:
+        (tmp_path / ".threads").mkdir()
+        first = moved_skill(tmp_path / ".threads", OWNER, small(MOVED_KPI, workflow=False))
+        sync(connection, owner_thread_id=OWNER, path=first, text=small(MOVED_KPI, workflow=False))
+    else:
+        first = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
+        sync_skill(connection, first, MOVED_TEXT)
+    copy = moved_skill(tmp_path, "llm-pr-review-copy", MOVED_TEXT)
+    both = {**owned(copy), "the-first": WorkflowOwner(Path(first).parent, OWNER)}
+    result = sync(connection, owner_thread_id=OWNER, path=copy, text=MOVED_TEXT, workflows=owned(copy) if agent_level else both)
+    assert {item["status"] for item in result["items"]} == {"unchanged"}
+    assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 1
+
+
+def test_a_moved_workflow_file_is_attributed_again_and_carries_version_attr(tmp_path: Path, monkeypatch) -> None:
+    from core import agent_kpi_read
+
+    connection = db()
+    text = small("rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1",
+                 extra="version_attr: pr\n")
+    old = moved_skill(tmp_path, "llm-pr-review", text)
+    sync_skill(connection, old, text)
+    Path(old).parent.rename(tmp_path / "llm-pr-review-v2")  # the folder, file and all, moves
+    new = str(tmp_path / "llm-pr-review-v2" / "measures.yaml")
+    sync_skill(connection, new, text)
+    monkeypatch.setattr(agent_kpi_read, "thread_workflow_owners",
+                        lambda _owner, _db: {"llm-pr-review": WorkflowOwner(tmp_path / "llm-pr-review-v2", OWNER)})
+    rows = agent_kpi_read.definitions(connection, OWNER)
+    assert len(rows) == 2 and {row["workflow"] for row in rows} == {"llm-pr-review"}
+    assert all(row["version_attr"] == "pr" for row in rows)  # the update after the insert stamps the new row
+
+
 def test_the_removal_row_keeps_the_prior_spec_with_removed_set_and_rebuild_skips_it() -> None:
     wider = MEASURES.replace("kpis:", "  mail.sorted:\n    attributes: {message_ref: id}\n    dedupe: [message_ref]\nkpis:")
     connection = db()
@@ -375,26 +442,57 @@ def test_kept_attributes_do_not_depend_on_whether_the_registry_is_loaded() -> No
     assert connection.execute("SELECT attributes FROM outcome_events").fetchone()[0] == '{"message_ref":"m1"}'
 
 
-@pytest.mark.parametrize("value", ["0", "801", "true", "30.5", "'30'"])
-def test_keep_days_must_be_a_whole_number_of_days_from_1_to_800(value: str) -> None:
-    text = MEASURES.replace("    dedupe: [message_ref, run_id]", f"    dedupe: [message_ref, run_id]\n    keep_days: {value}")
-    with pytest.raises(ValueError) as caught:
-        sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=text)
-    line = text.splitlines().index(f"    keep_days: {value}") + 1
-    assert str(caught.value).startswith(f"measures.yaml line {line}: event mail.triaged keep_days must be a whole number of days from 1 to 800")
-    assert str(caught.value).endswith("the default is 400.")
-
-
-def test_keep_days_defaults_to_400_and_takes_a_value_in_bounds() -> None:
+@pytest.mark.parametrize("value", ["30", "2026-01-01"])
+def test_keep_days_is_refused_at_its_line_and_what_was_synced_with_it_still_loads(value: str) -> None:
     connection = db()
     sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES)
-    assert REGISTRY.events["mail.triaged"].keep_days == 400
-    sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES.replace("    dedupe: [message_ref, run_id]", "    dedupe: [message_ref, run_id]\n    keep_days: 800"))
-    assert REGISTRY.events["mail.triaged"].keep_days == 800
+    stored = connection.execute("SELECT spec_json FROM measure_definitions WHERE name='mail.triaged'").fetchone()[0]
+    connection.execute("UPDATE measure_definitions SET spec_json=? WHERE name='mail.triaged'", (json.dumps({**json.loads(stored), "keep_days": 30}),))
+    text = MEASURES.replace("    dedupe: [message_ref, run_id]", f"    dedupe: [message_ref, run_id]\n    keep_days: {value}")
+    line = text.splitlines().index(f"    keep_days: {value}") + 1
+    with pytest.raises(ValueError, match=rf"line {line}\b.*keep_days, which no longer does anything.*Remove the line"):
+        sync(connection, owner_thread_id="agent-a", path=own("agent-a"), text=text)
+    REGISTRY.reset()
+    REGISTRY.rebuild(connection)
+    assert set(REGISTRY.events) == {"mail.triaged"}
+
+
+def test_a_file_may_declare_any_number_of_events_attributes_and_enum_values() -> None:
+    attributes = "".join(f"      a{n}: id\n" for n in range(40))
+    values = ", ".join(f"v{n}" for n in range(60))
+    events = "".join(f"  mail.e{n}:\n    attributes:\n{attributes}      kind: {{enum: [{values}]}}\n    dedupe: [a0]\n" for n in range(100))
+    result = sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=f"schema: corsia.measures/1\nnamespace: mail\nevents:\n{events}")
+    assert [item["status"] for item in result["items"]] == ["added"] * 100
+
+
+def test_an_enum_with_no_values_is_still_refused() -> None:
+    with pytest.raises(ValueError, match="is not allowed; use id, login, count, num or enum"):
+        sync(db(), owner_thread_id="agent-a", path=own("agent-a"), text=MEASURES.replace("[replied, archived]", "[]"))
+
+
+def picking(num: str) -> str:
+    return SMALL.format(header="", corroborate="", kpis=GOOD_KPI.format(body=(
+        f"title: Rate\n    unit: count\n    better: higher\n    formula: count\n    num: {num}\n    min_n: 1"))).replace(
+        "{pr: id, verdict:", "{pr: id, repo: id, lane: id, verdict:")
+
+
+@pytest.mark.parametrize("num", [
+    "{event: qa.done, where: {pr: present, repo: present, verdict: pass}}",
+    "{event: qa.done, latest: [pr, repo, lane]}",
+    "{event: qa.done, first: [pr, repo, verdict]}",
+])
+def test_a_kpi_may_filter_and_pick_by_any_number_of_attributes(num: str) -> None:
+    result = sync(db(), owner_thread_id="agent-qg", path=own("agent-qg"), text=picking(num))
+    assert {"name": "rate", "status": "added"} in result["items"]
+
+
+@pytest.mark.parametrize("field", ["latest", "first"])
+def test_latest_and_first_still_need_at_least_one_attribute(field: str) -> None:
+    with pytest.raises(ValueError, match=f"kpi rate {field} needs one or more id or enum attributes and an event"):
+        sync(db(), owner_thread_id="agent-qg", path=own("agent-qg"), text=picking(f"{{event: qa.done, {field}: []}}"))
 
 
 @pytest.mark.parametrize("bad", [
-    {"attributes": {"message_ref": "id"}, "dedupe": ["message_ref"], "keep_days": "forever"},
     {"attributes": {"message_ref": "id"}},
     {"dedupe": ["message_ref"]},
     ["not", "a", "mapping"],
@@ -509,4 +607,25 @@ def test_cost_of_stays_refused_on_a_level_kpi(tmp_path: Path) -> None:
     assert "kpi installed formula level needs num.sum; add it." in no_sum
     with_sum = refused(tmp_path, level_file("{event: qa.snapshot, sum: installed_total, cost_of: note}"))
     assert "cost_of needs formula ratio or count; change the formula or remove cost_of" in with_sum
+
+
+EMPTY_DEN_KPI = "rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  den:\n  min_n: 1"
+
+
+def test_an_empty_den_is_refused_with_its_line_in_files_with_and_without_a_workflow(tmp_path: Path) -> None:
+    with_workflow = small(EMPTY_DEN_KPI)
+    line = with_workflow.splitlines().index("  rate:") + 1
+    assert refused(tmp_path, with_workflow) == (
+        f"measures.yaml line {line}: kpi rate den is empty or not a mapping; give it an event or a builtin, or remove it.")
+    without = small(EMPTY_DEN_KPI, workflow=False, corroborate=False)
+    line = without.splitlines().index("  rate:") + 1
+    with pytest.raises(ValueError) as caught:
+        sync(db(), owner_thread_id="agent-x", path=own("agent-x"), text=without)
+    assert str(caught.value) == (
+        f"measures.yaml line {line}: kpi rate den is empty or not a mapping; give it an event or a builtin, or remove it.")
+
+
+def test_a_ratio_with_an_empty_den_keeps_the_needs_den_text(tmp_path: Path) -> None:
+    ratio = small("half:\n  title: Half\n  unit: ratio\n  better: higher\n  formula: ratio\n  num: {event: qa.done}\n  den:\n  min_n: 1")
+    assert "kpi half formula ratio needs den; add it." in refused(tmp_path, ratio)
 

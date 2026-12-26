@@ -337,6 +337,7 @@ def test_a_codex_childs_turn_end_drives_the_parent_it_woke(
     """The Codex seam reaches the same drive, for a failed and a finished Turn."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from tests.test_external_harness_plan_liveness import (
         _bind_active_turn,
@@ -345,7 +346,7 @@ def test_a_codex_childs_turn_end_drives_the_parent_it_woke(
 
     _reset_runtime()
     delegated(lineage, with_worker_node=planned)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )

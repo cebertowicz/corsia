@@ -5,7 +5,7 @@ so the rule's row in ``event_route_decisions`` is the start's durable queue, its
 request identity (R24) and, once started, its worker's record. Evaluation records it
 ``queued`` with the start's input and the identity, or ``skipped`` (a duplicate
 request, a loop, a missing identity, or ``queue full`` once its rule already has
-``rule_runs.QUEUE_CAP`` starts waiting, as a ``run_script`` rule's runs). It stays
+``rule_runs.QUEUE_CAP`` starts waiting). It stays
 ``queued`` until the runner's next pass (R23): no worker exists until the runner claims
 it and makes it ``started``, or ends it ``skipped`` or ``refused``. The worker's result settles it
 once as ``returned``, ``invalid`` or ``no_result``.
