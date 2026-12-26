@@ -1,10 +1,10 @@
-"""Crash-stranded provisional tool results must heal, not poison the thread.
+"""Once a crash-stranded provisional tool result is quarantined, history renders again.
 
 Incident shape: a mid-turn failure between canonical tool persistence and
 provider echo binding leaves a role='tool' row in binding state
-``provisional`` with no ``tool_call_id``. Strict lineage projection (model
-replay and portable history) rejected that row forever, failing every later
-Turn and wedging every queued head on the thread.
+``provisional`` with no ``tool_call_id``. The portable history projection
+rejects that row until it is quarantined, failing every later Turn and wedging
+every queued head on the thread.
 """
 
 from __future__ import annotations
@@ -92,8 +92,11 @@ def test_quarantine_targets_only_terminal_turn_rows(isolated_db):
         db.close()
 
 
-def test_replay_heals_stranded_row_and_stubs_the_call(isolated_db):
-    from core.thread_history import rebuild_messages_from_db
+def test_after_the_repair_replay_stubs_the_stranded_call(isolated_db):
+    from core.thread_history import repair_stranded_tool_lineage
+    from core.turns_steps import USER_INTERRUPTION_TOOL_RESULT
+    from history.adapters import to_native_history
+    from history.projection import render_portable_history
     from infra.database import get_db
 
     db = get_db()
@@ -102,18 +105,24 @@ def test_replay_heals_stranded_row_and_stubs_the_call(isolated_db):
     finally:
         db.close()
 
-    messages = rebuild_messages_from_db(thread_id=SID, memory_window=None)
+    assert repair_stranded_tool_lineage(SID) == 1
 
-    roles = [m["role"] for m in messages]
-    assert "assistant" in roles
-    tool_messages = [m for m in messages if m["role"] == "tool"]
-    # The declared call keeps exactly one result slot — the interruption stub —
+    db = get_db()
+    try:
+        messages = to_native_history(render_portable_history(SID, db=db))
+    finally:
+        db.close()
+
+    assert "assistant" in [m["role"] for m in messages]
+    # The declared call keeps exactly one result slot: the interruption stub,
     # never the unacknowledged partial content.
-    assert len(tool_messages) == 1
-    assert "partial output" not in (tool_messages[0].get("content") or "")
+    [result] = [m for m in messages if m["role"] == "tool"]
+    assert result["tool_call_id"] == "call-1"
+    assert result["content"] == USER_INTERRUPTION_TOOL_RESULT
+    assert "partial output" not in json.dumps(messages)
 
-    # Second build finds durable repaired state, no repair pass needed.
-    assert rebuild_messages_from_db(thread_id=SID, memory_window=None)
+    # The repair is durable, so there is nothing left to do a second time.
+    assert repair_stranded_tool_lineage(SID) == 0
 
 
 def test_portable_history_excludes_quarantined_and_stays_strict(isolated_db):
