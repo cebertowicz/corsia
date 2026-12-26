@@ -191,8 +191,7 @@ class ReadFileTool(Tool):
                 limit,
             )
         except FileNotFoundError:
-            if authorized is not None:
-                opened_missing(authorized.resolved, "agent")
+            opened_missing(authorized.resolved if authorized else None, "agent")
             return f"Error: File not found: {path}"
         except PermissionError as e:
             return f"Error: {e}"

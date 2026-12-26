@@ -37,8 +37,13 @@ _room = threading.BoundedSemaphore(_WAITING)
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="removal-needed")
 
 
-def opened_missing(path: str | Path, by: Literal["person", "agent"]) -> None:
-    """Note that a reader found nothing at ``path``. Returns at once and never raises."""
+def opened_missing(path: str | Path | None, by: Literal["person", "agent"]) -> None:
+    """Note that a reader found nothing at ``path``. Returns at once and never raises.
+
+    None is a path the reader was never let through to, and is not noted.
+    """
+    if path is None:
+        return
     try:
         if _AREAS.isdisjoint(part.casefold() for part in Path(path).parts) or not _room.acquire(blocking=False):
             return
