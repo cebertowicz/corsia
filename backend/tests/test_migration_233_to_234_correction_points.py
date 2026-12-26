@@ -97,14 +97,14 @@ def _facts(db: sqlite3.Connection) -> list[tuple]:
 
 
 def test_the_step_is_registered_and_additive() -> None:
-    assert SCHEMA_VERSION == 234 and MIGRATIONS[233] is migrate_233_to_234 and 233 in ADDITIVE_STEPS
+    assert SCHEMA_VERSION == 235 and MIGRATIONS[233] is migrate_233_to_234 and 233 in ADDITIVE_STEPS
 
 
 def test_upgrade_undo_and_upgrade_again_on_a_file_database(tmp_path: Path) -> None:
     with closing(_at_233(tmp_path / "live.db")) as db:
         older = _facts(db)
         result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.from_version, result.to_version) == (233, 234)
+        assert (result.from_version, result.to_version) == (233, 235)
         assert _facts(db) == older
         assert NOTE_INDEX in _indexes(db) and not OLD_INDEXES & _indexes(db)
         _journal(db, "{still not json")  # a malformed row after the step is an ordinary insert
@@ -127,7 +127,7 @@ def test_upgrade_undo_and_upgrade_again_on_a_file_database(tmp_path: Path) -> No
         db.rollback()
 
         result.backup_path.unlink()  # named to the second, so a second upgrade could want the same name
-        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 234
+        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 235
         assert _facts(db) == point_one
         assert NOTE_INDEX in _indexes(db) and not OLD_INDEXES & _indexes(db)
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

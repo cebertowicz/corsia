@@ -15,13 +15,21 @@ ignores, such as SIGHUP under ``nohup``, starts out ignored in the child too.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import signal
 import socket
 import subprocess
 import threading
 from asyncio.base_subprocess import BaseSubprocessTransport
 from collections.abc import Callable
 from typing import Any
+
+import psutil
+
+from infra.process_group import OwnedProcessGroup
+
+log = logging.getLogger(__name__)
 
 
 def _launch(argv: list, options: dict[str, Any]) -> subprocess.Popen:
@@ -53,6 +61,8 @@ class _Child:
         self.launched: asyncio.Future[subprocess.Popen] = loop.create_future()
         self.exited: asyncio.Future[int] = loop.create_future()
         self.transport: _LaunchedTransport | None = None
+        # The program's own group, bound while the launch is still its id; None unless the launch led one.
+        self.family: OwnedProcessGroup | None = None
         # A daemon, so a child that outlives the server does not hold up the server's exit.
         threading.Thread(target=self._run, args=(argv, options), name="child-process", daemon=True).start()
 
@@ -62,10 +72,26 @@ class _Child:
         except BaseException as error:  # handed to the caller, whatever it is
             self._on_loop(self.launched.set_exception, error)
             return
+        self._own_group(popen, options)
         self._on_loop(self.launched.set_result, popen)
         _wait_for_exit(popen)
         if not self._on_loop(self._reap, popen):
             popen.wait()
+
+    def _own_group(self, popen: subprocess.Popen, options: dict[str, Any]) -> None:
+        """Bind the program's own process group here, while this launch is certainly its leader.
+
+        Only a launch that asked for ``start_new_session`` leads a group of its own; any other launch
+        shares the launcher's group, whose id must never be signalled. Binding now keeps a cancelled
+        caller from ever signalling an id another process may have taken by the time it acts.
+        """
+        if os.name != "posix" or not options.get("start_new_session"):
+            return
+        try:
+            self.family = OwnedProcessGroup(popen.pid)
+        except Exception as error:  # a failed binding must never strand the launch; the single kill still applies
+            log.warning("child_launch: could not bind the process group of pid %s: %r", popen.pid, error)
+            self.family = None
 
     def _on_loop(self, call: Callable[..., Any], *args: Any) -> bool:
         try:
@@ -101,11 +127,30 @@ class _Child:
             return self.launched.result()
         if self.launched.exception() is None:
             popen = self.launched.result()
-            popen.kill()
+            self._stop_started(popen)
             for pipe in (popen.stdin, popen.stdout, popen.stderr):
                 if pipe is not None:
                     pipe.close()
         raise cancelled
+
+    def _stop_started(self, popen: subprocess.Popen) -> None:
+        """Kill the started program: its whole group where the launch led one, the process alone otherwise.
+
+        A launch that led its own group kills the group, so a cancelled launch of it leaves nothing of
+        the program running: the program's children die with it, and the binding taken at launch proves
+        the id is still the leader's, so no other group is signalled. A launch that shared the launcher's
+        group kills only the new process; that group is not this launch's to kill, and its children can
+        be left. A group the system refuses, or one that no longer matches, falls back to killing the
+        new process alone with the refusal logged: popen is this launch's own child, and killing it by
+        pid does nothing once it has been collected.
+        """
+        if self.family is not None:
+            try:
+                self.family.send(signal.SIGKILL)
+                return
+            except (RuntimeError, OSError, psutil.Error) as error:
+                log.warning("child_launch: the group kill of pid %s failed (%r); killing the process alone", popen.pid, error)
+        popen.kill()
 
 
 def _wait_for_exit(popen: subprocess.Popen) -> None:
@@ -159,6 +204,10 @@ async def _subprocess_exec(
     try:
         await waiter
     except BaseException:
+        # A cancel here lands while the pipes are connected; transport.close() would kill only the
+        # leader, so stop the program the same way wait_launched does. Also when the leader has already
+        # exited: what it started can still be running in its group (#4909).
+        child._stop_started(popen)
         transport.close()
         await transport._wait()
         raise

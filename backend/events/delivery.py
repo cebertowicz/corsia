@@ -11,7 +11,7 @@ from loguru import logger
 
 from automation.continuation.models import StaleContinuation
 from infra.input_admission import accept_thread_input
-from infra.database import write_transaction
+from infra.database import get_db, write_transaction
 from infra.queries import get_thread, thread_is_available
 from infra.send_service import SendRejected, send_thread_input
 from infra.send_types import InputReceipt
@@ -154,8 +154,15 @@ async def deliver_to_thread(
     delivery_id: str | None = None,
     chip: str | None = None,
     notice: str | None = None,
+    resend_failed: bool = False,
 ) -> bool:
-    """Accept, visibly project, and drive one routed event exactly once."""
+    """Accept, visibly project, and drive one routed event exactly once.
+
+    A repeated event whose first input failed is refused with that failure.
+    ``resend_failed`` is for a caller that may send the same event again later:
+    it goes out as a new input once the agent has run, unless a Retry in the
+    chat already sent it (``_id_to_send``).
+    """
     thread_row = get_thread(thread_id)
     if not thread_is_available(thread_row):
         logger.error("event-routing: owning task {} is unavailable", thread_id)
@@ -163,15 +170,21 @@ async def deliver_to_thread(
     try:
         from automation.continuation.validity import condition_for_event
 
+        message_id = _event_idempotency_key(internal_event, summary, details, delivery_id=delivery_id)
+        if resend_failed:
+            from infra.db_async import run_in_db
+
+            next_id = await run_in_db(_id_to_send, thread_id, message_id)
+            if next_id is None:
+                return True
+            message_id = next_id
         await send_thread_input(
             thread_id,
             thread_row,
             format_event_input(internal_event, summary, details, notice=notice),
             role="system",
             metadata=_event_metadata(internal_event, summary, details, None, chip),
-            idempotency_key=_event_idempotency_key(
-                internal_event, summary, details, delivery_id=delivery_id,
-            ),
+            idempotency_key=message_id,
             native_mode="event",
             continuation=condition_for_event(internal_event, details),
         )
@@ -239,6 +252,46 @@ def _event_idempotency_key(
         identity["delivery_id"] = delivery_id
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return "event:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _id_to_send(thread_id: str, message_id: str) -> str | None:
+    """The id to send an event under: its own, or the next one while that input is ``failed``.
+
+    ``failed`` means proved not written, so the agent never read it. The next id is named by
+    the failed one, so asking again returns the same id and never sends twice. A failed input
+    is replaced only after a Turn that started later completed: without that, an agent that
+    cannot run would gain a failed input at every retry. A cancelled one was stopped on purpose.
+
+    A Retry in the chat sends a copy and leaves the input ``failed``, so the newest copy speaks
+    for it: None when that copy was accepted, and nothing is left to send.
+    """
+    from infra.delivery_retry import retry_id
+
+    def read(input_id: str) -> sqlite3.Row | None:
+        # In any thread: a notice for the CORSIA agent keeps its id when another agent takes that role.
+        return db.execute("SELECT created_at,delivery_state FROM messages WHERE id=?", (input_id,)).fetchone()
+
+    db = get_db()
+    try:
+        ran = db.execute(
+            "SELECT started_at FROM active_turns WHERE thread_id=? AND status='completed' "
+            "ORDER BY turn_order DESC LIMIT 1", (thread_id,),
+        ).fetchone()
+        while (attempt := read(message_id)) is not None and attempt["delivery_state"] == "failed":
+            copy_id = retry_id(message_id)
+            while (copy := read(copy_id)) is not None:
+                attempt, copy_id = copy, retry_id(copy_id)
+            if attempt["delivery_state"] not in {"failed", "cancelled"}:
+                return None
+            if (
+                attempt["delivery_state"] == "cancelled"
+                or ran is None or ran["started_at"] <= attempt["created_at"]
+            ):
+                break
+            message_id = "event:" + hashlib.sha256(message_id.encode()).hexdigest()
+        return message_id
+    finally:
+        db.close()
 
 
 def thread_exists_and_active(thread_id: str, *, db=None) -> bool:

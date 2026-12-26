@@ -27,6 +27,8 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
     token_sums = ", ".join(
         ["coalesce(sum(u.records),0) AS records"] +
         [f"coalesce(sum(u.{bucket}),0) AS {bucket}" for bucket in TOKEN_BUCKETS] +
+        # Dollars only: the 1-hour part of the write bucket, priced, never output.
+        ["coalesce(sum(u.cache_creation_1h_tokens),0) AS cache_creation_1h_tokens"] +
         [f"coalesce({token_classes[name]},0) AS {alias}" for name, alias in
          (("input", "prompt"), ("output", "completion"),
           ("cache_write", "cache_write"), ("cache_read", "cache_read"))]
@@ -39,6 +41,7 @@ def read_usage_by_kind(db: sqlite3.Connection, user_id: str, since: str, until: 
     # joins onto those few groups instead of onto every summary row.
     shape = "u.model,u.context_manifest_id,u.admission,u.input_tier,u.idle_hours"
     summed = ",".join(f"sum(u.{column}) AS {column}" for column in ("records", *TOKEN_BUCKETS, "fresh_tokens"))
+    summed += ",sum(CASE WHEN u.admission='ok' THEN u.cache_creation_1h_tokens ELSE 0 END) AS cache_creation_1h_tokens"
     shapes_sql = (
         "WITH user_threads AS (SELECT id FROM threads WHERE user_id=:user_id), "
         f"scoped AS (SELECT {KIND_CASE} AS kind,{shape},{summed} "

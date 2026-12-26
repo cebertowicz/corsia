@@ -40,11 +40,9 @@ def _open_child_work(db, *, child="child"):
 def _retire_thread(db, thread_id: str, *, lifecycle_state: str, purged: bool = False):
     """Match each lifecycle_state's real row shape, not a convenient stand-in.
 
-    Production purge (``core/thread_lifecycle.py::_apply_purge``) sets
-    ``lifecycle_state='purged'`` and ``purged_at`` but never touches
-    ``archived_at``. A purged row must therefore leave ``archived_at`` NULL
-    so the reachability predicate is actually decided by ``purged_at``, not
-    by an ``archived_at`` value no real purge would ever write.
+    Earlier releases purged a thread by setting ``lifecycle_state='purged'`` and
+    ``purged_at``, and such rows remain. A purged row here leaves ``archived_at``
+    NULL so the reachability predicate is actually decided by ``purged_at``.
     """
     db.execute(
         "UPDATE threads SET lifecycle_state=?, archived_at=?, purged_at=? WHERE id=?",

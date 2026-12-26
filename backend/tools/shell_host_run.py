@@ -61,7 +61,7 @@ async def _item_socket(
         socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
         socket_path = socket_dir / "v"
         await stack.enter_async_context(given_items(socket_path, run, peer=in_command(consumed.permit_id)))
-        client_dir = install_client(stack, thread_id, "command-client-")
+        client_dir = await install_client(stack, thread_id, "command-client-")
         yield {**env, GIVEN_SOCKET_ENV: str(socket_path), "PATH": os.pathsep.join(
             part for part in (str(client_dir), env.get("PATH", "")) if part)}
 

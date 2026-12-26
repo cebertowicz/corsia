@@ -628,7 +628,7 @@ def test_a_local_only_pending_batch_is_refused_as_a_whole_and_reported_once(isol
 def test_tagged_reply_context_is_bounded_and_not_an_item(isolated_db):
     from plans.feedback_items import feedback_item_counts
     from plans.feedback_nodes import item_blocks
-    from plans.person_input import WORDS_MAX_BYTES
+    from plans.person_input import THREAD_CONTEXT_MAX_BYTES
 
     db = get_db()
     for name in ("owner", "first", "second", "recipient"):
@@ -652,7 +652,7 @@ def test_tagged_reply_context_is_bounded_and_not_an_item(isolated_db):
     db.execute("UPDATE doc_comments SET body=? WHERE id=?", ("é" * 2000, prior["id"]))
     item.pop("thread_context")
     comment_recipients.prepare_notification(db, [item], "recipient")
-    assert len(item["thread_context"].encode()) <= WORDS_MAX_BYTES
+    assert len(item["thread_context"].encode()) <= THREAD_CONTEXT_MAX_BYTES
     assert '2 earlier comments not shown; read them all with doc_comments_list' in item["thread_context"]
     assert '- Second:' not in item["thread_context"]
     assert 'Feedback: Actionable text' in item_blocks({"author_kind": "agent"}, [item])

@@ -15,36 +15,77 @@ from registry.path_cards import reference_cards, targets
 
 #: FK4, approved file keep and cleanup design, project owner's decision 2026-12-01: how long a shown link keeps a file.
 _KEEP_PERIOD = timedelta(days=90)
+#: How many rowids one read covers. While a read lasts, the database's checkpoint cannot pass it.
+_RANGE = 2_000
 _WINDOW = "m.role='assistant' AND julianday(m.created_at)>julianday(?)"
 _COLUMNS = f"m.id,m.created_at,{VISIBLE_CONTENT} AS text,t.user_id,t.project_id"
 
 
 def catch_up_message_links(db, now: datetime) -> None:
-    """Advance the message cursor only once all marks through this snapshot commit.
+    """Keep the files of the messages since the cursor, a short range of rowids at a time.
+
+    The cursor moves past a range only once all its marks commit, so a run that
+    stops carries on from the last finished range.
 
     A Focus fallback can promote an older message behind the cursor. The durable
     update state records the promotion even after a replacement removes the visible
-    update row. Recheck those promotions for the original message's Keep period.
+    update row. Recheck those promotions for the original message's Keep period,
+    after the messages, so one promoted while they were read is found too.
     """
-    previous = load_state(db).get("message_catchup", {})
     lower = (now - _KEEP_PERIOD).isoformat()
-    bounds = db.execute(
-        "SELECT (SELECT MAX(rowid) FROM messages), (SELECT MAX(rowid) FROM message_update_state), "
-        "(SELECT id FROM messages ORDER BY rowid DESC LIMIT 1)"
-    ).fetchone()
-    after, previous_id = previous.get("message", [0, None])
-    # Deleting the last messages can recycle their SQLite rowids. Recheck the
-    # bounded Keep period if that happened, rather than pass over a new row.
-    if after and not db.execute("SELECT 1 FROM messages WHERE rowid=? AND id=?", (after, previous_id)).fetchone():
-        after = 0
-    through = bounds[0] or 0
-    _new_messages(db, lower, after, through)
-    first = _first_promotable(db, lower, previous.get("promotion"))
-    _promotions(db, lower, after, first[0], bounds[1] or 0)
+    while (last := _last_message(db)) and not _read_through(db, lower, last):
+        pass
+    first = _first_promotable(db, lower, load_state(db).get("message_catchup", {}).get("promotion"))
+    through = db.execute("SELECT MAX(rowid) FROM message_update_state").fetchone()[0] or 0
+    for start in range(first[0], through + 1, _RANGE):
+        _promotions(db, lower, start, min(start + _RANGE - 1, through))
     with write_transaction(db, scope="file_cleanup_message_catchup") as connection:
         state = load_state(connection)
-        state["message_catchup"] = {"message": [through, bounds[2]], "promotion": first}
+        state["message_catchup"] = {"message": [0, None], **state.get("message_catchup", {}), "promotion": first}
         save_state(connection, state)
+
+
+def _last_message(db) -> tuple[int, str] | None:
+    row = db.execute("SELECT rowid,id FROM messages ORDER BY rowid DESC LIMIT 1").fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def _is_message(db, rowid: int, message_id: str | None) -> bool:
+    return db.execute("SELECT 1 FROM messages WHERE rowid=? AND id=?", (rowid, message_id)).fetchone() is not None
+
+
+def _read_through(db, lower: str, last: tuple[int, str]) -> bool:
+    """Read from the cursor through the ``last`` message; False when that one was deleted meanwhile."""
+    after, message_id = load_state(db).get("message_catchup", {}).get("message", [0, None])
+    # Deleting the last messages can recycle their SQLite rowids. Recheck the
+    # bounded Keep period if that happened, rather than pass over a new row.
+    if after and not _is_message(db, after, message_id):
+        after = 0
+    while after < last[0]:
+        through = min(after + _RANGE, last[0])
+        _new_messages(db, lower, after, through)
+        if not _advance(db, through, last):
+            return False
+        after = through
+    return True
+
+
+def _advance(db, through: int, last: tuple[int, str]) -> bool:
+    """Move the cursor to the newest message up to ``through``, all of whose marks are written.
+
+    Not when the ``last`` message is gone. While it exists every new message comes after
+    it; without it a new one can take a rowid of a range already read.
+    """
+    with write_transaction(db, scope="file_cleanup_message_cursor") as connection:
+        if not _is_message(connection, *last):
+            return False
+        row = connection.execute(
+            "SELECT rowid,id FROM messages WHERE rowid<=? ORDER BY rowid DESC LIMIT 1", (through,)).fetchone()
+        if row is not None:
+            state = load_state(connection)
+            state["message_catchup"] = {**state.get("message_catchup", {}), "message": [row[0], row[1]]}
+            save_state(connection, state)
+    return True
 
 
 def _new_messages(db, lower: str, after: int, through: int) -> None:
@@ -70,22 +111,23 @@ def _first_promotable(db, lower: str, previous: list | None) -> list:
     return [row[0], row[1]] if row else [first, message_id]
 
 
-def _promotions(db, lower: str, last_message: int, first: int, through: int) -> None:
+def _promotions(db, lower: str, first: int, through: int) -> None:
     _keep_linked(
         db,
         f"SELECT {_COLUMNS} FROM message_update_state s "
         f"JOIN messages m ON m.id=s.message_id AND m.thread_id=s.thread_id {VISIBLE_CONTENT_JOIN} "
         "JOIN threads t ON t.id=m.thread_id "
         "WHERE s.rowid>=? AND s.rowid<=? AND s.update_kind='reminder_fallback' "
-        f"AND m.rowid<=? AND {_WINDOW} ORDER BY s.rowid",
-        (first, through, last_message, lower),
+        f"AND {_WINDOW} ORDER BY s.rowid",
+        (first, through, lower),
     )
 
 
 def _keep_linked(db, sql: str, parameters: tuple) -> None:
-    """Keep the files these messages name. The read ends before the first write, holding only messages that name one."""
-    for row in [row for row in db.execute(sql, parameters) if targets(row["text"] or "")]:
-        _keep_message(db, row)
+    """Keep the files these messages name. The read ends before any text is searched and before the first write."""
+    for row in db.execute(sql, parameters).fetchall():
+        if targets(row["text"] or ""):
+            _keep_message(db, row)
 
 
 def _keep_message(db, row) -> None:

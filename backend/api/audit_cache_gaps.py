@@ -70,15 +70,14 @@ with r the model's read rate over input.
   both.
 
 Weights relative to fresh input come from each Anthropic row of
-``llm.list_prices`` (5-minute write and read over input); the 1-hour write
-at 2.0 is an assumption, because the price table has no 1-hour row. A Claude
+``llm.list_prices`` (1-hour write, 5-minute write and read over input). A Claude
 Code row records the alias it was called with, not the model that served it,
 so the formula is reported as its lowest and highest value across the list's
 rows (``api.audit_cache_gaps_fold``).
 
 Caveats the report states: a row's time is when the finished call was
 recorded and gaps run end to end, so calls near 5 or 60 minutes can land one
-bin high; which cache life was in force is not recorded; the first call in
+bin high; which cache life was in force is not read here; the first call in
 the window looks back 60 minutes and reads as over 60 minutes when the
 lookback holds no previous call; call run time is not available because call
 start is not stored for Claude Code.
