@@ -14,7 +14,8 @@ or a written-out newline, tab or carriage-return escape.
 
 The one capture group isolates the segment after the prefix so callers can
 classify it (e.g. an ellipsis placeholder) without re-deriving the prefix
-length as a second, separately-maintained literal.
+length as a second, separately-maintained literal. It ends at a backslash, so
+an escape written out after a name is not read as part of the name.
 """
 
 from __future__ import annotations
@@ -22,5 +23,5 @@ from __future__ import annotations
 import re
 
 HOME_PATH_RE = re.compile(
-    r"(?:/Users/|(?:(?<![A-Za-z0-9.\-/])|(?<=file://)|(?<=\\[ntr]))/home/)([^/\s`)\"']+)"
+    r"(?:/Users/|(?:(?<![A-Za-z0-9.\-/])|(?<=file://)|(?<=\\[ntr]))/home/)([^/\s`)\"'\\]+)"
 )

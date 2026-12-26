@@ -75,6 +75,15 @@ def test_linux_home_placeholders_are_exempt():
     assert scan._home_dir_hits(text) == []
 
 
+@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\r"])
+def test_a_written_out_escape_is_not_part_of_the_name(escape):
+    """A placeholder stays exempt before an escape, and a real name still reports."""
+    assert scan._home_dir_hits(f"a{escape}" + "/home/user" + escape) == []
+    assert scan._home_dir_hits('"/Users/user' + escape + '"') == []
+    assert scan._home_dir_hits(f"a{escape}{_linux_home(escape)}") == [_linux_home()]
+    assert scan._home_dir_hits(_not_a_placeholder_home(escape)) == [_not_a_placeholder_home()]
+
+
 def test_check_private_names_reads_svg_files(tmp_path):
     """An SVG is text, and an editor can write the export path into it."""
     (tmp_path / "logo.svg").write_text(
