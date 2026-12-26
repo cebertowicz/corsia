@@ -41,6 +41,13 @@ test('Activity shows the shared browser for a guard step even when its thread ha
 	else await expect(pane.getByText('Type an address above')).toBeVisible({ timeout: 30_000 });
 	await page.waitForTimeout(1500);
 	if (!process.env.ACTIVITY_BASELINE) await expect(pane.getByText('Type an address above')).toBeVisible();
+	if (phone && !process.env.ACTIVITY_BASELINE) {
+		// With no page open there is nothing to type into, so a tap must not select the typing field and raise the keyboard.
+		const canvas = pane.locator('canvas[aria-label="Shared browser"]');
+		const box = (await canvas.boundingBox())!;
+		await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 4);
+		await expect(canvas).toBeFocused();
+	}
 	if (!process.env.ACTIVITY_BASELINE) {
 		// The steps rest folded in the bar under the browser; its question line opens them.
 		const line = pane.locator('.rb-dock-ask');
