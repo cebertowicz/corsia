@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
 from pydantic import BaseModel
 
 from infra.auth import is_person_session, require_user
@@ -17,6 +19,22 @@ from llm.providers import for_provider
 
 router = APIRouter(tags=["network-servers"])
 log = logging.getLogger(__name__)
+
+
+def _require_person_for(refused: tuple[str, str] | None, user: dict, server_id: str) -> None:
+    """Refuse an agent's write of a setting that is the signed-in person's, and log the attempt without its value.
+
+    The name comes from the caller, so the log quotes and escapes it and the header percent-encodes it.
+    ``corsia_api`` drops an error's body and shows an agent this header instead.
+    """
+    if refused is None or is_person_session(user):
+        return
+    name, reason = refused
+    logger.warning(
+        "model server setting refused: server={!r} name={!r} token_kind={} thread={}",
+        server_id, name, user.get("token_kind") or "unknown", user.get("thread_id") or "none",
+    )
+    raise HTTPException(403, detail=reason, headers={"X-Corsia-Agent-Remedy": quote(reason)})
 
 
 def _remember_managed_choice(server: dict, running: bool) -> None:
@@ -163,8 +181,7 @@ async def update_daemon_settings(server_id: str, body: dict, user: dict = Depend
     module = for_provider(server["provider"])
     if (reason := module.refused_setting(body)) is not None:
         raise HTTPException(400, detail=reason)
-    if not is_person_session(user) and (reason := module.person_only_setting(body)) is not None:
-        raise HTTPException(403, detail=reason)
+    _require_person_for(module.person_only_setting(body), user, server_id)
     result = await module.save_global_settings({"server_id": server_id}, body)
     emit_product_event(
         "model", "agent_settings", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
@@ -221,8 +238,7 @@ async def update_daemon_model_settings(
         raise HTTPException(400, detail="Body must be a non-empty JSON object")
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
-    if not is_person_session(user) and (reason := provider_module.person_only_model_setting(body)) is not None:
-        raise HTTPException(403, detail=reason)
+    _require_person_for(provider_module.person_only_model_setting(body), user, server_id)
     result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)

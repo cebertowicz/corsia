@@ -141,8 +141,9 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
-# Not changed through this route by anyone: where oMLX listens, and its sign-in switches.
-_LISTENER_FIELDS = {"host", "port", "tls_enabled", "tls_port"}
+# Not changed through this route by anyone: where oMLX listens (every tls_ setting included),
+# and its sign-in switches.
+_LISTENER_FIELDS = {"host", "port"}
 _SIGN_IN_FIELDS = {SKIP_AUTH_SETTING, "allow_unauthenticated_inference"}
 # What an agent may change: how much the server caches, how it takes requests, uses memory and
 # samples by default. Any other name takes the signed-in person: the folder the cache is written
@@ -165,7 +166,7 @@ def refused_setting(value: Any) -> str | None:
     for name, item in value.items():
         if _holds_key(name, item):
             return "Settings can't carry keys, tokens or passwords."
-        if str(name).casefold() in _LISTENER_FIELDS:
+        if str(name).casefold() in _LISTENER_FIELDS or str(name).casefold().startswith("tls_"):
             return "Where oMLX listens (host, port and TLS) can't be changed here."
         if str(name).casefold() in _SIGN_IN_FIELDS:
             return "oMLX's sign-in check can't be changed here."
@@ -174,31 +175,31 @@ def refused_setting(value: Any) -> str | None:
     return None
 
 
-def person_only_setting(body: dict) -> str | None:
-    """What to tell an agent whose server-wide settings body names a field only the person may change, else None."""
+def person_only_setting(body: dict) -> tuple[str, str] | None:
+    """The first server-wide setting in ``body`` only the person may change, with what to tell an agent, else None."""
     name = next((name for name in body if name not in _AGENT_FIELDS), None)
     if name is None:
         return None
-    return (
+    return name, (
         f"Only the signed-in person can change {name} on this server, and CORSIA has no screen for it. "
         f"An agent can change {', '.join(sorted(_AGENT_FIELDS))}."
     )
 
 
-def person_only_model_setting(value: Any) -> str | None:
-    """What to tell an agent whose model settings body lets the model run its own code, else None; checks nested values."""
+def person_only_model_setting(value: Any) -> tuple[str, str] | None:
+    """The setting that lets a model run its own code, with what to tell an agent, else None; checks nested values."""
     if isinstance(value, list):
-        return next((reason for item in value if (reason := person_only_model_setting(item))), None)
+        return next((refused for item in value if (refused := person_only_model_setting(item))), None)
     if not isinstance(value, dict):
         return None
     for name, item in value.items():
         if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
-            return (
+            return name, (
                 "Only the signed-in person can let a model run its own code. "
                 "CORSIA has no button for it, so use a model that doesn't need it."
             )
-        if (reason := person_only_model_setting(item)) is not None:
-            return reason
+        if (refused := person_only_model_setting(item)) is not None:
+            return refused
     return None
 
 

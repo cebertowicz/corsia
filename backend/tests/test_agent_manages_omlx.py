@@ -6,6 +6,7 @@ provider code and the admin sign-in are real.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from auth_fixtures import seed_account
 from omlx_admin_fixtures import KEY, omlx  # noqa: F401
+from service_log_fixtures import service_log  # noqa: F401
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -102,6 +104,9 @@ def test_a_server_wide_setting_is_saved_and_reads_back(client, omlx):  # noqa: F
     {"allow_unauthenticated_inference": True},
     {"tls_enabled": True},
     {"tls_port": 8443},
+    {"tls_cert_file": "/tmp/cert.pem"},
+    {"tls_key_file": "/tmp/server.pem"},
+    {"max_concurrent_requests": 3, "TLS_a_later_oMLX_adds": True},
 ])
 def test_settings_nobody_may_write_here_are_refused_before_oMLX(client, omlx, body):  # noqa: F811
     response = client.put(f"{BASE}/settings?token={_TOKEN}", json=body)
@@ -142,6 +147,33 @@ def test_an_agent_is_told_a_setting_is_the_persons_before_oMLX(client, omlx, bod
     assert "signed-in person" in response.json()["detail"]
     assert "max_concurrent_requests" in response.json()["detail"]
     assert omlx.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "body", "told"), [
+    (f"{BASE}/settings", {"model_fallback": True}, ("model_fallback", "signed-in person", "max_concurrent_requests")),
+    (f"{BASE}/settings", {"caf\u00e9\r\nx-other: 1": True}, ("caf\u00e9\r\nx-other: 1", "signed-in person")),
+    (f"{BASE}/models/m/settings", {"trust_remote_code": True}, ("signed-in person", "run its own code")),
+])
+async def test_the_agents_api_tool_says_why_and_the_attempt_is_logged(client, omlx, service_log, path, body, told):  # noqa: F811
+    """Agents reach these routes through ``corsia_api``, which drops an error's body."""
+    from infra.corsia_agent import set_corsia_agent
+    from infra.database import get_db
+    from tests.registry_helpers import make_thread
+    from tools.corsia_api import CorsiaApiTool
+
+    db = get_db()
+    agent = make_thread(db, prefix="conductor")
+    assert set_corsia_agent(agent, db=db)
+
+    answer = json.loads(await CorsiaApiTool().execute("PUT", path, body=body, _thread_id=agent))
+
+    assert answer["status"] == 403
+    assert all(words in answer["remedy"] for words in told), answer
+    assert omlx.requests == []
+    [line] = [line for line in service_log if "model server setting refused" in line]
+    assert agent in line and "ns-test" in line and "\n" not in line
+    assert repr(next(iter(body))) in line
 
 
 @pytest.mark.parametrize("body", _PERSONS_SETTINGS)
