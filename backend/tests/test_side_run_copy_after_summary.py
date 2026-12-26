@@ -496,6 +496,8 @@ async def test_a_codex_chat_too_full_to_copy_can_be_copied_after_its_summary(
         assert (await _last_send(chat.target)).rollout_bytes == len(through_next)
         _append(file, *pair[5:])
         through_pair = file.read_bytes()
+        # Only the opening send leaves a gap: after this step's receipt the copy is still the step before.
+        assert (await _last_send(chat.target)).rollout_bytes == len(through_next)
         _append(file, NEXT_REPLY)
         both = await _last_send(chat.target)
         assert (both.boundary.message_id, both.rollout_bytes) == ("r15", len(through_pair))
