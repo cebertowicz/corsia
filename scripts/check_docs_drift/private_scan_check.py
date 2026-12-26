@@ -65,8 +65,8 @@ from .owner_identity import OwnerProfileTokens, PhoneToken
 # the largest population of real leaks, because most real leaks in this repo
 # are in test fixtures: a realistic-looking `/Users/...` literal copied from
 # an actual local run into a fixture is exactly as public as anything else
-# `git ls-files` reports. Two things are exempt: a segment made entirely of
-# non-alphanumeric characters (an illustrative ellipsis, or a regex/pattern
+# `git ls-files` reports. Two things are exempt: a segment with no letter or
+# digit in any script (an illustrative ellipsis, or a regex/pattern
 # fragment quoting `HOME_PATH_RE`'s own shape -- neither can be a real
 # username), and a short, deliberate word list of generic placeholders with
 # no connection to any real identity. This list must never include a token
@@ -76,7 +76,7 @@ from .owner_identity import OwnerProfileTokens, PhoneToken
 # one of these words, not invent a new one -- new placeholder vocabulary is a
 # deliberate addition to this list, reviewed here, not an automatic pass.
 _PLACEHOLDER_SEGMENT_RE = re.compile(
-    r"^(?:[^a-zA-Z0-9]+|test|user|username|example|alice|you|me|home|runner"
+    r"^(?:[\W_]+|test|user|username|example|alice|you|me|home|runner"
     r"|x|someone|secret)$",
     re.IGNORECASE,
 )

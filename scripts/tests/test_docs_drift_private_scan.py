@@ -105,6 +105,31 @@ def test_a_written_out_character_code_is_part_of_the_name(prefix, name):
     assert scan._home_dir_hits(path + r"\n") == [path]
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\u674e\u660e",
+        "\u0418\u0432\u0430\u043d",
+        "\u0645\u062d\u0645\u062f",
+        "\u674e_\u660e",
+        "\u0661\u0662",
+    ],
+    ids=["chinese", "cyrillic", "arabic", "with-underscore", "arabic-digits"],
+)
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_name_in_any_script_is_found(prefix, name):
+    path = prefix + "/" + name
+
+    assert scan._home_dir_hits(f"{path}/src/app") == [path]
+
+
+@pytest.mark.parametrize("segment", ["...", "\u2026", "___", "[^", "<>", "*"])
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_segment_with_no_letter_or_digit_is_exempt(prefix, segment):
+    """An ellipsis or a pattern fragment is not a name in any script."""
+    assert scan._home_dir_hits(f"{prefix}/{segment}/src/app") == []
+
+
 def test_a_placeholder_word_before_an_escaped_space_is_not_the_whole_name():
     """A shell writes a folder name with a space as `First\\ Last`."""
     assert scan._home_dir_hits("/Users/" + r"test\ quinn/src") == ["/Users/" + "test\\"]
