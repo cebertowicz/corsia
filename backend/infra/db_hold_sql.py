@@ -26,7 +26,6 @@ class SqlCalls:
         self.longest, self.keyword = -1.0, "OTHER"
         self.gap, self._idle_since = 0.0, started
         self.running = False  # a call made from inside another is part of the outer one
-        self._commit_began = False
 
     def start(self) -> float:
         self.running = True
@@ -44,13 +43,16 @@ class SqlCalls:
             self.longest, self.keyword = elapsed, keyword if keyword in _KEYWORDS else "OTHER"
 
     def commit_began(self, started: float) -> None:
-        """The last gap ends where COMMIT starts; COMMIT has its own span."""
-        self.gap, self._commit_began = max(self.gap, started - self._idle_since), True
+        """A gap ends where COMMIT starts; COMMIT has its own span."""
+        self.gap = max(self.gap, started - self._idle_since)
+
+    def commit_ended(self, ended: float) -> None:
+        """What follows COMMIT is a gap of its own: after one that failed, the rollback."""
+        self._idle_since = ended
 
     def finish(self) -> None:
-        """A hold that never reached COMMIT runs its last gap to the hold's end."""
-        if not self._commit_began:
-            self.gap = max(self.gap, time.monotonic() - self._idle_since)
+        """The last gap runs to the hold's end."""
+        self.gap = max(self.gap, time.monotonic() - self._idle_since)
 
     def format(self) -> str:
         longest = f" sql_max={self.longest:.3f}s:{self.keyword}" if self.count else ""

@@ -60,15 +60,18 @@ def span(name: str) -> Iterator[None]:
         yield
         return
     spans = stack[-1]
+    calls = spans.calls if name == "commit" else None
     started = time.monotonic()
-    if name == "commit" and spans.calls is not None:
-        spans.calls.commit_began(started)
+    if calls is not None:
+        calls.commit_began(started)
     try:
         yield
     finally:
-        elapsed = time.monotonic() - started
+        ended = time.monotonic()
+        if calls is not None:
+            calls.commit_ended(ended)
         count, total = spans.get(name, (0, 0.0))
-        spans[name] = (count + 1, total + elapsed)
+        spans[name] = (count + 1, total + (ended - started))
 
 
 # One sampling of the hold's window: the process's getrusage reading, proc_rusage's
