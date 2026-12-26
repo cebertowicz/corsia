@@ -27,6 +27,7 @@ def _opened(paths: list[Path], thread_id: str | None, *, for_write: bool = False
     Judged from the workspace down, so a knowledge folder that is itself a link is judged too.
     """
     from core.context_links import judged_targets
+    from infra.project_repo_policy import list_registered_repo_policies
     from tools.sandbox_config import is_path_allowed
 
     workspace = KB_ROOT.parents[1]
@@ -37,7 +38,11 @@ def _opened(paths: list[Path], thread_id: str | None, *, for_write: bool = False
         path: target if target.is_dir() else target.parent
         for path, target in opened.items() if not target.is_relative_to(real_workspace)
     }
-    refused = {folder for folder in set(outside.values()) if not is_path_allowed(folder, for_write=for_write)}
+    policies = list_registered_repo_policies() if outside else []  # read once, however many folders there are
+    refused = {
+        folder for folder in set(outside.values())
+        if not is_path_allowed(folder, for_write=for_write, policies=policies)
+    }
     return {path: target for path, target in opened.items() if outside.get(path) not in refused}
 
 
@@ -51,9 +56,10 @@ def _require_folder(opened: dict[Path, Path]) -> Path:
 
 def _search_root(category: str | None, thread_id: str | None) -> tuple[Path, Path] | None:
     """The folder to read and where it leads, or None when it is missing or closed to this thread."""
-    _require_folder(_opened([KB_ROOT], thread_id))
     folder = KB_ROOT / category if category else KB_ROOT
-    target = _opened([folder], thread_id).get(folder)
+    opened = _opened([KB_ROOT, folder], thread_id)
+    _require_folder(opened)
+    target = opened.get(folder)
     return (folder, target) if target is not None and target.exists() else None
 
 

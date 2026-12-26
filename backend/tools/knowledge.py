@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 from typing import Any
+
+from loguru import logger
 
 from tools.base import Tool
 
@@ -76,9 +79,16 @@ class WriteKnowledgeTool(Tool):
             )
         except ValueError as e:
             return f"Error: {e}"
-        except OSError as e:  # its text can name the place a linked folder leads to
-            reason = e.strerror or "its file or folder isn't an ordinary one, or was changed just now"
-            return f"Error writing knowledge entry: {reason}. Try again, or save under another title."
+        except OSError as e:  # its text can name the place a linked folder leads to, so only the reason is given
+            cause = e if e.strerror else e.__cause__  # the file helpers put their own error around the real one
+            reason = cause.strerror if isinstance(cause, OSError) else None
+            logger.warning(f"KB entry save failed in {category}: {reason or type(e).__name__}")
+            if reason and cause.errno not in (errno.ELOOP, errno.ENOTDIR):  # those two mean a link or a file is in the way
+                return f"Error writing knowledge entry: {reason}, at the entry's file or its folder under memory/kb."
+            return (
+                "Error writing knowledge entry: its file or folder isn't an ordinary one, or was changed just now. "
+                "Try again, or save under another title."
+            )
         except Exception as e:
             return f"Error writing knowledge entry: {e}"
 

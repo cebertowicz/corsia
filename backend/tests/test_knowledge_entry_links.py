@@ -11,6 +11,7 @@ import pytest
 
 from infra.tool_result_errors import is_error_result
 from memory import knowledge_base
+from tests.event_routing_helpers import statements
 from tests.test_context_folder_links import ALPHA_AGENT, folders, read_only, world  # noqa: F401
 from tools.knowledge import ListKnowledgeTool, SearchKnowledgeTool, WriteKnowledgeTool
 
@@ -343,6 +344,88 @@ async def test_no_log_or_failed_save_names_where_a_link_leads(folders, kb, searc
     assert "load failed" in "".join(logged)
     for told in ("moved-facts", str(away), "missing.md"):
         assert told not in "".join(logged)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write a read-only file")
+@pytest.mark.parametrize(("closed", "title", "category"), [
+    ("facts/own.md", "Own", "facts"), ("facts", "New", "facts"), (".", "New", "entities"),
+], ids=["entry", "category", "knowledge_folder"])
+async def test_a_save_without_permission_says_so(folders, kb, closed, title, category):  # noqa: F811
+    from loguru import logger
+
+    logged = []
+    sink = logger.add(logged.append, level="WARNING")
+    mode = (kb / closed).stat().st_mode
+    (kb / closed).chmod(mode & ~0o222)
+    try:
+        reply = await _save(title, category)
+    finally:
+        (kb / closed).chmod(mode)
+        logger.remove(sink)
+
+    assert is_error_result(reply)
+    assert reply == "Error writing knowledge entry: Permission denied, at the entry's file or its folder under memory/kb."
+    assert f"save failed in {category}: Permission denied" in "".join(logged)
+    assert str(kb) not in "".join(logged) and str(kb.resolve()) not in "".join(logged)
+
+
+@pytest.mark.parametrize("swapped", ["entry", "category"])
+async def test_a_save_stopped_by_a_new_link_says_to_try_again(folders, kb, monkeypatch, swapped):  # noqa: F811
+    away = _away(folders, "other_project")
+    (kb / "facts" / "linked.md").write_text(ENTRY, encoding="utf-8")
+    judge = knowledge_base.entry_target
+
+    def then_swapped(*args):
+        target = judge(*args)
+        _swap(kb, away, swapped)
+        return target
+
+    monkeypatch.setattr(knowledge_base, "entry_target", then_swapped)
+    reply = await _save("Linked")
+    assert is_error_result(reply) and "was changed just now. Try again" in reply and "/" not in reply
+
+
+@pytest.mark.parametrize("read", [_search, _list])
+async def test_the_database_reads_do_not_grow_with_the_folders(  # noqa: F811
+    folders, kb, searcher, monkeypatch, tmp_path, read,
+):
+    """None without a link. With one, two readings of what the agent may open: the folder, then its entries."""
+    from tools import sandbox_config
+
+    with statements() as plain:
+        await read()
+    assert plain == []
+
+    away = tmp_path / "allowed"
+    monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RW", [folders.workspace, away])
+    counts = []
+    for folder in range(12):
+        (away / str(folder)).mkdir(parents=True)
+        (away / str(folder) / "linked.md").write_text(ENTRY, encoding="utf-8")
+        if folder == 0:
+            (kb / "entities").symlink_to(away)
+        if folder in (0, 11):
+            with statements() as seen:
+                assert "Linked" in await read("entities")
+            counts.append(len(seen))
+            assert _fences(seen) == 2
+    assert counts[0] == counts[1]
+
+
+def _fences(seen: list[str]) -> int:
+    """How often the statements worked out what the agent may open."""
+    return sum("FROM threads WHERE project_id IS NULL" in text for text in seen)
+
+
+@pytest.mark.parametrize("read", [_search, _list])
+@pytest.mark.parametrize("category", [None, "facts"])
+async def test_a_linked_knowledge_folder_is_judged_twice_at_most(folders, kb, searcher, read, category):  # noqa: F811
+    """Once for the folder and the category together, and once for the entries."""
+    _move(kb, folders.workspace / "projects" / "alpha" / "moved")
+
+    with statements() as seen:
+        assert "Own entry" in await read(category)
+    assert _fences(seen) == 2
 
 
 async def test_an_entry_with_a_second_name_is_not_saved_over(folders, kb):  # noqa: F811
