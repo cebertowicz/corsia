@@ -152,24 +152,22 @@ class Engine:
 
 
 def _matches_any(path: str, globs: Iterable[str]) -> bool:
-    """Return True if `path` matches any of the given globs.
+    """Return True if `path`, or its file name alone, matches any of the globs.
 
-    Supports recursive globs plus basename fallbacks.
+    `*` also crosses folders, and each `**/` matches any number of folders,
+    none included. The answer is the same on every Python version.
     """
-    from pathlib import PurePosixPath
-
-    pure = PurePosixPath(path)
     basename = path.rsplit("/", 1)[-1]
-    for g in globs:
-        try:
-            if pure.full_match(g):  # py3.13+
-                return True
-        except (AttributeError, ValueError):
-            if g.startswith("**/") and fnmatch.fnmatch(path, g[3:]):
-                return True
-            simplified = g.replace("**/", "*/").replace("/**", "/*")
-            if fnmatch.fnmatch(path, simplified):
-                return True
-        if fnmatch.fnmatch(path, g) or fnmatch.fnmatch(basename, g):
-            return True
-    return False
+    return any(
+        fnmatch.fnmatch(path, form) or fnmatch.fnmatch(basename, form)
+        for g in globs
+        for form in _with_and_without_folders(g)
+    )
+
+
+def _with_and_without_folders(glob: str) -> list[str]:
+    """Return `glob` with each `**/` both kept and dropped; fnmatch needs a folder for a kept one."""
+    head, recursive, tail = glob.partition("**/")
+    if not recursive:
+        return [glob]
+    return [head + kept + rest for rest in _with_and_without_folders(tail) for kept in (recursive, "")]
