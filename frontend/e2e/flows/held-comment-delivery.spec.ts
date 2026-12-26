@@ -351,7 +351,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		if (!immediate) return;
 		// The same batch, marked as not delivered: the image viewer shows the failure and its Retry delivers it.
 		isolatedDb(["connection.execute(\"UPDATE doc_feedback_batches SET state='undelivered', undelivered_reason='delivery failed' WHERE artifact_id=?\", (sys.argv[2],))"], seeded.artifactId);
-		await page.reload();
+		await openDocument(page, seeded, width, false);
 		await openImage(page);
 		const retry = overlay(page).getByRole('button', { name: /^Retry/ });
 		await expect(retry).toHaveCount(1);
