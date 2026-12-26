@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.message_row import parse_meta
 
 _REASONING_REPRESENTATION_KINDS = frozenset({
     "reasoning_content",
@@ -265,22 +264,3 @@ def merge_reasoning_provenance_evidence(
     if blocks:
         merged["native_blocks"] = blocks
     return merged
-
-
-def reasoning_provenance_from_metadata(metadata: Any) -> dict[str, Any]:
-    """Read canonical provenance, returning ``unknown`` for legacy metadata."""
-    meta = parse_meta(metadata)
-    return normalize_reasoning_provenance(meta.get("reasoning_provenance"))
-
-
-def reasoning_content_for_typed_replay(metadata: Any) -> str | None:
-    """Return plaintext typed reasoning only when its provenance is explicit."""
-    meta = parse_meta(metadata)
-    provenance = reasoning_provenance_from_metadata(meta)
-    if (
-        provenance["representation_kind"] != "reasoning_content"
-        or provenance["source_harness"] == "unknown"
-        or provenance["source_provider"] == "unknown"
-    ):
-        return None
-    return _nonempty_string(meta.get("reasoning"))

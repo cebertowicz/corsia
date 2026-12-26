@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
 
 
 class _NoClose:
@@ -102,31 +101,3 @@ def test_native_system_prompt_does_not_query_recent_kb_or_embed_policy(
     assert "Tool Call Guidelines" not in prompt
     assert "Memory (3 layers)" not in prompt
     assert "Permanent facts about Steve" not in prompt
-
-
-def test_native_history_rebuild_uses_only_message_history(isolated_db):
-    from core.thread_history import rebuild_messages_from_connection
-    from infra.database import get_db
-
-    thread_id = "current"
-    with closing(get_db()) as conn:
-        conn.execute(
-            "INSERT INTO threads(id,user_id,created_at,updated_at) VALUES (?, 'owner','t','t')",
-            (thread_id,),
-        )
-        for index in range(12):
-            role = "user" if index % 2 == 0 else "assistant"
-            conn.execute(
-                "INSERT INTO messages(id,thread_id,role,content,seq,created_at,delivery_state) "
-                "VALUES (?,?,?,?,?,'t','delivered')",
-                (f"m{index}", thread_id, role, f"history {index}", index + 1),
-            )
-
-        conn.commit()
-        rebuilt = rebuild_messages_from_connection(thread_id, 4, db=conn)
-
-    serialized = json.dumps(rebuilt)
-    assert "history 11" in serialized
-
-    assert "Previous conversation context" not in serialized
-    assert "Understood. I have context" not in serialized

@@ -31,7 +31,7 @@ class CommentCreate(BaseModel):
     region: dict | None = None
     diagram_source: str | None = None
     # Required: the browser sends the person's stored lane with every comment; a missing one is a 422, never a silent lane.
-    # Image-region comments always become image-held server-side; callers may only choose the document lane.
+    # An image-region comment asked for as document-held is queued as image-held server-side; callers never name that lane.
     delivery_policy: PersonDocumentLane
 
     @field_validator("client_id")
