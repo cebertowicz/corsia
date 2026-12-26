@@ -23,18 +23,18 @@ def _active_rows(db, node_id: str | None = None):
     node_filter = " AND n.id=?" if node_id is not None else ""
     return db.execute(
         # The watchdog measures from selection: a task active for hours but
-        # selected just now has had no time to run. An owner whose chat was
-        # archived on purpose or purged refuses every wake, so it is no candidate.
+        # selected just now has had no time to run.
         """SELECT n.id, n.revision, n.watchdog_budget_seconds,
                   a.id AS attempt_id, a.executor_thread_id,
-                  a.selected_at AS active_since
+                  a.selected_at AS active_since,
+                  """ + thread_available_sql("t") + """ AS owner_available
            FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
            JOIN plan_node_attempts a ON a.node_id=n.id
              AND a.released_at IS NULL
              AND a.requirements_revision=n.requirements_revision
            JOIN threads t ON t.id=a.executor_thread_id
            WHERE n.state='active' AND n.archived_at IS NULL
-             AND p.state='active' AND """ + thread_available_sql("t") + node_filter,
+             AND p.state='active'""" + node_filter,
         (node_id,) if node_id is not None else (),
     ).fetchall()
 
@@ -122,6 +122,10 @@ class WatchdogSource:
                 (row["id"], dedupe_key),
             ).fetchone() is not None:
                 continue
+            # A chat archived on purpose, or purged, refuses every wake. Its cycle is
+            # settled unsent rather than left out: left out, a chat brought back would
+            # get each cycle it missed, one a sweep.
+            available = bool(row["owner_available"])
             requests.append(
                 TriggerRequest(
                     kind=self.kind,
@@ -129,7 +133,8 @@ class WatchdogSource:
                     scope_id=_scope(thread_id, db),
                     subject_id=row["id"],
                     transition=transition,
-                    reason="watchdog_due",
+                    outcome=None if available else "suppressed",
+                    reason="watchdog_due" if available else "owner_unavailable",
                     details={
                         "node_id": row["id"],
                         "node_revision": row["revision"],
