@@ -227,6 +227,14 @@ describe('setup local row switch', () => {
 		expect(stop).toHaveBeenCalledOnce();
 	});
 
+	it('keeps a failed stop on the downloading row until the person is asked again', () => {
+		const failed = downloadingRow({ cloudReady: true, stopFailed: true });
+		expect(failed).toMatchObject({ error: true, detail: 'Couldn’t cancel the local model download. Try again.', toggle: { on: true, held: false } });
+		const asking = downloadingRow({ cloudReady: true, stopFailed: true, confirmingStop: true });
+		expect(asking.error).toBeUndefined();
+		expect(asking.detail).toMatch(/^Stop downloading the local model\?/);
+	});
+
 	it('turns a ready local model off through the local server only once a cloud provider is ready', () => {
 		const turnOff = vi.fn();
 		const held = setupLocalRow({ ...actions(), pick: null, eligible: true, downloading: false, ready: true, startError: '', turnOff });

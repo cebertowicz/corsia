@@ -16,6 +16,8 @@ export type LocalRowInput = {
 	confirmingStop?: boolean;
 	/** Turning the Ready model off failed; the reference the service logged it under, if any. */
 	turnOffFailed?: { reference?: string };
+	/** Stopping the download failed, so it is still running. */
+	stopFailed?: boolean;
 	start: () => void; stop: () => void; check: () => void;
 	confirmStop?: (asking: boolean) => void; turnOff?: () => void;
 };
@@ -23,6 +25,7 @@ export type LocalRowInput = {
 const LOCAL_FAILURE_STATES = new Set(['failed', 'setup_failed', 'start_failed']);
 export const LOCAL_HELD_DOWNLOADING = 'CORSIA is downloading the local model so setup can continue. To turn it off, sign in to a subscription (Back to Your subscriptions) or add an API provider first.';
 export const LOCAL_HELD_READY = 'CORSIA needs the local model to continue setup. To turn it off, sign in to a subscription (Back to Your subscriptions) or add an API provider first.';
+export const LOCAL_STOP_FAILED = 'Couldn’t cancel the local model download. Try again.';
 export const localTurnOffFailed = (ref?: string) => `CORSIA couldn’t turn off the local model. ${failureAction('Turn it off again', ref)}`;
 
 /** How much of the download is on disk, in GB, or null when the size or progress is unknown. */
@@ -37,7 +40,7 @@ export type LocalRow = AiRow & { phase: LocalPhase };
 
 /** Present one local lifecycle and one cause-specific recovery action. */
 export function setupLocalRow(input: LocalRowInput): LocalRow {
-	const { source, pick, eligible, downloading, preparing = false, ready, startError, startFix, startReference, freeDisk, cloudReady = false, confirmingStop = false, turnOffFailed, start, stop, check, confirmStop, turnOff } = input;
+	const { source, pick, eligible, downloading, preparing = false, ready, startError, startFix, startReference, freeDisk, cloudReady = false, confirmingStop = false, turnOffFailed, stopFailed = false, start, stop, check, confirmStop, turnOff } = input;
 	const row = { key: 'omlx', name: 'Local model' };
 	const at = (phase: LocalPhase) => ({ ...row, phase });
 	const model = pick?.model?.name ?? source?.settings_download?.name ?? 'Local model';
@@ -60,7 +63,7 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 			return { ...at('downloading'), meta, toggle, detail: `Stop downloading the local model? ${gb === null ? 'Everything' : `The ${gb} GB`} downloaded so far is deleted.`,
 				confirm: [{ label: 'Stop download', run: () => { confirmStop?.(false); stop(); } }, { label: 'Keep downloading', run: () => confirmStop?.(false) }] };
 		}
-		return { ...at('downloading'), meta, toggle };
+		return { ...at('downloading'), meta, toggle, detail: stopFailed ? LOCAL_STOP_FAILED : undefined, error: stopFailed };
 	}
 	// Downloaded, and its server was turned off: the switch turns it back on.
 	if (source?.reason_code === 'not_running' && source.local_state === 'stopped') {
