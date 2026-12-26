@@ -65,16 +65,16 @@ export interface ActivityDocumentDetail {
 export type ActivityPlace = 'today' | 'later';
 
 /**
- * Who put an item where it is and why, as the read gives it. `by`: the person, the ranking lead, the asking agent, or
- * the agent that set its own work aside. `reason`: `today`, `until` (a day ahead), `back_today` (his day is today),
- * `set_aside`, `due` (the asker's day), `overdue`, `agent_later` or `pulled_up`. `date` is a `YYYY-MM-DD` day in the
- * person's zone; `note` is the lead's reason, or the agent's name (and reason) for `agent_later`.
+ * Who put an item where it is (`by`; `agent`: one that set its own work aside) and why. `reason`: `today`, `until`
+ * (a day ahead), `back_today` (his day is today), `set_aside`, `due` (the asker's day), `overdue`, `agent_later` or
+ * `pulled_up`. `date`: a `YYYY-MM-DD` day in the person's zone. `note`: the lead's reason, or the agent's. `name`: the lead's.
  */
 export interface ActivityPlaceReason {
 	by: 'person' | 'lead' | 'asker' | 'agent' | null;
 	reason: string | null;
 	date?: string;
 	note?: string;
+	name?: string;
 }
 
 export interface ActivityQueueItem {

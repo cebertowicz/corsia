@@ -175,8 +175,8 @@ def no_documents(_references: set[str]) -> dict[str, str]:
     return {}
 
 
-#: The parts of a row that quote whoever ranked or placed it: the part, its writer's id, its text.
-_REASONS = (("rank", "ranked_by", "reason"), ("place_reason", "written_by", "note"))
+#: The parts of a row that quote whoever ranked or placed it: the part, its writer's id, its texts.
+_REASONS = (("rank", "ranked_by", ("reason",)), ("place_reason", "written_by", ("note", "name")))
 
 
 def for_activity(
@@ -207,9 +207,9 @@ def for_activity(
             if hidden := agents.get(row["key"]):
                 named = [hidden.get(label, label) for label in row["detail"]["agents"]]
                 row = {**row, "detail": {**row["detail"], "agents": named}}
-            for part, by, text in _REASONS:
+            for part, by, texts in _REASONS:
                 if words := chats.get(str((row.get(part) or {}).get(by))):
-                    row = {**row, part: {**row[part], text: words}}
+                    row = {**row, part: {**row[part], **{text: words for text in texts if text in row[part]}}}
         out.append(row)
     return out
 

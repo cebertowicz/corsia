@@ -37,6 +37,16 @@ def counts(db, artifact_id: str, user_id: str) -> tuple[int, int]:
     return counts_many(db, [artifact_id], user_id).get(artifact_id, (0, 0))
 
 
+def newest_directed(db, artifact_ids, user_id: str) -> dict[str, str]:
+    """Each document's newest item to the person, read or not, as a value that changes when one arrives."""
+    if not artifact_ids:
+        return {}
+    return {str(row[0]): str(row[1]) for row in db.execute(
+        f"SELECT item.artifact_id, MAX(item.created_at || ' ' || item.id) {_DIRECTED} GROUP BY item.artifact_id",
+        _params(artifact_ids, user_id),
+    )}
+
+
 def dismiss(db, artifact_id: str, user_id: str) -> None:
     """Mark directed items read without deciding suggestions: one read, then one stamp per thread."""
     latest = {}

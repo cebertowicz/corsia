@@ -181,17 +181,19 @@ def test_the_agent_rank_read_lists_the_row_by_key_and_title_and_carries_no_capab
     import json
 
     from api.attention import activity_queue
+    from tools.attention_place import split_version
     from tools.attention_rank import _read
 
     request = fills.request_fill(THREAD, world["login"])
     db = get_db()
     try:
         rows, _, _ = activity_queue(db, PERSON, project_id=None, view="activity")
+        text = _read(db, PERSON, "all", rows)
     finally:
         db.close()
-    text = _read("all", rows)
     [item] = [i for i in json.loads(text)["items"] if i["kind"] == "approval"]
-    assert item["key"] == f"approval:fill:{request['id']}"
+    key, version = split_version(item["key"])
+    assert key == f"approval:fill:{request['id']}" and version
     assert item["title"] == "On example.com, sign in as me@example.com"
     for secret in ("decision_capability", "application_hash", "revision", "detail"):
         assert secret not in text

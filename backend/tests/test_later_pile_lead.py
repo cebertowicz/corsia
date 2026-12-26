@@ -1,0 +1,360 @@
+"""The lead of an ask's project moves it between the person's Today and Later, with a reason.
+
+Each ask is raised by its real producer, the lead acts through ``attention_rank``'s own operations,
+and the result is read from Activity's own route, in the project's list and the whole workspace's.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from infra.conductor import set_scope_coordinator
+from plans import ask_place, ask_place_read, decisions, service
+from plans.ask_place_lead import project_of
+from plans.boundary import mutate
+from tests.test_agent_later_asks import PERSON, _decision_ask, _id, _park, _task_ask, ask  # noqa: F401
+from tests.test_later_pile_places import AGENT, _add_user_task, _client, _DbProxy, _row, db, person  # noqa: F401
+
+WHY = "Waits: newsletter and internal events"
+LEAD = {"user_id": "user", "project_id": "project"}
+
+
+def _day(offset: int) -> str:
+    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+@pytest.fixture
+def rank(db, person, monkeypatch):  # noqa: F811
+    """``attention_rank`` as a thread calls it; ``lead`` leads the project and ``agent`` the workspace."""
+    from tools import attention_rank
+
+    for thread, title, project in (("lead", "Project lead", "project"), ("agent", "Workspace agent", None),
+                                   ("other", "Other", "project")):
+        db.execute("INSERT INTO threads (id,user_id,project_id,title,model,created_at,updated_at)"
+                   " VALUES (?,'user',?,?,'test/model','t','t')", (thread, project, title))
+    db.execute("UPDATE projects SET conductor_thread_id='lead' WHERE id='project'")
+    set_scope_coordinator("workspace", "agent", db=db)
+    db.commit()
+    monkeypatch.setattr(attention_rank, "get_db", lambda: _DbProxy(db))
+    sent: list[tuple] = []
+
+    def call(operation, thread="lead", items=None, **move):
+        context = LEAD if thread != "agent" else {**LEAD, "project_id": None}
+        return attention_rank._run(thread, context, operation, items, move)
+
+    call.sent = sent
+    call.client = _client(db, monkeypatch)
+    monkeypatch.setattr(ask_place, "notify", lambda *args: sent.append(args))
+    return call
+
+
+def _shown(rank, key: str) -> str:
+    """The key as the lead's read shows it, version included."""
+    [shown] = [item["key"] for item in json.loads(rank("read"))["items"] if item["key"].split("@")[0] == key]
+    assert shown != key
+    return shown
+
+
+def _views(rank, key: str) -> list[tuple[str, dict | None]]:
+    """The ask's place and reason in the project's list and in the workspace's."""
+    rows = [_row(rank.client.get(f"/api/attention/queue?view=activity{scope}").json(), key)
+            for scope in ("&project_id=project", "")]
+    return [(row["place"], row["place_reason"]) for row in rows]
+
+
+def _due(db, key: str, day: str) -> None:  # noqa: F811
+    ask_place.asker_due(db, "user", key, due=day, clear_due=False, asker_id="owner")
+    db.commit()
+
+
+def _his(db, key: str, place: str, until: str | None = None) -> None:  # noqa: F811
+    """The person's side, written on an earlier day."""
+    ask_place.person_move(db, "user", key, "later")
+    db.execute("UPDATE ask_places SET person_place=?, person_until=?, person_set_at=? WHERE ask_key=?",
+               (place, until, f"{_day(-3)}T10:00:00+00:00", key))
+    db.commit()
+
+
+# --- where a placed ask sits -------------------------------------------------------------------
+
+
+def test_a_lead_sets_aside_every_kind_of_ask_the_same_in_both_lists(db, rank, ask):  # noqa: F811
+    key = ask["key"]
+    assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
+    reason = {"by": "lead", "reason": "set_aside", "note": WHY, "written_by": "lead", "name": "Project lead"}
+    assert _views(rank, key) == [("later", reason)] * 2
+    # The plan row's own menu reads it on its own, and must offer Back to Today.
+    menu = rank.client.get(f"/api/attention/places/nodes/{ask['node']}").json()["ask"]
+    assert menu == {"key": key, "place": "later", "place_reason": reason}
+    assert rank.sent == [("user", "project")]
+    ask["answer"]()
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_every_kind_of_ask_names_the_project_its_row_shows(db, rank, ask):  # noqa: F811
+    from infra import config, held_replies
+    from tools import action_drafts
+
+    # Activity lists a draft only while its file is there.
+    note = config.WORKSPACE / "drafts" / "note.eml"
+    note.parent.mkdir(exist_ok=True)
+    note.write_bytes(b"Subject: Hi\n\nHello")
+    held = held_replies.hold(user_id="user", sender_thread_id="owner", recipient_thread_id="other",
+                             text="Done.", via="tool", db=db)
+    draft = action_drafts.create_draft("owner", "email", "drafts/note.eml", b"Subject: Hi\n\nHello", db=db)
+    db.commit()
+    rows = rank.client.get("/api/attention/queue?view=activity").json()["items"]
+    assert {ask["key"], f"held-reply:{held['id']}", f"draft:{draft['draft_id']}"} == {row["key"] for row in rows}
+    for row in rows:
+        source = ask_place.probe(db, "user", row["key"])
+        assert source.version and project_of(db, source) == row["source"]["project_id"] == "project"
+
+
+def test_a_place_never_touches_the_order(db, rank):  # noqa: F811
+    keys = [_task_ask(db)["key"] for _ in range(3)]
+    items = [{"key": _shown(rank, key), "reason": f"Reason {n}"} for n, key in enumerate(keys)]
+    assert rank("set", items=items).startswith("Ranked 3 for project")
+    before = db.execute("SELECT * FROM activity_ranks ORDER BY item_key").fetchall()
+    assert [row["item_key"] for row in before] == sorted(keys)
+    rank("place", key=_shown(rank, keys[1]), place="later", reason=WHY)
+    assert [tuple(row) for row in db.execute("SELECT * FROM activity_ranks ORDER BY item_key")] == [
+        tuple(row) for row in before]
+
+
+def test_a_later_with_a_day_says_when_the_ask_comes_back(db, rank):  # noqa: F811
+    key = _task_ask(db)["key"]
+    assert rank("place", key=_shown(rank, key), place="later", until=_day(9), reason=WHY) == (
+        f"Placed: {key} is in Later until {_day(9)}.")
+    _due(db, key, _day(12))
+    assert rank("place", key=_shown(rank, key), place="later", until=_day(9), reason=WHY) == (
+        f"Placed: {key} is in Later until {_day(12)}, its asker's date.")
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+
+
+def test_a_lead_brings_a_dated_ask_forward_and_takes_that_back(db, rank):  # noqa: F811
+    key = _task_ask(db)["key"]
+    _due(db, key, _day(12))
+    assert rank("place", key=_shown(rank, key), place="today", reason="Blocks the release") == (
+        f"Placed: {key} is in Today.")
+    for place, reason in _views(rank, key):
+        assert (place, reason["by"], reason["name"], reason["note"]) == (
+            "today", "lead", "Project lead", "Blocks the release")
+    assert rank("place", key=_shown(rank, key), place="clear") == (
+        f"Cleared: {key} follows its other sides again (now in Later).")
+    assert [(place, reason["by"]) for place, reason in _views(rank, key)] == [("later", "asker")] * 2
+    assert rank("place", key=_shown(rank, key), place="clear").startswith("Cleared:")
+
+
+def test_a_leads_note_is_never_stored_without_its_author(db, rank):  # noqa: F811
+    """Whether a reader on a cloud model may see the note is judged by who wrote it."""
+    key = _task_ask(db)["key"]
+
+    def side():
+        row = db.execute("SELECT lead_reason, lead_id FROM ask_places WHERE ask_key=?", (key,)).fetchone()
+        return tuple(row) if row else (None, None)
+
+    for place in ("later", "today"):
+        rank("place", key=_shown(rank, key), place=place, reason=WHY)
+        assert side() == (WHY, "lead")
+    _due(db, key, _day(12))
+    assert side() == (WHY, "lead")
+    ask_place.person_move(db, "user", key, "later")
+    assert side() == (WHY, "lead")
+    ask_place.person_move(db, "user", key, None)
+    assert side() == (WHY, "lead")
+    rank("place", key=_shown(rank, key), place="clear")
+    assert side() == (None, None)
+
+
+def test_an_ask_its_own_agent_set_aside_stays_there(db, rank, ask):  # noqa: F811
+    _due(db, ask["key"], _day(12))
+    key = _shown(rank, ask["key"])
+    _park(db, ask)
+    version = ask_place.probe(db, "user", ask["key"]).version
+    answer = rank("place", key=f"{key.split('@')[0]}@{version}", place="today", reason=WHY)
+    assert answer == f"Placed: {ask['key']} stays in Later: its agent set this work aside."
+
+
+# --- when a set-aside stops counting -----------------------------------------------------------
+
+
+def test_a_changed_ask_is_read_again_before_and_returns_to_today_after(db, rank):  # noqa: F811
+    ask_ = _task_ask(db)
+    key, old = ask_["key"], _shown(rank, ask_["key"])
+
+    def change(title: str) -> None:
+        db.execute("UPDATE plan_nodes SET title=?, revision=revision+1 WHERE id=?", (title, ask_["node"]))
+        db.commit()
+
+    change("Sign both forms")
+    answer = rank("place", key=old, place="later", reason=WHY)
+    assert answer.startswith(f"Error: {key} changed since you read it. Read its page again, then place it. ")
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+    change("Sign all three forms")
+    assert _views(rank, key) == [("today", None)] * 2
+
+
+def test_a_rewritten_decision_returns_to_today_and_a_reordered_one_stays(db, rank):  # noqa: F811
+    key = _decision_ask(db)["key"]
+    decision_id = key.partition(":")[2]
+
+    def step(operation, **params) -> None:
+        revision = decisions.read(decision_id, db=db)["revision"]
+        operation(decision_id, expected_revision=revision, mutation_id=_id(), actor=AGENT,
+                  provenance="test.lead", db=db, **params)
+        db.commit()
+
+    old = _shown(rank, key)
+    rank("place", key=old, place="later", reason=WHY)
+    step(decisions.reorder, order_key=3)
+    assert _shown(rank, key) == old
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+
+    step(decisions.update, title="Which store, now that one is free?")
+    step(decisions.parent_review)
+    step(decisions.raise_to_user)
+    assert _shown(rank, key) != old
+    assert _views(rank, key) == [("today", None)] * 2
+
+
+@pytest.mark.parametrize("gone", ["replaced", "paused"])
+def test_a_lead_who_no_longer_leads_holds_nothing(db, rank, gone):  # noqa: F811
+    key = _task_ask(db)["key"]
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    if gone == "replaced":
+        db.execute("UPDATE projects SET conductor_thread_id='other' WHERE id='project'")
+        db.commit()
+    else:
+        plan = service.ensure_plan("thread", "lead", db=db)
+        mutate(plan.id, "pause", {"expected_revision": plan.revision}, actor=PERSON, provenance="test.lead",
+               mutation_id=_id(), db=db)
+        db.commit()
+    assert _views(rank, key) == [("today", None)] * 2
+    # The next write by anyone drops the spent side, so it can't return if that lead does.
+    _due(db, key, _day(12))
+    assert db.execute("SELECT lead_place, lead_id FROM ask_places").fetchone()[:] == (None, None)
+
+
+def test_an_asker_who_dates_a_set_aside_ask_hears_who_set_it_aside(db, rank):  # noqa: F811
+    key = _task_ask(db)["key"]
+    rank("place", key=_shown(rank, key), place="later", reason=WHY)
+    line = ask_place.asker_due(db, "user", key, due=_day(12), clear_due=False, asker_id="owner")
+    assert line == f"It waits in the person's Later until {_day(12)}: Project lead set it aside."
+
+
+# --- refusals: nothing written -----------------------------------------------------------------
+
+
+HIS = "{key}: the person put this in {where} themselves, and their choice stands. Leave it where it is."
+
+
+@pytest.mark.parametrize("to", ["later", "today", "clear"])
+@pytest.mark.parametrize(("place", "until", "line"), [
+    ("later", None, HIS), ("today", None, HIS), ("later", 5, HIS),
+    ("later", 0, "{key}: the person asked to see this today, so it stays in Today until tomorrow. Leave it where it is."),
+])
+def test_the_persons_live_choice_stands(db, rank, to, place, until, line):  # noqa: F811
+    key = _task_ask(db)["key"]
+    _his(db, key, place, None if until is None else _day(until))
+    day = datetime.now(timezone.utc).date() + timedelta(days=until or 0)
+    where = "Today" if place == "today" else "Later" + (f" until {day:%b} {day.day}" if until else "")
+    before = tuple(db.execute("SELECT * FROM ask_places").fetchone())
+    assert rank("place", key=_shown(rank, key), place=to, reason=WHY) == "Error: " + line.format(key=key, where=where)
+    assert tuple(db.execute("SELECT * FROM ask_places").fetchone()) == before and rank.sent == []
+
+
+def test_once_his_day_has_passed_the_lead_may_place_it(db, rank):  # noqa: F811
+    key = _task_ask(db)["key"]
+    _his(db, key, "later", _day(-1))
+    assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
+    assert [place for place, _ in _views(rank, key)] == ["later", "later"]
+
+
+@pytest.mark.parametrize("to", ["later", "today"])
+@pytest.mark.parametrize("due", [0, -2])
+def test_an_askers_date_that_has_come_keeps_the_ask_in_today(db, rank, to, due):  # noqa: F811
+    key = _task_ask(db)["key"]
+    _due(db, key, _day(due))
+    assert rank("place", key=_shown(rank, key), place=to, reason=WHY) == (
+        f"Error: {key} is due {_day(due)} from its asker, so it stays in Today. Leave it where it is.")
+
+
+@pytest.mark.parametrize(("thread", "line"), [
+    ("other", "Error: Project lead places asks in this scope, not you."),
+    ("agent", "Error: Project lead places asks in this scope, not you."),
+])
+def test_only_the_lead_of_the_asks_own_project_places_it(db, rank, thread, line):  # noqa: F811
+    key = _task_ask(db)["key"]
+    assert rank("place", thread=thread, key=_shown(rank, key), place="later", reason=WHY) == line
+
+
+def test_the_workspace_agent_places_asks_of_a_project_with_no_lead(db, rank):  # noqa: F811
+    key = _task_ask(db)["key"]
+    shown = _shown(rank, key)
+    db.execute("UPDATE projects SET conductor_thread_id=NULL WHERE id='project'")
+    db.commit()
+    assert rank("place", thread="agent", key=shown, place="later", reason=WHY) == f"Placed: {key} is in Later."
+    assert [(place, reason["name"]) for place, reason in _views(rank, key)] == [("later", "Workspace agent")] * 2
+
+
+@pytest.mark.parametrize(("change", "line"), [
+    ({"key": "bare"}, "{key} needs its version. Copy the key exactly as the page shows it, for example task:4f2a@7c1e0b22."),
+    ({"key": None}, "place requires key, copied exactly as the page shows it."),
+    ({"key": "nonsense"}, "Unknown key 'nonsense'. Copy the key exactly as the page shows it."),
+    ({"place": "tomorrow"}, "place must be later, today or clear."),
+    ({"until": 0}, "An until date must be after today. Leave it out to keep the ask in Later until your next review."),
+    ({"until": 3, "place": "today"}, "An until date goes only with place later. Leave it out."),
+    ({"until": "soon"}, "`until` must be a calendar day written YYYY-MM-DD, for example 2026-12-21."),
+    ({"place": "today"}, "{key} has no date from its asker, so place today has nothing to bring forward. "
+                         "To undo your own Later, use clear."),
+    ({"reason": " "}, "Give '{key}' a reason written for the person."),
+    ({"reason": "x" * 65}, "Reason for '{key}' exceeds 64 characters; shorten it."),
+    ({"reason": "a\nb"}, "Reason for '{key}' must be one line."),
+])
+def test_a_malformed_place_says_what_to_do(db, rank, change, line):  # noqa: F811
+    key = _task_ask(db)["key"]
+    move = {"key": _shown(rank, key), "place": "later", "reason": WHY, **change}
+    if move["key"] == "bare":
+        move["key"] = key
+    if isinstance(move.get("until"), int):
+        move["until"] = _day(move["until"])
+    assert rank("place", **move) == "Error: " + line.format(key=key)
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0 and rank.sent == []
+
+
+@pytest.mark.parametrize("why", ["answered", "another person's"])
+def test_an_ask_not_waiting_on_this_person_is_refused(db, rank, why):  # noqa: F811
+    ask_ = _task_ask(db)
+    shown = _shown(rank, ask_["key"])
+    if why == "answered":
+        ask_["answer"]()
+    else:
+        db.execute("UPDATE threads SET user_id='someone-else' WHERE id='owner'")
+        db.commit()
+    assert rank("place", key=shown, place="later", reason=WHY) == (
+        f"Error: {ask_['key']} is no longer waiting on the person, so there's nothing to place.")
+
+
+# --- cost --------------------------------------------------------------------------------------
+
+
+def test_many_set_aside_asks_are_checked_in_one_read_each_for_versions_and_leads(db, rank):  # noqa: F811
+    keys = [_task_ask(db)["key"] for _ in range(6)]
+    shown = {item["key"].split("@")[0]: item["key"] for item in json.loads(rank("read"))["items"]}
+    for key in keys:
+        assert rank("place", key=shown[key], place="later", reason=WHY).startswith("Placed:")
+    rows = [{"key": key, "kind": "task", "detail": {}, "source": {"project_id": "project"}} for key in keys]
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        ask_place_read.annotate(db, "user", rows)
+    finally:
+        db.set_trace_callback(None)
+    assert [row["place"] for row in rows] == ["later"] * 6
+    assert sum("n.acceptance_criteria" in sql for sql in statements) == 1
+    assert sum("conductor_thread_id" in sql for sql in statements) == 1
+    assert len(statements) <= 9, statements

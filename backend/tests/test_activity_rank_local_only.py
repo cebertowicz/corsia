@@ -16,6 +16,7 @@ from llm.locality import set_project_cloud_models_off
 from plans import service
 from tests.test_agent_later_asks import _task_ask, ask  # noqa: F401
 from tests.test_later_pile_places import _DbProxy, db, person  # noqa: F401
+from tools.attention_place import split_version
 
 WORDS = ("Sealed bid", "Owner", "Project")
 
@@ -48,9 +49,12 @@ def _local_only(db, project: str = "project", on: bool = True) -> None:  # noqa:
 
 
 def _items(rank, thread="agent") -> dict[str, dict]:
-    """The read's items by key, without the ages, which move with the clock."""
+    """The read's items by key, its version apart, without the ages, which move with the clock."""
     items = json.loads(rank("read", thread))["items"]
     assert all(isinstance(item.pop("age_seconds"), int) for item in items)
+    for item in items:
+        item["key"], item["version"] = split_version(item["key"])
+        assert item["version"]
     return {item["key"]: item for item in items}
 
 
@@ -75,7 +79,7 @@ def test_every_kind_of_ask_keeps_its_facts_and_withholds_its_words(db, rank, ask
     assert list(after) == list(before)
     for key, item in after.items():
         was = before[key]
-        assert (item["key"], item["kind"]) == (was["key"], was["kind"])
+        assert (item["key"], item["version"], item["kind"]) == (was["key"], was["version"], was["kind"])
         assert item["title"] == WITHHELD_LOCAL_ONLY
         assert item["source"] == {
             **was["source"], "thread_label": WITHHELD_LOCAL_ONLY, "project_label": WITHHELD_LOCAL_ONLY}

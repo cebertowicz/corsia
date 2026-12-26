@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActivityPlaceReason, ActivityQueueItem } from '$lib/api/activityQueue';
 import { activityItem } from '$lib/__tests__/fixtures/attentionQueue';
 import { paneLine } from './activityItems';
-import { choiceDay, dayWord, dueMark, moveFor, nextChangeDelay, reasonLine, setAsideToast, todayIn } from './activityPlace';
+import { choiceDay, dayWord, dueMark, moveFor, nextChangeDelay, reasonLine, setAsideToast, todayIn, whyHere } from './activityPlace';
 import { zoneToSend } from './activityPlacing.svelte';
 
 // Thursday, Dec 17 2026 in the person's day.
@@ -33,15 +33,31 @@ describe('the person’s day', () => {
 
 describe('a row’s reason and due mark', () => {
 	it('says who set a Later item aside, in every form', () => {
-		expect(reasonLine(row({ by: 'person', reason: 'set_aside' }), TODAY, null)).toBe('Set aside by you');
-		expect(reasonLine(row({ by: 'person', reason: 'until', date: '2026-12-18' }), TODAY, null)).toBe('Set aside by you until tomorrow');
-		expect(reasonLine(row({ by: 'asker', reason: 'due', date: '2026-12-21' }), TODAY, null)).toBe('Due Monday');
-		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem' }), TODAY, null)).toBe('Set aside by Ecosystem');
-		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem: waits on the release' }), TODAY, null))
+		expect(reasonLine(row({ by: 'person', reason: 'set_aside' }), TODAY)).toBe('Set aside by you');
+		expect(reasonLine(row({ by: 'person', reason: 'until', date: '2026-12-18' }), TODAY)).toBe('Set aside by you until tomorrow');
+		expect(reasonLine(row({ by: 'asker', reason: 'due', date: '2026-12-21' }), TODAY)).toBe('Due Monday');
+		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem' }), TODAY)).toBe('Set aside by Ecosystem');
+		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem: waits on the release' }), TODAY))
 			.toBe('Set aside by Ecosystem: waits on the release');
-		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.' }), TODAY, 'CORSIA Conductor'))
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.', name: 'CORSIA Conductor' }), TODAY))
 			.toBe('Set aside by CORSIA Conductor: Lower than the release items.');
-		expect(reasonLine(row(null), TODAY, null)).toBe('Set aside');
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Waits on the logo', name: 'CORSIA Conductor', date: '2026-12-21' }), TODAY))
+			.toBe('Set aside by CORSIA Conductor until Monday: Waits on the logo');
+		// A long name gives up its middle words, never the day or the reason.
+		const name = 'Harbor Bakery Operations and Wholesale Coordination Lead';
+		expect(reasonLine(row({ by: 'lead', reason: 'lead_later', name, date: '2026-12-21', note: 'Waits on the logo' }), TODAY))
+			.toBe('Set aside by Harbor Bakery … Lead until Monday: Waits on the logo');
+		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: `${name}: waits on the release` }), TODAY))
+			.toBe('Set aside by Harbor Bakery … Lead: waits on the release');
+		expect(reasonLine(row(null), TODAY)).toBe('Set aside');
+	});
+	it('says on an open Today row who brought it forward, and otherwise why it is ranked there', () => {
+		const forward = row({ by: 'lead', reason: 'pulled_up', note: 'Holds up the release', name: 'CORSIA Conductor' }, null, false);
+		const rank = { position: 1, reason: 'Blocks the build' } as never;
+		expect(whyHere(forward)).toBe('Brought forward by CORSIA Conductor: Holds up the release');
+		expect(whyHere({ ...forward, rank })).toBe('Brought forward by CORSIA Conductor: Holds up the release');
+		expect(whyHere({ ...row(null, null, false), rank })).toBe('Why it’s here: Blocks the build');
+		expect(whyHere(row(null, null, false))).toBe('Not ranked yet');
 	});
 	it('marks an asker’s due day once it has come, in either section, and nothing else', () => {
 		expect(dueMark(row({ by: 'asker', reason: 'due', date: TODAY }, 0, false))).toBe('Due today');

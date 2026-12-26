@@ -26,7 +26,7 @@ in the plan waits on it to be selected again.
 from __future__ import annotations
 
 from plans.plan_wake import (
-    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
+    ACTIVITY_REVIEW, ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
     PREREQUISITE_SETTLED, REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED, TASK_CLOSED,
 )
 
@@ -37,13 +37,14 @@ PAUSE_STEER = "plan_pause_steer"
 #: Every kind whose currency Plans answers.
 KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 #: Wakes that report an outcome the recipient asked to hear about another
-#: plan's task (#488), ask it to review its own pile of set-aside work, report
-#: that a review it handed out passed (its run may have just ended), or report
-#: that a question it asked went away with its source task (#3504). They are the
-#: recipient's reason to act, so they stay current while its plan is active even
-#: when it holds no open work a leaf projection would list.
+#: plan's task (#488), ask it to review its own pile of set-aside work or the
+#: person's Activity it leads, report that a review it handed out passed (its
+#: run may have just ended), or report that a question it asked went away with
+#: its source task (#3504). They are the recipient's reason to act, so they stay
+#: current while its plan is active even when it holds no open work a leaf
+#: projection would list.
 _NEWS_WAKES = frozenset({
-    CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
+    ACTIVITY_REVIEW, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
 })
 #: News of an outcome already recorded when its wake is written, which nothing sends
 #: again: a question withdrawn from the person's queue, what the person decided or

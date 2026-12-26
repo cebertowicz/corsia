@@ -8,7 +8,7 @@
 		EMPTY_LINE, EMPTY_TODAY, KIND_LABEL, ageLabel, documentDetailOf, latestLabel, rankedAt, reviewOf, titleBreaks,
 		unreadRepliesLabel, type ActivityTab,
 	} from './activityItems';
-	import { dueMark, isLater, reasonLine, type SetAsideChoice } from './activityPlace';
+	import { dueMark, isLater, reasonLine, whyHere, type SetAsideChoice } from './activityPlace';
 	import ActivityLaterFold, { LATER_MOVING } from './ActivityLaterFold.svelte';
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
@@ -222,8 +222,8 @@
 		class="row"
 		class:open
 		id={idOf(item.key)}
-		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
-		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) }}
+		in:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
+		out:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}
@@ -256,9 +256,9 @@
 				</span>
 				<span class="sub indent"><span class="src">{item.source.thread_label}</span><span class="tail">{' · '}{item.kind === 'draft' && 'missing' in item.detail && item.detail.missing && !item.detail.unconfirmed ? 'File missing' : KIND_LABEL[item.kind]}{#if due}{' · '}<span class="due">{due}</span>{:else if item.raised_at}{` · ${ageLabel(item.raised_at)}`}{/if}{replies ? ` · ${unreadRepliesLabel(replies)}` : ''}</span></span>
 				{#if later}
-					<span class="why" class:two={!open}>{reasonLine(item, day, rankerName)}</span>
+					<span class="why" class:two={!open}>{reasonLine(item, day)}</span>
 				{:else if open}
-					<span class="why">{item.rank ? `Why it’s here: ${item.rank.reason}` : 'Not ranked yet'}</span>
+					<span class="why">{whyHere(item)}</span>
 				{/if}
 			{/if}
 		</button>

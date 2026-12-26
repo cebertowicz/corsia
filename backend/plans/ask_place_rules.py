@@ -25,7 +25,7 @@ Every date is a calendar date (``YYYY-MM-DD``); every ``*_set_at`` is a UTC inst
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
@@ -39,8 +39,8 @@ class LeadView:
     """What the read resolved about the row's lead side; the store can't know it."""
 
     current: bool = False  # lead_id is the scope's current lead and its plan isn't paused
-    marker_same: bool = False  # the ask's change marker still equals lead_marker
-    name: str | None = None
+    marker_same: bool = False  # the ask hasn't changed since the version in lead_marker
+    name: str | None = None  # the lead who placed it, whoever leads the scope now
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class Placement:
     note: str | None = None  # the lead's or the agent's own words
     written_by: str | None = None  # the chat whose words ``note`` holds
     overdue_days: int | None = None  # asker's date only: 0 on the day, n once past
+    name: str | None = None  # the lead's name, on a lead's placement
 
     def as_reason(self) -> dict[str, Any] | None:
         """The reason the read shows on the row, or None when nothing placed it."""
@@ -74,6 +75,8 @@ class Placement:
         if self.note:
             out["note"] = self.note
             out["written_by"] = self.written_by
+        if self.name:
+            out["name"] = self.name
         return out
 
 
@@ -141,14 +144,16 @@ def place_ask(
     early = _person_rules(row, today, overdue)
     if early is not None:
         return early
-    sides = _sides_in_force(row, today, zone, lead or LeadView(), agent)
-    return (
+    lead = lead or LeadView()
+    sides = _sides_in_force(row, today, zone, lead, agent)
+    placed = (
         _asker_arrived(row, sides, today, zone, overdue)
         or _set_aside(sides, overdue)
         or _lead_rules(row, sides, today, overdue)
         or _asker_ahead(sides, today)
         or Placement(TODAY, overdue_days=overdue)
     )
+    return replace(placed, name=lead.name) if placed.by == "lead" else placed
 
 
 def _person_rules(row: Mapping[str, Any], today: date, overdue: int | None) -> Placement | None:
@@ -261,15 +266,43 @@ def next_change_day(rows: list[Mapping[str, Any]], today: date) -> date | None:
     return min(candidates) if candidates else None
 
 
-def raise_line(row: Mapping[str, Any] | None, today: date, zone: ZoneInfo) -> str:
+def later_ends(row: Mapping[str, Any], today: date, zone: ZoneInfo, lead: LeadView | None) -> str | None:
+    """The day an ask in Later comes back by itself, by the rules; None when no stored day brings it."""
+    days = {row.get(column) for column in ("lead_until", "asker_due")}
+    for day in sorted(day for day in days if day and date.fromisoformat(day) > today):
+        if place_ask(row, date.fromisoformat(day), zone, lead=lead).place == TODAY:
+            return day
+    return None
+
+
+def lead_line(key: str, row: Mapping[str, Any] | None, today: date, zone: ZoneInfo, *,
+              lead: LeadView | None, agent: AgentLater | None, cleared: bool = False) -> str:
+    """The line a lead's ``place`` ends with: where the ask now is by the rules, not what was asked for."""
+    row = row or {}
+    placed = place_ask(row, today, zone, lead=lead, agent=agent)
+    if cleared:
+        section = "Today" if placed.place == TODAY else "Later"
+        return f"Cleared: {key} follows its other sides again (now in {section})."
+    if placed.place == TODAY:
+        return f"Placed: {key} is in Today."
+    if placed.by == "agent":
+        return f"Placed: {key} stays in Later: its agent set this work aside."
+    ends = later_ends(row, today, zone, lead)
+    if ends is None:
+        return f"Placed: {key} is in Later."
+    whose = ", its asker's date" if ends == row.get("asker_due") and ends != row.get("lead_until") else ""
+    return f"Placed: {key} is in Later until {ends}{whose}."
+
+
+def raise_line(row: Mapping[str, Any] | None, today: date, zone: ZoneInfo, lead: LeadView | None = None) -> str:
     """The line a raise result ends with: where the ask now is and when that next changes.
 
     Chosen from the place the rules give after the asker's write, never from which side changed.
     """
     row = row or {}
-    placed = place_ask(row, today, zone)
+    placed = place_ask(row, today, zone, lead=lead)
     if placed.by == "person":
-        return _person_line(row, placed, today, zone)
+        return _person_line(row, placed, today, zone, lead)
     if placed.place == TODAY:
         days = placed.overdue_days
         if days:
@@ -278,17 +311,22 @@ def raise_line(row: Mapping[str, Any] | None, today: date, zone: ZoneInfo) -> st
         return "The person sees it in Today."
     if placed.by == "asker":
         return f"It waits in the person's Later until {placed.date}, then moves to Today."
+    if placed.by == "lead":
+        ends = later_ends(row, today, zone, lead)
+        return f"It waits in the person's Later{f' until {ends}' if ends else ''}: {placed.name} set it aside."
     return "It waits in the person's Later: its agent set this work aside."
 
 
-def _person_line(row: Mapping[str, Any], placed: Placement, today: date, zone: ZoneInfo) -> str:
+def _person_line(
+    row: Mapping[str, Any], placed: Placement, today: date, zone: ZoneInfo, lead: LeadView | None,
+) -> str:
     due = row.get("asker_due")
     if placed.reason == "until":
         shown = ", and your date shows on it." if due else "."
         return f"The person put this in Later until {placed.date} themselves. It comes back to Today on that day{shown}"
     if placed.reason == "back_today":
         tomorrow = today + timedelta(days=1)
-        after = place_ask(row, tomorrow, zone)
+        after = place_ask(row, tomorrow, zone, lead=lead)
         if after.place == LATER and after.by == "asker":
             return ("The person asked to see this today, so it stays in their Today until tomorrow. "
                     f"From {tomorrow.isoformat()} it waits in their Later until {after.date}, then moves to Today.")

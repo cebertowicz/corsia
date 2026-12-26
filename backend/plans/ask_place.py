@@ -1,12 +1,13 @@
 """The one writer of ``ask_places``: where each of the person's asks sits in Activity.
 
-Two writers share this module, each running in the caller's transaction and never committing:
+Three writers share this module, each running in the caller's transaction and never committing:
 
 - the person (``person_move`` and ``person_restore``, his Undo), from his own session;
-- the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``.
+- the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``;
+- the lead (``lead_move``), from ``attention_rank``'s ``place``, which checks who may place what.
 
-The lead's side is read (``plans.ask_place_rules``) but has no writer in this build. Every write
-clears ``orphan_since``, the nightly retention run's mark (``plans.ask_place_retention``).
+A person's or asker's write also drops a lead's Later that no longer counts (its lead was replaced
+or paused, or the ask changed), so it can't come back if that lead does. Every write clears ``orphan_since``, the nightly retention run's mark (``plans.ask_place_retention``).
 
 ``end`` is called by each source's settle path: it records ``activity.ask.left`` with the row's sides
 as stored (none for a per-document row written for an earlier instance) and deletes the row. Every
@@ -34,7 +35,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from plans import ask_place_events as events
 from plans import ask_place_rules as rules
 from plans.ask_place_events import NO_SOURCE, Source
-from plans.ask_place_sources import probe, split_key
+from plans.ask_place_lead import Leads, spent
+from plans.ask_place_sources import SourceAsk, probe, split_key
 from plans.errors import PlanInputError, PlanRefusal
 
 PERSON_SIDE = ("person_place", "person_until", "person_set_at")
@@ -92,7 +94,7 @@ def _row(db, user_id: str, ask_key: str) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-def _current(db, user_id: str, ask_key: str, instance: str | None) -> dict[str, Any]:
+def sides(db, user_id: str, ask_key: str, instance: str | None) -> dict[str, Any]:
     """The stored row, or an empty one when none exists or it was written for an earlier instance."""
     row = _row(db, user_id, ask_key)
     if row is None or (split_key(ask_key)[0] in PER_DOCUMENT and row.get("ask_instance") != instance):
@@ -136,10 +138,11 @@ def person_move(db, user_id: str, ask_key: str, place: str | None, until: str | 
             raise PlanInputError("a day goes only with place 'later'")
         until = valid_date(until, "until")
     ask = _open(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, ask.instance)
+    row = sides(db, user_id, ask_key, ask.instance)
     replaced = {column: row[column] for column in PERSON_SIDE}
     at = at or _now()
     row.update(person_place=place, person_until=until, person_set_at=at if place else None)
+    _drop_spent_lead(db, user_id, row, ask)
     _write(db, row, ask.instance, user_id, ask_key, "person", at)
     return replaced
 
@@ -188,8 +191,9 @@ def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, a
         valid_date(restored["person_until"], "person_until")
     _valid_set_at(restored["person_set_at"], restored["person_place"])
     ask = _open(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, ask.instance)
+    row = sides(db, user_id, ask_key, ask.instance)
     row.update(restored)
+    _drop_spent_lead(db, user_id, row, ask)
     _write(db, row, ask.instance, user_id, ask_key, "person", at or _now())
 
 
@@ -207,24 +211,52 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
     if due is not None:
         due = valid_date(due, "due")
     ask = probe(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, ask.instance)
+    row = sides(db, user_id, ask_key, ask.instance)
     if (due is not None and due != row["asker_due"]) or (clear_due and row["asker_due"] is not None):
         at = at or _now()
         row.update(asker_due=due, asker_id=asker_id, asker_set_at=at)
+        _drop_spent_lead(db, user_id, row, ask)
         _write(db, row, ask.instance, user_id, ask_key, "asker", at, source)
-    today, zone, _ = person_today(db, user_id)
-    return rules.raise_line(_current(db, user_id, ask_key, ask.instance), today, zone)
+    return _raise_line(db, user_id, sides(db, user_id, ask_key, ask.instance), ask)
 
 
 def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool) -> str:
     """The line ``asker_due`` would give once the ask is raised, with nothing written."""
-    row = _current(db, user_id, ask_key, probe(db, user_id, ask_key).instance)
+    ask = probe(db, user_id, ask_key)
+    row = sides(db, user_id, ask_key, ask.instance)
     if due is not None:
         row = {**row, "asker_due": valid_date(due, "due"), "asker_set_at": _now()}
     elif clear_due:
         row = {**row, "asker_due": None}
+    return _raise_line(db, user_id, row, ask)
+
+
+def _raise_line(db, user_id: str, row: dict[str, Any], ask: SourceAsk) -> str:
     today, zone, _ = person_today(db, user_id)
-    return rules.raise_line(row, today, zone)
+    return rules.raise_line(row, today, zone, Leads(db, user_id).of_ask(row, ask))
+
+
+def _drop_spent_lead(db, user_id: str, row: dict[str, Any], ask: SourceAsk) -> None:
+    """Clear a lead's Later that no longer counts from a row about to be written."""
+    if spent(row, Leads(db, user_id).of_ask(row, ask)):
+        row.update(dict.fromkeys(LEAD_SIDE))
+
+
+def lead_move(db, row: dict[str, Any], ask: SourceAsk, place: str | None, *, lead_id: str,
+              until: str | None = None, reason: str | None = None, source: Source = NO_SOURCE) -> dict[str, Any]:
+    """Set the lead's side (``later``, ``today``) or clear it (None); return the row's sides after it.
+
+    ``row`` is what ``sides`` read in this transaction, after which the caller checked that the lead
+    may move the ask. ``ask`` is the version the lead read: it is stored, so an ask that changes
+    after that read is back in Today. Never touches another side or the list's order.
+    """
+    at = _now()
+    row = {**row, **dict.fromkeys(LEAD_SIDE)}
+    if place is not None:
+        row.update(lead_place=place, lead_until=until, lead_reason=reason, lead_id=lead_id,
+                   lead_marker=ask.version, lead_set_at=at)
+    _write(db, row, ask.instance, row["user_id"], row["ask_key"], "lead", at, source)
+    return row
 
 
 def _write(db, row: dict[str, Any], instance: str | None, user_id: str, ask_key: str, writer: str, at: str,
@@ -262,7 +294,7 @@ def end(db, ask_key: str, *, how: str, by: str, raised_at: str | None = None,
     A per-document ask passes the ``instance`` that is leaving and may pass the ``run`` of items it
     held a moment ago: a row written for any of them exits with its sides on its own instance (a
     concurrent read may have carried it); a row written for an earlier stretch exits with no sides,
-    as the read showed it (``_current``). ``user_id`` names the person for an exit with no row, and
+    as the read showed it (``sides``). ``user_id`` names the person for an exit with no row, and
     ``time_zone`` spares a zone read per exit when the caller ends many. Runs in the settle path's
     own transaction; no placement rule runs here.
     """

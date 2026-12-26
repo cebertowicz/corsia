@@ -68,6 +68,16 @@ Source: `backend/infra/activity_ranking_schema.py`.
 | `scope` | TEXT | Yes | Yes | — | — |
 | `last_enqueued_at` | TEXT | No | Yes | — | — |
 | `seen_keys` | TEXT | No | Yes | '[]' | — |
+| `today_empty` | INTEGER | No | No | — | — |
+| `review_at` | TEXT | No | No | — | — |
+| `review_lead` | TEXT | No | No | — | — |
+| `review_seq` | INTEGER | No | No | — | — |
+| `review_started_at` | TEXT | No | No | — | — |
+| `review_basis` | TEXT | No | No | — | — |
+| `review_pages` | TEXT | No | No | — | — |
+| `reviewed_by` | TEXT | No | No | — | — |
+| `arrivals_upto` | INTEGER | No | No | — | — |
+| `arrivals_pages` | TEXT | No | No | — | — |
 
 Indexes: `sqlite_autoindex_activity_rank_nudges_1` (user_id, scope, unique).
 

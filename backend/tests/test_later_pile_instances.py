@@ -29,7 +29,7 @@ def _place_now(db, user: str, key: str) -> str:
     from plans import ask_place_read
 
     rows: list[dict] = [{"key": key, "kind": key.split(":", 1)[0], "detail": {}}]
-    ask_place_read.annotate(db, user, rows, None)
+    ask_place_read.annotate(db, user, rows)
     return str(rows[0]["place"])
 
 
@@ -204,18 +204,17 @@ def test_answering_a_review_that_is_not_the_oldest_carries_nothing(db, person):
     assert _place_now(db, person, key) == "later"
 
 
-def test_the_read_finds_every_placed_documents_instance_in_one_query_not_one_each(db, person, monkeypatch):
+def test_the_read_finds_every_placed_documents_instance_in_one_query_not_one_each(db, person):
     from plans import ask_place_read
 
     keys = [f"review:{_asked(db, f'doc-{n}.md')[2]}" for n in range(3)]
     for key in keys:
         _placed(db, person, key)
-    monkeypatch.setattr(ask_place_read, "probe", lambda *_a, **_k: pytest.fail("a per-row probe in the read"))
     rows = [{"key": key, "kind": "review", "detail": {}} for key in keys]
     statements: list[str] = []
     db.set_trace_callback(statements.append)
     try:
-        ask_place_read.annotate(db, person, rows, None)
+        ask_place_read.annotate(db, person, rows)
     finally:
         db.set_trace_callback(None)
 
@@ -243,9 +242,10 @@ def test_a_row_from_an_earlier_ask_leaves_with_no_sides_on_the_instance_that_lef
 
 def _all_sides(db, user: str, key: str) -> None:
     ask_place.asker_due(db, user, key, due="2099-01-05", clear_due=False, asker_id="owner")
-    db.execute("UPDATE ask_places SET lead_place='later', lead_until='2099-01-03', lead_id='lead-thread',"
-               " lead_set_at='2026-12-18T10:00:00+00:00' WHERE ask_key=?", (key,))
     ask_place.person_move(db, user, key, "later", "2099-01-04")
+    ask = ask_place.probe(db, user, key)
+    ask_place.lead_move(db, ask_place.sides(db, user, key, ask.instance), ask, "later",
+                        lead_id="lead-thread", until="2099-01-03", reason="Waits: internal events")
     db.commit()
 
 

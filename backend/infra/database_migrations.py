@@ -172,6 +172,7 @@ from infra.migration_232_to_233_stored_thread_names import migrate_232_to_233
 from infra.migration_233_to_234_correction_points import migrate_233_to_234
 from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
 from infra.migration_235_to_236_checkpoint_sizes import migrate_235_to_236
+from infra.migration_236_to_237_activity_reviews import migrate_236_to_237
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -278,7 +279,7 @@ class MigrationResult:
 #: removing the leading steps raises that floor.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235, 236})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -384,6 +385,7 @@ MIGRATIONS[232] = migrate_232_to_233
 MIGRATIONS[233] = migrate_233_to_234
 MIGRATIONS[234] = migrate_234_to_235
 MIGRATIONS[235] = migrate_235_to_236
+MIGRATIONS[236] = migrate_236_to_237
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

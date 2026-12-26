@@ -69,8 +69,8 @@ async def test_a_readable_row_loses_only_the_reasons_a_withheld_chat_wrote(scene
     words = _mark(db, how)
     expected = {**before, "rank": {**before["rank"], "reason": words}}
     if side == "today":
-        assert before["place_reason"]["note"] == "SEALED note"
-        expected["place_reason"] = {**before["place_reason"], "note": words}
+        assert (before["place_reason"]["note"], before["place_reason"]["name"]) == ("SEALED note", "SEALED chat")
+        expected["place_reason"] = {**before["place_reason"], "note": words, "name": words}
     assert _row(await _agent("agent", *QUEUE), key) == expected
     assert _row(_person(*QUEUE), key) == before
 
