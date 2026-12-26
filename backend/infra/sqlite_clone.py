@@ -176,8 +176,8 @@ def bytes_freed_by_deleting(path: Path) -> int:
 _DELETE_STEP_BYTES = 1 << 30
 
 #: The step while the app serves, where a stop waits for the step in hand: the shortest wait any stop
-#: gives is 15 seconds, and freeing has measured about 0.94 s per GiB, so 256 MiB takes about a
-#: quarter of a second and stays inside that wait on a disk sixty times slower.
+#: gives is 15 seconds, and freeing has measured about 1 s per GiB (75.9 s for a 75.8 GiB backup), so
+#: 256 MiB takes about a quarter of a second and stays inside that wait on a disk sixty times slower.
 _SERVING_DELETE_STEP_BYTES = 1 << 28
 
 
