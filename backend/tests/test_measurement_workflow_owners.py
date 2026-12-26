@@ -9,7 +9,8 @@ import pytest
 
 from api.measurement_workflow_threads import agents
 from core.skill_resolution import resolve_effective_skills
-from core.skill_scanning import scan_scope
+from core.skill_scanning import WantedSkills
+from core.skill_validation import plain_name, validate_skill_file
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
 from registry import service as registry_service
@@ -78,7 +79,7 @@ def test_the_owner_a_shared_workflow_names_comes_before_its_files(alpha) -> None
 def test_a_file_the_person_owns_reads_you_and_one_its_project_holds_reads_the_conductor(alpha, db) -> None:  # noqa: F811
     path = workflow_skill(alpha, INVOICE) / "SKILL.md"
     record_owner(path, "ui")
-    assert shown(INVOICE) == {"id": "ui", "label": "the user"}
+    assert shown(INVOICE) == {"id": "ui", "label": "the user", "viewer": True}
 
     db.execute("UPDATE artifact_registrations SET parent_thread_id='project:alpha' WHERE parent_thread_id='ui'")
     db.commit()
@@ -86,6 +87,25 @@ def test_a_file_the_person_owns_reads_you_and_one_its_project_holds_reads_the_co
     assert set_scope_coordinator("alpha", "lead", db=db)
     db.commit()
     assert shown(INVOICE) == {"id": "lead", "label": "Office lead"}
+
+
+@pytest.mark.parametrize("account, owner", [
+    ("steve", {"id": "ui", "label": "the user", "viewer": True}),
+    ("sam", {"id": "ui", "label": "sam", "viewer": False}),
+])
+def test_a_file_one_person_owns_is_not_shown_to_another_as_theirs(alpha, db, account, owner) -> None:  # noqa: F811
+    record_owner(workflow_skill(alpha, INVOICE) / "SKILL.md", "ui")
+    db.execute("UPDATE artifact_identities SET metadata=json_set(COALESCE(NULLIF(metadata,''),'{}'),'$.owner_user_id',?)"
+               " WHERE type='skill'", (account,))
+    db.commit()
+
+    assert shown(INVOICE) == owner
+
+
+def test_an_owner_with_no_agent_behind_it_is_not_shown_as_no_owner(alpha) -> None:
+    workflow_skill(alpha, INVOICE, owner="nobody-here")
+
+    assert shown(INVOICE) == {"id": "nobody-here", "label": "nobody-here"}
 
 
 def test_a_file_with_no_recorded_owner_names_no_one(alpha) -> None:
@@ -133,14 +153,28 @@ def test_an_owner_known_from_the_file_is_not_woken_and_is_not_said_to_be_told(al
     assert {history.ref: history.owner for history in read_snapshot(db, now=NOW).workflows}[CLOSE] is None
 
 
-def test_a_folder_holding_another_workflows_skill_does_not_rename_that_workflows_owner(alpha) -> None:
+def rename(folder, name: str) -> None:
+    """Give the skill in ``folder`` another declared name, which validation accepts."""
+    path = folder / "SKILL.md"
+    path.write_text(path.read_text().replace(f"name: {folder.name}\n", f"name: {name}\n"))
+
+
+def test_a_skill_is_found_by_its_declared_name_and_not_by_its_folders(alpha, workspace) -> None:  # noqa: F811
+    """The runner uses the project's skill, so a workspace skill whose folder has the workflow's name isn't the one shown."""
+    folder = workflow_skill(alpha, "invoices")
+    rename(folder, INVOICE)
+    record_owner(folder / "SKILL.md", "lead")
+    record_owner(workflow_skill(workspace, INVOICE) / "SKILL.md", "root")
+
+    assert shown(INVOICE) == {"id": "lead", "label": "Office lead"}
+
+
+def test_a_folder_holding_another_workflows_skill_names_no_owner_for_its_own_name(alpha) -> None:
     before = shown(CLOSE)
     folder = workflow_skill(alpha, INVOICE)
-    (folder / "SKILL.md").write_text((folder / "SKILL.md").read_text().replace(f"name: {INVOICE}", f"name: {CLOSE}"))
+    rename(folder, CLOSE)
     record_owner(folder / "SKILL.md", "lead")
 
-    assert [row.name for row in scan_scope(alpha, "project", "alpha")] == [CLOSE]
-    assert scan_scope(alpha, "project", "alpha", names=frozenset({INVOICE})) == []
     assert shown(CLOSE) == before == {"id": "root", "label": "Books agent"} and shown(INVOICE) is None
 
 
@@ -155,7 +189,19 @@ def test_the_latest_runs_agents_are_found_from_the_runs_and_not_from_every_plan(
     assert all("SEARCH n USING" in text and "(id=?)" in text and "owner_kind=?" not in text for text in plans), plans
 
 
-def test_naming_the_skills_wanted_reads_only_those_and_picks_the_same_winner(alpha, workspace, monkeypatch) -> None:  # noqa: F811
+@pytest.fixture
+def validated(monkeypatch) -> list:
+    """The skill files validated whole, in order."""
+    from core import skill_scanning
+
+    read: list = []
+    validate = skill_scanning.validate_skill_file
+    monkeypatch.setattr(skill_scanning, "validate_skill_file", lambda path: read.append(path) or validate(path))
+    return read
+
+
+def test_naming_the_skills_wanted_validates_only_those_and_picks_the_whole_reads_winner(  # noqa: F811
+        alpha, workspace, monkeypatch, validated) -> None:
     from core import skill_resolution, skill_scanning
 
     for root in (workspace, alpha, alpha / ".threads" / "billing"):
@@ -169,17 +215,37 @@ def test_naming_the_skills_wanted_reads_only_those_and_picks_the_same_winner(alp
         whole = {row.name: row.path for row in resolve_effective_skills(**asked).included}
         assert events, "the agent's whole skill set is still recorded"
         events.clear()
-        read: list = []
-        validate = skill_scanning.validate_skill_file
-
-        def validate_and_note(path):
-            read.append(path)
-            return validate(path)
-
-        monkeypatch.setattr(skill_scanning, "validate_skill_file", validate_and_note)
-        named = {row.name: row.path for row in resolve_effective_skills(**asked, names=frozenset({INVOICE})).included}
+        validated.clear()
+        opened: list = []
+        name_of = skill_scanning.plain_name
+        monkeypatch.setattr(skill_scanning, "plain_name", lambda path: opened.append(path) or name_of(path))
+        wanted = WantedSkills(frozenset({INVOICE}))
+        named = {row.name: row.path for row in resolve_effective_skills(**asked, wanted=wanted).included}
+        assert {path.parent.name for path in validated} == {INVOICE} and len(validated) == 3 and not events
+        opened.clear()
+        resolve_effective_skills(**{**asked, "thread_id": "root"}, wanted=wanted)
     finally:
         connection.close()
 
     assert named == {INVOICE: whole[INVOICE]} and whole[INVOICE].is_relative_to(alpha / ".threads" / "billing")
-    assert {path.parent.name for path in read} == {INVOICE} and not events
+    assert opened == [], "another agent of the same project opens the shared folders' files again"
+
+
+@pytest.mark.parametrize("line, plain", [
+    ("name: invoice", "invoice"),
+    ("name:   invoice  ", "invoice"),
+    ("name: 'invoice'", None),
+    ('name: "invoice\\u002dfollow"', None),
+    ("name: invoice # ours", None),
+    ("name: invoice\n  follow", None),
+    ("name: invoice\n\n  follow", None),
+    ("name: other\nname: invoice", None),
+    ('name: other\n"name": invoice', None),
+    ("title: invoice", None),
+])
+def test_a_name_is_read_without_parsing_only_when_the_parse_gives_the_same_one(tmp_path, line, plain) -> None:
+    path = tmp_path / "SKILL.md"
+    path.write_text(f"---\n{line}\ndescription: Say what is due.\n---\n\nname: in-the-body\n")
+
+    assert plain_name(path) == plain
+    assert plain is None or validate_skill_file(path).name == plain

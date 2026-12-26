@@ -148,21 +148,21 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     opened = frozenset(str(row["id"]) for row in roots if str(row["workflow_ref"]) == workflow)
     if not (opened if workflow else root_ids):
         return ({**body, **_history_page([], frozenset(), offset, limit)} if workflow
-                else {**body, **_table(db, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
+                else {**body, **_table(db, user_id, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
     # Every workflow the scope ran is read, even for one opened workflow: a run of another workflow nested in
     # one of its runs is its own run, so its corrections and its cost stay out of the opened run's figures.
     full = read_snapshot(db, now=now or datetime.now(timezone.utc),
                          workflow_refs=sorted({str(row["workflow_ref"]) for row in roots}))
     if workflow is None:
         in_window = _started_in_window(db, root_ids, grain, window)
-        return {**body, **_table(db, full, root_ids, in_window, grain, offset=offset, limit=limit)}
+        return {**body, **_table(db, user_id, full, root_ids, in_window, grain, offset=offset, limit=limit)}
     in_window = _started_in_window(db, opened, grain, window)
     one = replace(full, workflows=tuple(history for history in full.workflows if history.ref == workflow))
     scoped = priced_scope_runs(db, one, opened, full, root_ids)
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
-    return {**body, **_history_page(_entries(db, windowed, one, grain, scoped), in_window, offset, limit)}
+    return {**body, **_history_page(_entries(db, user_id, windowed, one, grain, scoped), in_window, offset, limit)}
 
 
 def _history_page(entries: list[dict[str, Any]], in_window: frozenset[str], offset: int,
@@ -236,7 +236,7 @@ def _started_in_window(db: sqlite3.Connection, run_ids: frozenset[str], grain: G
     return frozenset(str(row["id"]) for row in rows)
 
 
-def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: Grain,
+def _entries(db: sqlite3.Connection, user_id: str, windowed: Snapshot, full: Snapshot, grain: Grain,
              scoped: Snapshot) -> list[dict[str, Any]]:
     """One entry per workflow, biggest first, each with its whole run history in start order.
 
@@ -265,7 +265,7 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
     history_by_ref = {history.ref: history for history in scoped.workflows}
     ran = {ref: sorted(history.runs, key=lambda run: (parse_ts(run.started_at), run.run_id))
            for ref, history in history_by_ref.items() if history.runs}
-    owners = shown_owners(db, ((ref, by_ref[ref].owner, runs[-1].run_id) for ref, runs in ran.items()))
+    owners = shown_owners(db, user_id, ((ref, by_ref[ref].owner, runs[-1].run_id) for ref, runs in ran.items()))
     entries = []
     for history in windowed.workflows:
         all_runs = ran.get(history.ref)

@@ -28,10 +28,10 @@ describe('chartPoints', () => {
 });
 
 describe('ownerName', () => {
-  it('names an agent by its label, the person as You, and nobody as a dash', () => {
+  it('says You only to the person who owns the file, names anyone else, and shows nobody as a dash', () => {
     expect(ownerName({ id: 'a1', label: 'Office lead' })).toBe('Office lead');
-    expect(ownerName({ id: 'ui', label: 'the user' })).toBe('You');
-    expect(ownerName({ id: 'gone', label: null })).toBe('—');
+    expect(ownerName({ id: 'ui', label: 'the user', viewer: true })).toBe('You');
+    expect(ownerName({ id: 'ui', label: 'sam', viewer: false })).toBe('sam');
     expect(ownerName(null)).toBe('—');
   });
 });

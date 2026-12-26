@@ -39,7 +39,7 @@ PAGE = 25
 ROW_MEASURES = ("first_try", "corrections", "gate_rounds", "cost")
 
 
-def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str], in_window: frozenset[str],
+def table(db: sqlite3.Connection, user_id: str, full: Snapshot | None, root_ids: frozenset[str], in_window: frozenset[str],
           grain: Grain, *, offset: int = 0, limit: int = PAGE) -> dict[str, Any]:
     """One page of rows, biggest first by runs in the window, then by reference, as the section orders them.
 
@@ -66,7 +66,7 @@ def table(db: sqlite3.Connection, full: Snapshot | None, root_ids: frozenset[str
     verdicts, _calls = _verdicts(db, page_full)
     ran = {ref: sorted((run for run in scoped[ref].runs if run.run_id in root_ids),
                        key=lambda run: (parse_ts(run.started_at), run.run_id)) for ref in page}
-    owners = shown_owners(db, ((ref, scoped[ref].owner, ran[ref][-1].run_id) for ref in page))
+    owners = shown_owners(db, user_id, ((ref, scoped[ref].owner, ran[ref][-1].run_id) for ref in page))
     rows = []
     for ref in page:
         history = scoped[ref]

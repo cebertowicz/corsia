@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from loguru import logger
@@ -10,19 +11,35 @@ from core.context_links import LEFT_OUT
 from core.lesson_files import trial_from_validation
 from core.role_context_sources import RoleName, RoleScopeRoot
 from core.skill_registry_types import SkillRow, SkillScope
-from core.skill_validation import validate_skill_file
+from core.skill_validation import plain_name, validate_skill_file
 
 
-def skill_files(root: Path, names: frozenset[str] | None = None) -> list[Path]:
-    """Return direct ``skills/<name>/SKILL.md`` files in deterministic order, or only these folders' files."""
+def skill_files(root: Path) -> list[Path]:
+    """Return direct ``skills/<name>/SKILL.md`` files in deterministic order."""
     skills_dir = root / "skills"
     if not skills_dir.is_dir():
         return []
     return sorted(
         path
         for path in skills_dir.glob("*/SKILL.md")
-        if (names is None or path.parent.name in names) and path.is_file() and path.parent.parent == skills_dir
+        if path.is_file() and path.parent.parent == skills_dir
     )
+
+
+@dataclass(frozen=True, slots=True)
+class WantedSkills:
+    """The few skills one agent is asked about, by the names they declare, whatever their folders are called."""
+
+    names: frozenset[str]
+    #: Each root's files with the plain name each declares. Agents looked up in one request pass the same
+    #: dict, so a root they share is read once; it is never kept longer than that.
+    declared: dict[Path, list[tuple[Path, str | None]]] = field(default_factory=dict)
+
+    def files(self, root: Path) -> list[Path]:
+        """The root's skill files that declare a wanted name, or whose name only validation can tell."""
+        if root not in self.declared:
+            self.declared[root] = [(path, plain_name(path)) for path in skill_files(root)]
+        return [path for path, name in self.declared[root] if name is None or name in self.names]
 
 
 def scan_scope(
@@ -31,14 +48,11 @@ def scan_scope(
     scope_id: str,
     *,
     role: RoleName | None = None,
-    names: frozenset[str] | None = None,
+    wanted: WantedSkills | None = None,
 ) -> list[SkillRow]:
-    """Read and validate skills physically present at one scope root.
-
-    ``names`` opens only the folders so named, and returns only the skills whose own name was asked for.
-    """
+    """Read and validate skills physically present at one scope root, or only those ``wanted``."""
     rows: list[SkillRow] = []
-    for path in skill_files(root, names):
+    for path in wanted.files(root) if wanted else skill_files(root):
         validation = validate_skill_file(path)
         if validation.ok and validation.name and validation.description:
             rows.append(
@@ -76,7 +90,7 @@ def scan_scope(
                     found_at=path,
                 )
             )
-    return rows if names is None else [row for row in rows if row.name in names]
+    return [row for row in rows if row.name in wanted.names] if wanted else rows
 
 
 def mark_duplicate_scope_errors(rows: list[SkillRow]) -> list[SkillRow]:
