@@ -104,7 +104,9 @@ def project_scope_rows(db) -> list:
 def _has_no_folder(workspace: Path, row) -> bool:
     """Whether a project row names no folder and nothing stands where its folder would be.
 
-    Such a project holds no files. A stored path that does not resolve, or a link or
+    True also when the name gives no usable folder name, or the folder has another name.
+    Skipping such a project is safe because the cleanups find folders through the same
+    resolver, so they never reach it. A stored path that does not resolve, or a link or
     file in the folder's place, is not that: files may be there that cannot be placed.
     A place that cannot be read raises.
     """

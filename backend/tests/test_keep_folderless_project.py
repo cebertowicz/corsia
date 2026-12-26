@@ -9,6 +9,7 @@ removal, because files may be there that the reader cannot place.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from loguru import logger
 import pytest
@@ -98,3 +99,29 @@ def test_a_link_in_the_folders_place_still_stops_removals(db, workspace):
     _row(db, "Old Idea", None)
 
     assert not WorkAreas(db, workspace=workspace).valid
+
+
+def test_a_file_in_the_folders_place_still_stops_removals(db, workspace):
+    (workspace / "projects").mkdir()
+    (workspace / "projects" / "old-idea").write_text("not a folder")
+    _row(db, "Old Idea", None)
+
+    assert not WorkAreas(db, workspace=workspace).valid
+
+
+def test_a_place_that_cannot_be_read_still_stops_removals(db, workspace, monkeypatch):
+    _row(db, "Old Idea", None)
+    place = workspace.resolve() / "projects" / "old-idea"
+    lstat = Path.lstat
+
+    def refused(path):
+        if path == place:
+            raise PermissionError(13, "Permission denied", str(path))
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", refused)
+
+    areas = WorkAreas(db, workspace=workspace)
+
+    assert not areas.valid
+    assert isinstance(areas.error, PermissionError)
