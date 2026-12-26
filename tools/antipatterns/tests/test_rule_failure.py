@@ -47,3 +47,15 @@ def test_a_rule_that_raises_fails_the_gate_and_the_other_rules_still_run(
     assert "rule broken-rule raised ValueError: bad pattern" in out
     assert "This is a rule bug, not author code" in out
     assert len(ran) == 1
+
+
+@pytest.mark.parametrize("broken", [
+    "x = (1,\n",
+    'x = """never closed\n',
+    "if x:\n        a = 1\n    b = 2\n",
+], ids=["open-bracket", "open-string", "bad-dedent"])
+def test_no_shipped_rule_raises_on_a_file_that_does_not_parse(run_engine, broken):
+    findings = run_engine("scripts/example.py", "# TODO: later\n" + broken)
+
+    assert [(f.rule_id, f.severity, f.line) for f in findings] == [("untracked-todo", "warning", 1)]
+    assert "comment has no tracking marker" in findings[0].message
