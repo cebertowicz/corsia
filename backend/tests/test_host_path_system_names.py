@@ -336,9 +336,9 @@ async def test_a_search_through_a_link_leaves_the_closed_places_out(places, tmp_
     monkeypatch.setattr("tools.sandbox_config._list_authoritative_repo_policies", lambda: [])
     folder = tmp_path / "work"
     folder.mkdir()
-    entered: list[str] = []
+    entered: list[os.stat_result] = []
     scandir = os.scandir
-    monkeypatch.setattr("tools.glob_walk.os.scandir", lambda path: (entered.append(str(path)), scandir(path))[1])
+    monkeypatch.setattr("tools.glob_walk.os.scandir", lambda path: (entered.append(os.stat(path)), scandir(path))[1])
     said = {}
     for form in ("plain", "data volume"):
         (folder / "way").symlink_to(_written(places["top"], form))
@@ -347,8 +347,9 @@ async def test_a_search_through_a_link_leaves_the_closed_places_out(places, tmp_
         (folder / "way").unlink()
     assert "way/open/note.txt" in said["plain"]
     assert all(NOTICE in text for text in said.values()), said
-    closed = [str(places[place].parent.resolve()) for place in PLACES]
-    assert entered and not [path for path in entered if os.path.realpath(path) in closed]
+    # Compared as files: a folder's path differs with the form it was entered by.
+    closed = {place: os.stat(places[place].parent) for place in PLACES}
+    assert entered and not [place for place, folder in closed.items() if any(os.path.samestat(folder, one) for one in entered)]
 
 
 def test_a_link_with_no_end_is_reported_as_left_out(places, tmp_path):
