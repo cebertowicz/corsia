@@ -169,6 +169,8 @@ from infra.migration_229_to_230_thread_names import migrate_229_to_230
 from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.migration_231_to_232_parked_event_index import migrate_231_to_232
 from infra.migration_232_to_233_stored_thread_names import migrate_232_to_233
+from infra.migration_233_to_234_correction_points import migrate_233_to_234
+from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -275,7 +277,7 @@ class MigrationResult:
 #: removing the leading steps raises that floor.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -287,7 +289,13 @@ foreign-key violation either.
 An index rename writes no row either: 229 drops ``idx_llm_usage_session`` and creates
 ``idx_llm_usage_thread`` over the same columns, and renames the thread indexes on
 ``messages``, ``active_turns`` and ``artifact_reconcile_receipts`` the same way, so
-nothing it touches can gain a foreign-key violation.
+nothing it touches can gain a foreign-key violation. 233 drops two unique indexes on
+``outcome_events`` and adds one on ``context_change_journal``, with no row written.
+
+234 appends ``cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0`` to two usage
+summaries and creates a partial index on ``llm_usage.created_at`` for recorded
+splits. Neither change rewrites existing rows or adds a foreign key. The summary
+refresh fills any recorded 1-hour counts.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
@@ -370,6 +378,8 @@ MIGRATIONS[229] = migrate_229_to_230
 MIGRATIONS[230] = migrate_230_to_231
 MIGRATIONS[231] = migrate_231_to_232
 MIGRATIONS[232] = migrate_232_to_233
+MIGRATIONS[233] = migrate_233_to_234
+MIGRATIONS[234] = migrate_234_to_235
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -449,18 +459,27 @@ def require_backup_room(source: Path, from_version: int) -> None:
     """Refuse when neither backup the migration can take fits: a page copy or a clone.
 
     A clone needs far less, so it is asked about only when a copy does not fit,
-    and a refusal then names the clone's smaller need. A pass is not leave to
-    copy pages: ``_ensure_backup_room`` checks the copy's own room.
+    and a refusal then names the clone's smaller need. What deleting older backups
+    would free is read last, only when neither fits as the disk stands: macOS can
+    take minutes to answer it for a large cloned backup, and an update waits on
+    this check. The WAL can shrink during that read, so the clone's need is measured
+    again after it; the free space is not. A pass is not leave to copy pages:
+    ``_ensure_backup_room`` checks the copy's own room.
     """
+    required, free, _ = _backup_room_state(source)
+    if free >= required:
+        return
+    clones = can_clone_beside(source)
+    if clones and free >= _clone_room(source):
+        return
     required, free = backup_room(source)
     if free >= required:
         return
-    if can_clone_beside(source):
+    if clones:
         required = _clone_room(source)
         if free >= required:
             return
-        raise _backup_room_error(source, from_version, required, free, clone=True)
-    raise _backup_room_error(source, from_version, required, free)
+    raise _backup_room_error(source, from_version, required, free, clone=clones)
 
 
 def pre_migration_backups(source: Path) -> list[Path]:

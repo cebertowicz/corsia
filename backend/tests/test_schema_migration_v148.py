@@ -1,9 +1,7 @@
-"""Schema 147 -> 148: one triage fact and one terminal outcome per correction subject."""
+"""The unique correction indexes of schema 148, which step 233 drops."""
 from __future__ import annotations
 
 import sqlite3
-
-import pytest
 
 from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
@@ -28,11 +26,11 @@ def _fact(db, event_name: str, subject: str, key: str) -> None:
     )
 
 
-def test_fresh_schema_has_both_indexes() -> None:
-    assert _indexes(fresh_database()) == sorted(_INDEXES)
+def test_fresh_schema_has_neither_index() -> None:
+    assert _indexes(fresh_database()) == []
 
 
-def test_an_upgrade_keeps_correction_facts_and_enforces_one_per_subject() -> None:
+def test_an_upgrade_keeps_correction_facts_and_ends_without_the_indexes() -> None:
     db = v041_database()
     try:
         _fact(db, "learning_loop.correction_triage", "message:one", "a")
@@ -40,13 +38,8 @@ def test_an_upgrade_keeps_correction_facts_and_enforces_one_per_subject() -> Non
         _fact(db, "measurement.correction", "message:one", "c")
         db.commit()
         migrate_to_current(db, SCHEMA_VERSION)
-        assert _indexes(db) == sorted(_INDEXES)
+        assert _indexes(db) == []
         assert [row[0] for row in db.execute("SELECT id FROM outcome_events ORDER BY id")] == ["a", "b", "c"]
-        with pytest.raises(sqlite3.IntegrityError):
-            _fact(db, "learning_loop.correction_triage", "message:one", "d")
-        with pytest.raises(sqlite3.IntegrityError):
-            _fact(db, "learning_loop.correction_outcome", "message:one", "e")
-        _fact(db, "measurement.correction", "message:one", "f")  # other events are not constrained
         assert migrate_to_current(db, SCHEMA_VERSION).migrated is False
     finally:
         db.close()

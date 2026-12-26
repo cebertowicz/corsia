@@ -31,14 +31,6 @@ from core.carry_in_facts import (
     SAVED_PROCESSED as CARRY_IN_SAVED_PROCESSED, VERDICTS as CARRY_IN_VERDICTS,
     WAITING as CARRY_IN_WAITING, WAITING_REASONS as CARRY_IN_WAITING_REASONS,
 )
-from core.correction_learning import (
-    CAUSES as LEARNING_CAUSES,
-    NEW_WORK_SIGNALS,
-    OUTCOME_EVENT as LEARNING_OUTCOME_EVENT,
-    TERMINAL_OUTCOMES,
-    TIERS,
-    TRIAGE_EVENT,
-)
 from core.corrections_recording import (
     CORRECTION_EVENT,
     FACT_KEYS as CORRECTION_FACT_KEYS,
@@ -53,6 +45,7 @@ from core.usage_fields import USAGE_EVENT
 from doceditor.health_record_attributes import attributes as document_health_attributes
 from host_access.credential_sanitizer import contains_credential, sanitize_credential_data
 from infra.ask_place_event_attributes import attributes as ask_place_attributes
+from infra.correction_event_attributes import attributes as correction_point_attributes
 from infra.outcome_event_input import OutcomeInputRefusal
 
 MAX_ATTRIBUTES_BYTES = 4 * 1024
@@ -64,12 +57,13 @@ _BOT_LOGIN_RE = re.compile(r"[A-Za-z0-9_.:#/@+-]{1,194}\[bot\]")
 
 @dataclass(frozen=True)
 class AttributeSpec:
-    """One allowed attribute: an ``id``, a ``login``, a non-negative ``count``, an ``enum`` or a ``pattern``."""
+    """One allowed attribute: an ``id``, a ``login``, a non-negative ``count``, an ``enum``, a ``pattern`` or ``id_records``."""
 
     kind: str
     values: frozenset[str] = frozenset()
     max_chars: int = 0
     pattern: str = ""
+    required: str = ""
 
     def accepts(self, value: Any) -> bool:
         """Whether ``value`` is a legal value for this attribute."""
@@ -100,6 +94,13 @@ class AttributeSpec:
                 and len(value) <= self.max_chars and "\x00" not in value
                 and not contains_credential(value)
             )
+        if self.kind == "id_records":
+            return isinstance(value, list) and all(
+                isinstance(record, dict) and self.required in record
+                and record.keys() <= {self.required, *self.values}
+                and all(id_attr().accepts(item) for item in record.values())
+                for record in value
+            )
         return isinstance(value, str) and value in self.values
 
 
@@ -126,6 +127,11 @@ def enum_attr(*values: str) -> AttributeSpec:
 def pattern_attr(pattern: str) -> AttributeSpec:
     """A string that fully matches ``pattern``; the module that defines the field owns the pattern."""
     return AttributeSpec("pattern", pattern=pattern)
+
+
+def id_records_attr(required: str, *optional: str) -> AttributeSpec:
+    """A list of records of opaque ids: ``required`` in each, ``optional`` where known, no other key."""
+    return AttributeSpec("id_records", frozenset(optional), required=required)
 
 
 def text_attr(max_chars: int) -> AttributeSpec:
@@ -334,16 +340,7 @@ ATTRIBUTE_ALLOWLISTS: dict[str, dict[str, AttributeSpec]] = {
         "samples_completed": count_attr(),
     },
     # Saved targets are closed by the same append-only fact sequence, not a retry queue.
-    TRIAGE_EVENT: {
-        "tier": enum_attr(*TIERS), "cause": enum_attr(*LEARNING_CAUSES),
-        "new_work": enum_attr("yes", "no"),
-        "new_work_signal": enum_attr(*NEW_WORK_SIGNALS), "target_file": text_attr(500),
-        "serious_proposed": enum_attr("yes", "no"), "serious_lowered_reason": text_attr(500),
-    },
-    LEARNING_OUTCOME_EVENT: {
-        "outcome": enum_attr(*TERMINAL_OUTCOMES), "reason": text_attr(500),
-        "lesson_id": id_attr(), "workflow_version": id_attr(),
-    },
+    **correction_point_attributes(id_attr, enum_attr, count_attr, text_attr, id_records_attr),
     "github.issue.opened": {**_ISSUE_ATTRS},
     "github.issue.assigned": {"repo": id_attr(), "issue": id_attr(), "assignee_login": login_attr(),
                               "minutes_since_issue_created": count_attr()},

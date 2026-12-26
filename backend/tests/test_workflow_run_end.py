@@ -452,6 +452,41 @@ async def test_a_required_step_another_path_closes_fails_the_run(isolated_db, tm
     assert closed["run_summary"].startswith("Run ship failed: 1 done, 2 skipped")
 
 
+async def test_a_step_the_run_closes_after_the_persons_wont_do_is_not_told_as_their_choice(isolated_db, tmp_path, monkeypatch):
+    """The person chose Won't do on one step; the run closed the next one, and its wake says only that."""
+    from plans import user_settle
+
+    dependent = PLAIN.replace("id: polish,", "id: polish, after: [review],")
+    run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, dependent)})
+    reply = await run.start("ship")
+    draft, review, polish = (step["id"] for step in reply["steps"])
+    await _finish(run, draft)
+    # A close wakes the plan's owner only while the plan still has work to act on.
+    other = await run.update("add", {
+        "title": "Other work", "acceptance_criteria": "Done", "size": "S", "intent": "Other work",
+    })
+    assert not isinstance(other, str), other
+    db = get_db()
+    try:
+        user_settle.settle(
+            "close_node", {"node_id": review, "expected_revision": run.revision(review)}, "user:person",
+            {"db": db, "actor_id": "user:person", "provenance": "api.plans"},
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    assert [_state(run, node) for node in (review, polish)] == ["closed", "closed"]
+    chosen, followed = (row["content"] for row in run.rows(
+        "SELECT content FROM messages WHERE thread_id=? AND id LIKE 'plan-wake:task_closed:%' ORDER BY input_order",
+        run.thread_id,
+    ))
+    assert "The person chose Won't do on \"review\"." in chosen
+    assert "polish was closed by another actor." in followed
+    assert "Closed because required task review was not done." in followed
+    assert "The person" not in followed
+
+
 async def test_the_persons_wont_do_on_a_required_step_fails_the_run(isolated_db, tmp_path, monkeypatch):
     from plans import user_settle
 

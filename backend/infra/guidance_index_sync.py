@@ -43,14 +43,16 @@ def index_lock_fault(git: Git, repo: Path, git_dir: Path | None = None) -> str:
 
 
 def _tree_entry(git: Git, repo: Path, revision: str | None, rel: str):
+    """``rel``'s mode and blob in ``revision``. Here and in :func:`_index_entry` the literal pathspec matches
+    ``rel``; the name Git prints is never compared with it, because on macOS Git prints the composed Unicode
+    form of a name the disk may hold decomposed."""
     if not revision:
         return None
     raw = git(repo, "ls-tree", "-z", revision, "--", f":(literal){rel}")
     if not raw:
         return None
-    metadata, name = raw.rstrip("\0").split("\t", 1)
-    mode, kind, blob = metadata.split()
-    return [mode, blob] if name == rel and kind == "blob" else None
+    mode, kind, blob = raw.split("\t", 1)[0].split()
+    return [mode, blob] if kind == "blob" else None
 
 
 def _index_entry(git: Git, repo: Path, rel: str, env=None):
@@ -59,11 +61,20 @@ def _index_entry(git: Git, repo: Path, rel: str, env=None):
     for record in filter(None, raw.split("\0")):
         metadata, name = record.split("\t", 1)
         mode, blob, stage = metadata.split()
-        if name == rel:
+        if name.count("/") == rel.count("/"):  # deeper: a file under a folder called ``rel``
             entries.append((mode, blob, stage))
     if any(stage != "0" for _, _, stage in entries):
         return False, None
     return True, list(entries[0][:2]) if entries else None
+
+
+def still_behind(git: Git, repo: Path, sha: str, rels: list[str]) -> list[str]:
+    """The ``rels`` whose real-index entry differs from commit ``sha``."""
+    try:
+        return [rel for rel in rels if _index_entry(git, repo, rel) != (True, _tree_entry(git, repo, sha, rel))]
+    except GitFault as exc:  # the commit already landed; report every path rather than hide one
+        logger.warning("guidance index check after commit {} failed: {}", sha, exc)
+        return rels
 
 
 def _records_path(git_dir: Path) -> Path:

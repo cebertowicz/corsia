@@ -116,7 +116,7 @@ Pack: `projects`
 
 | Tool | Description |
 |---|---|
-| `conversation_set_project` | Attach this conversation to a project, or detach it |
+| `conversation_set_project` | Move a chat to a project, or out of one (the CORSIA agent only) |
 | `github_agent_account` | Connect and check the agents' own GitHub account |
 | `model_sources` | Read which model sources are ready, each with its fix, and GitHub |
 | `project_create` | Create a new project workspace |

@@ -84,7 +84,6 @@ allow_calls = [
     ["backend/automation/continuation/recovery.py", "recover_dispatched", "get_db"],
     ["backend/automation/continuation/recovery.py", "startup_recover", "get_db"],
     ["backend/core/attachment_notes.py", "member_notes_async", "member_notes"],
-    ["backend/core/fork_cc.py", "_invoke_fork", "_snapshot"],
     ["backend/core/fork_cc.py", "capture_or_refusal", "_registered_identity"],
     ["backend/host_access/browser_chrome.py", "ChromeProcess.close", "shutil.rmtree"],
     ["backend/host_access/browser_chrome.py", "ChromeProcess.launch", "shutil.rmtree"],
@@ -100,7 +99,7 @@ allow_calls = [
     ["backend/subagents/cc_runtime_resume.py", "start_cc_for_row", "get_db"],
     ["backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"],
     ["backend/subagents/cc_spawn.py", "spawn", "get_db"],
-    ["backend/subagents/codex_process.py", "CodexProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
+    ["backend/infra/process_group.py", "OwnedProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"],
     ["backend/tools/delegation.py", "DelegateCreateThreadTool.execute", "_require_context"],  # both tool methods

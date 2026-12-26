@@ -286,7 +286,9 @@ async def send_turn(thread_id: str, token: str, body: dict):
 
     check_send_scope(thread_id, sender, target_payload, body.get("target_scope_id"))
 
-    if await run_in_db(send_needs_hold, sender, thread_row):
+    if await run_in_db(send_needs_hold, sender, thread_row) or await run_in_db(
+        held_replies.was_taken_back, from_thread_id, thread_id, body.get("idempotency_key"),
+    ):
         return await _hold_send(user["id"], from_thread_id, thread_id, message, body)
 
     return await deliver_send(thread_id, target_payload, message, user, sender, agent_meta,

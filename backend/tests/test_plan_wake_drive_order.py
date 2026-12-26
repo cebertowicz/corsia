@@ -156,7 +156,7 @@ async def test_cc_result_keeps_event_db_but_uses_canonical_terminal_owner(
     assert terminal.effects.plans_changed == ()
     commit.assert_awaited_once_with(
         identity.turn_id, "error", "provider ended",
-        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL,
+        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL, admission_failure_hook=None,
     )
     assert marker.call_args.kwargs["db"] is lineage
     row = lineage.execute(
@@ -196,7 +196,7 @@ async def test_cc_non_owner_returns_no_terminal_carrier(lineage, monkeypatch):
     ).fetchone() is None
     claim.assert_awaited_once_with(
         identity.turn_id, "error", "provider ended",
-        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL,
+        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL, admission_failure_hook=None,
     )
 
 

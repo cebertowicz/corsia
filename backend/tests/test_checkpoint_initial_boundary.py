@@ -250,8 +250,8 @@ async def test_cc_prewrite_cancellation_keeps_turn_cancelled(monkeypatch) -> Non
     )
     outcomes: list[tuple[str, str]] = []
 
-    async def claim(_live, outcome, detail, *, identity, defer_drive=False):
-        assert defer_drive is True
+    async def claim(_live, outcome, detail, *, identity, defer_drive=False, failed_start=False):
+        assert defer_drive is True and failed_start is True
         outcomes.append((outcome, detail))
         return TerminalSettlement(TurnTerminalResult.ALREADY_SAME_OUTCOME, "thread-1")
 

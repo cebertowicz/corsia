@@ -13,6 +13,8 @@ from infra.project_fence import (
 )
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
+from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
+from prompts.plan_tools import condition_text
 
 # These keys carry plan vocabulary rather than free-form text. Everything else
 # is withheld unless it is an identifier or a timestamp.
@@ -158,6 +160,12 @@ class Withheld:
             return WITHHELD_LOCAL_ONLY if owner_id in self.projects else None
         return self.chats([owner_id]).get(str(owner_id)) if kind == "thread" else None
 
+    def unknown_chat(self) -> str | None:
+        """The words standing in for a text whose chat can't be found, or None when no Local only rule holds this reader."""
+        if self.projects:
+            return WITHHELD_LOCAL_ONLY
+        return WITHHELD_LOCAL_ONLY_CHAT if self._reads_on_cloud() else None
+
 
 #: The words standing in for documents (by artifact id or file path) in a project the reader is outside of.
 DocumentWords = Callable[[set[str]], dict[str, str]]
@@ -292,24 +300,37 @@ def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
     dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
 
 
-def wake_next(block: dict, *, recipient: str, plan_id: str, db) -> dict:
-    """Remove fenced prerequisite reasons from the recipient's next-work block."""
+def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = False) -> dict:
+    """Remove prerequisite reasons the recipient may not have from its next-work block.
+
+    ``sent`` is a block inside a notice (``notice_words``); otherwise it answers the reader's own call.
+    """
     from plans import admission
+    from plans.notice_words import notice_words
 
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
         return block  # The wake writer projects the entire source plan.
+    waits = []
     for item in block.get("open_tasks", []):
-        node_id = item.get("id")
-        if not node_id or not item.get("wait"):
+        if not item.get("id") or not item.get("wait"):
             continue
-        execution = admission.project(node_id, db=db)
-        for cause in execution.get("causes", []):
-            if (cause.get("reason_key") in {"dependency", "dependency_failed"}
-                    and cause.get("reason") == execution.get("primary_reason")
-                    and fences_thread(db, recipient, cause.get("owner_id"))):
-                item["wait"] = project(item["wait"])
-                break
+        execution = admission.project(item["id"], db=db)
+        waits += [(item, execution["condition"], cause) for cause in execution.get("causes", [])
+                  if cause.get("reason_key") in {"dependency", "dependency_failed"}
+                  and cause.get("reason") == execution.get("primary_reason")]
+    owners = {cause.get("owner_id") for _item, _condition, cause in waits}
+    if sent:
+        words = notice_words(db, recipient=recipient, owners=owners)
+    else:
+        words = {owner: WITHHELD_LOCAL_ONLY for owner in owners if fences_thread(db, recipient, owner)}
+    for item, condition, cause in waits:
+        stand_in = words.get(cause.get("owner_id"))
+        if stand_in in {WITHHELD_LOCAL_ONLY_CHAT, DELETED_CHAT}:
+            by_key = DELETED_CHAT_WAITS if stand_in == DELETED_CHAT else LOCAL_ONLY_CHAT_WAITS
+            stand_in = by_key[cause["reason_key"]]
+        if stand_in:
+            item["wait"] = stand_in if stand_in == WITHHELD_LOCAL_ONLY else condition_text(condition, stand_in)
     return block
 
 

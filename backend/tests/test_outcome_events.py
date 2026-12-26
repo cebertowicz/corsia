@@ -289,7 +289,7 @@ def test_only_registered_events_are_the_test_seed_and_the_github_intake():
         "document.side_run.ended", "document.comment.received", "document.comment.answered",
         "document.writer_line.ended", "document.comment.reanchored", "document.save.refused",
         "document.comment.posted", "document.file.gone_while_open",
-        "document.waiting_draft.file_missing",
+        "document.waiting_draft.file_missing", "document.file_cleanup.attempted",
         "activity.ask.placed", "activity.ask.left",
     }
 

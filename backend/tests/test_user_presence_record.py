@@ -231,23 +231,22 @@ def test_thread_delete_removes_presence_and_pane_view_rows(pdb):
     assert _pane_views(pdb, thread) == 0
 
 
-def test_thread_purge_removes_presence_rows(pdb):
-    from core import thread_lifecycle
-    from infra.database import write_transaction
+def test_a_claim_open_on_a_deleted_thread_never_recreates_its_record(pdb):
+    from api.thread_deletion import delete_thread_rows
+    from thread.transcript_order import destructive_boundary_version
 
-    thread = new_thread(pdb, "purged")
+    thread = new_thread(pdb, "deleted-while-open")
     claim(pdb, thread, at(0))
     release(pdb, at(60))
     presence.sweep(pdb, now=at(minutes=4))
     claim(pdb, thread, at(minutes=5))
 
-    with write_transaction(pdb, scope="test_purge"):
-        thread_lifecycle._apply_purge(pdb, thread, at(minutes=6))
+    version = destructive_boundary_version(pdb, thread)
+    assert delete_thread_rows(thread, "presence-user", {thread: version})[0] == "ok"
 
     assert row(pdb, thread) is None
     assert visits(pdb, thread) == []
-    # A claim still open on the purged thread never recreates its record, and
-    # the next sweep after its release forgets it.
+    # The next sweep after the claim's release forgets it.
     release(pdb, at(minutes=7))
     presence.sweep(pdb, now=at(minutes=10))
     assert row(pdb, thread) is None

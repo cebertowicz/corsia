@@ -20,7 +20,7 @@ from subagents.codex_runtime_state import (
 
 log = logging.getLogger(__name__)
 
-# App-servers whose slot a newer turn needed before their exit was confirmed, by id(): (thread id, session).
+# App-servers that left their thread's slot before their exit was confirmed, by id(): (thread id, session).
 _SET_ASIDE_SESSIONS: dict[int, tuple[str, object]] = {}
 
 

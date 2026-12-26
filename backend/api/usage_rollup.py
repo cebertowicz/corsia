@@ -61,6 +61,7 @@ COLUMNS = (
     "admission", "input_tier", "idle_hours",
     "records", "prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens",
     "total_tokens", "fresh_tokens", "fresh_unknown_records", "cost_usd", "cost_records", "first_at",
+    "cache_creation_1h_tokens",
 )
 _GROUP_BY = (
     "GROUP BY hour,thread_id,model,source,context_manifest_id,vendor_account_id,admission,input_tier,idle_hours"
@@ -84,7 +85,8 @@ def _grouped_select(minutes: bool = False) -> str:
         "SUM(u.cache_creation_tokens) AS cache_creation_tokens,"
         "SUM(u.cache_read_tokens) AS cache_read_tokens,SUM(u.total_tokens) AS total_tokens,"
         f"SUM({FRESH_TOKEN_SQL}) AS fresh_tokens,SUM({FRESH_TOKEN_UNKNOWN_SQL}) AS fresh_unknown_records,"
-        "SUM(u.cost_usd) AS cost_usd,COUNT(u.cost_usd) AS cost_records,MIN(u.created_at) AS first_at"
+        "SUM(u.cost_usd) AS cost_usd,COUNT(u.cost_usd) AS cost_records,MIN(u.created_at) AS first_at,"
+        "SUM(COALESCE(u.cache_creation_1h_tokens,0)) AS cache_creation_1h_tokens"
     )
 
 

@@ -22,8 +22,6 @@ from infra.database import get_db, write_transaction
 if TYPE_CHECKING:
     from core.checkpoint_native_admission import NativeIdleReceipt
 
-IDLE_RECOVER_LIMIT = 20
-
 _CONFLICT_REASON: dict[checkpoint_store.CheckpointConflictKind, IdleCheckpointReason] = {
     checkpoint_store.CheckpointConflictKind.STALE_EPOCH: IdleCheckpointReason.STALE,
     checkpoint_store.CheckpointConflictKind.STALE_PREDECESSOR: IdleCheckpointReason.STALE,
@@ -212,19 +210,17 @@ def idle_marker_due(
 def recover_idle_markers(
     *, now: datetime, db: sqlite3.Connection | None = None,
 ) -> tuple[IdleCheckpointDue, ...]:
-    """At boot, keep the oldest still-warm markers and clear the rest unfolded.
+    """At boot, keep every still-warm marker and clear the rest unfolded.
 
     A marker whose warm window has already passed needs no model resolution
-    to know it can only be cleared, so that half of the backlog is cleared
-    in one unbounded bulk statement -- boot work here does not grow with a
-    stale backlog's size. Only markers that could still be warm are read
-    individually and resolved, bounded to IDLE_RECOVER_LIMIT rows oldest
-    first, so a fresh marker is never starved behind an arbitrarily large
-    pile of already-expired ones; the bound protects the resolution cost,
-    not the cheap expiry check. Anything beyond that bound stays pending for
-    a later boot's pass. Candidate rows are read, and each row's model
-    resolved, before any write transaction opens, so this bounded page of
-    per-row catalog/connection lookups never holds the database write lock.
+    to know it can only be cleared. Only markers that could still be warm
+    have their model resolved: Turns that ended within IDLE_WARM_DELAY_SECONDS
+    before now, so that work follows the last few minutes' Turns and never the
+    size of an old backlog. None is left for a later boot, by when its window
+    has usually passed. The caller arms each at its own due time, and the
+    timers limit how many folds start at once. Each row's model is resolved before any
+    write transaction opens, so these per-row catalog/connection lookups
+    never hold the database write lock.
     """
     from infra.product_events import emit_product_event
     from infra.thread_driver import consume_idle_checkpoint_marker
@@ -241,8 +237,8 @@ def recover_idle_markers(
         "SELECT id,turn_order,thread_id,model,ended_at FROM active_turns "
         "INDEXED BY idx_active_turns_idle_checkpoint_due "
         "WHERE idle_checkpoint_pending=1 AND ended_at>? "
-        "ORDER BY ended_at,turn_order LIMIT ?",
-        (warm_cutoff, IDLE_RECOVER_LIMIT),
+        "ORDER BY ended_at,turn_order",
+        (warm_cutoff,),
     ).fetchall()
 
     def _due(row) -> IdleCheckpointDue:

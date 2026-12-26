@@ -90,6 +90,24 @@ async def test_a_triaged_correction_on_an_idle_thread_is_not_untriaged(isolated_
 
 
 @pytest.mark.asyncio
+async def test_erasing_what_was_recorded_moves_no_coverage_figure(isolated_db, monkeypatch):
+    from core.correction_erase import erase_chat_corrections
+
+    db = _db()
+    try:
+        _scene(db)
+        before = await _rows(monkeypatch, IDS), person_correction_coverage(db, "2026-01-01 00", "2027-01-01 00")
+        erase_chat_corrections(db, "root")
+        db.commit()
+        assert db.execute("SELECT COUNT(*) FROM outcome_events WHERE retracted_at IS NOT NULL").fetchone()[0] == 1
+        after = await _rows(monkeypatch, IDS), person_correction_coverage(db, "2026-01-01 00", "2027-01-01 00")
+    finally:
+        db.close()
+
+    assert after == before
+
+
+@pytest.mark.asyncio
 async def test_ratios_withhold_below_minimum_n_and_serve_at_it(isolated_db, monkeypatch):
     db = _db()
     try:

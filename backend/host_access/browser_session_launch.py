@@ -103,7 +103,7 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
-        record=(owner.socket_dir, runtime.record.session))
+        record=(owner.socket_dir, runtime.record.session), site_profile=runtime.record.site_profile)
     runtime.chrome.release_stream()
     if runtime.record.profile:
         from host_access.browser_grant_cleanup import recover_launch

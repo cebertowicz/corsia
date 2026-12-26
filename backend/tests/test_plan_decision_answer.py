@@ -147,7 +147,7 @@ def test_an_option_answer_settles_state_attention_and_the_review_node_together(d
     assert event["actor_id"] == "user:user-1"
 
 
-def test_an_other_answer_records_bounded_free_text(db):
+def test_an_other_answer_records_trimmed_free_text(db):
     from plans import decisions
 
     _plan, _source, decision = _raised_decision(db)
@@ -170,7 +170,6 @@ def test_an_other_answer_records_bounded_free_text(db):
         (None, None),
         ("other", None),
         ("other", "   "),
-        ("other", "x" * 2001),
         ("A", "text alongside an option"),
     ],
 )

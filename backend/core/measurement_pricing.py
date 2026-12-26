@@ -121,10 +121,15 @@ ADMISSION_SQL = admission_sql("u")
 
 
 _ADMITTED = ",".join(f"SUM(CASE WHEN admission='ok' THEN {bucket} ELSE 0 END) AS {bucket}" for bucket in TOKEN_BUCKETS)
+# The 1-hour cache-write count is a part of ``cache_creation_tokens``, never a
+# bucket of its own: NULL counts as 0, admitted rows only, like the other sums.
+ONE_HOUR_TOKENS = "cache_creation_1h_tokens"
+_ADMITTED += f",SUM(CASE WHEN admission='ok' THEN {ONE_HOUR_TOKENS} ELSE 0 END) AS {ONE_HOUR_TOKENS}"
 
 
 # What one group of calls carries before its identity is resolved, in order.
-_SHAPE = ("model", "context_manifest_id", "admission", "input_tier", "idle_hours", "records", *TOKEN_BUCKETS)
+_SHAPE = ("model", "context_manifest_id", "admission", "input_tier", "idle_hours", "records",
+          *TOKEN_BUCKETS, ONE_HOUR_TOKENS)
 
 
 def _shapes_sql(source: str, leading: Mapping[str, str]) -> str:
@@ -132,6 +137,7 @@ def _shapes_sql(source: str, leading: Mapping[str, str]) -> str:
     selected = "".join(f"{expression} AS {name}," for name, expression in leading.items())
     grouped = "".join(f"{expression}," for expression in leading.values())
     sums = ",".join(f"SUM(u.{bucket}) AS {bucket}" for bucket in TOKEN_BUCKETS)
+    sums += f",SUM(COALESCE(u.{ONE_HOUR_TOKENS},0)) AS {ONE_HOUR_TOKENS}"
     return f"""
         SELECT {selected}u.model AS model,u.context_manifest_id AS context_manifest_id,
           {ADMISSION_SQL} AS admission,{INPUT_TIER_SQL} AS input_tier,{IDLE_HOURS_SQL} AS idle_hours,
@@ -148,7 +154,8 @@ def _classified_sql(names: Collection[str], shapes: str) -> str:
     token sums are kept."""
     keys = ",".join(names)
     carried = ",".join(f"g.{name} AS {name}" for name in names)
-    classes = ",".join(f"g.{name} AS {name}" for name in ("admission", "input_tier", "idle_hours", "records", *TOKEN_BUCKETS))
+    classes = ",".join(f"g.{name} AS {name}" for name in
+                       ("admission", "input_tier", "idle_hours", "records", *TOKEN_BUCKETS, ONE_HOUR_TOKENS))
     return f"""
         SELECT {keys},{IDENTITY_GROUP},admission,input_tier,idle_hours,SUM(records) AS records,{_ADMITTED}
         FROM (
@@ -180,6 +187,7 @@ def _stored_shapes_sql(source: str, leading: Mapping[str, str]) -> str:
     selected = "".join(f"{expression} AS {name}," for name, expression in leading.items())
     grouped = "".join(f"{expression}," for expression in leading.values())
     sums = ",".join(f"SUM(g.{bucket}) AS {bucket}" for bucket in TOKEN_BUCKETS)
+    sums += f",SUM(g.{ONE_HOUR_TOKENS}) AS {ONE_HOUR_TOKENS}"
     return f"""
         SELECT {selected}g.model AS model,g.context_manifest_id AS context_manifest_id,
           g.admission AS admission,g.input_tier AS input_tier,g.idle_hours AS idle_hours,
@@ -242,7 +250,7 @@ def endpoint_listings(db) -> dict[str, str]:
     return listings
 
 
-def _listing(model: str, listings: Mapping[str, str]) -> str | None:
+def endpoint_listing(model: str, listings: Mapping[str, str]) -> str | None:
     harness = model.partition("/")[0]
     return listings.get(harness.removeprefix("external@")) if harness.startswith("external@") else None
 
@@ -256,7 +264,7 @@ def is_unpriced(model: str, listings: Mapping[str, str]) -> bool:
     (a plan's usage-recording failures and unmeasured turns) asks it too, so a
     model is never priced one way and judged another.
     """
-    return is_not_api_priced(model, _listing(model, listings))
+    return is_not_api_priced(model, endpoint_listing(model, listings))
 
 
 def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -267,21 +275,24 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
     """
     classified: list[dict[str, Any]] = []
     for row in rows:
+        one_hour = int(row["cache_creation_1h_tokens"] or 0)
         model = str(row["model"] or "")
         if is_unpriced(model, listings):
             classified.append({**row, "outcome": "not_api_priced", "dollars": None})
             continue
-        listing = _listing(model, listings)
+        listing = endpoint_listing(model, listings)
         reason = "no_list_price" if price_identity(model, listing) is None else (
             None if row["admission"] == "ok" else row["admission"])
         if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing):
             reason = "context_tier_unproven"
         idle_hours = bool(row.get("idle_hours"))
         buckets = tuple(int(row[bucket]) for bucket in TOKEN_BUCKETS)
-        dollars = None if reason else api_equivalent(model, *buckets, idle_hours=idle_hours, listing=listing)
+        dollars = None if reason else api_equivalent(
+            model, *buckets, one_hour_cache_write=one_hour, idle_hours=idle_hours, listing=listing)
         if dollars is None and reason is None:
             reason = ("cache_rate_unpublished" if has_unpublished_cache_rate(
-                model, buckets[2], buckets[3], idle_hours=idle_hours, listing=listing) else "no_list_price")
+                model, buckets[2], buckets[3], one_hour_cache_write=one_hour,
+                idle_hours=idle_hours, listing=listing) else "no_list_price")
         classified.append({
             **row, "outcome": reason or "priced", "dollars": dollars,
         })

@@ -143,11 +143,11 @@ async def test_process_discover_consumes_permit_before_psutil_read(
 
 
 class _HostProcess:
-    """A process as psutil shows it, where reading the executable fails with ``exe_error``."""
+    """A process as psutil shows it, where reading the executable raises or returns ``exe_result``."""
 
-    def __init__(self, pid: int, exe_error: Exception, uid: int | None = None) -> None:
+    def __init__(self, pid: int, exe_result: Exception | str, uid: int | None = None) -> None:
         self.pid = pid
-        self._exe_error = exe_error
+        self._exe_result = exe_result
         self._uid = os.getuid() if uid is None else uid
 
     def uids(self) -> SimpleNamespace:
@@ -166,7 +166,9 @@ class _HostProcess:
         return 123.5
 
     def exe(self) -> str:
-        raise self._exe_error
+        if isinstance(self._exe_result, Exception):
+            raise self._exe_result
+        return self._exe_result
 
 
 @pytest.mark.asyncio
@@ -213,6 +215,36 @@ async def test_process_discover_shows_a_process_whose_executable_the_system_with
             {"pid": 4242, "create_time": 123.5, "executable_fingerprint": None, "signal": "terminate"},
             tool=SimpleNamespace(),
         )
+
+
+@pytest.mark.parametrize("uid_offset, shown", [(0, True), (1, False)])
+@pytest.mark.parametrize("exe_result", ["", "/removed/by/an/update/model-server"])
+def test_process_discovery_shows_our_process_whose_program_file_is_gone(
+    monkeypatch, exe_result: str, uid_offset: int, shown: bool,
+) -> None:
+    """macOS gives an empty path for a removed file, Linux the old path; an update does this to a running server."""
+    from host_access import process_discovery
+
+    running = _HostProcess(4242, exe_result, uid=os.getuid() + uid_offset)
+    monkeypatch.setattr(process_discovery, "saved_values", frozenset)
+    monkeypatch.setattr(process_discovery.psutil, "Process", lambda _pid: running)
+
+    found = [(row.pid, row.executable, row.executable_fingerprint)
+             for row in process_discovery.discover_processes(pid=4242)]
+
+    assert found == ([(4242, None, None)] if shown else [])
+
+
+def test_process_discovery_leaves_out_a_kernel_thread_when_corsia_runs_as_root(monkeypatch) -> None:
+    """Linux gives a kernel thread an empty path and no arguments, under root's account."""
+    from host_access import process_discovery
+
+    thread = _HostProcess(4242, "")
+    monkeypatch.setattr(thread, "cmdline", list)
+    monkeypatch.setattr(process_discovery, "saved_values", frozenset)
+    monkeypatch.setattr(process_discovery.psutil, "process_iter", lambda _attrs: iter([thread]))
+
+    assert process_discovery.discover_processes() == ()
 
 
 def test_process_discovery_still_leaves_out_a_process_that_ended_mid_read(monkeypatch) -> None:

@@ -178,7 +178,7 @@ async def _review(request_id: str, request: Any, cancel_event: asyncio.Event, no
         cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
 
         def started(mode: str, case: str = ""):
-            if mode == "warm":
+            if mode != "not_started":  # a cold copy has the page too; a second launch keeps the first's note
                 from doceditor import side_run_notes
                 from infra.db_async import run_in_db
 

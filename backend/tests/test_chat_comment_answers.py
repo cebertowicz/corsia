@@ -338,12 +338,9 @@ def test_viewing_one_answer_to_several_replies_clears_it_once(isolated_db):
         db.close()
 
 
-@pytest.mark.parametrize("operation", ["purge", "delete"])
-def test_thread_teardown_removes_only_its_chat_comment_rows(isolated_db, operation):
-    from datetime import datetime, timezone
-
+def test_deleting_a_thread_removes_only_its_chat_comment_rows(isolated_db):
     from core.thread_family import delete_thread_family
-    from core.thread_lifecycle import _apply_purge
+    from infra.database import write_transaction
 
     db = get_db()
     try:
@@ -365,14 +362,9 @@ def test_thread_teardown_removes_only_its_chat_comment_rows(isolated_db, operati
             (OWNER_USER, "question", "c1.1", "t"),
             (OWNER_USER, "other-question", "c1.1", "t"),
         ])
-        if operation == "purge":
-            _apply_purge(db, "thread", datetime.now(timezone.utc))
-        else:
-            from infra.database import write_transaction
-
-            db.commit()
-            with write_transaction(db, scope="test_delete_comment_thread") as conn:
-                delete_thread_family(conn, ["thread"])
+        db.commit()
+        with write_transaction(db, scope="test_delete_comment_thread") as conn:
+            delete_thread_family(conn, ["thread"])
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comment_answers")] == ["other"]
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comments")] == ["other"]
         assert [row[0] for row in db.execute("SELECT user_message_id FROM chat_comment_views")] == ["other-question"]

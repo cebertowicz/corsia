@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def remove_worker_start_dirs(db, sid: str) -> None:
-    """Remove empty start paths when a worker is purged."""
+    """Remove the empty start paths of a worker already purged."""
     from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs
 
     remove_empty_start_dirs(worker_start_dirs(db, sid))

@@ -81,7 +81,8 @@ class Handler(BaseHTTPRequestHandler):
                 "nested": f"<iframe src='http://other.localhost:{port}/middle'></iframe>",
             }.get(name, f"<iframe style='border:0' src='{site}/{name}?in'></iframe>") for name in query.split("&"))
         elif path == "/second":
-            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account'></iframe>"
+            save = "?in" if query == "in" else ""
+            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account{save}'></iframe>"
         elif path == "/ticking":  # a page of another site whose script and workers keep running
             body = ("<script>ticks = worked = shared = 0; setInterval(() => ticks++, 20); "
                     "new Worker('/ticks.js').onmessage = event => { worked = event.data }; "

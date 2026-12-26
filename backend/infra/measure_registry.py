@@ -16,7 +16,7 @@ import yaml
 from loguru import logger
 
 from infra.database import write_transaction
-from infra.measure_validation import STAMPED_ATTRIBUTES, Lines, keep_days, load, validate
+from infra.measure_validation import STAMPED_ATTRIBUTES, Lines, load, validate
 from infra.outcome_event_attributes import AttributeSpec
 
 REFUSAL_LIMIT = 20
@@ -82,7 +82,6 @@ class DeclaredEvent:
     specs: dict[str, AttributeSpec]
     dedupe: tuple[str, ...]
     declared: dict[str, Any]
-    keep_days: int
     use: str = "record"
     since: dict[str, Any] | None = None
     default_delivery: str = "owner"  # "none": rule 0 adds no owner target; only rules deliver it
@@ -173,7 +172,7 @@ def _declared(owner: str, spec: dict[str, Any]) -> DeclaredEvent:
     attributes = spec["attributes"]
     return DeclaredEvent(
         owner, {**_attribute_specs(attributes), **_STAMPED_SPECS},
-        tuple(spec["dedupe"]), attributes, keep_days(spec), spec.get("use", "record"), spec.get("since"),
+        tuple(spec["dedupe"]), attributes, spec.get("use", "record"), spec.get("since"),
         spec.get("default_delivery", "owner"), spec.get("event_class", "informational"),
     )
 

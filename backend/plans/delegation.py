@@ -227,6 +227,7 @@ def attach_spawned_thread(
         plan = service._plan_row(connection, node["plan_id"])
         _require_spawned_by_owner(connection, plan, spawned_thread_id)
         from core.thread_lifecycle import reactivate_retired_worker
+        from plans import review_settle_script
 
         reactivate_retired_worker(connection, spawned_thread_id)
         _reject_other_open_attachment(spawned_thread_id, node_id, db=connection)
@@ -236,7 +237,9 @@ def attach_spawned_thread(
             node["spawned_thread_id"] == spawned_thread_id
             and _valid_structured_epoch(node, connection) is not None
         ):
-            return service._node_from_row(connection, node)
+            if not review_settle_script.awaits_new_hand_over(connection, node):
+                return service._node_from_row(connection, node)
+            handover_seed.close_unsettled_return(connection, node, actor_id=actor_id, provenance=provenance)
         if (
             node["spawned_thread_id"] != spawned_thread_id
             or node["spawn_kind"] is None
@@ -353,14 +356,14 @@ def _attachment_event(
     )
 
 
-def has_open_structured_attachment(child_thread_id: str, *, db=None) -> bool:
-    """Return whether structured delegation owns completion for a validated open epoch."""
+def has_open_structured_attachment(child_thread_id: str, *, besides: str = "", db=None) -> bool:
+    """Whether structured delegation owns completion for a validated open epoch, on a node other than ``besides``."""
     with service._connection(db) as connection:
         live, states = _live_attachment()
         rows = connection.execute(
             f"""SELECT * FROM plan_nodes
-                WHERE spawned_thread_id=? AND {live} ORDER BY id""",
-            (child_thread_id, *states),
+                WHERE spawned_thread_id=? AND id<>? AND {live} ORDER BY id""",
+            (child_thread_id, besides, *states),
         ).fetchall()
         return any(
             _valid_structured_epoch(node, connection) is not None for node in rows

@@ -367,3 +367,26 @@ def test_e2e_test_mode_never_contacts_git_or_updater_manifest(monkeypatch):
 
     assert status.available is None
     assert status.error == "Update checks are disabled in test mode."
+
+
+def _failing_git(monkeypatch, stderr):
+    from infra import update_status as mod
+
+    failed = subprocess.CompletedProcess(["git"], 128, stdout="", stderr=stderr)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *_args, **_kwargs: failed)
+    with pytest.raises(RuntimeError) as raised:
+        mod._git(["fetch"])
+    return str(raised.value)
+
+
+def test_a_git_failure_keeps_its_whole_message(monkeypatch):
+    message = "warning: " + "x" * 600 + "\nfatal: the cause"
+    assert _failing_git(monkeypatch, message + "\n") == message
+
+
+def test_a_very_long_git_failure_keeps_its_end_and_marks_the_cut(monkeypatch):
+    from infra.git_failure_text import CUT_MARK, GIT_FAILURE_CHARS
+
+    text = _failing_git(monkeypatch, "noise\n" * 5000 + "fatal: the cause\n")
+    assert text.startswith(CUT_MARK) and text.endswith("fatal: the cause")
+    assert len(text) == len(CUT_MARK) + GIT_FAILURE_CHARS

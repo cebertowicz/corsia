@@ -1600,209 +1600,85 @@ async def test_approval_installs_supervisor_before_activation_and_wake(
 
 
 @pytest.mark.asyncio
-async def test_activation_wake_failure_keeps_lease_active_and_armed(
+@pytest.mark.parametrize("drive_fails", [False, True])
+async def test_activation_wake_is_queued_once_and_drives_the_chat(
     isolated_db,
     monkeypatch,
+    drive_fails,
 ):
-    """Regression for the 7 activation_wake_failed leases (e.g. 2a346c92).
-
-    The wake is a courtesy notification; a busy requesting thread rejecting
-    it must not terminalize the freshly armed lease. The lease stays active
-    and armed, no wake receipt is fabricated, the failure is logged loudly,
-    and after the single retry also fails the lease is still alive.
-    """
+    """The wake joins the requesting chat's queue once per lease, and stays there if the drive fails."""
+    import infra.thread_execution as thread_execution
     from host_access import supervisor
-    from infra.host_access_leases import get_lease
-    from loguru import logger
+    from infra.database import get_db
 
     _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
-    monkeypatch.setattr(
-        supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
-    )
-    errors: list[str] = []
-    monkeypatch.setattr(
-        logger,
-        "error",
-        lambda message, *args, **_kwargs: errors.append(
-            message.format(*args) if args else message
-        ),
-    )
+    driven = []
 
-    async def wake(_lease):
-        return False
+    async def drive(thread_id):
+        driven.append(thread_id)
+        if drive_fails:
+            raise RuntimeError("the chat could not be driven")
 
-    monkeypatch.setattr(supervisor, "_deliver_activation_wake", wake)
+    monkeypatch.setattr(thread_execution, "drive_thread", drive)
     active = await supervisor.approve_and_activate(
         reviewed["id"],
         user_id="steve",
         expected_revision=reviewed["revision"],
         application_hash=reviewed["application_hash"],
     )
+    assert await supervisor._deliver_activation_wake(active)
 
     assert active["state"] == "active"
-    assert active["terminal_reason"] is None
-    assert active["activation_wake_delivered_at"] is None
-    assert supervisor.host_access_supervisor_count() == 1
+    assert active["activation_wake_delivered_at"] is not None
+    db = get_db()
+    rows = db.execute(
+        "SELECT content, delivery_state FROM messages WHERE thread_id='root' "
+        "AND content LIKE '%host_access.activated%'"
+    ).fetchall()
+    db.close()
+    assert [row["delivery_state"] for row in rows] == ["queued"]
+    assert active["id"] in rows[0]["content"]
+    assert set(driven) == {"root"}
+    await supervisor.shutdown_host_access_supervisors()
+
+
+@pytest.mark.asyncio
+async def test_activation_wake_that_cannot_be_queued_keeps_the_lease_active(
+    isolated_db,
+    monkeypatch,
+):
+    """The wake is a courtesy: when it can't be queued the lease stays active, with no receipt."""
+    from events import delivery
+    from host_access import supervisor
+    from infra.host_access_leases import get_lease
+    from loguru import logger
+
+    _seed_thread(isolated_db, "root")
+    reviewed = await _reviewed_request(monkeypatch, supervisor)
+
+    def unavailable(*_args, **_kwargs):
+        raise ValueError("event wake target is unavailable")
+
+    monkeypatch.setattr(delivery, "enqueue_event_wake", unavailable)
+    lines = []
+    sink = logger.add(lines.append, format="{message}")
+    try:
+        active = await supervisor.approve_and_activate(
+            reviewed["id"],
+            user_id="steve",
+            expected_revision=reviewed["revision"],
+            application_hash=reviewed["application_hash"],
+        )
+    finally:
+        logger.remove(sink)
+
+    assert any(active["id"] in line and "stays active" in line for line in lines)
     assert supervisor.supervisor_is_healthy(active["id"])
-    assert await supervisor.resolve_active_host_access_lease("root") is not None
-    assert any(
-        active["id"] in message and "stays active and armed" in message
-        for message in errors
-    )
-
-    owner = supervisor._owners[active["id"]]
-    assert owner.wake_retry_task is not None
-    await owner.wake_retry_task
-
-    assert any("giving up" in message for message in errors)
     persisted = get_lease(active["id"])
     assert persisted["state"] == "active"
     assert persisted["terminal_reason"] is None
     assert persisted["activation_wake_delivered_at"] is None
-    assert supervisor.supervisor_is_healthy(active["id"])
-    await supervisor.shutdown_host_access_supervisors()
-
-
-@pytest.mark.asyncio
-async def test_activation_wake_retry_success_records_delivery(
-    isolated_db,
-    monkeypatch,
-):
-    """A successful wake retry records the receipt on the live lease."""
-    from host_access import supervisor
-    from infra.host_access_leases import get_lease
-
-    _seed_thread(isolated_db, "root")
-    reviewed = await _reviewed_request(monkeypatch, supervisor)
-    monkeypatch.setattr(
-        supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
-    )
-    attempts: list[str] = []
-
-    async def wake(lease):
-        attempts.append(lease["id"])
-        return len(attempts) > 1
-
-    monkeypatch.setattr(supervisor, "_deliver_activation_wake", wake)
-    active = await supervisor.approve_and_activate(
-        reviewed["id"],
-        user_id="steve",
-        expected_revision=reviewed["revision"],
-        application_hash=reviewed["application_hash"],
-    )
-
-    assert active["state"] == "active"
-    assert active["activation_wake_delivered_at"] is None
-    owner = supervisor._owners[active["id"]]
-    assert owner.wake_retry_task is not None
-    await owner.wake_retry_task
-
-    assert attempts == [active["id"], active["id"]]
-    persisted = get_lease(active["id"])
-    assert persisted["state"] == "active"
-    assert persisted["activation_wake_delivered_at"] is not None
-    assert supervisor.supervisor_is_healthy(active["id"])
-    await supervisor.shutdown_host_access_supervisors()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mutation", ["revision_conflict", "lease_removed"])
-async def test_wake_retry_conflict_gives_up_without_touching_lease(
-    isolated_db,
-    monkeypatch,
-    mutation,
-):
-    """A lease change between retry delivery and receipt recording gives up.
-
-    When the lease revision moves (or the row vanishes) after the retry's
-    successful wake delivery but before record_activation_wake_delivery, the
-    revision-bound record step raises LeaseConflictError/LeaseNotFoundError.
-    The retry handles it on its specific conflict branch (warning, not the
-    unexpected-failure catch-all), leaves the lease's current state exactly
-    as the concurrent writer left it, and fabricates no wake receipt.
-    """
-    from host_access import supervisor
-    from infra.database import get_db
-    from loguru import logger
-
-    _seed_thread(isolated_db, "root")
-    reviewed = await _reviewed_request(monkeypatch, supervisor)
-    monkeypatch.setattr(
-        supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
-    )
-    warnings: list[str] = []
-    unexpected: list[str] = []
-    monkeypatch.setattr(
-        logger,
-        "warning",
-        lambda message, *args, **_kwargs: warnings.append(
-            message.format(*args) if args else message
-        ),
-    )
-    monkeypatch.setattr(
-        logger,
-        "exception",
-        lambda message, *args, **_kwargs: unexpected.append(
-            message.format(*args) if args else message
-        ),
-    )
-    wake_calls: list[int] = []
-
-    async def wake(lease):
-        wake_calls.append(1)
-        if len(wake_calls) == 1:
-            return False
-        db = get_db()
-        if mutation == "revision_conflict":
-            db.execute(
-                "UPDATE host_access_leases SET revision=revision+1 "
-                "WHERE id=?",
-                (lease["id"],),
-            )
-        else:
-            db.execute(
-                "DELETE FROM host_access_leases WHERE id=?",
-                (lease["id"],),
-            )
-        db.commit()
-        db.close()
-        return True
-
-    monkeypatch.setattr(supervisor, "_deliver_activation_wake", wake)
-    active = await supervisor.approve_and_activate(
-        reviewed["id"],
-        user_id="steve",
-        expected_revision=reviewed["revision"],
-        application_hash=reviewed["application_hash"],
-    )
-    owner = supervisor._owners[active["id"]]
-    assert owner.wake_retry_task is not None
-    await owner.wake_retry_task
-
-    assert len(wake_calls) == 2
-    assert any(
-        active["id"] in message and "stays absent" in message
-        for message in warnings
-    )
-    assert unexpected == []
-    db = get_db()
-    row = db.execute(
-        "SELECT state, revision, activation_wake_delivered_at "
-        "FROM host_access_leases WHERE id=?",
-        (active["id"],),
-    ).fetchone()
-    db.close()
-    if mutation == "revision_conflict":
-        assert row is not None
-        assert row[0] == "active"
-        assert row[1] == active["revision"] + 1
-        assert row[2] is None
-    else:
-        assert row is None
-    assert supervisor._owner_public(owner)[
-        "activation_wake_delivered_at"
-    ] is None
     await supervisor.shutdown_host_access_supervisors()
 
 
@@ -1818,9 +1694,6 @@ async def test_first_action_after_failed_wake_reviews_normally(
     _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
-        supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
-    )
-    monkeypatch.setattr(
         supervisor,
         "_deliver_activation_wake",
         lambda _lease: asyncio.sleep(0, result=False),
@@ -1831,9 +1704,6 @@ async def test_first_action_after_failed_wake_reviews_normally(
         expected_revision=reviewed["revision"],
         application_hash=reviewed["application_hash"],
     )
-    owner = supervisor._owners[active["id"]]
-    assert owner.wake_retry_task is not None
-    await owner.wake_retry_task
     monkeypatch.setattr(
         supervisor,
         "_invoke_action_review",

@@ -14,6 +14,19 @@ from infra.activity_queue_base import clip_title
 from infra.auth import may_access_artifact
 
 
+def person_task_plans(db, user_id, plan_id=None):
+    """This person's thread plans that hold an open task of theirs; ``plan_id`` asks about one plan.
+
+    ``user_settle.prepare`` and ``boundary.mutate`` refuse a plan no thread owns, so Activity lists none of its tasks.
+    """
+    return [str(r[0]) for r in db.execute(
+        "SELECT DISTINCT p.id FROM plans p JOIN threads t ON t.id=p.owner_id "
+        "JOIN plan_nodes n ON n.plan_id=p.id WHERE p.owner_kind='thread' AND t.user_id=? "
+        "AND n.assignee='user' AND n.kind='task' AND n.state IN ('pending','active') "
+        "AND " + node_states.in_work_sql("n") + (" AND p.id=?" if plan_id else ""),
+        (user_id, plan_id) if plan_id else (user_id,))]
+
+
 def _due_person_tasks(db, plans, later_asks):
     """The person's open task leaves that ask them; with ``later_asks``, one its agent set aside too (LP9)."""
     compact = activity_facts.compact_nodes(list(plans), db=db)
@@ -36,7 +49,7 @@ def _due_person_tasks(db, plans, later_asks):
             )
             if task_due and not operator_display_state.ask_deferred(
                 plan_paused=operator_display_state.plan_defers_asks(plans[plan_id]["state"]),
-                node_paused=bool(node["has_user_pause"]), later=bool(node["later"]) and not later_asks,
+                node_paused=bool(node["has_user_pause"]), later=bool(node["later"]), later_asks=later_asks,
             ):
                 task_nodes.append(node)
     return task_nodes
@@ -64,13 +77,7 @@ def rows(db, user_id, annotated, later_asks=False):
     for ask in ask_rows:
         if ask["plan_id"] in eligible:
             asks[ask["artifact_id"]].append(ask)
-    # user_settle.prepare refuses non-thread plans; boundary.mutate refuses them too.
-    candidate_plans = [str(r[0]) for r in db.execute(
-        "SELECT DISTINCT p.id FROM plans p JOIN threads t ON t.id=p.owner_id "
-        "JOIN plan_nodes n ON n.plan_id=p.id WHERE p.owner_kind='thread' AND t.user_id=? "
-        "AND n.assignee='user' AND n.kind='task' AND n.state IN ('pending','active') "
-        "AND " + node_states.in_work_sql("n"), (user_id,))]
-    allowed = activity_projection.counted_plan_ids(candidate_plans, actor=actor, db=db)
+    allowed = activity_projection.counted_plan_ids(person_task_plans(db, user_id), actor=actor, db=db)
     plans = {r["id"]: dict(r) for r in db.execute("SELECT * FROM plans WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(allowed)),))}
     task_nodes = _due_person_tasks(db, plans, later_asks)
     node_ids = [n["id"] for n in task_nodes]

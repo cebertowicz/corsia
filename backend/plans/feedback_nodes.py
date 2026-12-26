@@ -288,7 +288,7 @@ def _person_comments(batch, items) -> int:
 
 def _document_comment_intent(count: int, document: str) -> str:
     text = f"Answer the person's {count} comment{'s' if count != 1 else ''} on {document}"
-    return intent_creation.validate_intent(text.encode()[:intent_creation.MAX_INTENT_BYTES].decode(errors="ignore"))
+    return intent_creation.validate_intent(text[:intent_creation.MAX_INTENT_CHARS])
 
 
 def _create_linked_node(db, recipient_thread_id, artifact_id, source_id, provenance,

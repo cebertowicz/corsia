@@ -20,7 +20,7 @@ import infra.held_replies as held_replies
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import insert_message
-from infra.send_broadcast import broadcast_message_rows
+from infra.send_broadcast import broadcast_message_rows, broadcast_replacement
 
 UNTITLED_CHAT = "Untitled chat"
 NOTE_TYPE = "held_reply_note"
@@ -30,6 +30,7 @@ RESTART_ERROR = (
     "Approve once to finish; it won’t be sent twice."
 )
 SCOPE_NOT_SENT = "scope_not_sent"
+WAITING = "waiting"
 
 
 def held_text(recipient: str) -> str:
@@ -57,7 +58,7 @@ _SENDER_TEXT = {
 }
 
 _ASKER_TEXT = {
-    "waiting": (
+    WAITING: (
         "{agent}'s reply is waiting for the person's approval; do not ask again, it will arrive "
         "here if the person approves it."
     ),
@@ -71,7 +72,7 @@ _ASKER_TEXT = {
 
 # The lines the person reads in a transcript, the receipt slot and the drawer.
 _LINE = {
-    "waiting": "{agent}'s reply is waiting for approval.",
+    WAITING: "{agent}'s reply is waiting for approval.",
     held_replies.SENT: "{agent}'s reply was sent.",
     held_replies.DECLINED: "{agent}'s reply was not sent.",
     SCOPE_NOT_SENT: "{agent}'s reply was not sent.",
@@ -131,7 +132,7 @@ def notify_changed(user_id: str, sender_thread_id: str, visible_thread_id: str |
 def _insert_asker_row(held: dict[str, Any], kind: str, *, recipient: str, agent: str) -> str | None:
     """One silent row in the asker's transcript; its id, or None when the asker is gone."""
     values = {"agent": agent, "recipient": recipient}
-    note = kind == "waiting"
+    note = kind == WAITING
     metadata = {
         "type": NOTE_TYPE if note else "context_event",
         "summary": _LINE[kind].format(**values),
@@ -150,22 +151,26 @@ def _insert_asker_row(held: dict[str, Any], kind: str, *, recipient: str, agent:
         )
 
 
-async def note_asker(held: dict[str, Any], kind: str) -> None:
-    """Write one silent row in the asker's transcript; best-effort, the reply's state is already stored."""
+def _names(held: dict[str, Any]) -> tuple[str, str]:
+    """The sender and the recipient as the person reads them."""
+    db = get_db()
     try:
-        def names() -> tuple[str, str]:
-            db = get_db()
-            try:
-                return (
-                    visible_name(held["sender_thread_id"], db=db),
-                    recipient_name(held, db=db),
-                )
-            finally:
-                db.close()
+        return visible_name(held["sender_thread_id"], db=db), recipient_name(held, db=db)
+    finally:
+        db.close()
 
-        agent, recipient = await run_in_db(names)
+
+async def note_asker(held: dict[str, Any], kind: str, *, replaces: str | None = None) -> None:
+    """Write one silent row in the asker's transcript; best-effort, the reply's state is already stored.
+
+    ``replaces`` names a queued message the row stands in for, so an open page swaps the two.
+    """
+    try:
+        agent, recipient = await run_in_db(_names, held)
         row_id = await run_in_db(lambda: _insert_asker_row(held, kind, recipient=recipient, agent=agent))
-        if row_id:
+        if row_id and replaces:
+            await broadcast_replacement(held["recipient_thread_id"], row_id, (replaces,))
+        elif row_id:
             await broadcast_message_rows(held["recipient_thread_id"], (row_id,))
     except Exception:
         logger.exception("held reply {}: asker row {} failed", held["id"], kind)
@@ -173,16 +178,22 @@ async def note_asker(held: dict[str, Any], kind: str) -> None:
 
 async def tell_sender(held: dict[str, Any], outcome: str, *, recipient: str) -> bool:
     """Deliver the outcome to the sending agent as a later message; best-effort once settled."""
+    return await _tell_sender(
+        held, outcome, _SENDER_TEXT[outcome].format(recipient=recipient), sender_line(outcome, recipient),
+    )
+
+
+async def _tell_sender(held: dict[str, Any], outcome: str, text: str, chip: str) -> bool:
     from events.delivery import deliver_to_thread
 
     try:
         delivered = await deliver_to_thread(
             held["sender_thread_id"],
             RECEIPT_PREFIX + (held_replies.NOT_SENT if outcome == SCOPE_NOT_SENT else outcome),
-            _SENDER_TEXT[outcome].format(recipient=recipient),
+            text,
             None,
             delivery_id=f"held-reply:{held['id']}:{outcome}",
-            chip=sender_line(outcome, recipient),
+            chip=chip,
         )
         if not delivered:
             logger.warning("held reply {}: telling the sender {} failed", held["id"], outcome)
@@ -190,6 +201,19 @@ async def tell_sender(held: dict[str, Any], outcome: str, *, recipient: str) -> 
     except Exception:
         logger.exception("held reply {}: telling the sender {} failed", held["id"], outcome)
         return False
+
+
+async def announce_taken_back(held_sends: tuple[dict[str, Any], ...]) -> None:
+    """Queued sends that now wait: swap each for its note, and tell the sender, whose tool said queued."""
+    for held in held_sends:
+        await note_asker(held, WAITING, replaces=held["removed_message_id"])
+        try:
+            await notify_hold_changed(held)
+            agent, recipient = await run_in_db(_names, held)
+        except Exception:
+            logger.exception("held reply {}: announcing the hold failed", held["id"])
+            continue
+        await _tell_sender(held, WAITING, held_text(recipient), _LINE[WAITING].format(agent=agent))
 
 
 async def notify_hold_changed(held: dict[str, Any]) -> None:
@@ -208,7 +232,7 @@ async def notify_hold_changed(held: dict[str, Any]) -> None:
 
 async def announce_hold(held: dict[str, Any]) -> None:
     """A new hold: tell the asker's transcript and the person's open pages."""
-    await note_asker(held, "waiting")
+    await note_asker(held, WAITING)
     await notify_hold_changed(held)
 
 

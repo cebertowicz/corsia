@@ -29,20 +29,9 @@ def definitions(db: sqlite3.Connection, owner: str) -> list[dict[str, Any]]:
 
 def event_names(spec: Mapping[str, Any]) -> set[str]:
     """Find each event needed by a KPI, including match and coverage operands."""
-    result: set[str] = set()
-    operands = [spec.get("num"), spec.get("den")]
     coverage = spec.get("coverage") or {}
-    operands.extend([coverage.get("of"), coverage.get("labelled")])
-    for operand in operands:
-        if not isinstance(operand, dict):
-            continue
-        for entry in [operand, *operand.get("match", [])]:
-            name = entry.get("event")
-            if isinstance(name, str):
-                result.add(name)
-            elif isinstance(name, list):
-                result.update(name)
-    return result
+    operands = (spec.get("num"), spec.get("den"), coverage.get("of"), coverage.get("labelled"))
+    return set().union(*map(_operand_event_names, operands))
 
 
 def _label(row: sqlite3.Row, owner: str, workers: set[str]) -> str:

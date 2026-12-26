@@ -28,8 +28,10 @@ selects the dependent and ``selection_wake.notify`` says so.
 
 from __future__ import annotations
 
+from infra.project_fence import WITHHELD_LOCAL_ONLY_CHAT
 from plans import plan_wake
 from plans.node_states import _ACCEPTED_STATES, _TERMINAL_STATES, CLOSED, in_work_sql
+from prompts.plan_local_only_chat import LOCAL_ONLY_CHAT_TASK, WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED
 
 
 def prerequisite_settled(connection, node_id: str, *, actor_id: str | None, provenance: str) -> None:
@@ -89,9 +91,14 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         outcome=text.CONDUCTOR_TASK_OUTCOMES.get(outcome, outcome),
         detail=bounded(detail, 480),
     )
-    from plans.withheld_projection import for_plan
-
-    line = for_plan(line, recipient=recipient, plan_id=node["plan_id"], db=connection)
+    facts = {}
+    words = _withheld(connection, node, recipient)
+    if words == WITHHELD_LOCAL_ONLY_CHAT:
+        line = WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED.format(outcome=text.CONDUCTOR_TASK_OUTCOMES.get(outcome, outcome))
+        # Nothing else in this notice says which task ended.
+        facts["task"] = {"node_id": str(node_id), "outcome": "done" if outcome in _ACCEPTED_STATES else outcome}
+    elif words:
+        line = words
     plan_wake.append(
         connection,
         recipient=recipient,
@@ -100,8 +107,16 @@ def conductor_task_settled(connection, node_id: str, *, outcome: str) -> None:
         revision=int(node["revision"]),
         about=outcome,
         plan_id=recipient_plan.id,
-        content=plan_wake.with_next(connection, recipient_plan.id, recipient, line),
+        content=plan_wake.with_next(connection, recipient_plan.id, recipient, line, **facts),
     )
+
+
+def _withheld(connection, ended, recipient: str) -> str | None:
+    """Which rule leaves the words of ``ended``'s plan out of a notice (``notice_words``), or None to send them."""
+    from plans.notice_words import notice_words
+
+    owner = str(ended["owner_id"]) if ended["owner_kind"] == "thread" else None
+    return notice_words(connection, recipient=recipient, owners=[owner]).get(owner)
 
 
 def dependents_of(connection, node_id: str) -> list:
@@ -256,14 +271,14 @@ def _notify(
     from prompts import plan_wakes as text
 
     meaning = text.PREREQUISITE_OUTCOMES.get(outcome, text.PREREQUISITE_OUTCOMES["removed"])
+    words = _withheld(db, prerequisite, recipient)
+    chat = words == WITHHELD_LOCAL_ONLY_CHAT
+    named = LOCAL_ONLY_CHAT_TASK if chat else {"prerequisite": str(prerequisite["title"]), "owner": owner}
     line = text.WAKE_PREREQUISITE_SETTLED.format(
-        prerequisite=str(prerequisite["title"]),
-        owner=owner,
-        outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
+        **named, outcome=meaning.format(dependent=str(dependent["title"]), how=outcome),
     )
-    from plans.withheld_projection import for_plan
-
-    line = for_plan(line, recipient=recipient, plan_id=prerequisite["plan_id"], db=db)
+    if words and not chat:
+        line = words
     return plan_wake.append(
         db,
         recipient=recipient,

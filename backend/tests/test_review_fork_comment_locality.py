@@ -24,7 +24,7 @@ async def test_fork_listing_uses_frozen_model_and_fails_closed(review_env, monke
     comment, _ = add_comment(db, aid, author_id="second")
     monkeypatch.setattr(local_only, "_is_cloud", lambda value, **_kw: value != "local/model")
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id="reviewer", _review_reader_model=model,
+        artifact_id=aid, _thread_id="reviewer", _reader_model=model,
     )
     assert (comment["id"] in result) is visible
 
@@ -41,7 +41,7 @@ async def test_cloud_fork_withholds_local_reply_to_cloud_root(review_env, monkey
     reply, _ = add_comment(db, aid, author_id='second', parent_id=root['id'])
     monkeypatch.setattr(local_only, '_is_cloud', lambda *_args, **_kw: True)
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id='reviewer', _review_reader_model='cloud/model',
+        artifact_id=aid, _thread_id='reviewer', _reader_model='cloud/model',
     )
     assert root['id'] in result
     assert reply['id'] not in result
@@ -62,7 +62,7 @@ async def test_cloud_fork_keeps_public_replies_to_withheld_root(review_env, monk
     db.commit()
     monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kw: True)
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id="reviewer", _review_reader_model="cloud/model",
+        artifact_id=aid, _thread_id="reviewer", _reader_model="cloud/model",
     )
     assert "Local secret" not in result
     assert "Public reply" in result

@@ -65,6 +65,9 @@ MEASUREMENT_INDEXES = (
     CREATE INDEX IF NOT EXISTS idx_llm_usage_priceable_measurement_start ON llm_usage(created_at)
     WHERE {priceable_usage_predicate()}""",
     """
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_cache_write_split_start ON llm_usage(created_at)
+    WHERE cache_creation_1h_tokens IS NOT NULL""",
+    """
     CREATE INDEX IF NOT EXISTS idx_measurement_decisions_thread
         ON artifact_identities(json_extract(metadata, '$.plan_decision.thread_id'))
         WHERE integration='local' AND type='plan-decision' AND json_valid(metadata)""",

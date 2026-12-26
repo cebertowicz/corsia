@@ -286,7 +286,7 @@ def _build(db_seed, *, metric="fresh_tokens_per_outcome", sort="ranked", compara
     from api.measurement_breaks import derive_breaks, period_comparable
     from api.measurement_chain_costs import chain_costs
     from api.measurement_findings import derive_findings_state
-    from api.measurement_presence import first_presence_period
+    from api.measurement_presence import presence_coverage
     from api.measurement_queries import prepare_outcome_periods
     from api.measurement_scope import resolve_grain
     from infra.database import get_db
@@ -298,7 +298,7 @@ def _build(db_seed, *, metric="fresh_tokens_per_outcome", sort="ranked", compara
     db = get_db()
     try:
         prepare_outcome_periods(db, {**params, "grain": grain}, roots=True)
-        first_presence = first_presence_period(db, params["user_id"], grain)
+        first_presence = presence_coverage(db, params["user_id"], grain.zone).start_period(grain)
         breaks = derive_breaks(db, TABLE_METRICS, grain)
         rows, findings, summaries, count, _overall = build_agents(
             db, params, REGISTRY, metric, sort, grain,

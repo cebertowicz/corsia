@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
+from typing import NamedTuple
 
 _MARKER = ".corsia-keep"
 
 
 def _raise(error: OSError) -> None:
     raise error
+
+
+class EntryFacts(NamedTuple):
+    """What one entry's items say about when it leaves."""
+
+    newest: float  # the newest addition or change anywhere in it
+    marker: float | None  # its newest keep marker's time
 
 
 def _entry_time(entry: os.stat_result) -> float:
@@ -21,7 +30,75 @@ def _entry_time(entry: os.stat_result) -> float:
     return max(times)
 
 
-def entry_facts(entry: Path) -> tuple[float, float | None]:
+#: Opens one directory by handle, never through a link at that name.
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def item_signature(info: os.stat_result) -> tuple:
+    """What identifies one walked item exactly: its kind, inode, size and change times."""
+    return (stat.S_IFMT(info.st_mode), info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def open_directory(name: str, dir_fd: int, expected: os.stat_result) -> int:
+    """Open ``name`` under ``dir_fd`` as the very directory ``expected`` describes.
+
+    Raises ``OSError`` for a link, a non-directory or a different directory, and
+    ``EXDEV`` for another volume mounted there: its files are not the entry's.
+    """
+    fd = os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+            raise OSError("a folder changed while it was opened")
+        if opened.st_dev != os.fstat(dir_fd).st_dev:
+            raise OSError(errno.EXDEV, "another volume is mounted here")
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
+    """Every item of entry ``name`` in the directory open as ``dir_fd``, by its parts below the entry.
+
+    The entry itself is under ``()``. Walks by handle, never through a link or into
+    another volume, with handles open only along the current path. An I/O error propagates.
+    """
+    found: dict[tuple[str, ...], os.stat_result] = {(): os.stat(name, dir_fd=dir_fd, follow_symlinks=False)}
+
+    def walk(parent_fd: int, item: str, parts: tuple[str, ...]) -> None:
+        if not stat.S_ISDIR(found[parts].st_mode):
+            return
+        fd = open_directory(item, parent_fd, found[parts])
+        try:
+            for child in os.listdir(fd):
+                found[(*parts, child)] = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                walk(fd, child, (*parts, child))
+        finally:
+            os.close(fd)
+
+    try:
+        walk(dir_fd, name, ())
+    except RecursionError as error:
+        raise OSError("an entry is too deep to walk") from error
+    return found
+
+
+def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> EntryFacts:
+    """``entry_facts`` read from ``walk_at``'s answer for entry ``name``.
+
+    A keep marker counts in any capitals: a volume that ignores case takes
+    ``.CORSIA-KEEP`` for the marker, and on another it only keeps more.
+    """
+    times = {parts: _entry_time(info) for parts, info in found.items()}
+    markers = [times[parts] for parts, info in found.items()
+               if (parts[-1] if parts else name).casefold() == _MARKER
+               and (not parts or not stat.S_ISDIR(info.st_mode))]
+    return EntryFacts(max(times.values()), max(markers, default=None))
+
+
+def entry_facts(entry: Path) -> EntryFacts:
     """Return newest addition/change and the newest keep marker's time.
 
     An I/O error propagates; a failed walk cannot establish that an entry is safe
@@ -37,10 +114,10 @@ def entry_facts(entry: Path) -> tuple[float, float | None]:
                 newest = max(newest, changed)
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
-    return newest, marker
+    return EntryFacts(newest, marker)
 
 
-def entry_estimate(entry: Path) -> tuple[float, float | None]:
+def entry_estimate(entry: Path) -> EntryFacts:
     """Return the entry's own times and its top keep marker, without walking it.
 
     The Files list shows a date per row and never lists a folder's contents, so it
@@ -54,11 +131,11 @@ def entry_estimate(entry: Path) -> tuple[float, float | None]:
         try:
             found = (entry / _MARKER).lstat()
         except FileNotFoundError:
-            return newest, marker
+            return EntryFacts(newest, marker)
         if not stat.S_ISDIR(found.st_mode):
             marker = _entry_time(found)
             newest = max(newest, marker)
-    return newest, marker
+    return EntryFacts(newest, marker)
 
 
 def folder_may_hide_marker(entry: Path) -> bool:

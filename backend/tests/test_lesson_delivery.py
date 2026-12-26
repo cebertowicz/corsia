@@ -201,7 +201,7 @@ def test_target_matching_never_reuses_another_owners_trial(tmp_path, monkeypatch
     foreign_in_own_tray.write_bytes(foreign.source_data.replace(b"owner: thread", b"owner: another"))
     place = SimpleNamespace(tray=tmp_path / "own", thread_id="thread")
     decision = SimpleNamespace(case_metadata={"new_target_path": "context/trial-01.md"})
-    opened, retired = target_trials(place, decision)
+    opened, retired = target_trials(None, place, decision)
     assert [path for path, _ in opened] == [own.path]
     assert retired == []
 

@@ -22,6 +22,7 @@ from connections.google.calendar_document import event_summaries
 from connections.google.client import GoogleError, GoogleRequestFailed
 from connections.google.email_gmail import GMAIL as GMAIL_API, fetch_signature, reply_target
 from tools.action_delivery import deliver_claimed
+from tools.action_gate import Approved
 from tools.reviewed_drafts import draft_target
 
 if TYPE_CHECKING:
@@ -92,14 +93,14 @@ class GmailBackend:
         """Nothing to mirror: Gmail sees the message only when it is sent."""
         return None
 
-    async def send_email(self, draft_id: str, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
+    async def send_email(self, approved: Approved, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
         """Send through the Gmail API, threaded under the reply target's Gmail thread."""
         account_id = str(account["id"])
         body: dict[str, Any] = {"raw": urlsafe_b64encode(message.as_bytes()).decode("ascii")}
         if target.get("thread_id"):
             body["threadId"] = target["thread_id"]
         return await deliver_claimed(
-            draft_id, acquire=lambda: google_client.access_grant(account_id), provider_errors=(GoogleError,),
+            approved, acquire=lambda: google_client.access_grant(account_id), provider_errors=(GoogleError,),
             send=lambda grant: google_client.request_json("POST", SEND_URL, account_id=account_id,
                 body=body, token=grant[0], published=grant[1]),
             result_id=_sent_id,
@@ -111,13 +112,13 @@ class GmailBackend:
             still_sending=gate.still_sending, claim_error=gate.claim_error, unconfirmed=EMAIL_UNCONFIRMED, label=gate.label,
         )
 
-    async def send_invite(self, draft_id: str, account: dict, invite: Invite, gate: Gate) -> str:
+    async def send_invite(self, approved: Approved, account: dict, invite: Invite, gate: Gate) -> str:
         """Create the event on the primary calendar; Google emails every attendee."""
         account_id = str(account["id"])
         body = {"summary": invite.title, "start": {"dateTime": invite.start}, "end": {"dateTime": invite.end},
                 "attendees": [{"email": email} for email in invite.attendees], "description": invite.description}
         return await deliver_claimed(
-            draft_id, acquire=lambda: google_client.access_grant(account_id), provider_errors=(GoogleError,),
+            approved, acquire=lambda: google_client.access_grant(account_id), provider_errors=(GoogleError,),
             send=lambda grant: google_client.request_json("POST", event_url("primary"), account_id=account_id,
                 body=body, params={"sendUpdates": "all"}, token=grant[0], published=grant[1]),
             result_id=_sent_id,

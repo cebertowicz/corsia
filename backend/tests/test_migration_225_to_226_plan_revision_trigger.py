@@ -72,7 +72,7 @@ def _park(db: sqlite3.Connection) -> None:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 233 and MIGRATIONS[225] is migrate_225_to_226 and 225 in ADDITIVE_STEPS
+    assert SCHEMA_VERSION == 235 and MIGRATIONS[225] is migrate_225_to_226 and 225 in ADDITIVE_STEPS
 
 
 def test_a_long_lived_database_misses_a_later_change_until_the_step() -> None:

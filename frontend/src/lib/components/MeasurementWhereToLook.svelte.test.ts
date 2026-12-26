@@ -29,7 +29,7 @@ const row = (over: Partial<WhereToLookRow> = {}): WhereToLookRow => ({
 
 const state = (over: Partial<WhereToLookState> = {}): WhereToLookState => ({
 	loading: false, error: null, worse: [], improved: [], period: { grain: 'weeks' as const, timezone: 'America/Los_Angeles', current: '2026-10-05', range: { from: '2026-07-13', to: '2026-10-04' }, latest: { from: '2026-09-28', to: '2026-10-04' }, previous: { from: '2026-09-21', to: '2026-09-27' } },
-	minimumN: 20, scopeKey: 'all:none', ...over,
+	minimumN: 20, notCompared: null, scopeKey: 'all:none', ...over,
 });
 
 const css = source.slice(source.indexOf('<style>'));
@@ -80,6 +80,30 @@ describe('MeasurementWhereToLook', () => {
 		expect(host.querySelectorAll('table')).toHaveLength(0);
 		expect(host.textContent).toContain('Nothing got worse by 10% or more with at least 20 outcomes (or turns, or tasks) in both Sep 28 to Oct 4 and Sep 21 to Sep 27.');
 		expect(host.querySelector('.stat')?.textContent?.trim()).toBe('Sep 28 to Oct 4 against Sep 21 to Sep 27, worst change first');
+	});
+
+	it('says cost is not compared, in the headline\'s words, only while the server leaves cost out', () => {
+		const notCompared = { period: '2026-09-28', date: '2026-09-30', reason: 'calculation changed' };
+		const lines = () => [...host.querySelectorAll('.stat')].map((line) => line.textContent?.trim());
+		render(state({ notCompared }));
+		expect(lines()).toEqual([expect.stringContaining('worst change first'), 'Cost is not compared: calculation changed, week of Sep 28.']);
+		expect(host.querySelector('.empty')?.textContent).toContain('Nothing got worse by 10% or more');
+		unmount(component!); host.remove();
+		render(state({ notCompared, worse: [row()], period: { ...state().period!, grain: 'days' } }));
+		expect(lines()[1]).toBe('Cost is not compared: calculation changed, Sep 30.');
+		unmount(component!); host.remove();
+		render(state());
+		expect(lines()).toHaveLength(1);
+		expect(host.textContent).not.toContain('not compared');
+	});
+
+	it('reads the served mark, takes an older server without one, and refuses a malformed one', () => {
+		const body = { worse: [], improved: [], minimum_n: 20, period: state().period };
+		const mark = { period: '2026-09-28', date: '2026-09-30', reason: 'calculation changed' };
+		expect(decodeWhereToLook({ ...body, not_compared: mark }).notCompared).toEqual(mark);
+		expect(decodeWhereToLook({ ...body, not_compared: null }).notCompared).toBeNull();
+		expect(decodeWhereToLook(body).notCompared).toBeNull();
+		expect(() => decodeWhereToLook({ ...body, not_compared: { ...mark, date: 'nope' } })).toThrow('cost mark shape');
 	});
 
 	it('leaves out an Improved list with no rows, as the render does, and shows it once it has some', () => {
