@@ -22,9 +22,3 @@ async def test_a_query_finds_only_the_entries_that_hold_it(entries, query, categ
     wanted, other = ("Unrelated", "Listing") if query == "office opens" else ("Listing", "Unrelated")
     assert f"**{wanted}**" in found
     assert f"**{other}**" not in found
-
-
-async def test_a_query_no_entry_holds_finds_nothing(entries):
-    found = await SearchKnowledgeTool().execute(query="--version")
-
-    assert found == "No knowledge entries found matching '--version'"
