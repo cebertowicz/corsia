@@ -81,10 +81,10 @@ class WriteKnowledgeTool(Tool):
             return f"Error: {e}"
         except OSError as e:  # its text can name the place a linked folder leads to, so only the reason is given
             cause = e if e.strerror else e.__cause__  # the file helpers put their own error around the real one
-            reason = cause.strerror if isinstance(cause, OSError) else None
-            logger.warning(f"KB entry save failed in {category}: {reason or type(e).__name__}")
-            if reason and cause.errno not in (errno.ELOOP, errno.ENOTDIR):  # those two mean a link or a file is in the way
-                return f"Error writing knowledge entry: {reason}, at the entry's file or its folder under memory/kb."
+            known = cause if isinstance(cause, OSError) and cause.strerror else None
+            logger.warning(f"KB entry save failed in {category}: {known.strerror if known else type(e).__name__}")
+            if known and known.errno not in (errno.ELOOP, errno.ENOTDIR):  # those two mean a link or a file is in the way
+                return f"Error writing knowledge entry: {known.strerror}, at the entry's file or its folder under memory/kb."
             return (
                 "Error writing knowledge entry: its file or folder isn't an ordinary one, or was changed just now. "
                 "Try again, or save under another title."
@@ -200,8 +200,8 @@ class ListKnowledgeTool(Tool):
 
         try:
             entries = await asyncio.to_thread(list_entries, category=category, thread_id=kwargs.get("_thread_id"))
-        except ValueError as e:
-            return f"Error: {e}"
+        except ValueError as refused:
+            return f"Error: {refused}"
 
         if not entries:
             scope = f" in category '{category}'" if category else ""
