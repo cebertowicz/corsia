@@ -19,7 +19,10 @@ import json
 import sqlite3
 from collections.abc import Iterable
 
+from automation.schedules import Schedule
 from events.connectors import readable_many
+from infra.delegation_scope import scope_label
+from infra.queries import get_thread
 
 _COLUMNS = 'id, kind, scope, connector, event_type, "match", action, "to", created_by, script_id'
 #: The name of the chat that wrote the rule, for the panel only; never part of the fingerprint.
@@ -84,6 +87,22 @@ def _values(tests: list[dict]) -> dict[str, list]:
 def script_rule_bindings(schedule_id: str, db: sqlite3.Connection) -> list[tuple[str, str]]:
     """The schedule's enabled ``run_script`` rules as ``(rule_id, fingerprint)``, sorted by id."""
     return bindings_for([schedule_id], db)[schedule_id]
+
+
+def rules_left_behind(schedule: Schedule, db: sqlite3.Connection) -> list[str]:
+    """The enabled rules that would still start this schedule once its script is registered again, by id.
+
+    Reads only its owner's scope, by index: a rule starts only its writer's own script, and one whose
+    writer has left its scope is held (``events.rules``). A rule CORSIA installed is left out: its
+    installer keeps the rule and the schedule's id together.
+    """
+    owner = get_thread(schedule.thread_id, db=db)
+    if owner is None:
+        return []
+    return sorted(row[0] for row in db.execute(
+        "SELECT id FROM event_rules WHERE scope=? AND action='run_script' AND enabled=1 AND script_id=? "
+        "AND origin NOT LIKE 'rule_set:%'", (scope_label(owner["project_id"]), schedule.id),
+    ))
 
 
 def rules_hash(bindings: list[tuple[str, str]]) -> str:

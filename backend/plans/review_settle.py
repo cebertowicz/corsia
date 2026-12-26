@@ -153,7 +153,8 @@ def settle_at_harvest(db, node, worker: str):
     review step, one a settle script settles, a return with no verdict (a
     reviewer started before verdicts existed), or a reviewer that has seen the
     work (``fresh_reviewer``), whose return the author judges as before.
-    Otherwise the author's wake id, or None when the author can't take it.
+    Otherwise the author's wake id, or None when the author can't take it or its
+    plan is paused.
     """
     from plans import fresh_reviewer
     from plans.workflow_fields import creation_payload
@@ -164,6 +165,8 @@ def settle_at_harvest(db, node, worker: str):
     verdict, findings = _returned_verdict(db, node)
     if verdict is None or fresh_reviewer.has_seen_the_work(db, node, worker):
         return NOT_SETTLED
+    if service._plan_row(db, node["plan_id"])["state"] == "paused":
+        return None
     # A verdict the plan can't take now (a hold or an unsettled dependency on
     # the step) leaves the return to its author, as before verdicts existed.
     db.execute("SAVEPOINT review_settle")
