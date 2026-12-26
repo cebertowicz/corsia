@@ -221,7 +221,7 @@ def test_reoffered_name_can_be_crowded_out_and_named_again(db, workspace, owner)
     assert quoted(path.name) in consume(db)
 
 
-def test_only_own_active_files_warn_before_removal_and_paths_are_quoted(db, workspace, agent, owner):
+def test_own_files_warn_before_removal_and_a_finished_agents_warn_the_one_above(db, workspace, agent, owner):
     thread(db)
     name = 'report"\ncafé.txt'
     own = make_file(agent / "working" / name)
@@ -238,6 +238,8 @@ def test_only_own_active_files_warn_before_removal_and_paths_are_quoted(db, work
     [note] = notes(db, AGENT, "file_cleanup.leaving")
     assert quoted(str(own)) in note and shared.name not in note
     assert not notes(db, finished_id, "file_cleanup.leaving")
+    [above] = notes(db, OWNER, "file_cleanup.leaving")  # Nobody started it, so the CORSIA agent is told.
+    assert quoted(str(finished)) in above and quoted(str(own)) not in above
     assert quoted(stray.name) in notes(db)[-1]
     assert "café" in note and "\\n" in note and "\\\"" in note
     assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0  # passive only

@@ -146,6 +146,17 @@ def test_setting_a_value_again_keeps_the_approval_and_clearing_or_removing_ends_
         script_items.for_run(OWNER, "schedule-1", auth, None)
 
 
+def test_an_out_of_date_login_is_refused_at_registration_with_its_username_on_the_second_line(world):
+    saved_logins.mark_out_of_date(world.login)
+    login = saved_logins.get_login(world.login)
+    with pytest.raises(ValueError) as refused:
+        _declared([{"login": world.login}])
+    assert str(refused.value) == (
+        f"The saved login for {login.site} is out of date, so a script can't use it.\n"
+        f"Username: {login.username}. Ask the person to sign in to {login.site} in the browser and save the login "
+        "when it's offered.")
+
+
 def test_a_login_deleted_or_out_of_date_ends_it(world):
     _items, auth = _run_items(world, [{"login": world.login}])
     saved_logins.mark_out_of_date(world.login)

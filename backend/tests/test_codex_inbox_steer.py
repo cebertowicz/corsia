@@ -89,6 +89,7 @@ def _enqueue(
 
 def _install_live(thread_id: str, identity, session):
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from core.fork_codex_context import CodexForkContext
 
     session.tool_context = CodexForkContext(None, 0)
@@ -98,7 +99,7 @@ def _install_live(thread_id: str, identity, session):
         counts = {"inputTokens": usage["input_tokens"], "outputTokens": 0}
         session.tool_context.record_receipt({"last": counts, "total": counts})
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,

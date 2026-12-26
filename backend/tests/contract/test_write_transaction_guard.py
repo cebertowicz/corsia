@@ -28,6 +28,7 @@ READ_SNAPSHOTS = [
     ("thread/model_source.py", "_read_model_switch_start"),
     ("thread/model_source.py", "_read_model_switch_candidates"),
     ("tools/continuity.py", "_read_snapshot"),
+    ("connections/account_rollover.py", "_offer_committed"),
 ]
 
 
