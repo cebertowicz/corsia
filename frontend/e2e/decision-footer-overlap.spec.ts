@@ -64,7 +64,7 @@ for (const [name, keyboard] of [['keyboard-closed', 0], ['keyboard-open', 336]] 
  });
 }
 // One unbroken string in every text an agent writes on the card, as a folder path is (#5087).
-const long = (name: string) => `/Users/person/Documents/${name}${'ClientProjectsSpringLaunch'.repeat(4)}/Budget`;
+const long = (name: string) => `/Volumes/Work/Documents/${name}${'ClientProjectsSpringLaunch'.repeat(4)}/Budget`;
 /** Every text that runs past the card's edge, and every part of the card that scrolls sideways. */
 const cutOff = (page: Page) => page.getByRole('heading', { name: detail.title }).evaluate(heading => {
  const card = heading.closest('[data-notice-scroll]')!;
