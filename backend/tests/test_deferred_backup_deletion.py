@@ -30,7 +30,6 @@ def folder(tmp_path, monkeypatch):
         (tmp_path / name).write_bytes(b"old backup")
     monkeypatch.setattr(infra.database, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(migrations, "_PRE_MIGRATION_BACKUPS_KEEP", 1)
-    monkeypatch.setattr(migrations, "_deferred", [])
     monkeypatch.setattr(sqlite_clone, "_SERVING_DELETE_STEP_BYTES", 4)
     return tmp_path
 
@@ -56,6 +55,11 @@ def _upgrade(folder, *, fails=False):
         migrations.MIGRATIONS.update(original)
 
 
+def _rename_for_deletion(folder, names):
+    for name in names:
+        (folder / name).rename(folder / (name + ".deleting"))
+
+
 def _pruned_lines(caplog):
     return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Pruned ")]
 
@@ -64,7 +68,10 @@ def test_a_held_upgrade_deletes_nothing_until_the_deleter_runs(folder, caplog):
     caplog.set_level(logging.INFO)
     with migrations.deferred_backup_deletion():
         written = _upgrade(folder).backup_path
-    assert _names(folder) == sorted(["test.db", written.name, NEWEST, *OLD])
+    superseded = [name + ".deleting" for name in [*OLD, NEWEST]]
+    assert _names(folder) == sorted(["test.db", written.name, *superseded])
+    assert [(folder / name).stat().st_size for name in superseded] == [10, 10, 10]
+    assert migrations.pre_migration_backups(folder / "test.db") == [written]
     assert _pruned_lines(caplog) == []
 
     migrations.delete_deferred_backups(threading.Event())
@@ -77,6 +84,17 @@ def test_a_held_upgrade_deletes_nothing_until_the_deleter_runs(folder, caplog):
     assert len(_pruned_lines(caplog)) == 1
 
 
+def test_a_new_process_deletes_what_an_upgrade_renamed(folder, monkeypatch):
+    with migrations.deferred_backup_deletion():
+        written = _upgrade(folder).backup_path
+    # The deleter is handed nothing by the upgrade: only the names on disk tell it what to remove.
+    monkeypatch.setattr(migrations, "_deferring", False)
+
+    migrations.delete_deferred_backups(threading.Event())
+
+    assert _names(folder) == sorted(["test.db", written.name])
+
+
 def test_an_upgrade_outside_the_server_start_still_deletes_before_returning(folder):
     with migrations.deferred_backup_deletion():
         pass
@@ -84,10 +102,10 @@ def test_an_upgrade_outside_the_server_start_still_deletes_before_returning(fold
     assert _names(folder) == sorted(["test.db", written.name])
 
 
-def test_a_failed_upgrade_holds_and_deletes_nothing(folder):
+def test_a_failed_upgrade_renames_and_deletes_nothing(folder):
     with migrations.deferred_backup_deletion(), pytest.raises(migrations.MigrationError):
         _upgrade(folder, fails=True)
-    assert migrations._deferred == []
+    assert not list(folder.glob("*.deleting"))
     assert all((folder / name).exists() for name in [*OLD, NEWEST])
 
 
@@ -100,7 +118,7 @@ def test_a_stop_leaves_a_file_no_reader_takes_for_a_backup_and_the_next_run_fini
         stop.set()
 
     monkeypatch.setattr(sqlite_clone.os, "ftruncate", stop_during_the_first_step)
-    migrations._deferred.extend(folder / name for name in OLD)
+    _rename_for_deletion(folder, OLD)
 
     migrations.delete_deferred_backups(stop)
 
@@ -120,7 +138,7 @@ def test_a_hard_linked_or_symlinked_backup_is_removed_without_being_shortened(fo
     (elsewhere / "target").write_bytes(b"not a backup")
     (folder / OLD[1]).unlink()
     (folder / OLD[1]).symlink_to(elsewhere / "target")
-    migrations._deferred.extend(folder / name for name in OLD)
+    _rename_for_deletion(folder, OLD)
 
     migrations.delete_deferred_backups(threading.Event())
 
@@ -185,7 +203,7 @@ async def test_shutdown_finishes_while_a_deletion_step_is_in_hand(folder, monkey
 
     monkeypatch.setattr(sqlite_clone.os, "ftruncate", blocked_step)
     monkeypatch.setattr(migrations, "delete_deferred_backups", watched_delete)
-    migrations._deferred.extend(folder / name for name in OLD)
+    _rename_for_deletion(folder, OLD)
 
     start_deferred_backup_deletion()
     assert await asyncio.to_thread(entered.wait, 30)

@@ -237,8 +237,7 @@ _BACKUP_DELETION_SLOW_SECONDS = 1.0
 #: a part-freed file for one.
 _DELETING_SUFFIX = ".deleting"
 
-#: Superseded backups an upgrade left for the server to delete once it serves.
-_deferred: list[Path] = []
+#: Set while the server starts: an upgrade renames superseded backups and leaves them to be deleted.
 _deferring = False
 
 #: How long a losing starter waits for the migration's write lock.
@@ -512,7 +511,7 @@ def pre_migration_backups(source: Path) -> list[Path]:
 
 
 def _part_deleted_backups(source: Path) -> list[Path]:
-    """Backups already renamed for deletion that a stop left on disk, oldest first."""
+    """Backups renamed for deletion and still on disk, whole or part freed, oldest first."""
     return _named_backups(source, _DELETING_SUFFIX)
 
 
@@ -573,14 +572,18 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
     survivors = backups[-_PRE_MIGRATION_BACKUPS_KEEP:]
     victims = [path for path in backups if path not in survivors and path != keep_path]
     if _deferring:
-        _deferred.extend(path for path in victims if path not in _deferred)
+        for path in victims:
+            try:
+                path.rename(path.with_name(path.name + _DELETING_SUFFIX))
+            except OSError as error:
+                log.warning("Could not remove pre-migration backup %s: %s", path, error)
         return
     _delete_backups(victims, "retention after migration")
 
 
 @contextmanager
 def deferred_backup_deletion() -> Iterator[None]:
-    """Hold the backups an upgrade supersedes for :func:`delete_deferred_backups`.
+    """Leave the backups an upgrade supersedes, renamed, for :func:`delete_deferred_backups`.
 
     For the server's start only; every other upgrade deletes them before it returns.
     """
@@ -593,28 +596,19 @@ def deferred_backup_deletion() -> Iterator[None]:
 
 
 def delete_deferred_backups(stop: threading.Event | None = None) -> None:
-    """Delete the held backups, after any an earlier stop left part deleted.
+    """Delete every backup that has been renamed for deletion.
 
     With ``stop``, for a serving app: each is freed in short steps and the call returns when
     ``stop`` is set. Without it, for a run with no server, each goes as it would in an upgrade.
-    Held backups are all renamed first, so one not reached is finished by a later start.
     """
     import infra.database
 
-    held = list(_deferred)
-    _deferred.clear()
-    for path in held:
-        try:
-            path.rename(path.with_name(path.name + _DELETING_SUFFIX))
-        except OSError as error:
-            log.warning("Could not remove pre-migration backup %s: %s", path, error)
-    reason = "retention after migration" if held else "left by an earlier stop"
     try:
         victims = _part_deleted_backups(Path(infra.database.DB_PATH))
     except OSError as error:
         log.warning("Pre-migration backup pruning failed: %s", error)
         return
-    _delete_backups(victims, reason, stop)
+    _delete_backups(victims, "renamed for deletion", stop)
 
 
 def _ensure_backup_room(source: Path, from_version: int) -> None:
