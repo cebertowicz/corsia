@@ -272,7 +272,8 @@ def start_idle_turn(
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
     # No memo if the caller holds one on db, or under a probe: claim_probe rewrites the row get_account returns.
-    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None and not caller_fact_reads else nullcontext()):
+    memo = fact_reads() if connection_limit_probe is None and not caller_fact_reads else nullcontext()
+    with write_transaction(db, scope="start_idle_turn") as connection, memo:
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None
@@ -316,7 +317,6 @@ def start_idle_turn(
                     return held
                 if connection_limit_probe is not None:
                     from infra.connection_limit_release import claim_probe
-
                     # The window's one probe: its marker commits with this claim or not at all.
                     if not claim_probe(connection_limit_probe, thread_id, db=connection):
                         return None
