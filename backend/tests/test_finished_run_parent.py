@@ -151,6 +151,91 @@ async def test_work_added_under_a_completed_run_still_blocks(isolated_db, tmp_pa
     assert isinstance(refused, str) and added["node"]["id"] in refused, refused
 
 
+async def test_a_started_run_that_completed_is_accepted_with_its_parent(isolated_db, tmp_path, monkeypatch):
+    """Starting a run's phase leaves it active for good; its recorded end is the same."""
+    run, parent, phase, steps = await _started(tmp_path, monkeypatch)
+    started = await run.update("start", _args(run, phase))
+    assert not isinstance(started, str), started
+    for step in steps:
+        done = await _finish(run, step)
+        assert not isinstance(done, str), done
+    assert (_state(run, phase), _ended(run, phase)[0]["outcome"]) == ("active", "completed")
+
+    done = await _finish(run, parent)
+
+    assert not isinstance(done, str), done
+    assert (_state(run, parent), _state(run, phase)) == ("accepted", "accepted")
+
+
+async def test_a_completed_run_that_still_waits_is_named_as_what_is_in_the_way(isolated_db, tmp_path, monkeypatch):
+    """Its prerequisite is unmet, so it can't be accepted; the parent has no prerequisite of its own."""
+    run, parent, phase, steps = await _started(tmp_path, monkeypatch)
+    needed = (await run.update("add", {**_task("Permit", None), "parent_id": None}))["node"]["id"]
+    waits = await run.update("add_dependency", _args(run, phase, depends_on_node_id=needed))
+    assert not isinstance(waits, str), waits
+    for step in steps:
+        done = await _finish(run, step)
+        assert not isinstance(done, str), done
+    assert _ended(run, phase)[0]["outcome"] == "completed"
+
+    refused = await _finish(run, parent)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{phase}"), refused
+    assert not isinstance(await _finish(run, needed), str)
+    assert not isinstance(await _finish(run, parent), str)
+
+
+async def test_the_refusal_names_everything_in_the_way_at_once(isolated_db, tmp_path, monkeypatch):
+    run, parent, phase = await _completed(tmp_path, monkeypatch)
+    late = (await run.update("add", _task("One more check", phase)))["node"]["id"]
+    beside = (await run.update("add", _task("Tell the readers", parent)))["node"]["id"]
+    failed = await run.update("fail", _args(run, late))
+    assert not isinstance(failed, str), failed
+
+    refused = await _finish(run, parent)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{late}, {beside}"), refused
+
+
+async def test_every_id_named_for_a_failed_nested_run_can_be_settled_as_told(isolated_db, tmp_path, monkeypatch):
+    """The inner run is a required step, which no agent may close: the run it failed is what to close."""
+    run = Run(tmp_path, monkeypatch, NESTED)
+    reply = await run.start("outer")
+    outer, parent = reply["node"]["id"], await run.work()
+    inner, ship = (step["id"] for step in run.children(outer))
+    sketch, note = (step["id"] for step in run.children(inner))
+    for step in (note, ship):
+        await _finish(run, step)
+    failed = await run.update("fail", _args(run, sketch))
+    assert not isinstance(failed, str), failed
+    assert [end["outcome"] for end in _ended(run, outer)] == ["failed"]
+
+    refused = await _finish(run, parent)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{sketch}, {outer}"), refused
+    for operation, node, extra in (("archive_node", sketch, {}), ("close_node", outer, {"reason": "Not needed"})):
+        settled = await run.update(operation, _args(run, node, **extra))
+        assert not isinstance(settled, str), settled
+    assert not isinstance(await _finish(run, parent), str)
+
+
+async def test_a_run_whose_required_nested_run_failed_is_never_accepted(isolated_db, tmp_path, monkeypatch):
+    """Marking the outer run itself done names the inner run: nothing above it is there to name instead."""
+    run = Run(tmp_path, monkeypatch, NESTED)
+    outer = (await run.start("outer"))["node"]["id"]
+    inner, ship = (step["id"] for step in run.children(outer))
+    sketch, note = (step["id"] for step in run.children(inner))
+    for step in (note, ship):
+        await _finish(run, step)
+    assert not isinstance(await run.update("fail", _args(run, sketch)), str)
+    assert not isinstance(await run.update("archive_node", _args(run, sketch)), str)
+
+    refused = await _finish(run, outer)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{inner}"), refused
+    assert _state(run, outer) == "pending"
+
+
 async def test_a_plain_phase_whose_work_is_done_still_blocks_and_is_named(isolated_db, tmp_path, monkeypatch):
     """A plain phase has no recorded end, so nothing says it is finished."""
     run, parent, _phase = await _completed(tmp_path, monkeypatch)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Iterable
 
 import plans.service as service
 from plans import node_states, node_waits, open_descendants
@@ -42,35 +44,84 @@ def _require_current_evidence(connection, node) -> None:
             )
 
 
-def _settle_completed_runs(
-    connection, node, *, actor_id: str | None, provenance: str, verified_by: str,
-) -> None:
-    """Accept the workflow runs beneath the node that completed, as part of this verdict (#3329).
+def _require_children_settled(connection, node) -> list[str]:
+    """Refuse a verdict over unsettled child work; return the completed runs it settles.
 
-    A run's phase stays pending when the run ends; its recorded end is what work
-    waiting on it reads (``node_waits.prerequisite_state_sql``, #3145), and nothing
-    else is left to do on it. Accepting it here leaves what marking it done by hand
-    leaves: finished work holds nothing pending, so it still takes no new child. A
-    run that failed, or that has open work beneath it again, is not accepted, and
-    the verdict is refused over it.
+    Nothing beneath the node may be open or failed, as the node's stored counts
+    say (``plans.open_descendants``), so a verdict over settled history reads
+    no more than the plan's unsettled rows. The walk stops at a node out of the
+    work, so a closed child's whole subtree -- a failed task under it included --
+    is out, as ``work_ids`` rules for the rest of the plan. Only a refusal walks,
+    to name everything in the way at once.
+
+    A workflow run that completed is not in the way (#3329): its phase keeps its
+    stored state when the run ends, and its recorded end says it is done. Nothing
+    is written here, so a refusal is always about the whole of what is beneath.
     """
-    if open_descendants.counted(connection, node["id"]) is None:
-        return
+    from plans import archival, run_end
+
+    runs: list[str] = []
+    unnamed: list[str] = []
+    counts = open_descendants.counted(connection, node["id"])
+    if counts is not None:
+        open_below, failed_below = counts
+        unsettled = open_descendants.named(connection, node["id"], None, open_below=bool(open_below))
+        ended = {run_id: end["outcome"] for run_id, end in run_end.records(connection, unsettled).items()}
+        runs = _acceptable_runs(connection, ended)
+        if not failed_below and len(runs) == len(unsettled):
+            return runs
+        unnamed = [*runs, *_failed_with_their_run(connection, ended, set(unsettled).difference(runs))]
+    blocking = _walk_unsettled(connection, node, unnamed=unnamed)
+    if blocking:
+        raise service.PlanError(archival._naming(_UNSETTLED_REFUSED, blocking))
+    return runs
+
+
+def _acceptable_runs(connection, ended: dict[str, str]) -> list[str]:
+    """The ended runs that completed and have no unmet prerequisite of their own."""
+    completed = [run_id for run_id, outcome in ended.items() if outcome == "completed"]
+    waiting = node_waits.unmet_prerequisites(connection, completed, compact=True, inherit=False)
+    return [run_id for run_id in completed if not waiting.get(run_id)]
+
+
+def _failed_with_their_run(connection, ended: dict[str, str], in_the_way: set[str]) -> list[str]:
+    """The failed runs that only the run around them can settle.
+
+    A required step can't be closed on its own (``workflow_fields.refuse_required_skip``),
+    so naming it sends the agent to a second refusal. Closing the run it belongs to
+    settles both. That run must itself be ``in_the_way``, so something is always named.
+    """
+    from plans.workflow_fields import creation_payload
+
+    return [
+        run_id for run_id, outcome in ended.items()
+        if outcome == "failed"
+        and service._node_row(connection, run_id)["parent_id"] in in_the_way
+        and creation_payload(connection, run_id).get("workflow_required") is True
+    ]
+
+
+def _accept_runs(
+    connection, run_ids: list[str], *, actor_id: str | None, provenance: str, verified_by: str,
+) -> None:
+    """Accept the completed runs beneath a node as part of the node's own verdict (#3329).
+
+    This leaves what marking each done by hand leaves: finished work holds nothing
+    unsettled, so it still takes no new child.
+    """
     from plans import archival, review_evidence
 
-    state = node_waits.prerequisite_state_sql(connection, "n")
-    for run_id in open_descendants.named(connection, node["id"], None, open_below=False):
+    for run_id in run_ids:
         # Read again each time: accepting an outer run accepts the runs nested in it.
-        completed = connection.execute(
-            f"SELECT 1 FROM plan_nodes n WHERE n.id=? AND n.state='pending' AND {state}='accepted'", (run_id,),
-        ).fetchone()
-        if completed is None:
+        state = service._node_row(connection, run_id)["state"]
+        if state in service._TERMINAL_STATES:
             continue
         archival.settle_watches(connection, run_id)
-        service._transition(
-            connection, run_id, "active", actor_id=actor_id, provenance=provenance,
-            verification_result=None, verified_by=None,
-        )
+        if state == "pending":
+            service._transition(
+                connection, run_id, "active", actor_id=actor_id, provenance=provenance,
+                verification_result=None, verified_by=None,
+            )
         review_evidence.submit(
             run_id, evidence=_RUN_COMPLETED, expected_revision=None,
             actor_id=actor_id, provenance=provenance, db=connection,
@@ -81,31 +132,11 @@ def _settle_completed_runs(
         )
 
 
-def _require_children_settled(connection, node) -> None:
-    """Refuse a verdict over unsettled child work.
+def _walk_unsettled(connection, node, *, unnamed: Iterable[str] = ()) -> list[str]:
+    """The descendants in the work that are not accepted, deepest first, by walking the subtree.
 
-    Nothing beneath the node may be open or failed, as the node's stored counts
-    say (``plans.open_descendants``), so a verdict over settled history reads
-    one row. The walk stops at a node out of the work, so a closed child's whole
-    subtree -- a failed task under it included -- is out, as ``work_ids`` rules
-    for the rest of the plan. Only a refusal walks, to name what is in the way.
+    ``unnamed`` rows are walked through but left out of the answer.
     """
-    from plans import archival
-
-    counts = open_descendants.counted(connection, node["id"])
-    if counts is not None:
-        open_below, failed_below = counts
-        if not failed_below and not open_descendants.named(
-            connection, node["id"], 1, open_below=bool(open_below),
-        ):
-            return
-    unsettled = _walk_unsettled(connection, node)
-    if unsettled:
-        raise service.PlanError(archival._naming(_UNSETTLED_REFUSED, unsettled))
-
-
-def _walk_unsettled(connection, node) -> list[str]:
-    """The descendants in the work that are not accepted, deepest first, by walking the subtree."""
     from plans import archival
 
     return [str(row["id"]) for row in connection.execute(
@@ -119,9 +150,10 @@ def _walk_unsettled(connection, node) -> list[str]:
            )
            SELECT n.id FROM descendants d CROSS JOIN plan_nodes n ON n.id=d.id
            WHERE n.state NOT IN ({_ACCEPTED_SQL})
+             AND n.id NOT IN (SELECT value FROM json_each(?))
            ORDER BY d.depth DESC,n.order_key,n.created_at
            LIMIT ?""",
-        (node["id"], archival._NAMED_BLOCKERS + 1),
+        (node["id"], json.dumps(list(unnamed)), archival._NAMED_BLOCKERS + 1),
     )]
 
 
@@ -248,10 +280,10 @@ def require_acceptance_verification(
     ):
         raise service.PlanError("acceptance requires a passed verification result")
     _require_current_evidence(connection, node)
-    _settle_completed_runs(
-        connection, node, actor_id=actor_id, provenance=provenance, verified_by=str(verified_by),
+    _accept_runs(
+        connection, _require_children_settled(connection, node),
+        actor_id=actor_id, provenance=provenance, verified_by=str(verified_by),
     )
-    _require_children_settled(connection, node)
     _settle_delegated_work(
         connection, node, actor_id=actor_id, provenance=provenance,
         verified_by=str(verified_by),
