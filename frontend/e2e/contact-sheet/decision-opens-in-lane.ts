@@ -226,6 +226,8 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const composer = target.getByRole('textbox', { name: 'Message CORSIA' });
 		// The lane is open: its chat, or below 1280 px one of its documents in the chat's place, one press from it.
 		await expect(composer.or(target.getByRole('button', { name: 'Chat', exact: true })).first()).toBeVisible({ timeout: 20_000 });
+		// The lane's restored document lands a moment after its chat, and on a phone it covers the plan button.
+		if (long) await expect(target.getByText('Room hire, printing, and a deposit for the hall.')).toBeVisible({ timeout: 20_000 });
 
 		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
 		const count = target.locator('.decision-indicator');
