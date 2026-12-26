@@ -55,12 +55,13 @@ def _scope_thread_ids(db: sqlite3.Connection, scope: str) -> tuple[str, ...]:
 def _day_bounds(report_date: str) -> tuple[str, str]:
     """UTC instants enclosing one local install calendar day, used by every report read.
 
-    A time without a zone is local, so each midnight gets the offset in force on its own date.
+    A time without a zone is local, so each midnight gets the offset in force on its own date. It goes
+    through timestamp() because Python 3.11's astimezone() is an hour early where the clocks skip midnight.
     """
     day = date.fromisoformat(report_date)
-    start = datetime.combine(day, time.min).astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min).astimezone(timezone.utc)
-    return start.isoformat(), end.isoformat()
+    midnights = (datetime.combine(local_day, time.min) for local_day in (day, day + timedelta(days=1)))
+    start, end = (datetime.fromtimestamp(midnight.timestamp(), timezone.utc).isoformat() for midnight in midnights)
+    return start, end
 
 
 def report_date_for(now: datetime) -> str:
