@@ -11,7 +11,7 @@ const detail = {
  order_key: 0, revision: 3, raised_at: '2026-11-24T10:00:00Z', source,
 };
 const item = { key: 'decision:footer', external_id: detail.id, renderer: 'decision', kind: 'decision', title: detail.title, raised_at: detail.raised_at, source, open: null, rank: null, detail };
-async function openDecision(page: Page, width: number, shown = item) {
+async function openDecision(page: Page, width: number, shown: object = item) {
  await page.route('**/api/attention/queue**', async route => {
   if (!route.request().url().includes('view=activity')) return route.fallback();
   await route.fulfill({ json: { count: 1, items: [shown], ranker: null, notifications: { count: 0, items: [] } } });
@@ -66,8 +66,8 @@ for (const [name, keyboard] of [['keyboard-closed', 0], ['keyboard-open', 336]] 
 // One unbroken string in every text an agent writes on the card, as a folder path is (#5087).
 const long = (name: string) => `/Users/person/Documents/${name}${'ClientProjectsSpringLaunch'.repeat(4)}/Budget`;
 /** Every text that runs past the card's edge, and every part of the card that scrolls sideways. */
-const cutOff = (page: Page) => page.locator('fieldset.options').evaluate(options => {
- const card = options.closest('[data-notice-scroll]')!;
+const cutOff = (page: Page) => page.getByRole('heading', { name: detail.title }).evaluate(heading => {
+ const card = heading.closest('[data-notice-scroll]')!;
  const edge = card.getBoundingClientRect().right;
  const found: string[] = [];
  const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -96,6 +96,19 @@ for (const [width, height] of [[1440, 900], [393, 852]] as const) {
    await page.getByRole('radio', { name: 'Something else' }).check();
    await page.getByRole('textbox', { name: 'Your answer' }).fill(long('answer'));
    await page.screenshot({ path: info.outputPath(`decision-long-${width}-typed.png`), animations: 'disabled' });
+   expect(await cutOff(page)).toEqual([]);
+  });
+ }
+ for (const [kind, renderer, own] of [
+  ['task', 'task', { plan_id: 'plan-1', node_id: 'node-task', revision: 3, description: `1. Open ${long('steps')}\n2. Save the receipt.` }],
+  ['message', 'held-reply', { id: 'held-1', thread_id: 'child', title: detail.title, text: long('text'), recipient: long('recipient'), provider: 'Email', error: null, raised_at: detail.raised_at, source }],
+ ] as const) {
+  test(`@surface:attention a long path wraps inside a waiting ${kind} (${width})`, async ({ page }, info) => {
+   test.skip(info.project.name !== 'chromium-desktop');
+   await page.setViewportSize({ width, height });
+   await page.emulateMedia({ reducedMotion: 'reduce' });
+   await openDecision(page, width, { ...item, key: `${kind}:long`, kind, renderer, detail: own });
+   await page.screenshot({ path: info.outputPath(`decision-long-${width}-${kind}.png`), animations: 'disabled' });
    expect(await cutOff(page)).toEqual([]);
   });
  }
