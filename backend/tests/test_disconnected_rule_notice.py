@@ -149,6 +149,16 @@ def test_another_agents_registration_of_the_same_file_is_not_the_new_one(world):
     assert notice.tell_owners_of_disconnected_rules() == 0
 
 
+def test_the_read_looks_nothing_up_again_for_each_pair_of_rules(world):
+    """A look-up inside the comparison ran once per pair: minutes at 1,000 disconnected rules."""
+    db = get_db()
+    try:
+        plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {notice._DISCONNECTED}")]
+    finally:
+        db.close()
+    assert plan and not [step for step in plan if "CORRELATED" in step]
+
+
 def test_a_failed_pass_is_logged_and_does_not_stop_the_start(monkeypatch):
     import app_startup_init
 

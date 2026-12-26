@@ -35,27 +35,29 @@ _NEXT = (
 )
 
 #: Each enabled rule whose script registration can't run while a later one of the same file, by the same
-#: owner, can (``rule_actions.check_script`` takes the same two states), unless it was made again for that one.
+#: owner, can (``rule_actions.check_script`` takes the same two states), unless it was made again for that
+#: one. Reads each table a fixed number of times, however many rules are disconnected.
 _DISCONNECTED = """
-    WITH left_behind AS (
+    WITH runnable AS MATERIALIZED (
+        SELECT id, thread_id, script_path, created_at,
+               ROW_NUMBER() OVER (PARTITION BY thread_id, script_path ORDER BY created_at DESC, id) AS age
+          FROM automation_schedules
+         WHERE kind='script' AND (state='active' OR (state='paused'
+               AND json_extract(payload_json, '$.authentication.state')='pending'))
+    ), left_behind AS MATERIALIZED (
         SELECT r.id, r.scope, r.created_by, r.connector, r.event_type, r."match" AS tests,
-               r.script_id AS old_script_id, old.script_path,
-               (SELECT new.id FROM automation_schedules new
-                 WHERE new.kind='script' AND new.thread_id=old.thread_id AND new.script_path=old.script_path
-                   AND new.created_at>old.created_at
-                   AND (new.state='active' OR (new.state='paused'
-                        AND json_extract(new.payload_json, '$.authentication.state')='pending'))
-                 ORDER BY new.created_at DESC, new.id LIMIT 1) AS new_script_id
+               r.script_id AS old_script_id, old.script_path, new.id AS new_script_id
           FROM event_rules r
           JOIN automation_schedules old ON old.id=r.script_id AND old.thread_id=r.created_by
+          JOIN runnable new ON new.thread_id=old.thread_id AND new.script_path=old.script_path
+               AND new.age=1 AND new.created_at>old.created_at
          WHERE r.action='run_script' AND r.enabled=1 AND r.origin NOT LIKE 'rule_set:%'
            AND old.state<>'active'
     )
-    SELECT * FROM left_behind l
-     WHERE new_script_id IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM event_rules made
-                        WHERE made.enabled=1 AND made.created_by=l.created_by AND made.script_id=l.new_script_id
-                          AND made.connector=l.connector AND made.event_type=l.event_type AND made."match"=l.tests)
+    SELECT * FROM left_behind
+     WHERE (created_by, new_script_id, connector, event_type, tests) NOT IN (
+           SELECT created_by, script_id, connector, event_type, "match" FROM event_rules
+            WHERE action='run_script' AND enabled=1 AND script_id IS NOT NULL)
      ORDER BY created_by, id
 """
 
