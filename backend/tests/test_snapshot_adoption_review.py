@@ -1,5 +1,6 @@
 """Regression tests for adopting legacy anchors only on document writes."""
 import asyncio
+import threading
 
 import httpx
 import pytest
@@ -280,7 +281,7 @@ async def test_adoption_failure_warns_and_does_not_block_write(ownership_scope, 
 
 
 @pytest.mark.asyncio
-async def test_knowledge_tool_skips_adoption_on_event_loop(ownership_scope, tmp_path, monkeypatch):
+async def test_knowledge_tool_adopts_before_the_write_off_the_event_loop(ownership_scope, tmp_path, monkeypatch):
     from doceditor.document_save import DocumentSave, _write_document
     from infra import database
     from memory import knowledge_base
@@ -303,16 +304,16 @@ async def test_knowledge_tool_skips_adoption_on_event_loop(ownership_scope, tmp_
         db.commit()
         await manager.close()
         monkeypatch.setenv('CORSIA_DB_LOOP_WRITE_STRICT', '1')
-        db_calls = []
-        def unexpected_db(*args, **kwargs):
-            db_calls.append(1)
-            raise AssertionError('adoption must not open a database on the event loop')
-        monkeypatch.setattr(database, 'get_db', unexpected_db)
+        real_db, on_loop = database.get_db, []
+        def watched_db(*args, **kwargs):
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return real_db(*args, **kwargs)
+        monkeypatch.setattr(database, 'get_db', watched_db)
         result = await WriteKnowledgeTool().execute(title='ordinary', body='second', category='facts')
         assert 'updated' in result
         assert 'second' in path.read_text()
-        assert not db_calls
-        assert comments.get_comment('knowledge-loop', db=db)['snapshot_id'] is None
+        assert on_loop and not any(on_loop)
+        assert comments.get_comment('knowledge-loop', db=db)['snapshot_id'] is not None
     finally:
         await manager.close()
         app_loop.clear()
