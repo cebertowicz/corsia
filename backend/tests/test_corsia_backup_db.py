@@ -15,11 +15,18 @@ import pytest
 from infra.platform_paths import default_state_root
 
 
-def _write_marker_database(path: Path, marker: str) -> None:
+def _write_marker_database(path: Path, marker: str, *, wal: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as database:
+    database = sqlite3.connect(path)
+    try:
+        if wal:
+            # CORSIA's own database is in WAL mode, and a copy of it inherits that.
+            database.execute("PRAGMA journal_mode=WAL")
         database.execute("CREATE TABLE marker (value TEXT NOT NULL)")
         database.execute("INSERT INTO marker(value) VALUES (?)", (marker,))
+        database.commit()
+    finally:
+        database.close()
 
 
 def _run_backup(home: Path, **environment_overrides: str) -> str:
@@ -225,7 +232,7 @@ def test_backup_copies_the_key_store_file_privately_and_rotates_it_with_the_data
     workspace = tmp_path / "workspace"
     state_root = tmp_path / "state"
     workspace.mkdir()
-    _write_marker_database(state_root / "corsia.db", "production-state")
+    _write_marker_database(state_root / "corsia.db", "production-state", wal=True)
     (state_root / "keys").mkdir()
     (state_root / "keys" / "values.json").write_text('{"web-search": "synthetic-value"}', encoding="utf-8")
     _write_v2_bootstrap(home, workspace, state_root)
@@ -234,13 +241,19 @@ def test_backup_copies_the_key_store_file_privately_and_rotates_it_with_the_data
     _write_marker_database(old, "old-state")
     old_keys = backup_dir / "corsia-20000101-000000.keys.json"
     old_keys.write_text("{}", encoding="utf-8")
+    # What an earlier version of the script, or a look inside a copy, leaves beside it.
+    for suffix in ("-wal", "-shm"):
+        (backup_dir / (old.name + suffix)).write_bytes(b"")
 
     result = _backup_with_keys(home, state_root, "--keep", "1")
 
     copies = list(backup_dir.glob("corsia-*.keys.json"))
-    assert len(copies) == 1 and copies[0] != old_keys and not old_keys.exists() and not old.exists()
+    assert len(copies) == 1 and copies[0] != old_keys
     assert copies[0].read_text(encoding="utf-8") == '{"web-search": "synthetic-value"}'
-    assert copies[0].with_suffix("").with_suffix(".db").exists()
+    database_copy = copies[0].with_suffix("").with_suffix(".db")
+    # The run leaves its two files and nothing else: the old copy goes with its
+    # key copy and side files, and checking the new copy creates no side files.
+    assert sorted(path.name for path in backup_dir.iterdir()) == sorted([database_copy.name, copies[0].name])
     assert oct(copies[0].stat().st_mode & 0o777) == "0o600"
     assert oct(backup_dir.stat().st_mode & 0o777) == "0o700"
     assert "synthetic-value" not in result.stdout + result.stderr
@@ -251,7 +264,7 @@ def test_backup_fails_and_keeps_no_half_backup_when_the_key_store_copy_fails(tmp
     workspace = tmp_path / "workspace"
     state_root = tmp_path / "state"
     workspace.mkdir()
-    _write_marker_database(state_root / "corsia.db", "production-state")
+    _write_marker_database(state_root / "corsia.db", "production-state", wal=True)
     (state_root / "keys").mkdir()
     (state_root / "keys" / "values.json").write_text('{"web-search": "synthetic-value"}', encoding="utf-8")
     _write_v2_bootstrap(home, workspace, state_root)
@@ -294,7 +307,7 @@ def test_backup_fails_and_keeps_no_file_when_the_key_store_cannot_be_checked(tmp
     workspace = tmp_path / "workspace"
     state_root = tmp_path / "state"
     workspace.mkdir()
-    _write_marker_database(state_root / "corsia.db", "production-state")
+    _write_marker_database(state_root / "corsia.db", "production-state", wal=True)
     keys_dir = state_root / "keys"
     keys_dir.mkdir()
     (keys_dir / "values.json").write_text('{"web-search": "synthetic-value"}', encoding="utf-8")
