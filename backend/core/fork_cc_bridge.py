@@ -3,41 +3,60 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 import secrets
 
 from core.fork_runtime import ForkHandle, handles, running_fork
 from core.fork_tools import ForkToolBoundary, allowed_definitions
+from infra.db_async import run_off_db
 
 
-@contextmanager
-def bind_bridge(request, kind, cancel_event):
-    from subagents.harness_tool_bridge import build_tool_registry, write_cc_mcp_config
+def _write_config(made: list[str], request, tool_token: str) -> None:
+    """Blocking. Write the fork's tool config and record its path for ``bind_bridge``.
+
+    Recorded before returning: on a cancel ``run_off_db`` joins the finished job and then
+    raises, so the path it returns would be lost and the file would stay on disk.
+    """
+    from subagents.harness_tool_bridge import write_cc_mcp_config
+
+    made.append(write_cc_mcp_config(
+        thread_id=request.thread_id, tool_token=tool_token, fork_id=request.fork_id,
+    ))
+
+
+def _delete_configs(made: list[str]) -> None:
+    """Blocking. Delete the tool configs ``bind_bridge`` recorded."""
+    for path in made:
+        Path(path).unlink(missing_ok=True)
+
+
+@asynccontextmanager
+async def bind_bridge(request, kind, cancel_event):
+    """Bind one fork's tool boundary; the config file's write and delete hold no loop thread."""
+    from subagents.harness_tool_bridge import build_tool_registry
 
     handle = running_fork(request.thread_id, request.fork_id)
     owns_handle = handle is None
     if owns_handle:
         handle = ForkHandle(asyncio.current_task(), cancel_event, request.thread_id, kind=kind)
         handles[request.fork_id] = handle
-    config = None
+    made: list[str] = []
     try:
         handle.kind, handle.request = kind, request
         handle.tool_registry = request.tool_registry or build_tool_registry(request.working_dir)
         handle.tool_token = secrets.token_urlsafe(32)
-        config = write_cc_mcp_config(
-            thread_id=request.thread_id,
-            tool_token=handle.tool_token,
-            fork_id=request.fork_id,
-        )
+        # The write runs on a worker thread, so a slow disk delays only this fork; the path is
+        # recorded in ``made`` because a cancel raises here after the job has finished.
+        await run_off_db(_write_config, made, request, handle.tool_token)
+        config = made[-1]
         configured = request.mcp_config is not None or request.tool_registry is not None
         yield replace(request, mcp_config=config) if configured else request, handle
     finally:
         handle.tool_token = ""
         handle.tool_executor = None
-        if config:
-            Path(config).unlink(missing_ok=True)
+        await run_off_db(_delete_configs, made)
         if owns_handle and handles.get(request.fork_id) is handle:
             handles.pop(request.fork_id, None)
 
