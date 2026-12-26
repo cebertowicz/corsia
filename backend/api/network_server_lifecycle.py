@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from infra.auth import is_person_session, require_user
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
 from infra.product_events import emit_product_event
@@ -207,7 +208,7 @@ async def get_daemon_model_settings(server_id: str, model_id: str):
 
 @router.put("/{server_id}/models/{model_id:path}/settings")
 async def update_daemon_model_settings(
-    server_id: str, model_id: str, body: dict,
+    server_id: str, model_id: str, body: dict, user: dict = Depends(require_user),
 ):
     server = await run_in_db(nd.get_server, server_id)
     if not server:
@@ -216,6 +217,8 @@ async def update_daemon_model_settings(
         raise HTTPException(400, detail="Body must be a non-empty JSON object")
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
+    if not is_person_session(user) and (reason := provider_module.person_only_model_setting(body)) is not None:
+        raise HTTPException(403, detail=reason)
     result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)

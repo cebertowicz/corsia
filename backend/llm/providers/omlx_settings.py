@@ -167,6 +167,23 @@ def refused_setting(value: Any) -> str | None:
     return None
 
 
+def person_only_model_setting(value: Any) -> str | None:
+    """What to tell an agent whose model settings body lets the model run its own code, else None; checks nested values."""
+    if isinstance(value, list):
+        return next((reason for item in value if (reason := person_only_model_setting(item))), None)
+    if not isinstance(value, dict):
+        return None
+    for name, item in value.items():
+        if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
+            return (
+                "Only the signed-in person can let a model run its own code. "
+                "CORSIA has no button for it yet, so use a model that doesn't need it."
+            )
+        if (reason := person_only_model_setting(item)) is not None:
+            return reason
+    return None
+
+
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:

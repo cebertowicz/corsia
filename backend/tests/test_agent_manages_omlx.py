@@ -114,6 +114,38 @@ def test_settings_an_agent_may_not_write_are_refused_before_oMLX(client, omlx, b
     assert omlx.requests == []
 
 
+@pytest.mark.parametrize("server", [BASE, "/api/settings/network-servers/ns-own"])
+@pytest.mark.parametrize("body", [
+    {"trust_remote_code": True},
+    {"trust_remote_code": "true"},
+    {"Trust_Remote_Code": True},
+    {"pinned": True, "extra": [{"trust_remote_code": True}]},
+])
+def test_a_models_own_code_is_not_turned_on_through_its_settings(client, omlx, server, body):  # noqa: F811
+    response = client.put(f"{server}/models/m/settings?token={_TOKEN}", json=body)
+
+    assert response.status_code == 403
+    assert "signed-in person" in response.json()["detail"]
+    assert omlx.requests == []
+
+
+def test_the_signed_in_person_can_turn_on_a_models_own_code(client, omlx):  # noqa: F811
+    seed_account("u-person", "test-person-session", kind="session")
+
+    response = client.put(f"{BASE}/models/m/settings?token=test-person-session", json={"trust_remote_code": True})
+
+    assert response.status_code == 200
+    assert [body for method, _path, body in omlx.bodies if method == "PUT"] == [{"trust_remote_code": True}]
+
+
+@pytest.mark.parametrize("value", [False, None])
+def test_an_agent_can_turn_a_models_own_code_off(client, omlx, value):  # noqa: F811
+    response = client.put(f"{BASE}/models/m/settings?token={_TOKEN}", json={"trust_remote_code": value})
+
+    assert response.status_code == 200
+    assert [body for method, _path, body in omlx.bodies if method == "PUT"] == [{"trust_remote_code": value}]
+
+
 def test_a_persons_own_oMLX_is_never_written_to(client, omlx):  # noqa: F811
     own = "/api/settings/network-servers/ns-own"
     responses = [
