@@ -71,11 +71,11 @@ def _event(name="probe", visible=False, **kwargs):
      {"rules": (), "forget_done": None}),
     (_state(_password(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "forget_done": "visit-one", "answer": lifecycle.Answer(1, finished=True)}),
-    # A password step that ends on its own visit leaves the visit restricted; one whose visit changed doesn't.
+    # However a password step ends, the visit it was on stays restricted.
     (_state(_password(), row_state="closed"), _event(),
      {"rules": ("R4",), "end": "declined", "answer": lifecycle.Answer(1, True, finished=True)}),
     (_state(_password()), lifecycle.Event("probe", _probe("visit-two"), session="session-one"),
-     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1)}),
+     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1, finished=True)}),
     (_state(), _event("list_tabs", visible=True),
      {"rules": ("R9",), "open_kind": None, "refusal": "password_no_step", "forget_done": None}),
     (_state(_password()), _event("list_tabs", visible=True), {"rules": ("R7",), "refusal": "password"}),
@@ -91,7 +91,7 @@ def _event(name="probe", visible=False, **kwargs):
     (_state(_password()), _event("list_tabs", visible=True, ready_login=("https://accounts.example.test", "alex")),
      {"rules": ("R7",), "refusal": "password", "ready_login": None}),
 ], ids=[f"R{i}" for i in range(1, 15)] + ["R14-declare-opens-person", "R14-declare-declined", "no-result-keeps-done",
-                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-new-visit",
+                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-finishes-visit",
                                           "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step",
                                           "R8-own-open-leaves", "R8-tab-list-refused",
                                           "R9-tab-list-names-the-fill", "R7-tab-list-keeps-open-step-with-login"])
@@ -315,6 +315,31 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
     for command in (("snapshot",), ("get", "value", "@e9"), ("screenshot", "shot.png")):
         access = await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
         assert not access.filled_field_visit
+
+
+@pytest.mark.asyncio
+async def test_a_step_settled_by_the_page_moving_on_restricts_only_the_page_it_was_on(plan):
+    """The person signs in and the page moves on (R5): the new page is the agent's as before, and the page the step
+    was on stays restricted whenever it is shown again."""
+    page = Page()
+    page.show("visit-one", frozenset({42}))
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+
+    async def swapped_input(_target):
+        return 77
+
+    page.show("visit-two")
+    for command in (("snapshot",), ("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        access = await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+        assert not access.filled_field_visit and access.note is None, command
+    assert THREAD not in lifecycle._steps
+    page.show("visit-one")
+    assert (await browser_control.check_page_access(THREAD, page.agent_probe, ("snapshot",))).filled_field_visit
+    for command in (("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        with pytest.raises(BrowserSessionError):
+            await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+    assert len(_steps(plan["db"])) == 1
 
 
 @pytest.mark.parametrize("snapshot, expected", [

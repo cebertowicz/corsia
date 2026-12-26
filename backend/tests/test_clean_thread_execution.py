@@ -757,6 +757,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from subagents import codex_live_fence
     import infra.input_writes as input_writes
@@ -809,7 +810,7 @@ async def test_codex_checkpoint_stop_transfers_no_write_before_stop_terminal(
     checkpoint_waiting = asyncio.Event()
     foreground_waiting = asyncio.Event()
     release_foreground = asyncio.Event()
-    live_ref: list[codex_runtime._LiveCodex] = []
+    live_ref: list[codex_runtime_state._LiveCodex] = []
     evidence_ref = []
     driven_settlements = []
     settled_input = (
