@@ -313,6 +313,10 @@ def test_context_event_projection_is_once_and_equal_across_adapters(disposition)
         json.dumps(codex_inject_items(projection)),
     )
     assert all(value.count("CANONICAL_CONTEXT_EVENT") == 1 for value in rendered)
+    # Stored as a system row, replayed as the input that started the Turn.
+    assert to_native_history(projection)[0] == {
+        "role": "user", "content": "CANONICAL_CONTEXT_EVENT",
+    }
 
 
 def test_completed_turn_boundary_survives_later_nonsemantic_system_rows() -> None:
@@ -1769,6 +1773,34 @@ def test_cross_turn_tool_result_cannot_attach_to_another_turn_step() -> None:
     db.commit()
 
     with pytest.raises(PortableHistoryError, match="missing Assistant Step"):
+        render_portable_history("thread-1", db=db)
+
+
+def test_tool_result_naming_a_call_its_step_never_made_is_refused() -> None:
+    from history.projection import render_portable_history
+    from history.types import PortableHistoryError
+
+    db = _db()
+    _turn(db, "turn-1", "completed")
+    _message(
+        db, "a1", 1, "assistant", "", turn_id="turn-1",
+        metadata={
+            "llm_tool_calls": [{
+                "id": "other-call",
+                "type": "function",
+                "function": {"name": "Read", "arguments": "{}"},
+            }],
+        },
+    )
+    _message(
+        db, "r1", 2, "tool", "contents", turn_id="turn-1",
+        metadata={
+            "tool_call_id": "call-1", "assistant_step_id": "a1", "name": "Read",
+        },
+    )
+    db.commit()
+
+    with pytest.raises(PortableHistoryError, match="does not uniquely declare"):
         render_portable_history("thread-1", db=db)
 
 
