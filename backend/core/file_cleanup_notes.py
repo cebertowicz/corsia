@@ -8,11 +8,9 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from loguru import logger
-
 from core.file_cleanup_listed import withdraw_listings
 from core.file_cleanup_names import CountedOnly
-from core.file_cleanup_state import failure_category, load_state, save_state
+from core.file_cleanup_state import load_state, save_state
 from core.file_cleanup_warned import Warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text

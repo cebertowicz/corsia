@@ -45,7 +45,8 @@ from tools.base import Tool
 
 #: 4. Nothing to keep: the path names no file or folder.
 MISSING = "Error: {path} does not exist."
-#: 1a. The work areas could not be read, so cleanup status is unknown rather than "no".
+#: 1a. The work areas, or which agent cleanup warns, could not be read, so the answer is unknown
+#: rather than "no".
 INVENTORY_UNAVAILABLE = (
     "Error: Could not check cleanup status for {path}. No Keep was added. "
     "Check again when the work areas are available."
@@ -123,19 +124,30 @@ def _is_direct_worker(db, target: Path, owner: str, caller: str | None) -> bool:
 def _is_warned(db, folder: Path, caller: str | None) -> bool:
     """Whether cleanup warns ``caller`` about the files in this agent's folder now.
 
-    Asked again at each call: having been sent a note is no permission. What cannot be read is a no.
+    Asked again at each call: having been sent a note is no permission. Raises when it cannot be read.
     """
-    from core.file_cleanup_state import failure_category
     from core.file_cleanup_warned import WarnedAgents
 
-    if not caller:
-        return False
-    agents = WarnedAgents(db)
+    return bool(caller) and WarnedAgents(db).agent_for(folder) == caller
+
+
+def _refuse_others(db, path: str, target: Path, folder: Path, caller: str | None) -> str | None:
+    """Why the caller may not keep files in another agent's folder, or None when it may.
+
+    A direct worker's folder in the caller's own scope passes on the parent test and
+    the layout alone, and a folder cleanup warns the caller about on that alone (Keep
+    is a mark and changes no file). Anything else is a peer's work.
+    """
+    from core.file_cleanup_state import failure_category
+
+    if _is_direct_worker(db, target, folder.name, caller):
+        return None
     try:
-        return agents.agent_for(folder) == caller
-    except Exception as error:
+        warned = _is_warned(db, folder, caller)
+    except Exception as error:  # Refused, but not as a peer: a later call may be allowed.
         logger.warning("keep_file could not check which agent is warned: {}", failure_category(error))
-        return False
+        return INVENTORY_UNAVAILABLE.format(path=path)
+    return None if warned else NOT_YOURS.format(path=path)
 
 
 def _rollout(db) -> str | None:
@@ -202,16 +214,11 @@ def keep_file(
         if location is None:
             return NOT_AN_ENTRY.format(path=path)
 
-        # Whose files these are. The caller's own folder passes to the write
-        # boundary; a direct worker's folder in this same scope passes on the
-        # parent test and the layout alone, and a folder cleanup warns the caller
-        # about on that alone (Keep is a mark and changes no file); anything else is
-        # another thread's work, and a peer's files are not the caller's to keep.
+        # Whose files these are. The caller's own folder passes to the write boundary.
         folder = _agent_folder(target)
         others = folder if folder is not None and folder.name != thread_id else None
-        if others is not None and not (
-                _is_direct_worker(db, target, others.name, thread_id) or _is_warned(db, others, thread_id)):
-            return NOT_YOURS.format(path=path)
+        if others is not None and (refusal := _refuse_others(db, path, target, others, thread_id)):
+            return refusal
 
         if others is None:
             try:
