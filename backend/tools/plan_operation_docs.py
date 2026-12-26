@@ -49,13 +49,25 @@ _ALTERNATE_SHAPES = {
     "close_node": "one: node_id, expected_revision, reason; many: node_ids, reason",
 }
 
+#: Operations that create a task but refuse most of the keys ``add`` takes. The
+#: params object holds every operation's keys in one list, so each of these names
+#: every key it takes, the common pair included: beside "only", a "+" left the
+#: pair out of the call (#3929).
+_CLOSED_SHAPES = frozenset(
+    {"split", "add_follow_up", "accept_with_follow_up", "add_correction"}
+)
+
+#: Keys whose own text says when ``add`` requires them. Without their names here,
+#: that text wins over "only" and the refused call is made anyway.
+_READ_AS_REQUIRED = ("no_workflow_reason", "deliverable")
+
 #: Keys most operations need. Stated once, so each line lists only its extras.
 _COMMON_KEYS = frozenset({"node_id", "expected_revision"})
 
 PARAMS_DESCRIPTION = "Operation arguments go here."
 
 
-def _shape(operation: str, required: set[str]) -> str:
+def _shape(operation: str, required: set[str], accepted: set[str]) -> str:
     """Return one operation's required keys, relative to the common pair."""
     alternate = _ALTERNATE_SHAPES.get(operation)
     note = _OPERATION_NOTES.get(operation)
@@ -63,20 +75,25 @@ def _shape(operation: str, required: set[str]) -> str:
         # A verb with two bodies still carries its note: which choice it is stays
         # beside its shape, where the agent is already reading it.
         return alternate + (f" ({note})" if note else "")
-    if _COMMON_KEYS <= required:
+    if operation in _CLOSED_SHAPES:
+        pair, extras = sorted(_COMMON_KEYS, reverse=True), sorted(required - _COMMON_KEYS)
+        text = f"only {', '.join(pair + extras)}"
+        text += f"; optional: {', '.join(sorted(accepted - required))}"
+        text += f"; never {' or '.join(_READ_AS_REQUIRED)}"
+    elif _COMMON_KEYS <= required:
         extras = sorted(required - _COMMON_KEYS)
         # "+" is defined by the header line, so a verb that adds nothing says so
         # instead of repeating the pair it shares with most of the vocabulary.
         text = "+ " + ", ".join(extras) if extras else "+ none"
     else:
         text = ", ".join(sorted(required))
-    note = _OPERATION_NOTES.get(operation)
     return text + (f" ({note})" if note else "")
 
 
 def operation_description(
     operations: Iterable[str],
     required_fields: dict[str, set[str]],
+    accepted_fields: dict[str, set[str]],
     *,
     preamble: str,
 ) -> str:
@@ -87,7 +104,8 @@ def operation_description(
     """
     grouped: dict[str, list[str]] = {}
     for operation in operations:
-        grouped.setdefault(_shape(operation, required_fields[operation]), []).append(operation)
+        shape = _shape(operation, required_fields[operation], accepted_fields[operation])
+        grouped.setdefault(shape, []).append(operation)
     relative = any(shape.startswith("+ ") for shape in grouped)
     lines = [preamble] if preamble else []
     lines.append(

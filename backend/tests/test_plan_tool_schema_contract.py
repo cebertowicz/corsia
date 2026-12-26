@@ -425,7 +425,11 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
 # measured Dec 18): `due` and `clear_due` publish the Later pile's approved text at the field,
 # because an agent never told of them can't date an ask it puts on the person. The approved design
 # listed this cost; trimming would remove the text the asker cases ran on.
-_PUBLISHED_BYTES = {"plan_update": 11_245, "plan_decision": 4_505}
+# plan_update 11,245 -> 11,743 (schema 11,237 -> 11,735 bytes, measured Dec 25, #3929): split, the two
+# follow-up operations and add_correction spell out every key they take and name the two that read as
+# required but are refused, and `intent` says its length limit; an agent learned all three only from
+# refused calls. Shorter wordings were tried first, and agents still sent calls that were refused.
+_PUBLISHED_BYTES = {"plan_update": 11_743, "plan_decision": 4_505}
 
 
 def test_the_operation_text_names_each_neighboring_settlement_choice():
@@ -457,6 +461,34 @@ def test_the_operation_text_steers_replaced_work_to_close_and_handover_to_follow
     assert "sent back, not failed" in lines["reject"]
     assert "accept_with_follow_up" in lines["reject"]
     assert "not failed" in lines["close_node"] and "archives" not in lines["close_node"]
+
+
+@pytest.mark.parametrize(
+    "operation", ["split", "add_follow_up", "accept_with_follow_up", "add_correction"],
+)
+def test_an_operation_that_creates_a_task_from_another_says_every_key_it_takes(operation):
+    """#3929: agents sent these operations keys that only ``add`` takes, and were refused."""
+    from plans import boundary_fields
+    from tools.plans import PlanUpdateTool
+
+    lines = PlanUpdateTool().parameters["properties"]["operation"]["description"].splitlines()
+    [line] = [line for line in lines if operation in line.split(":", 1)[0].lstrip("- ").split(", ")]
+    required, optional, closing = line.split(": ", 1)[1].split("; ")[:3]
+    # Spelled out, node_id and expected_revision included: beside "only", a "+" left them out of the call.
+    assert required.startswith("only ")
+    assert set(required.removeprefix("only ").split(", ")) == boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
+    named = set(optional.removeprefix("optional: ").split(", "))
+    assert named == boundary_fields.OPERATION_FIELDS[operation] - boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
+    assert closing.startswith("never no_workflow_reason or deliverable")
+    assert not {"no_workflow_reason", "deliverable"} & boundary_fields.OPERATION_FIELDS[operation]
+
+
+def test_intent_publishes_the_limit_the_runtime_enforces():
+    from plans.intent_creation import MAX_INTENT_CHARS
+    from tools.plans import PlanUpdateTool
+
+    intent = PlanUpdateTool().parameters["properties"]["params"]["properties"]["intent"]
+    assert intent["description"] == f"At most {MAX_INTENT_CHARS} characters."
 
 
 @pytest.mark.parametrize("name", sorted(_PUBLISHED_BYTES))
