@@ -282,6 +282,44 @@ def test_a_kpis_event_values_versions_and_formula_are_withheld(measured):
     assert figures[0] == figures[1]
 
 
+def test_the_short_form_of_a_kpi_keeps_only_figures_and_the_reports_own_words(measured):
+    db, now = measured["db"], datetime.now(timezone.utc)
+    definition(db, measured["root"], "event", "sealed.done", {"attributes": {}}, owner="sealed")
+    for name, spec in {
+        "SEALED middle": {"formula": "percentile", "min_n": 1,
+                          "num": {"event": "sealed.done", "attr": "matter", "p": 50}},
+        "SEALED unfit": {"formula": "SEALED formula", "min_n": 1, "num": {"event": "sealed.done"}},
+    }.items():
+        definition(db, measured["root"], "kpi", name, spec, owner="sealed")
+    stored(db, "sealed.done", "sealed.done:0", now.isoformat(), {"matter": "SEALED matter"},
+           agent="sealed", project="beta")
+    db.commit()
+    path, query = CALLS["agent-kpis"]
+    answer = _person(path, {**query, "summary": True})
+    rows = {row["name"]: row for row in answer["kpis"]}
+    assert rows["SEALED middle"]["current"]["value"] == "SEALED matter"
+    assert "SEALED" in rows["SEALED unfit"]["current"]["reason"]
+    # Fields nobody has added yet, holding the agent's words, at the top of a row and inside a period.
+    added = answer["kpis"][0]
+    added.update(workflow="SEALED-flow", label="SEALED label", extra="SEALED extra",
+                 more={"SEALED key": "SEALED value"}, listed=["SEALED item"])
+    added["current"].update(extra="SEALED nested", more={"SEALED key": 1})
+
+    _cloud_off(db)
+    out = READS[path](conductor_api_words._Reader("agent", {}, db), answer)
+
+    words = WITHHELD_LOCAL_ONLY
+    assert not _sealed(out)
+    changed = out["kpis"][0]
+    assert [changed[key] for key in ("name", "workflow", "label", "extra", "more", "listed")] == [words] * 6
+    assert (changed["current"]["extra"], changed["current"]["more"]) == (words, words)
+    for before, after in zip(answer["kpis"], out["kpis"], strict=True):
+        assert after["definition_version"] == before["definition_version"]
+        for period in ("current", "last_complete"):
+            for key in ("period", "status", "n", "unknown", "partial"):
+                assert after[period][key] == before[period][key]
+
+
 def test_a_withheld_owners_kpi_is_not_named_by_the_verdict(measured):
     """The one free text a verdict carries: the KPI it waits on, in its inputs and in the summary line."""
     _cloud_off(measured["db"])

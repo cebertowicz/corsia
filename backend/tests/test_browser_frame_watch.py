@@ -473,7 +473,7 @@ async def test_a_clear_waits_for_the_write_under_way_and_for_the_keys_that_came_
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     runtime = SimpleNamespace(
-        record=SimpleNamespace(profile=world.profile, site_profile=world.profile, copy_of=None, thread_id="thread", binding=None),
+        record=SimpleNamespace(profile=world.profile, site_profile=world.profile, copy_of=None, thread_id="thread", binding=None, show_window=True),
         action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
         chrome=SimpleNamespace(endpoint="ws://test", closed=False, frames=world.watch))
     owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})

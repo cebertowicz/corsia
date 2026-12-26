@@ -5,9 +5,10 @@ repository's default branch. This repo's fixes land on ``dev`` while the
 default branch is ``main``, so ``Closes/Fixes/Resolves #N`` in PR bodies never
 fire. The ``fixed-in-dev`` workflow runs this module in two modes:
 
-- ``pull_request`` (merged into ``dev``): each issue named by a closing keyword
-  gets the ``fixed-in-dev`` label and a comment with the merge SHA, PR number
-  and a hidden marker. The issue stays open.
+- ``pull_request``, or ``pull_request_target`` for a fork (merged into ``dev``):
+  each issue named by a closing keyword gets the ``fixed-in-dev`` label and a
+  comment with the merge SHA, PR number and a hidden marker. The issue stays
+  open.
 - ``push`` (to ``main``): each open ``fixed-in-dev`` issue is closed once every
   SHA in its markers is an ancestor of the pushed main commit, and the label is
   removed. A person who reopens it therefore keeps it open; a new fix merged to

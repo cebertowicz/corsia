@@ -11,8 +11,9 @@ a whole batch of paths, and acts on four answers. Only ``NOT_KEPT`` lets it remo
   or under it, or it is an uploads folder holding a file the person attached. The
   reader leaves these out of its entries because cleanup cannot reach them, which
   is not the same as nothing holding them.
-- ``UNKNOWN`` — the reader could not answer. This is a real answer, never read as
-  ``NOT_KEPT``: an entry whose Keep period cannot be checked is left alone.
+- ``UNKNOWN`` — the reader could not answer, or no work area it read holds the path.
+  This is a real answer, never read as ``NOT_KEPT``: an entry whose Keep period cannot
+  be checked is left alone.
 
 The periods, the 90 days and the rollout floor belong to the reader
 (``registry.keep_state``); this module adds no number of its own and never raises
@@ -92,9 +93,12 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)
         return _unknown(paths)
 
-    # What is left is the platform's own entry in a thread folder: it goes with it.
+    # What is left is the platform's own entry in a thread folder, which goes with it, or a
+    # path no scope holds: its project's folder changed after the deleter listed it.
     answers: dict[Path, str] = {path: NOT_KEPT for path in paths}
     answers.update((given[key], PROTECTED) for key in protected)
+    answers.update((path, UNKNOWN) for key, path in given.items()
+                   if key not in locations and key not in protected and not areas.covers_place(path, index))
     for key, location in locations.items():
         entry = given[key]
         try:

@@ -284,6 +284,19 @@ describe('availability and relocation', () => {
 		expect(ws.tabs[0].status).toBe('loading');
 	});
 
+	it('keeps an unavailable tab settled when a load that began earlier answers late', () => {
+		let ws = withTabs({ artifactId: 'art-1', path: '/a.md', title: 'a' });
+		const instanceId = idOf(ws, '/a.md');
+		ws = applyRevisionCheck(ws, instanceId, found({ exists: false, revision: null }))!;
+		for (const status of ['loading', 'ready', 'error'] as const) {
+			expect(applyLoadSignal(ws, { instanceId, status, revision: 'r1' })).toBeNull();
+		}
+		// The file coming back still opens it, and the load that follows counts.
+		ws = applyRevisionCheck(ws, instanceId, found({ revision: 'r2' }))!;
+		ws = applyLoadSignal(ws, { instanceId, status: 'ready', revision: 'r2' })!;
+		expect(ws.tabs[0]).toMatchObject({ status: 'ready', loadedRevision: 'r2' });
+	});
+
 	it('flips between ready and readonly as write permission changes', () => {
 		let ws = withTabs({ path: '/a.md', title: 'a' });
 		const instanceId = idOf(ws, '/a.md');

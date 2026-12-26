@@ -227,6 +227,18 @@ describe('setup local row switch', () => {
 		expect(stop).toHaveBeenCalledOnce();
 	});
 
+	it('keeps a failed stop on the downloading row until the person is asked again', () => {
+		const failed = downloadingRow({ cloudReady: true, stopFailed: {} });
+		expect(failed).toMatchObject({ error: true, detail: 'Couldn’t cancel the local model download. Try again.', toggle: { on: true, held: false } });
+		expect(failed.reference).toBeUndefined();
+		const logged = downloadingRow({ cloudReady: true, stopFailed: { reference: '7K3M9Q' } });
+		expect(logged).toMatchObject({ error: true, reportable: true, reference: '7K3M9Q', detail: 'Couldn’t cancel the local model download. Try again, or save a report.' });
+		const asking = downloadingRow({ cloudReady: true, stopFailed: { reference: '7K3M9Q' }, confirmingStop: true });
+		expect(asking.reference).toBeUndefined();
+		expect(asking.error).toBeUndefined();
+		expect(asking.detail).toMatch(/^Stop downloading the local model\?/);
+	});
+
 	it('turns a ready local model off through the local server only once a cloud provider is ready', () => {
 		const turnOff = vi.fn();
 		const held = setupLocalRow({ ...actions(), pick: null, eligible: true, downloading: false, ready: true, startError: '', turnOff });

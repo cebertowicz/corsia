@@ -54,7 +54,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +86,26 @@ _lock = threading.RLock()
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class StepTimes:
+    """Run start-up steps and say each one's seconds, for a log line. Temporary diagnosis for #3978.
+
+    A step's time runs from the end of the one before, so the figures add up to the whole.
+    """
+
+    def __init__(self) -> None:
+        self._taken: list[str] = []
+        self._last = time.monotonic()
+
+    def __call__(self, name: str, step: Callable[..., object], *args: object) -> None:
+        step(*args)
+        now = time.monotonic()
+        self._taken.append(f"{name} {now - self._last:.1f}s")
+        self._last = now
+
+    def __str__(self) -> str:
+        return ", ".join(self._taken)
 
 
 def path(runtime_dir: Path) -> Path:

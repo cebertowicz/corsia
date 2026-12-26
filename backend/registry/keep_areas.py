@@ -7,7 +7,7 @@ import logging
 import os
 import sqlite3
 
-from core.project_context import project_row_folder
+from core.project_context import project_row_folder, project_slug
 from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
@@ -101,6 +101,29 @@ def project_scope_rows(db) -> list:
     return db.execute("SELECT id,name,path FROM projects ORDER BY rowid").fetchall()
 
 
+def _has_no_folder(workspace: Path, row) -> bool:
+    """Whether a project row names no folder and nothing stands where its folder would be.
+
+    True also when the name gives no usable folder name, or the folder has another name.
+    The cleanups find folders through the same resolver, so they don't reach such a
+    project. One renamed since they listed its folder is answered by ``covers_place``:
+    the listed paths are in no scope, so nothing there may be removed.
+
+    A stored path that does not resolve, or a link or file in the folder's place, is not
+    that: files may be there that cannot be placed. A place that cannot be read raises.
+    """
+    if row["path"]:
+        return False
+    slug = project_slug(row["name"])
+    if slug is None:
+        return True
+    try:
+        (workspace / "projects" / slug).lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def person_owned_paths(db) -> list[str]:
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
     return [row[0] for row in db.execute(
@@ -129,6 +152,8 @@ class WorkAreas:
             for row in self.project_rows:  # Keep the roots that resolved before a failure.
                 scope = project_row_folder(self.workspace, row)
                 if scope is None:
+                    if _has_no_folder(self.workspace, row):
+                        continue
                     raise ValueError("project root is unavailable")
                 self.scopes.append(scope.resolve(strict=False))
             if policy_invalid:
@@ -270,6 +295,11 @@ class WorkAreas:
             if len(parts) == 3 and parts[0] == '.threads' and parts[2] == 'working':
                 return True
         return False
+
+    def covers_place(self, path: Path, index: EntryIndex) -> bool:
+        """Whether a scope read here holds the place ``path`` sits, wherever a link there points."""
+        place = resolve_with_memo(path.parent, index.memo) / path.name
+        return self._entry(place, platform=True) is not None
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))

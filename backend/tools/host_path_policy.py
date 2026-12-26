@@ -18,11 +18,12 @@ from infra.log_files import logs_dir
 from tools.host_path_resolution import (
     canonical,
     contains,
+    containment_key,
     denied_paths_in,
     linux_denied_paths_in,
     resolution_touches,
 )
-from tools.host_sandbox_floor import hard_floor_rules, stored_credential_roots
+from tools.host_sandbox_floor import NUMBERED_PLACES, hard_floor_rules, stored_credential_roots
 from tools.launch_agent_plists import corsia_plist_deny_rule, is_corsia_plist
 from tools.project_fence import Fence, fence_for_thread
 from tools.protected_path_rules import ancestor_pins
@@ -42,6 +43,7 @@ GENERATED_WORKSPACE_PROJECTIONS = (Path(".corsia/context"), Path(".corsia/skills
 _NO_LEASE = " No host-access lease can open it."
 _PRIVATE_STATE_DENIAL = "CORSIA and Safehouse private state is blocked in protected mode." + _NO_LEASE
 _CREDENTIAL_DENIAL = "Stored secrets are closed to every agent route." + _NO_LEASE
+_NUMBERED_DENIAL = "This path is a number, not a file's name. Give the file's own path." + _NO_LEASE
 
 @dataclass(frozen=True, slots=True)
 class ProtectedHostPathPolicy:
@@ -149,6 +151,8 @@ class ProtectedHostPathPolicy:
                 return _CREDENTIAL_DENIAL
         if (candidate is not None and contains(self.state_root, candidate)) or resolution_touches(self.state_root, path, loop_touches=False):
             return self._state_denial()
+        if candidate is not None and any(contains(root, candidate) for root in NUMBERED_PLACES):
+            return _NUMBERED_DENIAL
         if candidate is not None and is_workspace_git_metadata(self.workspace, candidate):
             return "Workspace Git history is blocked; use workspace_history or workspace_commit." + _NO_LEASE
         return None
@@ -192,28 +196,25 @@ class ProtectedHostPathPolicy:
         if any(contains(root, candidate) for root in self.generated_roots):
             return "CORSIA manages the context and skills files under .corsia, so they cannot be changed in protected mode."
 
-        if candidate in self.control_files:
-            return (
-                "CORSIA control-file writes are blocked in protected mode."
-                + _NO_LEASE
-            )
+        if any(contains(path, candidate) for path in self.control_files):
+            return "CORSIA control-file writes are blocked in protected mode." + _NO_LEASE
         if self.generated_profile is not None and contains(self.generated_profile, candidate):
             return (
                 "The active Safehouse profile is blocked in protected mode."
                 + _NO_LEASE
             )
-        if candidate in self.safehouse_paths:
+        if any(contains(path, candidate) for path in self.safehouse_paths):
             return (
                 "Safehouse executable writes are blocked in protected mode."
                 + _NO_LEASE
             )
         launch_agents = self.home / "Library" / "LaunchAgents"
-        if candidate.parent == launch_agents and is_corsia_plist(candidate.name):
+        if containment_key(candidate.parent) == containment_key(launch_agents) and is_corsia_plist(candidate.name):
             return (
                 "CORSIA launch-agent files are blocked in protected mode."
                 + _NO_LEASE
             )
-        if candidate in {Path("/"), self.home}:
+        if containment_key(candidate) in {"/", containment_key(self.home)}:
             return (
                 "Root and home-directory writes are blocked in protected mode."
                 + _NO_LEASE
