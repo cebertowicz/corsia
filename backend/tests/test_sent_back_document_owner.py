@@ -1010,6 +1010,6 @@ def test_the_read_scans_no_table_that_grows(isolated_db):
             details = [row["detail"] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
             # Only the given ids and the walks' own working rows may be scanned.
             scanned = {d.split()[1] for d in details if d.startswith("SCAN ")}
-            assert scanned <= {"start", "json_each", "walk", "up", "CONSTANT"}, (sql, details)
+            assert scanned <= {"start", "json_each", "walk", "handed", "up", "CONSTANT"}, (sql, details)
     finally:
         db.close()
