@@ -147,6 +147,34 @@ def test_a_task_the_person_drops_during_a_pause_is_named_once(
         'The user closed task "Print the flyer" (No longer needed): do not work it.') == 1
 
 
+@pytest.mark.parametrize("before", [False, True], ids=["during_the_pause", "queued_before_it"])
+@pytest.mark.parametrize(("operation", "says"), [
+    ("mark_done", 'The user marked done task "Plug in the drive"'),
+    ("close_node", 'The user closed task "Plug in the drive"'),
+])
+@pytest.mark.parametrize("resumed", [False, True], ids=["still_paused", "resumed"])
+def test_a_task_of_the_persons_own_that_they_settle_is_told(
+    agent, main_db, operation, says, before, resumed,  # noqa: F811
+) -> None:
+    """A task an agent put on the person: how it ended is the agent's to hear."""
+    import plans.service as service
+
+    review = Review(main_db)
+    review.node_id = service.add_node(
+        review.plan_id, kind="task", title="Plug in the drive", assignee="user",
+        acceptance_criteria="Plugged in", db=main_db).id
+    main_db.commit()
+    if before:
+        review.act(operation)
+    agent.change("pause")
+    if not before:
+        review.act(operation)
+
+    digest = _digest(_next_turn(agent, resumed))
+
+    assert digest.count(says) == 1, digest
+
+
 @pytest.mark.parametrize(("owner_kind", "owner_id"), [
     ("thread", "someone-else"), ("project_scope", "project"),
 ])

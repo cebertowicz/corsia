@@ -158,33 +158,40 @@ def _one_line(db, row) -> str:
 def _plan_news(metadata: dict, content: str) -> str | None:
     """What a held plan wake told the agent, uncut, or ``None`` for any other input (#4487).
 
-    The wake is the agent's sentence, then one line of plan facts
-    (``plan_wake.with_next``). Those are out of date by the time the agent reads
-    this, all but the reason a task closed. The person's transcript line stands in
-    for a sentence another plan's rule withheld. The task is named by id where
-    the sentence does not name it. News of a worker keeps its facts, which are what
-    the worker said (a drafted decision, its last message) and not the plan's state.
+    The wake is the agent's sentence, then most often one line of plan facts
+    (``plan_wake.with_next``). Its next task is out of date by the time the agent
+    reads this, so it goes. News of a worker or a review keeps the rest, which is
+    what the worker or reviewer said; other news keeps the reason a task closed. The
+    person's transcript line stands in for a sentence another plan's rule withheld.
+    The task is named by id where nothing else names it.
     """
     from plans import plan_wake, wake_currency
     from prompts.plan_wakes import WAKE_ASK_RELEASED
 
     kind = str(metadata.get("event_type") or "").removeprefix("plan.")
-    of_worker = wake_currency.is_worker_news(kind)
-    if not of_worker and kind not in {
+    said = wake_currency.is_worker_news(kind) or kind in {
+        plan_wake.REVIEW_PASSED, plan_wake.REVIEW_FAILED, plan_wake.REVIEW_MOVED_ON,
+    }
+    if not said and kind not in {
         plan_wake.ASK_RELEASED, plan_wake.CONDUCTOR_TASK_SETTLED, plan_wake.INTENT_REVISED,
         plan_wake.PREREQUISITE_SETTLED, plan_wake.TASK_CLOSED,
     }:
         return None
-    sentence, _, facts = content.rpartition("\n")
+    sentence, _, tail = content.rpartition("\n")
+    try:
+        facts = json.loads(tail)
+    except ValueError:  # a settle script's missing result is the sentence alone
+        sentence, facts = content, {}
+    facts.pop("next", None)
     prefix = WAKE_ASK_RELEASED.format(summary="")
     line = sentence.removeprefix(prefix) if sentence.startswith(prefix) else str(metadata["summary"])
-    if of_worker:
-        return " ".join(f"{line} {facts}".split())
-    if str(metadata["node_id"]) not in line:
+    if said and facts:
+        line += f" {json.dumps(facts, sort_keys=True)}"
+    # Facts that name the step come with a subject that is the worker's Turn, not a node.
+    if not (said and "node_id" in facts) and str(metadata["node_id"]) not in line:
         line += f" (node {metadata['node_id']})"
-    reason = json.loads(facts).get("reason")
-    if reason:
-        line += f" Reason: {reason}"
+    if not said and facts.get("reason"):
+        line += f" Reason: {facts['reason']}"
     return " ".join(line.split())
 
 

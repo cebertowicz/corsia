@@ -26,8 +26,8 @@ in the plan waits on it to be selected again.
 from __future__ import annotations
 
 from plans.plan_wake import (
-    ASK_RELEASED, CHILD_RETURNED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
-    PREREQUISITE_SETTLED, REVIEW_PASSED, TASK_CLOSED,
+    ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW,
+    PREREQUISITE_SETTLED, REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED, TASK_CLOSED,
 )
 
 #: The continuation kind a result-bearing plan wake carries.
@@ -45,27 +45,23 @@ KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 _NEWS_WAKES = frozenset({
     CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
 })
-#: News a paused plan cannot work out again at resume: nothing left in it says that
-#: a question was withdrawn from the person's queue, what the person decided or
-#: wrote on a review, how a task added to another agent's plan ended, or how a task
-#: one of its own waited on did. With the end of a step the system opened for the
-#: person, it stays current while the owner's plan is paused, whether it was sent
-#: before the pause or during it, so it is queued, starts no Turn and ends as one
-#: line in the agent's digest (pause contract rule 2,
+#: News of an outcome already recorded when its wake is written, which nothing sends
+#: again: a question withdrawn from the person's queue, what the person decided or
+#: wrote on a review, how a review ended, how a task added to another agent's plan
+#: ended, or how a task one of its own waited on did. With the end of a step the
+#: system opened for the person, it stays current while the owner's plan is paused,
+#: whether it was sent before the pause or during it, so it is queued, starts no Turn
+#: and ends as one line in the agent's digest (pause contract rule 2,
 #: ``pause_authority.set_aside_while_paused``). Every other kind reports a state the
 #: plan still shows when it resumes.
 _KEPT_WHILE_PAUSED = frozenset({
     ASK_RELEASED, CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, PREREQUISITE_SETTLED,
+    REVIEW_FAILED, REVIEW_MOVED_ON, REVIEW_PASSED,
 })
 #: What a parent hears about its worker (``delegation_notice._wake_parent``) is kept
-#: the same way, all but these. A return is not recorded until its wake is taken
-#: (``delegation_harvest``), so it is reported after resume; a question for the parent
-#: is the step's own shown cause; resuming the parent resumes a paused worker; and a
-#: silent Turn is looked for again.
-_WORKER_NEWS_SHOWN_AT_RESUME = frozenset({
-    CHILD_RETURNED, "child_round_returned", "child_needs_input", "child_paused_itself",
-    "child_silent",
-})
+#: the same way, all but these: a question for the parent is the step's own shown
+#: cause, and resuming the parent resumes a paused worker.
+_WORKER_NEWS_SHOWN_AT_RESUME = frozenset({"child_needs_input", "child_paused_itself"})
 
 
 def condition(

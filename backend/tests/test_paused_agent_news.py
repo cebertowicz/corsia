@@ -14,9 +14,12 @@ import pytest
 
 import tests.review_settle_helpers as runs
 import tests.test_child_parent_notice_conditions as conditions
+import tests.test_child_parent_notice_silent_child as silent
+import tests.test_child_parent_notice_working_child as rounds
 import tests.test_plan_conductor_task_adds as adds
 import tests.test_plan_cross_plan_dependency as cross
 import tests.test_plan_system_user_steps as person_steps
+import tests.test_review_settle_script as settles
 from tests.child_parent_notice_helpers import (
     begin_worker_turn, delegated, end_worker_turn, other_open_step, seeded_db, wakes,
 )
@@ -234,21 +237,89 @@ def test_what_a_worker_reports(news, says, order) -> None:
         assert [option["label"] for option in facts["options"]] == ["Rows", "Columns"]
 
 
+def _queued(db, thread: str) -> list[str]:
+    """The plan wakes still waiting to start this agent's Turn."""
+    return [str(row["content"]) for row in wakes(db, thread) if row["delivery_state"] == "queued"]
+
+
 @ORDERS
-def test_a_workers_return_is_left_for_the_resume(order) -> None:
-    """A return is recorded when its wake is taken, so a pause leaves it unreported and unlost."""
+@pytest.mark.parametrize("news", ["return", "pass", "fail"])
+def test_a_workers_return_and_a_reviewers_verdict(news, order) -> None:
+    """Taken before the pause it is kept; handed back inside one it is taken after resume."""
     db = seeded_db()
-    plan, _phase, steps = runs.run(db, runs.THREE)
-    runs.build_done(db, plan.id, steps["build"])
-    runs.hand(db, steps["review"], "reviewer")
-    runs.submit(db, "reviewer", verdict="pass", evidence="Checked it all")
+    plan, _phase, steps = runs.run(db, runs.TWO)
+    step = steps["build" if news == "return" else "review"]
+    if news == "return":
+        runs.hand(db, step, "builder")
+        runs.submit(db, "builder", evidence="Built it all")
+    else:
+        runs.build_done(db, plan.id, steps["build"])
+        runs.hand(db, step, "reviewer")
+        runs.submit(db, "reviewer", verdict=news, evidence="Checked it all")
     db.commit()
 
     kept = _kept(db, runs.AUTHOR, order, lambda: runs.harvest(db))
 
-    assert kept == []
-    runs.harvest(db)
-    state = db.execute(
-        "SELECT state FROM plan_nodes WHERE id=?", (steps["review"],)).fetchone()["state"]
-    assert state in {"review_requested", "accepted"}
-    assert wakes(db, runs.AUTHOR)
+    after = {"return": "review_requested", "pass": "accepted", "fail": "closed"}[news]
+    if order == "during_the_pause":
+        assert kept == []
+        assert runs.service._node_row(db, step)["state"] == "active"
+        assert runs.harvest(db) == [step]
+        kept = _queued(db, runs.AUTHOR)
+    [line] = kept
+    assert runs.service._node_row(db, step)["state"] == after
+    assert ("Built it all" if news == "return" else "Checked it all") in line
+    assert ('"next"' in line) is (order == "during_the_pause")
+
+
+@ORDERS
+@pytest.mark.parametrize(("reported", "says"), [
+    ({"verdict": "pass"}, "The review of review passed."),
+    ({"verdict": "fail"}, "The review of review failed; the findings are on revision"),
+    ({"version": "v2"}, "The review of review was sent back, not failed"),
+    ({"verdict": None, "cause": "stopped"},
+     "review's check script check-totals produced no result (stopped), so the step is still in review"),
+])
+def test_what_a_settle_script_reports(reported, says, order) -> None:
+    db = seeded_db()
+    _phase, review = settles.scripted(db)
+    settles.pending(db, review)
+    db.commit()
+
+    [line] = _kept(db, runs.AUTHOR, order, lambda: settles.report(db, review, **reported))
+
+    assert line.startswith(says)
+    assert review in line
+    assert '"next"' not in line
+    assert ("Totals off for refunds." in line) is (reported.get("verdict") is not None)
+
+
+@ORDERS
+def test_another_round_from_a_worker_that_had_returned(order) -> None:
+    from automation import plan_liveness_terminal
+    from automation.turn_end_effects import PendingTurnEndEffects
+
+    db = seeded_db()
+    step = rounds._returned(db)
+    rounds._turn(db, "turn-round", status="completed", started_at=rounds._now_naive())
+    db.commit()
+
+    [line] = _kept(db, "parent", order, lambda: plan_liveness_terminal.on_thread_turn_complete(
+        "worker", db=db, effects=PendingTurnEndEffects()))
+
+    assert line.startswith("The child delegated for Delegate work")
+    assert json.loads(line[line.index('{"'):]) == {
+        "node_id": step.id, "worker_thread_id": "worker"}
+
+
+@ORDERS
+def test_a_silent_worker(order) -> None:
+    db = seeded_db()
+    delegated(db)
+    begin_worker_turn(db)
+    db.commit()
+
+    [line] = _kept(db, "parent", order, lambda: silent._sweep(db))
+
+    assert "has been silent for" in line
+    assert silent._sweep(db) == []
