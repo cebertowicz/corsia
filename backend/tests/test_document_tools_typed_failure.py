@@ -148,7 +148,8 @@ async def test_feedback_refused_as_local_only_is_failed_and_says_so(db, monkeypa
     answer = json.loads(refused)
     assert answer["result"] == (
         f"Nothing was delivered. Comments {', '.join(ids)} to owner were not delivered: {REFUSED} They stay on "
-        'the document, unread by owner. Send them to "owner" with delegate_send, which holds them for the person\'s '
+        "the document, unread by owner. Sending feedback again won't deliver them. "
+        'Send them to "owner" with delegate_send, which holds them for the person\'s '
         "approval, or send them to a local agent.")
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == (ids, True)
     assert answer["undelivered_batches"] == []
@@ -170,7 +171,8 @@ async def test_a_partly_refused_send_is_done_and_says_first_what_was_left_out(db
     answer = json.loads(partial)
     assert answer["result"].startswith(f"Comment {reply['id']} to other was not delivered: other is cloud-bound")
     assert answer["result"].endswith(
-        'It stays on the document, unread by other. Send it to "other" with delegate_send, which holds it for the '
+        "It stays on the document, unread by other. Sending feedback again won't deliver it. "
+        'Send it to "other" with delegate_send, which holds it for the '
         "person's approval, or send it to a local agent. The rest of your feedback was delivered.")
     assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], False)
     _done(partial)
@@ -241,7 +243,8 @@ async def test_no_step_is_named_when_a_message_would_be_refused(db, monkeypatch,
     if why == "left":
         assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why, '')}"
     elif "unread by" in answer["result"]:
-        assert answer["result"].endswith("It stays on the document, unread by other.")
+        assert answer["result"].endswith(
+            "It stays on the document, unread by other. Sending feedback again won't deliver it.")
 
 
 @pytest.mark.parametrize("why", ["left", "local_only"])

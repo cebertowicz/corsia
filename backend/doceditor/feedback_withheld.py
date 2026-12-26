@@ -91,7 +91,8 @@ def _sentence(item: LeftOut, recipient, reachable: bool) -> str:
     said = (f"Comment{'s' if several else ''} {', '.join(item.comment_ids)} to {name} "
             f"{'were' if several else 'was'} not delivered: ")
     if item.reason == "local_only":
-        stays = f"{'They stay' if several else 'It stays'} on the document, unread by {name}."
+        stays = (f"{'They stay' if several else 'It stays'} on the document, unread by {name}. "
+                 f"Sending feedback again won't deliver {them}.")
         step = (f' Send {them} to "{item.recipient_id}" with delegate_send, which holds {them} for the person\'s '
                 f"approval, or send {them} to a local agent.") if reachable else ""
         return f"{said}{send_held_reason(name)}. {stays}{step}"
