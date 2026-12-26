@@ -280,6 +280,7 @@ def _declarations(data: dict[str, Any], kind: str, key: str, context: _Context) 
             _check_operand_keys(str(name), spec, context)
             check_one_value_fields(str(name), spec, _event_names, partial(_kind_of, context.events), partial(fail, context.lines))
             _check_kpi(str(name), spec, context)
+            _check_kpi_workflow(str(name), spec, context)
             check_kpi_fields(str(name), spec, partial(fail, context.lines))
         items.append((kind, str(name), spec))
     return items
@@ -332,6 +333,18 @@ def _check_kpi(name: str, spec: dict[str, Any], context: _Context) -> None:
         if context.quality > 2:
             ordinal = "the third" if context.quality == 3 else f"number {context.quality}"
             raise fail(context.lines, where, f"kpi {name} can_decide: true with decides_as quality is {ordinal} in workflow {context.workflow}; a workflow may have two. Set can_decide: false on one, or set decides_as: spend if it measures cost.")
+
+
+def _check_kpi_workflow(name: str, spec: dict[str, Any], context: _Context) -> None:
+    """The two rules a KPI needs a workflow for; each refusal names its line. Not in ``_check_kpi``:
+    ``deciding_refusal`` runs that function again when a verdict is read, and its answer must not change."""
+    if context.workflow:
+        return
+    if spec.get("formula") == "rate_per_run":
+        raise fail(context.lines, ("kpis", name), f"kpi {name} rate_per_run needs a workflow. Name one you own with workflow: <name>, or use another formula.")
+    for side in ("num", "den"):
+        if isinstance(spec.get(side), dict) and "builtin" in spec[side]:
+            raise fail(context.lines, ("kpis", name, side), f"kpi {name} {side}.builtin needs a workflow. Name one you own with workflow: <name>, or read an event instead.")
 
 
 def deciding_refusal(name: str, spec: dict[str, Any], events: dict[str, dict[str, Any]], workflow: str | None,
