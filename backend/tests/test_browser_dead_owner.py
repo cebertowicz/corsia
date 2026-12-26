@@ -40,8 +40,13 @@ class FakeProcess:
     def ppid(self):
         return 1  # its owning backend is dead, so launchd adopted it
 
-    def create_time(self):
+    def create_time(self, monotonic=False):
         return self.birth
+
+    @property
+    def _proc(self):
+        # What psutil reads the unadjusted start time from; the identity helpers reach it directly.
+        return SimpleNamespace(create_time=self.create_time)
 
     def uids(self):
         return SimpleNamespace(real=os.getuid())

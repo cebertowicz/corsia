@@ -345,6 +345,27 @@ async def test_deleting_the_thread_deletes_its_measure_keys(world, monkeypatch) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("gone", [
+    "UPDATE threads SET lifecycle_state='purged', purged_at='t' WHERE id=?",
+    "DELETE FROM threads WHERE id=?",
+])
+async def test_a_key_works_while_its_thread_can_come_back_and_not_after(world, gone: str) -> None:
+    client, key, _ = world
+
+    async def answer(change: str, code: str) -> int:
+        db = get_db()
+        db.execute(change, (OWNER,))
+        db.commit()
+        db.close()
+        return (await send(client, key, request_of({"event.name": "qa.rec", "code": code, "n": 1}))).status_code
+
+    assert await answer("UPDATE threads SET lifecycle_state='archived', archived_reason='user' WHERE id=?", "p1") == 200
+    assert rows("qa.rec") == 1
+    assert await answer(gone, "p2") == 401
+    assert rows("qa.rec") == 1
+
+
+@pytest.mark.asyncio
 async def test_workflow_version_is_the_servers_and_a_different_claim_is_refused(world, monkeypatch) -> None:
     import infra.otlp_admission as admission
 

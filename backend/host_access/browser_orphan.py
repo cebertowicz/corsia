@@ -77,10 +77,12 @@ def _chrome_is_ours(pid: int, birth: float, profile: str) -> bool | None:
 
     True: our orphaned headless Chrome on this profile. False: a visible window, left for the
     person. None: anything not proven, a group leader that is gone included.
+    On Linux ``birth`` doesn't name the boot, and needn't: an orphaned headless Chrome on this
+    profile is ours whichever boot recorded it, and ``close_orphans`` stops one with no record.
     """
     try:
         process = identity.process_for_identity(pid)
-        if not (process.is_running() and identity.process_create_time(process) == birth
+        if not (process.is_running() and identity.process_start_time(process) == birth
                 and process.ppid() == 1 and process.uids().real == os.getuid() and os.getpgid(pid) == pid
                 and _is_chrome_main(process)):
             return None
@@ -142,8 +144,11 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
         return
     try:
         process = identity.process_for_identity(pid)
-        birth = identity.process_create_time(process)
-        if not process.is_running() or _started_after_lock(birth, profile) or not _is_chrome_main(process):
+        # The lock's mtime is a wall-clock time, so the staleness check keeps the wall-clock read;
+        # the stop check below compares the recorded birth on the start-time scale.
+        created = identity.process_create_time(process)
+        birth = identity.process_start_time(process)
+        if not process.is_running() or _started_after_lock(created, profile) or not _is_chrome_main(process):
             return  # a stale lock: its pid is gone or now belongs to another program
         if (pid in owned_pids or process.ppid() != 1 or process.uids().real != os.getuid()
                 or os.getpgid(pid) != pid):
@@ -171,7 +176,7 @@ def close_orphans(profile: str, owned_pids: frozenset[int]) -> None:
 def _daemon_is_ours(pid: int, birth: float, directory: Path, session: str) -> bool | None:
     try:
         process = identity.process_for_identity(pid)
-        if (not process.is_running() or identity.process_create_time(process) != birth
+        if (not process.is_running() or identity.process_start_time(process) != birth
                 or process.uids().real != os.getuid() or os.getpgid(pid) != pid):
             return None
         executable = process.exe()
@@ -199,7 +204,7 @@ def _stop_daemon(path: Path, directory: Path) -> None:
         raw, _ = identity.read_regular_sidecar(path, 64)
         pid = identity.parse_pid_sidecar(raw)
         process = identity.process_for_identity(pid)
-        birth = identity.process_create_time(process)
+        birth = identity.process_start_time(process)
         _stop_record(pid, partial(_daemon_is_ours, pid, birth, directory, session))
     except identity.BrowserPidAbsent:
         return

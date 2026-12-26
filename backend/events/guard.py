@@ -1,9 +1,12 @@
 """Bot / self-author guard for event routing.
 
-An event authored by CORSIA's own bot/reviewer identity (or any GitHub App /
-bot account) must NOT re-trigger work — otherwise the reviewer's own PR comment
-re-triggers a review, which posts another comment, which re-triggers… the storm
-this guard exists to prevent.
+What a bot writes (comments, reviews, pushes) must NOT re-trigger work —
+otherwise the reviewer's own PR comment re-triggers a review, which posts another
+comment, which re-triggers… the storm this guard exists to prevent. Two things
+pass. A label change always reaches event rules (``github_mapper.label_wakes_nobody``).
+A merge or close by a bot that is not one of CORSIA's own accounts (signal 2
+below) is delivered: a merge is final, and a close can only come round again if
+someone reopens the pull request.
 
 Two signals, both checked:
 
@@ -15,7 +18,7 @@ Two signals, both checked:
    where automation posts as the authed *user's* PAT rather than a bot account
    (the user's own automation comments must not loop either).
 
-The guard is conservative: it suppresses ONLY author-identified self/bot events.
+The guard is conservative: it names ONLY author-identified self/bot events.
 A genuine human comment is never suppressed.
 
 Agent-side GitHub writes (e.g. reviewer posts a PR comment via
@@ -75,20 +78,20 @@ def _acting_author(payload: dict[str, Any]) -> dict[str, Any]:
     return payload.get("sender") or {}
 
 
+def is_self_authored(payload: dict[str, Any]) -> bool:
+    """True when one of CORSIA's own configured accounts acted, bot or not."""
+    login = str(_acting_author(payload).get("login", "")).lower()
+    return bool(login) and login in _configured_self_authors()
+
+
 def is_bot_or_self_authored(payload: dict[str, Any]) -> bool:
     """True when the event was authored by a bot or CORSIA's own identity.
 
-    Used by the router to SUPPRESS the event before it routes — a suppressed
+    The router SUPPRESSES such an event before it routes, unless it is a pull
+    request's end by a bot that is not :func:`is_self_authored` — a suppressed
     event never reaches a thread, so the reviewer/bot cannot trigger itself.
     """
     user = _acting_author(payload)
     login = str(user.get("login", "")).lower()
     user_type = str(user.get("type", "")).lower()
-
-    if user_type == "bot" or login.endswith("[bot]"):
-        return True
-
-    if login and login in _configured_self_authors():
-        return True
-
-    return False
+    return user_type == "bot" or login.endswith("[bot]") or is_self_authored(payload)

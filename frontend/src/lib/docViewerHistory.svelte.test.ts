@@ -5,6 +5,7 @@ import { createViewerHistory } from './docViewerHistory.svelte';
 import { restoreVersion } from '$lib/docHistory';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 import { emitProductEvent } from '$lib/product_events';
+import { docSaveDrafts, patchDraft } from '$lib/stores/docSaveDrafts';
 
 vi.mock('$lib/docHistory', () => ({ restoreVersion: vi.fn() }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ existingDraft: vi.fn(), flushDraft: vi.fn() }));
@@ -37,6 +38,20 @@ it('reports History opened once per opening', () => {
 	expect(emitProductEvent).toHaveBeenCalledExactlyOnceWith('document', 'history_opened');
 	history.toggle();
 	expect(history.open).toBe(false);
+	dispose();
+});
+
+it('closes History when a held close needs the message under it seen, and not for the refusal alone', () => {
+	const { history, dispose } = create();
+	docSaveDrafts.set({ tab: { target, editText: 'typed', savedText: 'saved', status: 'error', error: 'Gone' } as never });
+	history.toggle();
+	patchDraft('tab', { failure: { code: 'no_such_file', generic: false } });
+	flushSync();
+	expect(history.open).toBe(true);
+	patchDraft('tab', { failure: { code: 'no_such_file', generic: false, bringIntoView: true } });
+	flushSync();
+	expect(history.open).toBe(false);
+	docSaveDrafts.set({});
 	dispose();
 });
 

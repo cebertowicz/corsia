@@ -15,6 +15,9 @@ The rules are fixed so the page reads the same on every install:
 * both windows need at least ``MINIMUM_N`` outcomes (a model's size class: the Models
   table's own 14-task floor), and the measure must be comparable across them (no
   definition break between the two windows);
+* the dollar measures are left out while ``/cost`` serves ``not_compared``: the way cost is
+  calculated changed inside the two windows. The payload carries that same mark as
+  ``not_compared``, so an empty list never reads as cost having been checked;
 * a move counts from ``MINIMUM_CHANGE`` (10 percent) in either direction;
 * the worse list leads with the largest move and holds one row per agent or model, its
   largest worse move; the improved list is the scope's own page measures that moved the
@@ -98,7 +101,6 @@ MEASURES: dict[str, Measure] = {
         per_agent=False, from_series=False, per_model=True,
         comparability_series="estimated_human_hours_per_active_hour"),
 }
-ACTIONS_BY_MEASURE = {key: measure.action for key, measure in MEASURES.items()}
 SERIES_IDS = tuple(dict.fromkeys(measure.series for measure in MEASURES.values() if measure.from_series))
 
 
@@ -216,6 +218,11 @@ def build_where_to_look(
     firsts = (grain.previous.first, grain.latest.first)
     scope_items = _scope_items(scope, windows, comparable, firsts, cost)
     subject_items = _agent_items(agents, windows, comparable, firsts) + _model_items(models, comparable, firsts)
+    not_compared = cost.get("not_compared") if cost else None
+    if not_compared:
+        excluded = {"cost_per_hour", "dollars_per_hour", "cost_per_task"}
+        scope_items = [item for item in scope_items if item["measure"] not in excluded]
+        subject_items = [item for item in subject_items if item["measure"] not in excluded]
     order = lambda item: (-abs(item["change"]), item["subject"]["name"], item["measure"])
     seen: set[tuple[str, str]] = set()
     worse = [item for item in scope_items if item["worse"]]
@@ -228,6 +235,7 @@ def build_where_to_look(
     return {
         "worse": sorted(worse, key=order)[:MAX_ROWS], "improved": better[:MAX_ROWS],
         "minimum_n": MINIMUM_N, "minimum_change": MINIMUM_CHANGE, "period": grain.describe(),
+        "not_compared": not_compared,
     }
 
 

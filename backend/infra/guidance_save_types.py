@@ -37,7 +37,8 @@ class KnownHead:
 
 @dataclass(frozen=True)
 class _Commit:
-    """A landed commit and the paths whose real-index sync failed after it, with that fault."""
+    """A landed commit and the paths the real index still holds an old entry for after the repair, with
+    the fault that failed their sync."""
 
     sha: str
     unsynced: tuple[str, ...] = ()

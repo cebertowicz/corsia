@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from host_access import browser_chrome, browser_ua_hints
-from host_access.browser_ua_hints import HintKeeper
+from host_access.browser_ua_hints import PageKeeper
 
 BRANDS = [{"brand": "Not?A_Brand", "version": "24"}, {"brand": "Google Chrome", "version": "159"},
           {"brand": "Chromium", "version": "159"}]
@@ -115,18 +115,15 @@ def test_metadata_names_the_system_it_runs_on(monkeypatch):
 
 async def test_every_new_page_is_filled_then_released(chrome):
     socket = chrome["socket"] = _Chrome()
-    keeper = await HintKeeper.start("ws://browser", "UA")
+    keeper = await PageKeeper.start("ws://browser", "UA")
     assert keeper is not None
     # The page open before start is filled but was never held; the throwaway page is left alone.
     assert socket.to("open-tab") == ["Emulation.setUserAgentOverride", "Target.setAutoAttach"]
     assert socket.to("throwaway") == ["Page.navigate", "Runtime.evaluate"]
     socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "popup", "waitingForDebugger": True}})
     socket.push({"method": "Target.attachedToTarget", "sessionId": "popup",
-                 "params": {"sessionId": "frame", "waitingForDebugger": True}})
-    for _ in range(50):
-        if socket.to("frame"):
-            break
-        await asyncio.sleep(0.01)
+                 "params": {"sessionId": "frame", "waitingForDebugger": True, "targetInfo": {"type": "iframe"}}})
+    await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("frame"))
     await keeper.stop()
     held = ["Emulation.setUserAgentOverride", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]
     assert socket.to("popup") == held and socket.to("frame") == held
@@ -135,8 +132,41 @@ async def test_every_new_page_is_filled_then_released(chrome):
     assert socket.closed
 
 
+@pytest.mark.parametrize("kind", ["worker", "worklet"])
+@pytest.mark.parametrize("under", ["open-tab", "frame"])
+async def test_a_held_worker_is_released_and_nothing_else(chrome, kind, under):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    socket.push({"method": "Target.attachedToTarget", "sessionId": under,
+                 "params": {"sessionId": "held", "waitingForDebugger": True, "targetInfo": {"type": kind}}})
+    await _drained(socket, lambda: bool(socket.to("held")))
+    assert socket.to("held") == ["Runtime.runIfWaitingForDebugger"]
+    # Refused because it has ended: the page or frame it was in is left as it is.
+    before = len(socket.sent)
+    socket.push({"id": socket.sent[-1]["id"], "error": {"code": GONE}})
+    await _drained(socket)
+    assert len(socket.sent) == before and keeper._releases == {}
+    await keeper.stop()
+
+
+async def test_every_kind_chrome_holds_inside_a_page_is_taken(chrome):
+    """A kind the filter leaves out is held with nothing to release it. The first entry that matches a kind decides."""
+    socket = chrome["socket"] = _Chrome()
+    keeper = await PageKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    await keeper.stop()
+    [inside] = [m["params"] for m in socket.sent if m["method"] == "Target.setAutoAttach" and m.get("sessionId") == "open-tab"]
+    assert inside["waitForDebuggerOnStart"] is True
+
+    def taken(kind: str) -> bool:
+        return next(not row.get("exclude") for row in inside["filter"] if row.get("type", kind) == kind)
+    assert all(taken(kind) for kind in ("iframe", "worker", "worklet", "a kind Chrome adds later"))
+    assert not any(taken(kind) for kind in ("shared_worker", "service_worker"))
+
+
 GONE = -32001
-LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True}, browser_ua_hints._FRAMES]
+LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True}, browser_ua_hints._INSIDE]
 
 
 @pytest.mark.parametrize(("under", "answer", "expected"), [
@@ -147,10 +177,10 @@ LET_GO = [{"autoAttach": False, "waitForDebuggerOnStart": False, "flatten": True
 ])
 async def test_only_a_frame_release_refused_as_too_late_goes_through_its_parent(chrome, under, answer, expected):
     socket = chrome["socket"] = _Chrome()
-    keeper = await HintKeeper.start("ws://browser", "UA")
+    keeper = await PageKeeper.start("ws://browser", "UA")
     assert keeper is not None
     socket.push({"method": "Target.attachedToTarget", **({"sessionId": under} if under else {}),
-                 "params": {"sessionId": "held", "waitingForDebugger": True}})
+                 "params": {"sessionId": "held", "waitingForDebugger": True, "targetInfo": {"type": "iframe"}}})
     await _drained(socket, lambda: "Runtime.runIfWaitingForDebugger" in socket.to("held"))
     release = next(m["id"] for m in socket.sent if m["method"] == "Runtime.runIfWaitingForDebugger")
     before = len(socket.sent)
@@ -177,7 +207,7 @@ async def _drained(socket: _Chrome, done=lambda: True) -> None:
 
 async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
     socket = chrome["socket"] = _Chrome(fail_on="Emulation.setUserAgentOverride")
-    keeper = HintKeeper(browser_ua_hints.CdpClient("ws://browser"), "UA", {})
+    keeper = PageKeeper(browser_ua_hints._Connection("ws://browser"), "UA", {})
     keeper._cdp.socket = socket  # type: ignore[assignment]
     with pytest.raises(RuntimeError):
         await keeper._fill({"sessionId": "held", "waitingForDebugger": True})
@@ -187,8 +217,8 @@ async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
 async def test_start_fails_open_with_one_warning(chrome, caplog):
     socket = chrome["socket"] = _Chrome(fail_on="Target.createBrowserContext")
     with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
-        assert await HintKeeper.start("ws://browser", "UA") is None
-    assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (RuntimeError)"]
+        assert await PageKeeper.start("ws://browser", "UA") is None
+    assert [r.getMessage() for r in caplog.records] == ["browser page connection not made, so no version details (RuntimeError)"]
     assert socket.closed
 
 
@@ -206,22 +236,22 @@ async def test_a_browser_that_stops_answering_cannot_hold_the_start(chrome, monk
     monkeypatch.setattr(browser_ua_hints, "BROWSER_CALL_TIMEOUT", 0.05)
     socket = chrome["socket"] = _Silent()
     with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
-        assert await asyncio.wait_for(HintKeeper.start("ws://browser", "UA"), 2) is None
+        assert await asyncio.wait_for(PageKeeper.start("ws://browser", "UA"), 2) is None
     assert "Target.disposeBrowserContext" in [m["method"] for m in socket.sent]  # tried, then given up on
-    assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (TimeoutError)"]
+    assert [r.getMessage() for r in caplog.records] == ["browser page connection not made, so no version details (TimeoutError)"]
     assert socket.closed
 
 
 async def test_a_reader_that_stops_closes_the_connection_and_says_so(chrome, caplog):
     socket = chrome["socket"] = _Chrome()
-    keeper = await HintKeeper.start("ws://browser", "UA")
+    keeper = await PageKeeper.start("ws://browser", "UA")
     assert keeper is not None and not socket.closed
     with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
         socket.inbox.put_nowait("not json")
         await asyncio.wait_for(asyncio.shield(keeper._reader), 1)  # type: ignore[arg-type]
     # Closing releases anything still held for this connection; the stop is in the log, by type only.
     assert socket.closed
-    assert [r.getMessage() for r in caplog.records] == ["browser version details stopped (JSONDecodeError)"]
+    assert [r.getMessage() for r in caplog.records] == ["browser page connection stopped, so no version details (JSONDecodeError)"]
     await keeper.stop()
 
 
@@ -240,6 +270,6 @@ async def test_closing_the_browser_stops_its_keeper(monkeypatch):
 
     monkeypatch.setattr(browser_chrome.os, "killpg", lambda *_: (_ for _ in ()).throw(ProcessLookupError()))
     owned = browser_chrome.ChromeProcess(_Gone(), 0, 0, None, None)  # type: ignore[arg-type]
-    owned.hints = _Keeper()  # type: ignore[assignment]
+    owned.keeper = _Keeper()  # type: ignore[assignment]
     await owned.close()
-    assert stopped == [True] and owned.hints is None
+    assert stopped == [True] and owned.keeper is None

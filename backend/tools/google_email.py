@@ -134,7 +134,8 @@ class EmailDraftTool(Tool):
             "Save an email as a draft document the person can read, from the account named "
             "by account_id. Gmail accounts append their signature. Nothing is sent. Returns "
             "draft_id and revision, which email_send needs. It is sent from the same account. "
-            "Pass draft_id to replace an open draft; send the whole message again. Pass "
+            "Pass draft_id to replace an open draft; send the whole message again, except its attachments, "
+            "which stay unless you pass attachments. Pass "
             "reply_to_message_id, a message id from the same account, to thread the email under "
             "that message. A replaced draft stays a reply to its earlier message unless you pass "
             "another one; for an email that is not a reply, start a new draft without draft_id. "
@@ -155,7 +156,7 @@ class EmailDraftTool(Tool):
                 "subject": {"type": "string", "description": "One line."},
                 "body": {"type": "string", "description": "The message text, without a signature."},
                 "reply_to_message_id": {"type": "string", "description": "The message id (not the thread id), from email_search or email_read on this account, to reply under. On a mail host the recipient defaults to the message's Reply-To, else its sender, and the subject gets Re: when it lacks it."},
-                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root."},
+                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root. With draft_id, leave this out to keep the draft's files; a list replaces them all, and [] removes them."},
                 "account_id": MAIL_ACCOUNT_PARAM,
                 **due_fields(),
             },
@@ -220,10 +221,13 @@ class EmailDraftTool(Tool):
             subject = reply_subject(subject)
         face, size, font_note = await _font(backend, account_id)
         quiet.extend([font_note] if font_note else [])
-        paths = kwargs.get("attachments") or []
-        limit, applies_to_message = await backend.attachment_limit(account_id) if paths else (None, False)
+        # A save that does not name attachments keeps the ones the open draft already carries.
+        files, check = kwargs.get("attachments"), attachments.inspect
+        if files is None:
+            files, check = draft_target(existing).get("attachments") or [], attachments.keep
+        limit, applies_to_message = await backend.attachment_limit(account_id) if files else (None, False)
         try:
-            attached = await asyncio.to_thread(attachments.inspect, thread_id, paths, limit)
+            attached = await asyncio.to_thread(check, thread_id, files, limit)
         except DraftRefused as exc:
             if str(exc).startswith("Not sent: "):
                 raise DraftRefused("Draft not saved: " + str(exc).removeprefix("Not sent: ")) from None
@@ -298,7 +302,7 @@ class EmailSendTool(Tool):
             return "Error: Not sent: couldn't check the draft. Try again."
         if isinstance(prepared, str):
             return prepared
-        backend, account, message, target, guard_read_at = prepared
+        approved, backend, account, message, target, guard_read_at = prepared
         try:
             original = None
             if guard_read_at is not None:
@@ -315,12 +319,12 @@ class EmailSendTool(Tool):
         except Exception:
             log.exception("email_send guard or composition failed")
             return "Error: Not sent: couldn't check the account or prepare the message. Try again."
-        return await backend.send_email(draft_id, account, message, target, GATE)
+        return await backend.send_email(approved, account, message, target, GATE)
 
     async def _prepare(
         self, thread_id: Any, draft_id: str, revision: str,
-    ) -> tuple[MailBackend, dict, EmailMessage, dict, datetime | None] | str:
-        """The account's backend, the account, the message and the draft's target for an approved draft, or the error."""
+    ) -> tuple[Approved, MailBackend, dict, EmailMessage, dict, datetime | None] | str:
+        """The approval, the account's backend, the account, the message and the draft's target, or the error."""
         row = await run_in_db(open_draft, str(thread_id), draft_id, "email")
         if row is not None and row["state"] == "sending":
             return f"Error: {STILL_SENDING}"
@@ -346,10 +350,10 @@ class EmailSendTool(Tool):
         except (UnicodeDecodeError, ValueError):
             return f"Error: {BAD_DOCUMENT}"
         if not target.get("reply_to"):
-            return backend, account, message, target, None
+            return verdict, backend, account, message, target, None
         if not target.get("guard_read_at"):
             return f"Error: {UNGUARDED_REPLY}"
         guard_read_at = datetime.fromisoformat(target["guard_read_at"])
         if guard_read_at.tzinfo is None:
             guard_read_at = guard_read_at.replace(tzinfo=timezone.utc)
-        return backend, account, message, target, guard_read_at
+        return verdict, backend, account, message, target, guard_read_at

@@ -21,16 +21,17 @@ _installs: dict[str, asyncio.Task[None]] = {}
 
 
 def install_pinned(vendor: str, *, should_stop: Callable[[], bool] | None = None) -> Path:
-    """Install this machine's pinned copy if missing, drop older versions, return the executable.
+    """Install this machine's pinned copy if missing and return its executable.
+
+    Older versions stay: a live chat keeps the path it started with and resumes on it, so
+    only the next start removes them (``install_used_harnesses``).
 
     Raises ``ManagedRuntimeError`` (``ManagedRuntimeCancelled`` once ``should_stop`` says
     so); the caller turns it into its own failure state.
     """
-    from tools.managed_runtime import ensure_runtime, machine_key, remove_other_versions
+    from tools.managed_runtime import ensure_runtime, machine_key
 
-    executable = ensure_runtime(vendor, arch=machine_key(), should_stop=should_stop)
-    remove_other_versions(vendor)
-    return executable
+    return ensure_runtime(vendor, arch=machine_key(), should_stop=should_stop)
 
 
 def vendor_in_use(vendor: str, *, db=None) -> bool:
@@ -64,8 +65,9 @@ async def install_if_used(vendor: str) -> bool:
 async def _install_then_check(vendor: str) -> None:
     """Install a missing copy for a vendor in use, then record it, read its catalogs and tell model screens.
 
-    A failure is logged and leaves the row ``not_installed``; nothing retries here. The
-    next start, the Install button, or the next re-check tries again.
+    A failure is logged and changes nothing: the previous copy, if there is one, keeps
+    running, else the row stays ``not_installed`` and offers Install. Nothing retries here.
+    The next start, sign-in or re-check tries again.
     """
     from connections.source_state import check_harness_source
     from infra.state.ws import schedule_models_changed
@@ -75,7 +77,7 @@ async def _install_then_check(vendor: str) -> None:
             return
         await check_harness_source(vendor)
         schedule_models_changed()
-    except Exception as exc:  # the row says not installed
+    except Exception as exc:  # the row keeps saying what can run
         log.warning("could not set up CORSIA's %s copy: %s", vendor, exc)
 
 
@@ -112,10 +114,11 @@ async def install_used_harnesses() -> None:
     """After startup, off its path: install the pinned copy for each vendor in use.
 
     A copy installed now is recorded on its row and its accounts' catalogs are read,
-    since startup discovery ran without it. An installed copy only drops older versions.
+    since startup discovery ran without it. A copy that was already here is the only
+    one chats have used since this start, so its older versions go.
     Missing copies start together, so ``install_running`` holds for each from the outset.
     """
-    from tools.managed_runtime import installed_runtime_path
+    from tools.managed_runtime import installed_runtime_path, remove_other_versions
 
     missing = {vendor: start_install(vendor) for vendor in PINNED_HARNESSES if installed_runtime_path(vendor) is None}
     await asyncio.gather(*missing.values())
@@ -123,6 +126,6 @@ async def install_used_harnesses() -> None:
         if vendor in missing:
             continue
         try:
-            await asyncio.to_thread(install_pinned, vendor)
+            await asyncio.to_thread(remove_other_versions, vendor)
         except Exception as exc:
-            log.warning("could not set up CORSIA's %s copy: %s", vendor, exc)
+            log.warning("could not remove older versions of CORSIA's %s copy: %s", vendor, exc)
