@@ -1,8 +1,7 @@
 """A worker stops inside a pause while one of its steps is with a helper of its own (#5025).
 
-It waits on that helper, whatever the helper is doing, as it does with nothing paused.
-Each case is also stopped just before the pause, so the pause can't change what the
-parent is told.
+Whether it waits on that helper is decided as it is with nothing paused. Each case is
+also stopped just before the pause, so the pause can't change what the parent is told.
 """
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from automation import plan_liveness
-from plans import delegation, later_fields, mutations, service
+from plans import delegation, holds, later_fields, mutations, service
 from tests.child_parent_notice_helpers import begin_worker_turn, delegated, seeded_db, wakes
 from tests.plan_execution_helpers import agent_watch
 from tests.test_paused_agent_news import _change, _worker_news
@@ -36,6 +35,19 @@ def _working(db, thread: str) -> None:
     """Between Turns with work to do: the state a pause stops and a resume restores."""
     plan_liveness.on_turn_complete(thread, db=db)
     assert plan_liveness.wake_for(thread, db)["status"] == plan_liveness.ARMED
+
+
+def _left_to_the_user(db, node, how: str) -> None:
+    """Make a helper's step one that only the user can move on."""
+    revision = service._node_row(db, node.id)["revision"]
+    if how == "assigned_to_the_user":
+        db.execute("UPDATE plan_nodes SET assignee='user' WHERE id=?", (node.id,))
+    elif how == "paused_by_the_user":
+        holds.pause(node.id, "Not yet", expected_revision=revision, actor_id="user:user-1",
+                    provenance="test", db=db)
+    else:
+        holds.block(node.id, reason_key="needs_user", reason="Needs you", owner_kind="user", owner_id=None,
+                    expected_revision=revision, actor_id="helper", provenance="test", db=db)
 
 
 def _told(db) -> int:
@@ -71,6 +83,36 @@ def test_the_pause_does_not_change_whether_the_parent_hears_of_the_stop(helper, 
     db.commit()
     if helper == "paused_on_its_own":
         _change(db, "helper", "pause")
+
+    if order == "stopped_during_it":
+        _change(db, "parent", "pause")
+    _worker_news(db, plan, node, "stopped_with_later")
+    db.commit()
+
+    assert _told(db) == told
+
+
+@pytest.mark.parametrize("order", ["stopped_before_the_pause", "stopped_during_it"])
+@pytest.mark.parametrize(("left", "also", "told"), [
+    ("assigned_to_the_user", None, 1),
+    ("paused_by_the_user", None, 1),
+    ("blocked_on_the_user", None, 1),
+    ("blocked_on_the_user", "a_step_of_its_own", 0),
+    ("blocked_on_the_user", "a_message_waiting", 0),
+])
+def test_a_helper_left_with_only_the_users_work_is_not_waited_on(left, also, told, order) -> None:
+    """With nothing else to do, neither goes on after the resume, so the parent hears of the stop."""
+    db = seeded_db()
+    _step, plan, node = delegated(db)
+    _handed, helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker")
+    _left_to_the_user(db, part, left)
+    if also == "a_step_of_its_own":
+        service.add_node(helper_plan.id, kind="task", title="Other", acceptance_criteria="Done", db=db)
+    elif also == "a_message_waiting":
+        db.execute("INSERT INTO messages (id,thread_id,role,content,created_at,input_order,delivery_state)"
+                   " VALUES ('m1','helper','user','Go on','t',1,'queued')")
+    begin_worker_turn(db)
+    db.commit()
 
     if order == "stopped_during_it":
         _change(db, "parent", "pause")
