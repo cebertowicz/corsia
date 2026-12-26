@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -21,6 +22,8 @@ from host_access import browser_launch, browser_ports
 if TYPE_CHECKING:
     from host_access.browser_frame_watch import FrameWatch
     from host_access.browser_ua_hints import PageKeeper
+
+logger = logging.getLogger(__name__)
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
 ENDPOINT_MISMATCH = "managed browser endpoint did not match its reserved listener"
@@ -106,6 +109,7 @@ class ChromeProcess:
     closed: bool = False
     keeper: PageKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
     frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
+    saved_profile: str | None = None  # The saved profile it runs on; None for a throwaway one.
 
     @classmethod
     async def launch(cls, executable: str, *, profile: str | None, headless: bool, ua: str | None,
@@ -141,7 +145,7 @@ class ChromeProcess:
             except asyncio.CancelledError:
                 child = await spawning
                 raise
-            owned = cls(child, cdp_port, stream_port, stream, temporary)
+            owned = cls(child, cdp_port, stream_port, stream, temporary, saved_profile=profile)
             # Record the child before the first wait: a backend that dies from here on leaves a Chrome
             # the dead-owner sweep can find. Only the milliseconds since the spawn are unrecorded.
             from host_access.browser_identity import BrowserPidAbsent
@@ -176,7 +180,7 @@ class ChromeProcess:
             if owned is not None:
                 await asyncio.shield(owned.close())
             elif child is not None:
-                await asyncio.shield(cls(child, 0, 0, None, temporary).close())
+                await asyncio.shield(cls(child, 0, 0, None, temporary, saved_profile=profile).close())
             elif temporary is not None:
                 shutil.rmtree(temporary)
             raise
@@ -237,10 +241,25 @@ class ChromeProcess:
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
+                self._forget_open_pages()
                 self.closed = True
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    def _forget_open_pages(self) -> None:
+        """Delete the saved profile's record of the pages this browser had open, once its whole group has gone.
+
+        Run here, not in a thread, so that it is normally over before another browser starts on the profile. If one has
+        started (a launch cancelled twice allows it), all it loses is this record, which every launch deletes before
+        Chrome starts. That is also why a failure here doesn't fail the close.
+        """
+        if self.saved_profile is None:
+            return
+        try:
+            browser_launch.forget_open_pages(self.saved_profile)
+        except OSError as exc:
+            logger.warning("the closed browser's record of its open pages was not deleted (%s)", type(exc).__name__)
 
     def _signal_group(self, selected: signal.Signals, *, unbounded_next: bool = False) -> None:
         """Signal the group; a macOS denial is settled by close()'s next bounded step.

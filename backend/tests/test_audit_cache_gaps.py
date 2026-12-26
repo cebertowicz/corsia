@@ -511,9 +511,9 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     monkeypatch.setattr(usage_rollup, "schedule_refresh", lambda: calls.append(True))
     tool = AuditReadTool()
     assert "cache_gaps" in tool.parameters["properties"]["metric"]["enum"]
-    # The disclosures (gap timing, cache life, alias range, 1-hour assumption,
+    # The disclosures (gap timing, cache life, alias range, 1-hour rate source,
     # timeout on a full day), plus the run-time statement.
-    for phrase in ("end to end", "is not recorded", "low and high", "2.0",
+    for phrase in ("end to end", "is not reported", "low and high", "1-hour write included",
                    "1.5-second deadline", "call start is not stored"):
         assert phrase in tool.description
     registry = ToolRegistry()
@@ -611,3 +611,12 @@ def test_whole_turn_count_keeps_its_boundaries(cache_audit):
     top = _row(read()["rows"], "top_level_agent")
     assert top["whole_turn_rows"] == 1
     assert top["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 0}
+
+
+def test_the_write_premium_comes_from_the_list_rows_and_matches_the_stated_formula():
+    """The docstring and the tool text both state 0.75 x W0: a listed row that priced
+    a 1-hour write otherwise would make them false."""
+    from api.audit_cache_gaps_fold import _COEFFICIENTS
+
+    assert _COEFFICIENTS
+    assert [premium for premium, _ in _COEFFICIENTS] == pytest.approx([0.75] * len(_COEFFICIENTS))

@@ -11,7 +11,8 @@ afterEach(() => { if (component) unmount(component); host?.remove(); component =
 const row = { model: 'claude-code/claude-opus-5-5', label: 'Claude Opus 5.5', tasks: 498, failed_turns_per_100: 2.7, recorded_cost_per_task: 2.3, spend_usd: 1145.4, cost_class: 'priced' as const, rate_reason: 'none' as const, cost_change: -0.13, change_reason: 'none' as const, previous_tasks: 500, not_offered_now: false, other: false, includes_local: false, recording_gap: false, sizes: [] as ModelsState['rows'][number]['sizes'] };
 const other = { ...row, model: '', label: 'Other (3 more models)', tasks: 9, recorded_cost_per_task: null, spend_usd: null, cost_class: 'no_pricing' as const, rate_reason: 'unpriced' as const, cost_change: null, change_reason: 'too_few_before' as const, previous_tasks: 4, other: true };
 function state(overrides: Partial<ModelsState> = {}): ModelsState { return { loading: false, error: null, rows: [row], minTasks: 14, tokenShares: [{ model: 'claude-code/claude-opus-5-5', label: 'Claude Opus 5.5', share_of_tokens: .4, tokens: 4_600_000_000 }, { model: 'codex/gpt-6.1-sol', label: 'GPT-6.1 Sol', share_of_tokens: .3, tokens: 9_800_000_000 }, { model: 'small', label: 'small', share_of_tokens: .3, tokens: 9_800_000_000 }], unmatchedFailedTurns: 0, unresolvedTokenShare: .026, totalSpendUsd: 1145.4, period: null, scopeKey: 'all:none', grain: 'days', ...overrides }; }
-function render(overrides: Partial<ModelsState> = {}) { host = document.body.appendChild(document.createElement('div')); component = mount(MeasurementModels, { target: host, props: { state: state(overrides) } }); flushSync(); return host; }
+type Mark = { period: string; date: string; reason: string };
+function render(overrides: Partial<ModelsState> = {}, notCompared: Mark | null | 'unread' = null) { host = document.body.appendChild(document.createElement('div')); component = mount(MeasurementModels, { target: host, props: { state: state(overrides), notCompared: notCompared === 'unread' ? undefined : notCompared } }); flushSync(); return host; }
 
 describe('MeasurementModels', () => {
 	it('shows one resolved model row with the approved columns and no source', () => {
@@ -161,6 +162,23 @@ describe('MeasurementModels', () => {
 		expect(page.querySelector('td.blended')).toBeNull();
 		expect(page.textContent).toContain('$ per task within each size class, whole chain, API-equivalent; a class shows only with 14 or more tasks.');
 		expect(page.textContent).toContain('A change compares one named size class that has 14 or more tasks in both windows, otherwise n/a, mix changed.');
+	});
+	it('prints a class\'s percentage only when Cost compares the same two windows, and Cost\'s reason when it doesn\'t', () => {
+		const sizes = [{ ...cell, size: 'S' as const, change_reason: 'new' as const, cost_change: null }, cell];
+		const cells = (notCompared: Mark | null | 'unread') => {
+			const page = render({ rows: [{ ...row, sizes }] }, notCompared);
+			const found = [...page.querySelectorAll('td.size')].map((td) => td.textContent?.replace(/\s+/g, ' ').trim());
+			const rest = [page.querySelector('td.spend')?.textContent, page.querySelector('td.tasks')?.textContent, page.querySelector('.legend')?.textContent];
+			host?.remove(); component && unmount(component); component = null;
+			return { found, rest };
+		};
+		const [shown, blocked, unanswered] = [cells(null), cells({ period: '2026-09-28', date: '2026-09-30', reason: 'calculation changed' }), cells('unread')];
+		expect(shown.found).toEqual(['S $3.09 new · 92% first try', 'M $3.09 -7% · 92% first try']);
+		// A class with nothing to compare it to stays "new"; only the percentage gives way.
+		expect(blocked.found).toEqual(['S $3.09 new · 92% first try', 'M $3.09 calculation changed · 92% first try']);
+		// Before Cost has answered, or when it failed, no percentage is claimed.
+		expect(unanswered.found).toEqual(['S $3.09 new · 92% first try', 'M $3.09 · 92% first try']);
+		expect(blocked.rest).toEqual(shown.rest);
 	});
 	it('shows the blended rate across the size columns for a row with no size cell', () => {
 		const page = render({ rows: [{ ...row, sizes: [cell] }, { ...row, model: 'b', label: 'B', recorded_cost_per_task: 0.5 }, { ...row, model: 'c', label: 'C', recorded_cost_per_task: null, cost_class: 'local', rate_reason: 'local' }] });

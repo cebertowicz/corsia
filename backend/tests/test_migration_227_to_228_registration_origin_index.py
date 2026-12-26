@@ -73,7 +73,7 @@ def _retire(db) -> int:
 
 
 def test_the_step_is_registered_as_additive() -> None:
-    assert SCHEMA_VERSION == 234
+    assert SCHEMA_VERSION == 235
     assert MIGRATIONS[227] is migrate_227_to_228 and 227 in ADDITIVE_STEPS
 
 
@@ -136,7 +136,7 @@ def test_a_failed_upgrade_rolls_back_whole_and_the_next_one_succeeds(tmp_path, m
         assert list(db.iterdump()) == before
 
         result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 227, 234)
+        assert (result.migrated, result.from_version, result.to_version) == (True, 227, 235)
         assert _stored(db) is not None
         assert db.execute("SELECT count(*) FROM artifact_registrations").fetchone()[0] == 7
 

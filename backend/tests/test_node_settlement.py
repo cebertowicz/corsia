@@ -211,6 +211,27 @@ def test_structure_only_operations_remain_available(db, operation):
     assert _body(db, decision["id"])["state"] == "raised"
 
 
+def test_every_published_operation_on_an_open_question_is_refused_but_the_four_that_place_it(db):
+    """The guard names what it allows, so an operation nobody listed is refused."""
+    from plans import boundary_fields, node_settlement
+
+    node_id = raise_decision(db, "root", "root")["node_id"]
+    on_a_node = {
+        operation for operation, fields in boundary_fields.OPERATION_FIELDS.items()
+        if fields & {"node_id", "node_ids"}
+    }
+
+    def allowed(**actor):
+        return {
+            operation for operation in on_a_node | {"an_operation_added_later"}
+            if node_settlement.lane_refusing(db, node_id, operation, **actor) is None
+        }
+
+    placing = {"reorder", "split", "add_dependency", "remove_dependency"}
+    assert allowed() == placing
+    assert allowed(by_user=True) == placing | {"close_node", "pause_node", "resume_node"}
+
+
 def test_the_node_stays_readable_and_positioned_in_its_plan(db):
     from plans import rollup
 
