@@ -208,10 +208,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
     try:
         async with asyncio.timeout_at(deadline):
             await requests.start(endpoint)
-        # Before anything is typed: this document under the filled-field allowlist, and the session under the
-        # saved-sign-in command limit. An unread loader id counts as every document.
-        browser_saved_fills.mark_saved_fill(thread_id, session, loader)
-        status = await _type(cdp, form, thread_id, login, deadline)
+        status = await _type(cdp, form, thread_id, login, deadline, session, loader)
         if status in {"no_grant", "missing"}:
             return status
         try:
@@ -265,14 +262,17 @@ async def _record_unknown(thread_id: str, login: saved_logins.SavedLogin) -> Non
 
 
 async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: str, login: saved_logins.SavedLogin,
-                deadline: float) -> str:
-    """'no_grant' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
+                deadline: float, session: str | None, loader: str) -> str:
+    """'no_grant' or 'missing' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
     try:
         text = await asyncio.to_thread(_saved_value, thread_id, login.id)
     except MissingValue:
         return "missing"
     if text is None:
         return "no_grant"
+    # Before anything is typed: this document under the filled-field allowlist, and the session under the
+    # saved-sign-in command limit. An unread loader id counts as every document.
+    browser_saved_fills.mark_saved_fill(thread_id, session, loader)
     try:
         async with asyncio.timeout_at(deadline):
             return await page.type_values(cdp, form, login.username, text)
