@@ -63,13 +63,19 @@ _USAGE_BY_KIND = (
 )
 
 _CACHE_GAPS = (
-    "cache_gaps returns, per kind of thread -- top_level_agent, worker, "
-    "access_review, checkpoint_side; other_chat, chat_naming, document_review "
-    "and other are outside the question -- whether Claude calls would cost "
-    "less on Anthropic's 1-hour prompt cache than on the 5-minute one. Read "
-    "one day at a time: at today's volume a cold full-day read can pass the "
-    "1.5-second deadline and be refused, so on a timeout split the day into "
-    "shorter windows. Reads add up: the counts, tokens, P, P_unread, W0 and each "
+    "cache_gaps returns, per kind of thread (top_level_agent, worker, access_review, "
+    "checkpoint_side), whether Claude calls would cost less on Anthropic's 1-hour prompt cache "
+    "than on the 5-minute one: calls by gap since the previous call, their tokens and cache-hit "
+    "shares. Its answer opens with how_to_read, which defines every field. Read one day at a time: "
+    "at today's volume a cold full-day read can pass the 1.5-second deadline and be refused, so on "
+    "a timeout split the day into shorter windows. "
+)
+
+#: What each ``cache_gaps`` field means. It comes with that answer, where it is needed, so the
+#: tool's own schema stays small enough to reach an agent whole (#5123).
+_CACHE_GAPS_HOW_TO_READ = (
+    "The kinds other_chat, chat_naming, document_review and other are outside "
+    "the question and have no row. Reads add up: the counts, tokens, P, P_unread, W0 and each "
     "share's numerator and denominator sum across windows, and the shares "
     "and the formula are recomputed from those sums. "
     "Gaps run from the previous recorded Claude call in the row's own "
@@ -109,7 +115,7 @@ _CACHE_GAPS = (
     "External-endpoint rows are not counted, because the ledger's writer "
     "contract proves cache counts only for the harness, checkpoint and "
     "review writers. access_review merges the two host-access review "
-    "sources; usage_by_kind keeps them separate. "
+    "sources; usage_by_kind keeps them separate."
 )
 
 _REVIEW_ROUNDS = (
@@ -297,6 +303,8 @@ class AuditReadTool(Tool):
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")
             )
+        if kwargs["metric"] == "cache_gaps":
+            result = {"how_to_read": _CACHE_GAPS_HOW_TO_READ, **result}
         # Spaced, not compact: the agent's view counts a long run with no space in it at one
         # token per character, so compact JSON is previewed at a third of the length.
         return json.dumps(result)

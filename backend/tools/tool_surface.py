@@ -36,6 +36,7 @@ from tools.catalog import (
     pack_members,
     tool_pack,
 )
+from tools.whole_schemas import whole_schemas_reply
 
 if TYPE_CHECKING:
     from tools.registry import ToolRegistry
@@ -330,14 +331,9 @@ class ToolsLoadTool(Tool):
         schemas = [
             self._registry.get(name).to_schema()["function"] for name in found
         ]
-        text = (
-            f"Loaded {len(found)} tool(s). Call each with "
-            'tool_call(name="<tool>", arguments={...}) using its parameters.\n'
-            + json.dumps(schemas, ensure_ascii=False)
+        return whole_schemas_reply(
+            schemas, note=unknown_tool_error(missing, reachable) if missing else "",
         )
-        if missing:
-            text += "\n" + unknown_tool_error(missing, reachable)
-        return text
 
 
 class ToolCallTool(Tool):

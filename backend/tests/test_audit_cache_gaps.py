@@ -511,10 +511,8 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     monkeypatch.setattr(usage_rollup, "schedule_refresh", lambda: calls.append(True))
     tool = AuditReadTool()
     assert "cache_gaps" in tool.parameters["properties"]["metric"]["enum"]
-    # The disclosures (gap timing, cache life, alias range, 1-hour rate source,
-    # timeout on a full day), plus the run-time statement.
-    for phrase in ("end to end", "is not reported", "low and high", "1-hour write included",
-                   "1.5-second deadline", "call start is not stored"):
+    # Before the call: how to size the window. The rest comes with the answer.
+    for phrase in ("1.5-second deadline", "how_to_read"):
         assert phrase in tool.description
     registry = ToolRegistry()
     registry.register(tool)
@@ -527,6 +525,12 @@ async def test_tool_execute_passes_reader_without_refresh(cache_audit, monkeypat
     # A raw-ledger read: no hourly-summary refresh is scheduled.
     assert calls == []
     assert [row["kind"] for row in result["rows"]] == list(KINDS)
+    # The disclosures (gap timing, cache life, alias range, 1-hour rate source), plus
+    # the run-time statement, open the answer.
+    assert next(iter(result)) == "how_to_read"
+    for phrase in ("end to end", "is not reported", "low and high", "1-hour write included",
+                   "call start is not stored"):
+        assert phrase in result["how_to_read"]
 
 
 def test_http_route_passes_reader(cache_audit, monkeypatch):
