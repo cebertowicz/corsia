@@ -209,7 +209,9 @@ export function applyLoadSignal(ws: ThreadArtifactWorkspace, signal: TabLoadSign
 	const idx = ws.tabs.findIndex((t) => t.instanceId === signal.instanceId);
 	if (idx < 0) return null;
 	const prev = ws.tabs[idx];
-	if (prev.kind !== 'document') return null;
+	// An unavailable tab shows no viewer, so this load began before the file was found gone. Taking its answer would
+	// bring the viewer back to load again; only a revision check that finds the file does that.
+	if (prev.kind !== 'document' || prev.status === 'unavailable') return null;
 	const loaded = signal.status === 'ready' && !!signal.revision;
 	// A ready signal that makes no claim about write access keeps what the tab last knew.
 	const readonly = signal.writable === false || (signal.writable === undefined && prev.status === 'readonly');
