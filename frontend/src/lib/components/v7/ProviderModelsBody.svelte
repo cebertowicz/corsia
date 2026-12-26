@@ -258,6 +258,7 @@
 		external={isExternal}
 		labelEditable={isHarness}
 		omlxAdminUrl={adminUrl}
+		corsiaOmlx={isCorsiaOmlx}
 		onChanged={_windowChanged}
 		onClose={() => detailsFor = null}
 	/>

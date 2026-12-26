@@ -17,11 +17,13 @@
 		/** Claude Code and Codex rows: the user may rename the model in the picker. */
 		labelEditable?: boolean;
 		omlxAdminUrl?: string;
+		/** CORSIA's own oMLX: its settings page asks for a key the person isn't shown, so nothing here points to it. */
+		corsiaOmlx?: boolean;
 		onChanged?: () => void;
 		onClose: () => void;
 	}
 
-	const { model, providerLabel, providerName, serverId, external = false, labelEditable = false, omlxAdminUrl, onChanged, onClose }: Props = $props();
+	const { model, providerLabel, providerName, serverId, external = false, labelEditable = false, omlxAdminUrl, corsiaOmlx = false, onChanged, onClose }: Props = $props();
 
 	const showsCheckpointing = $derived(!!model.dbId && canEditCheckpointWindow(external, labelEditable, providerName));
 
@@ -140,7 +142,7 @@
 		<CheckpointWindowEditor dbId={model.dbId} providerWindow={model.providerContextLength} onSaved={onChanged} />
 	{/if}
 
-	{#if providerName === 'omlx'}
+	{#if providerName === 'omlx' && !corsiaOmlx}
 		<p class="hint">
 			{#if omlxAdminUrl}
 				<a href={omlxAdminUrl} target="_blank" rel="noreferrer">Sampling is set in oMLX</a>
