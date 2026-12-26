@@ -19,7 +19,7 @@ Where CORSIA's code and its dependencies come from, what is pinned or signed, ho
 
 No automated dependency-update service (Dependabot or Renovate) is configured.
 
-**Checking for known vulnerabilities** is manual: `scripts/security-audit.sh` runs `pip-audit` on CORSIA's Python environment and other Python environments it finds (pipx, Homebrew), runs `npm audit fix --omit=dev` on the web app (this **changes** `frontend/` packages), lists outdated Homebrew packages, and writes a dated report to the state folder's `security` folder, deleting reports older than 30 days. `pip-audit` needs installing into CORSIA's environment first. Nothing runs it on a schedule or in CI.
+**Checking for known vulnerabilities** is manual: `scripts/security-audit.sh` runs `pip-audit` on CORSIA's Python environment and other Python environments it finds (pipx, Homebrew), runs `npm audit fix --omit=dev` on the web app (this **changes** `frontend/` packages), lists outdated Homebrew packages, and writes a dated report to the state folder's `security` folder, deleting reports older than 30 days. An audit that couldn't run, for example with no network, counts as an error, and the app shows a notice until a run finds nothing and has no errors, or you dismiss it. `pip-audit` needs installing into CORSIA's environment first. Nothing runs it on a schedule or in CI.
 
 ## The desktop app and releases
 
