@@ -174,6 +174,44 @@ def test_the_api_check_uses_the_files_own_name(tmp_path, form):
     assert forbidden_path({"path": str(_written(settings, form))}, for_write=False)
 
 
+@pytest.mark.parametrize(
+    "name", [".ENV", ".Env.local", "cert.PEM", "id.Key", "store.P12", "cert.\u212aey"]
+)
+def test_the_name_check_ignores_letter_case(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+def test_the_name_check_ignores_letter_case_for_an_existing_file(tmp_path):
+    from tools.conductor_api_paths import forbidden_path
+
+    (tmp_path / ".env").write_text("fixture")
+    assert forbidden_path({"path": str(tmp_path / ".ENV")}, for_write=False)
+
+
+@pytest.mark.parametrize("name", [".env", "cert.pem"])
+def test_the_name_check_refuses_lower_case_names(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "pem", ".pem", "env.txt", "README.KEYS"])
+def test_the_name_check_leaves_ordinary_names_alone(tmp_path, name):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert not forbidden_path({"path": str(tmp_path / name)}, for_write=False)
+
+
+@pytest.mark.parametrize("folder", [".CORSIA/SKILLS", ".Corsia/Context"])
+def test_the_api_check_refuses_writes_to_generated_folders_in_any_case(tmp_path, folder):
+    from tools.conductor_api_paths import forbidden_path
+
+    assert not forbidden_path({"path": str(tmp_path / "notes" / "file.md")}, for_write=True)
+    assert forbidden_path({"path": str(tmp_path / folder / "file.md")}, for_write=True)
+
+
 @pytest.mark.parametrize("kind", ["control-file", "Safehouse", "launch-agent"])
 @pytest.mark.parametrize("form", ["plain", "data volume", "other case"])
 def test_a_managed_file_gets_the_same_answer_in_each_form(tmp_path, monkeypatch, kind, form):
