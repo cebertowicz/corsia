@@ -48,7 +48,7 @@ def test_an_unkept_entry_leaves_seven_days_after_its_newest_change(db, agent, of
 
     assert entry.exists() is not leaves
     assert report.removed == ([entry] if leaves else []) and removals(db) == [str(path) for path in report.removed]
-    assert [path for path, _when in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
+    assert [path for path, *_ in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
 
 
 @pytest.mark.parametrize("offset, leaves", [(-SECOND, False), (SECOND, True)])

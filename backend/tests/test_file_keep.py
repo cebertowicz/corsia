@@ -27,16 +27,16 @@ def test_walk_matches_existing_cleanup(tmp_path):
     (root / "deep" / "file").write_text("a")
     (root / "link").symlink_to(tmp_path / "outside")
     cutoff = datetime.now(timezone.utc).timestamp() + 3600
-    newest, marker = entry_facts(root)
+    newest, marker, *_ = entry_facts(root)
     assert (newest < cutoff and marker is None) == _unit_is_stale(root, cutoff)
     (root / "deep" / ".corsia-keep").write_text("")
-    newest, marker = entry_facts(root)
+    newest, marker, *_ = entry_facts(root)
     assert marker is not None
     assert (newest < cutoff and marker is None) == _unit_is_stale(root, cutoff)
     (root / "deep" / ".corsia-keep").unlink()
     future = cutoff + 3600
     os.utime(root / "deep" / "file", (future, future))
-    newest, marker = entry_facts(root)
+    newest, marker, *_ = entry_facts(root)
     assert newest >= future
     assert (newest < cutoff and marker is None) == _unit_is_stale(root, cutoff)
 

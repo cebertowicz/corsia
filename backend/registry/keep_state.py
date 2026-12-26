@@ -124,7 +124,8 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     root, entry = location
     if cache is not None and entry in cache:
         return cache[entry]
-    newest, marker = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
+    walked = facts[entry] if facts is not None and entry in facts else entry_facts(entry)
+    newest, marker = walked[:2]
     ancestors = entry_ancestors(root, entry) - {str(entry)}
     for parent_path in ancestors:
         parent = Path(parent_path)
