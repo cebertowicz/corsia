@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
 	import PlanDrillView from './PlanDrillView.svelte';
-	import { checkDecision, type DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
+	import { checkDecision, followQueue, type DecisionCheck, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
@@ -14,10 +14,8 @@
 	import { connectionState } from '$lib/stores/connection';
 	import { token } from '$lib/stores/auth';
 	import { activeThreadId } from '$lib/stores/threads';
-	import { visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import type { AttentionQueueItem } from '$lib/api/attentionQueue';
-	import { mutateUserTask } from '$lib/api/plans';
-	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
+	import { mutateUserTask, type OperatorArtifactLink, type OperatorNode, type OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
 	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
@@ -112,9 +110,11 @@
 		untrack(() => {
 			pendingFocus = null;
 			focusNotice = null;
+			decisionNote.clear(); // The note outlasts the next read: it must not show in another chat's plan.
 		});
 	});
 
+	onMount(followQueue);
 	$effect(() => {
 		const request = pendingFocus;
 		const status = query.status;
@@ -174,14 +174,14 @@
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
-		if (outcome === 'live') return;
-		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
+	function showDecisionOutcome(outcome: DecisionCheck, lane: string, slot: string, index: number): void {
+		if (outcome === 'live' || threadId !== lane) return;
+		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.', outcome === 'empty');
 		if (outcome === 'empty') query.retry();
 		void decisionNote.keepFocus(slot);
 	}
 
-	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision or note shows in another chat. */
 	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
 		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
@@ -195,7 +195,7 @@
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
 		if (outcome === 'live') openRow(item, lane, 'row');
-		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
+		showDecisionOutcome(outcome, lane, item.external_id, Math.max(0, index));
 	}
 
 	async function openDecisions(): Promise<void> {
@@ -214,7 +214,7 @@
 			if (first) openRow(first, lane, 'count');
 			else openActivity();
 		}
-		showDecisionOutcome(outcome, slot, 0);
+		showDecisionOutcome(outcome, lane, slot, 0);
 	}
 
 	/**
