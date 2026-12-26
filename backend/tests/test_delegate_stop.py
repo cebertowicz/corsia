@@ -232,6 +232,9 @@ async def test_idle_worker_with_queued_input_starts_nothing_after_stop(tree):
     from infra.thread_inputs import _claimable_prefix
 
     accept_thread_input("worker", role="user", content="more", intent="apply_now", message_id="q1", db=tree.db)
+    # A digest waits with it but starts no turn, so the reply doesn't count it as held.
+    accept_thread_input("worker", role="system", content="digest", intent="queue_after_turn", message_id="q2", db=tree.db,
+                        metadata={"type": "context_event", "event_disposition": "passive"})
     tree.db.commit()
     with write_transaction(tree.db, scope="before"):
         assert _claimable_prefix(tree.db, "worker") is not None
