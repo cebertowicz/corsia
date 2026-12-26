@@ -89,8 +89,9 @@ jobs:
           # field is laid out but clipped until Continue, offered when the person signs in alone or after an agent's
           # snapshot, then filled only once shown; a frame sign-in with no form submit button is sent with Enter only while the
           # top page's focus is on that frame, and a refused saved password marks the login out of date. The
-          # person-submit page check's cost goes to the step summary.
-          grep -q " 8 passed" "$RUNNER_TEMP/login-clipped.log"
+          # person-submit page check's cost goes to the step summary. A sign-in page stays restricted
+          # for the agent when Chrome shows the same document again.
+          grep -q " 9 passed" "$RUNNER_TEMP/login-clipped.log"
           CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_file_chooser_real.py \
             -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/file-chooser.log"
