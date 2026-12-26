@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -9,8 +11,12 @@ from doceditor import comment_acks, comment_notifications, feedback_comments
 from doceditor import comments as store
 from doceditor.comment_feedback_transitions import reopen_queues_feedback
 from doceditor.note_names import actor_name, document_name
+from infra import app_loop
 from infra.passive_changes import append_thread_context_note
+from infra.write_effects import after_commit
 from registry import models as registry_models
+
+log = logging.getLogger(__name__)
 
 
 def _transitions(before: dict[str, Any], patch: dict[str, Any], *, by_user: bool, acknowledged: bool) -> list[str]:
@@ -71,7 +77,7 @@ def _pair_anchor_patch(connection, before: dict, row: dict) -> dict:
 
     artifact = registry_models.get_artifact(row['artifact_id'], db=connection) or {}
     path = artifact.get('path')
-    text = None
+    text, entry = None, None
     if path:
         entry = find_live(Path(path))
         try:
@@ -88,7 +94,21 @@ def _pair_anchor_patch(connection, before: dict, row: dict) -> dict:
                            (prefix, suffix, row['id']))
     connection.execute('UPDATE doc_comments SET snapshot_id=? WHERE id=?', (snapshot_id, row['id']))
     comment_snapshots.collect_candidates(connection, [before.get('snapshot_id')])
-    return store.get_comment(row['id'], db=connection)
+    moved = store.get_comment(row['id'], db=connection)
+    if entry is not None:
+        after_commit(connection, partial(_follow_on_page, entry.live, moved))
+    return moved
+
+
+def _follow_on_page(live, row: dict) -> None:
+    """Hand a committed move to the loop that owns the open document's ranges."""
+    from doceditor.live_comments import follow_move
+
+    try:
+        app_loop.submit(follow_move(live, row))
+    except app_loop.AppLoopUnavailable:
+        # The app is stopping, so the open document is going away; the stored row holds the move.
+        log.info("comment %s moved while the app was stopping; its stored place stands", row["id"])
 
 
 def update_comment(

@@ -226,6 +226,12 @@ class LiveDocument:
         self.ranges[identifier] = (start, end)
         self.snapshot = (self.text, dict(self.ranges))
 
+    def forget_range(self, identifier: str) -> None:
+        """Stop following a comment here; the next read places it from its stored row."""
+        self.ranges.pop(identifier, None)
+        self.open_ends.discard(identifier)
+        self.snapshot = (self.text, dict(self.ranges))
+
     def reserved_by(self, identifier: str, user_id: str) -> Reservation | None:
         """The selection this user's capture tracks under ``identifier``, if any; another user's id is refused."""
         held = self._reservations.get(identifier)

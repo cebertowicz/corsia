@@ -136,6 +136,20 @@ def settle_places(live, judgement) -> bool:
     return False
 
 
+async def follow_move(live, row: dict[str, Any]) -> None:
+    """Follow a comment at the place it was just moved to, not the one it was moved from.
+
+    Every read and save prefers the tracked range to the stored row, so the old range would undo the move. The
+    place is looked up in the text held now, which may have changed since the move was checked. Where it isn't
+    found, nothing is tracked and the comment reads as it would on a closed document.
+    """
+    live.forget_range(row["id"])
+    placed = dict(row)
+    resolve_threads([placed], live.text)
+    if placed.get("anchor_text") and not placed.get("orphaned") and live.fits(placed["from_off"], placed["to_off"]):
+        live.track_range(row["id"], placed["from_off"], placed["to_off"])
+
+
 def _rows_and_versions(artifact_id: str):
     """Read rows and versions consistently under SQLite write admission."""
     from infra.database import write_transaction
