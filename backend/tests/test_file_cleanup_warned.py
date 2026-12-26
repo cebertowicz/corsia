@@ -297,7 +297,8 @@ def test_a_corsia_agent_that_is_gone_is_not_the_one_warned(db, workspace, corsia
         db.execute("DELETE FROM threads WHERE id=?", (corsia,))
     db.commit()
     assert WarnedAgents(db).agent_for(folder) is None
-    warned = find_warnings(db, {owner: {str(folder / "notes.md"): ("2027-01-04T12:00:00+00:00", False)}})
+    leaves = "2027-01-04T12:00:00+00:00"
+    warned = find_warnings(db, {owner: {str(folder / "notes.md"): (leaves, False, leaves)}})
     assert (warned.by_reader, warned.unwarned) == ({}, 1)
 
 
