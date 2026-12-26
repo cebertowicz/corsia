@@ -38,7 +38,7 @@ def profile(tmp_path):
     return str(tmp_path / "profile")
 
 
-def refused(reason: str) -> CdpCallError:
+def failed(reason: str) -> CdpCallError:
     return CdpCallError("This page couldn't be checked", reason)
 
 
@@ -144,7 +144,7 @@ async def test_a_tab_that_closes_meanwhile_does_not_fail_the_clear(chrome, metho
 
 
 @pytest.mark.parametrize("method", ["Page.getNavigationHistory", "Page.resetNavigationHistory"])
-@pytest.mark.parametrize("error", [refused("Refused"), None], ids=["refused", "no answer"])
+@pytest.mark.parametrize("error", [failed("An error"), None], ids=["an error", "no answer"])
 async def test_a_tab_that_stays_and_does_not_forget_fails_the_clear(chrome, method, error):
     cdp = chrome(TabsCdp(moved=[SITE, OUTER]))
     cdp.answers["moved", method] = error

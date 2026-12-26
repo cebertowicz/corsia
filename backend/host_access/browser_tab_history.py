@@ -47,7 +47,7 @@ class TabNotes:
 async def forget(cdp: browser_cdp.CdpClient, domain: str, tabs: Tabs | None) -> None:
     """Make each open tab that showed the site forget its history; with no ``tabs`` to ask, every open tab.
 
-    A tab that closes meanwhile is done. One that gives no answer, or that Chrome refuses, fails the clear.
+    A tab that closes meanwhile is done. Any other error, or no answer, fails the clear.
     """
     noted = await tabs() if tabs is not None else None
     for tab in await _targets(cdp, ("page",)):
