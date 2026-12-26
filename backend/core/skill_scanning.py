@@ -33,7 +33,10 @@ def scan_scope(
     role: RoleName | None = None,
     names: frozenset[str] | None = None,
 ) -> list[SkillRow]:
-    """Read and validate skills physically present at one scope root, or only those in the folders ``names`` lists."""
+    """Read and validate skills physically present at one scope root.
+
+    ``names`` opens only the folders so named, and returns only the skills whose own name was asked for.
+    """
     rows: list[SkillRow] = []
     for path in skill_files(root, names):
         validation = validate_skill_file(path)
@@ -73,7 +76,7 @@ def scan_scope(
                     found_at=path,
                 )
             )
-    return rows
+    return rows if names is None else [row for row in rows if row.name in names]
 
 
 def mark_duplicate_scope_errors(rows: list[SkillRow]) -> list[SkillRow]:

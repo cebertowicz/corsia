@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import pytest
 
+from api.measurement_workflow_threads import agents
 from core.skill_resolution import resolve_effective_skills
+from core.skill_scanning import scan_scope
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
 from registry import service as registry_service
@@ -131,6 +133,28 @@ def test_an_owner_known_from_the_file_is_not_woken_and_is_not_said_to_be_told(al
     assert {history.ref: history.owner for history in read_snapshot(db, now=NOW).workflows}[CLOSE] is None
 
 
+def test_a_folder_holding_another_workflows_skill_does_not_rename_that_workflows_owner(alpha) -> None:
+    before = shown(CLOSE)
+    folder = workflow_skill(alpha, INVOICE)
+    (folder / "SKILL.md").write_text((folder / "SKILL.md").read_text().replace(f"name: {INVOICE}", f"name: {CLOSE}"))
+    record_owner(folder / "SKILL.md", "lead")
+
+    assert [row.name for row in scan_scope(alpha, "project", "alpha")] == [CLOSE]
+    assert scan_scope(alpha, "project", "alpha", names=frozenset({INVOICE})) == []
+    assert shown(CLOSE) == before == {"id": "root", "label": "Books agent"} and shown(INVOICE) is None
+
+
+def test_the_latest_runs_agents_are_found_from_the_runs_and_not_from_every_plan(alpha, db) -> None:  # noqa: F811
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    found = agents(db, ["run-1"])
+    db.set_trace_callback(None)
+
+    plans = [" / ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {text}")) for text in statements]
+    assert set(found) == {"run-1"} and plans
+    assert all("SEARCH n USING" in text and "(id=?)" in text and "owner_kind=?" not in text for text in plans), plans
+
+
 def test_naming_the_skills_wanted_reads_only_those_and_picks_the_same_winner(alpha, workspace, monkeypatch) -> None:  # noqa: F811
     from core import skill_resolution, skill_scanning
 
@@ -147,7 +171,12 @@ def test_naming_the_skills_wanted_reads_only_those_and_picks_the_same_winner(alp
         events.clear()
         read: list = []
         validate = skill_scanning.validate_skill_file
-        monkeypatch.setattr(skill_scanning, "validate_skill_file", lambda path: read.append(path) or validate(path))
+
+        def validate_and_note(path):
+            read.append(path)
+            return validate(path)
+
+        monkeypatch.setattr(skill_scanning, "validate_skill_file", validate_and_note)
         named = {row.name: row.path for row in resolve_effective_skills(**asked, names=frozenset({INVOICE})).included}
     finally:
         connection.close()

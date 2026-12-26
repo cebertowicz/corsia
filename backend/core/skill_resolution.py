@@ -209,8 +209,9 @@ def resolve_effective_skills(
 ) -> SkillResolution:
     """Resolve System, workspace, project, role, and thread skills in order.
 
-    ``names`` reads only the skill folders so named, by the same rules, for a caller that needs a few
-    skills and not the agent's whole set. Such a read is not the agent's skill set, so it records no event.
+    ``names`` returns only the skills so named, for a caller that shows a few and does not act on them.
+    They are found by folder name: one whose folder and name differ is missed, and a broader scope's skill
+    of that name can be returned instead. Such a read is not the agent's skill set, so it records no event.
     """
     rows: list[SkillRow] = []
     roots, system_unavailable = scope_roots(
