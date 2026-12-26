@@ -45,7 +45,8 @@ class DNSServiceAnnouncement:
     def start(self) -> bool:
         try:
             library = _load_dns_sd_library()
-        except OSError as exc:
+            register = library.DNSServiceRegister
+        except (AttributeError, OSError) as exc:  # Linux loads the process but has no DNS-SD functions in it.
             self.announced_name = None
             self.error = type(exc).__name__
             return False
@@ -72,7 +73,6 @@ class DNSServiceAnnouncement:
 
         self._callback = callback_type(registered)
         reference = ctypes.c_void_p()
-        register = library.DNSServiceRegister
         register.argtypes = [
             ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint32, ctypes.c_uint32,
             ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
