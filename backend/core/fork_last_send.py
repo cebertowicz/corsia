@@ -164,20 +164,27 @@ async def _claude_code(thread_id: str, cuts: list, target, binary: str):
 
 async def _codex(thread_id: str, cuts: list, target):
     from core import fork_codex
+    from core.fork_codex_root import boundary_prefix_bytes, opening_send_prefix_bytes
+
+    registered = await asyncio.to_thread(fork_codex._registered_rollout, thread_id)
+
+    async def capture(boundary, prefix_bytes: int):
+        return await fork_codex.capture_or_refusal(
+            thread_id, boundary, target=target, prefix_bytes=prefix_bytes, measured=str(registered.rollout))
 
     reason = "nothing_sent"
     for boundary, durable in cuts:
-        cut = await asyncio.to_thread(fork_codex.warm_tool_boundary_prefix_bytes, thread_id, durable)
+        cut = await asyncio.to_thread(boundary_prefix_bytes, registered, durable)
         if isinstance(cut, int):
-            return await fork_codex.capture_or_refusal(thread_id, boundary, target=target, prefix_bytes=cut)
+            return await capture(boundary, cut)
         if not cut.startswith(_PASS_OVER):
             return cut
         reason = cut
     # A memory save gives Codex a new session, whose file names none of the rows it was opened with. Until
     # its first reply is complete, what it was opened with is the last send.
-    opening = await asyncio.to_thread(fork_codex.opening_send_prefix_bytes, thread_id)
+    opening = await asyncio.to_thread(opening_send_prefix_bytes, registered)
     if isinstance(opening, int):
-        return await fork_codex.capture_or_refusal(thread_id, cuts[0][0], target=target, prefix_bytes=opening)
+        return await capture(cuts[0][0], opening)
     return f"{reason},{opening}"
 
 
