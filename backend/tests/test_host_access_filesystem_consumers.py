@@ -1272,6 +1272,7 @@ async def test_reviewed_search_never_reads_or_lists_the_key_store(
     (state_dir / "keys").mkdir(parents=True)
     (state_dir / "keys" / "values.json").write_text("NEEDLE key-material\n", encoding="utf-8")
     (state_dir / "notes.json").write_text("NEEDLE sibling-state\n", encoding="utf-8")
+    (tmp_path / "outside.json").write_text("NEEDLE outside-state\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(config, "WORKSPACE", workspace)
     monkeypatch.setattr(config, "STATE_ROOT", state_dir)
@@ -1292,7 +1293,9 @@ async def test_reviewed_search_never_reads_or_lists_the_key_store(
         pattern="**/*.json", path=str(search_root), **context,
     )
 
-    assert "sibling-state" in grepped
+    # From above, the whole state folder is left out. A search that starts in it is refused by
+    # the gate, which this stub skips, so there only the key store is left to hide.
+    assert ("outside-state" in grepped, "sibling-state" in grepped) == (from_parent, not from_parent)
+    assert ("outside.json" in globbed, "notes.json" in globbed) == (from_parent, not from_parent)
     assert "key-material" not in grepped
-    assert "notes.json" in globbed
     assert "values.json" not in globbed
