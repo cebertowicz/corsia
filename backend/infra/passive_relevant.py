@@ -18,7 +18,7 @@ def agent_roster_scope_id(user_id: str, project_id: str | None) -> str:
 
 
 def corsia_agent_contact_scope_id(user_id: str) -> str:
-    """Return the project-agent subscription key for a CORSIA agent."""
+    """Return the key every caller of a user reads for CORSIA agent contact changes."""
     return f"user:{user_id}:corsia-agent-contact"
 
 
@@ -220,7 +220,7 @@ def relevant_changes(
         " OR (+change.object_kind='project_context' AND change.object_id=?)"
         " OR +change.object_kind IN ('workspace_context', 'global_context')"
         " OR (+change.object_kind='agent_roster' AND ("
-        "  change.object_id=? OR (change.object_id=? AND ? IS NOT NULL)"
+        "  change.object_id=? OR change.object_id=?"
         " ))"
         ") ORDER BY change.seq DESC LIMIT ?",
         (
@@ -236,7 +236,6 @@ def relevant_changes(
             project_id,
             agent_roster_scope_id(user_id, project_id),
             corsia_agent_contact_scope_id(user_id),
-            project_id,
             DETAIL_LIMIT + 1,
         ),
     ).fetchall()
