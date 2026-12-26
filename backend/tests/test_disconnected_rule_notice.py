@@ -8,15 +8,18 @@ import sqlite3
 from datetime import timedelta
 
 import pytest
+from loguru import logger
 
 from automation import disconnected_rule_notice as notice
 from automation import script_schedules
 from infra.database import get_db
+from infra.send_types import SendRejected
 from infra.thread_recovery import recover_threads
 from infra.time import utc_now_iso
 from tests.event_routing_helpers import mk_thread
 from tests.test_event_rules_run_script import (  # noqa: F401 - shared fixtures
     _START,
+    OTHER,
     OWNER,
     _rule,
     _tool,
@@ -149,14 +152,66 @@ def test_another_agents_registration_of_the_same_file_is_not_the_new_one(world):
     assert notice.tell_owners_of_disconnected_rules() == 0
 
 
-def test_the_read_looks_nothing_up_again_for_each_pair_of_rules(world):
-    """A look-up inside the comparison ran once per pair: minutes at 1,000 disconnected rules."""
-    db = get_db()
+def test_one_agent_whose_message_is_refused_does_not_keep_the_next_from_being_told(world, monkeypatch):
+    refused, old, new = _left_behind(world, "other.sh")
+    _run('UPDATE event_rules SET created_by=?, "to"=? WHERE id=?', OTHER, f"thread:{OTHER}", refused["id"])
+    _run("UPDATE automation_schedules SET thread_id=? WHERE id IN (?,?)", OTHER, old, new)
+    _left_behind(world)
+    assert OTHER < OWNER, "agents are told in this order, so the refused one comes first"
+    send = notice.enqueue_event_wake
+
+    def refuse_other(thread_id, *args, **kwargs):
+        if thread_id == OTHER:
+            raise SendRejected(409, "the model's context cap is too small for a checkpoint")
+        return send(thread_id, *args, **kwargs)
+
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="ERROR")
+    monkeypatch.setattr(notice, "enqueue_event_wake", refuse_other)
     try:
-        plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {notice._DISCONNECTED}")]
+        assert notice.tell_owners_of_disconnected_rules() == 1
+    finally:
+        logger.remove(sink)
+    assert (len(_told(OTHER)), len(_told())) == (0, 1)
+    assert len(logged) == 1 and OTHER in logged[0], "the log names the agent that was not told"
+
+    monkeypatch.setattr(notice, "enqueue_event_wake", send)
+    assert notice.tell_owners_of_disconnected_rules() == 1, "the next start tries it again"
+    assert (len(_told(OTHER)), len(_told())) == (1, 1)
+
+
+def _clone(db: sqlite3.Connection, table: str, row: sqlite3.Row, **changes) -> None:
+    values = {**dict(row), **changes}
+    db.execute(f"INSERT INTO {table} ({','.join(json.dumps(name) for name in values)}) "
+               f"VALUES ({','.join('?' * len(values))})", tuple(values.values()))
+
+
+def test_twice_the_disconnected_rules_take_about_twice_the_work(world):
+    """Comparing every pair of rules takes four times the work, and half a minute at 10,000 rules."""
+    rule, old, new = _left_behind(world)
+    db = get_db()
+    [rule_row] = db.execute("SELECT * FROM event_rules WHERE id=?", (rule["id"],))
+    [old_row] = db.execute("SELECT * FROM automation_schedules WHERE id=?", (old,))
+    [new_row] = db.execute("SELECT * FROM automation_schedules WHERE id=?", (new,))
+    work: list[int] = []
+
+    def count() -> int:
+        work[-1] += 1
+        return 0
+
+    try:
+        for start, end in ((1, 300), (300, 600)):
+            for n in range(start, end):
+                _clone(db, "automation_schedules", old_row, id=f"old{n}", script_path=f"/{n}.sh")
+                _clone(db, "automation_schedules", new_row, id=f"new{n}", script_path=f"/{n}.sh")
+                _clone(db, "event_rules", rule_row, id=f"rule{n}", script_id=f"old{n}")
+            work.append(0)
+            db.set_progress_handler(count, 100)
+            assert len(db.execute(notice._DISCONNECTED).fetchall()) == end
+            db.set_progress_handler(None, 0)
     finally:
         db.close()
-    assert plan and not [step for step in plan if "CORRELATED" in step]
+    assert work[1] < 3 * work[0], work
 
 
 def test_a_failed_pass_is_logged_and_does_not_stop_the_start(monkeypatch):

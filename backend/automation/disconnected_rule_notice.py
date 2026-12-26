@@ -36,7 +36,7 @@ _NEXT = (
 
 #: Each enabled rule whose script registration can't run while a later one of the same file, by the same
 #: owner, can (``rule_actions.check_script`` takes the same two states), unless it was made again for that
-#: one. Reads each table a fixed number of times, however many rules are disconnected.
+#: one. A join, not NOT IN: that walks its whole list again for each rule not made again.
 _DISCONNECTED = """
     WITH runnable AS MATERIALIZED (
         SELECT id, thread_id, script_path, created_at,
@@ -53,12 +53,15 @@ _DISCONNECTED = """
                AND new.age=1 AND new.created_at>old.created_at
          WHERE r.action='run_script' AND r.enabled=1 AND r.origin NOT LIKE 'rule_set:%'
            AND old.state<>'active'
+    ), made_again AS MATERIALIZED (
+        SELECT created_by, script_id, connector, event_type, "match" AS tests
+          FROM event_rules WHERE action='run_script' AND enabled=1
     )
-    SELECT * FROM left_behind
-     WHERE (created_by, new_script_id, connector, event_type, tests) NOT IN (
-           SELECT created_by, script_id, connector, event_type, "match" FROM event_rules
-            WHERE action='run_script' AND enabled=1 AND script_id IS NOT NULL)
-     ORDER BY created_by, id
+    SELECT l.* FROM left_behind l
+      LEFT JOIN made_again m ON m.script_id=l.new_script_id AND m.created_by=l.created_by
+           AND m.connector=l.connector AND m.event_type=l.event_type AND m.tests=l.tests
+     WHERE m.script_id IS NULL
+     ORDER BY l.created_by, l.id
 """
 
 
@@ -91,7 +94,10 @@ def _tell(db: sqlite3.Connection, owner: str, rows: list[sqlite3.Row]) -> bool:
 
 
 def tell_owners_of_disconnected_rules(*, db: sqlite3.Connection | None = None) -> int:
-    """Tell each agent not yet told; return how many were."""
+    """Tell each agent not yet told; return how many were.
+
+    One agent whose message can't be saved is logged and tried again at the next start; the rest are still told.
+    """
     connection = db or get_db()
     try:
         rows = connection.execute(_DISCONNECTED).fetchall()
@@ -100,8 +106,11 @@ def tell_owners_of_disconnected_rules(*, db: sqlite3.Connection | None = None) -
             connection.close()
     told = 0
     for owner, owned in groupby(rows, key=lambda row: str(row["created_by"])):
-        with write_transaction(db, scope="tell_owner_of_disconnected_rules") as connection:
-            told += _tell(connection, owner, list(owned))
+        try:
+            with write_transaction(db, scope="tell_owner_of_disconnected_rules") as connection:
+                told += _tell(connection, owner, list(owned))
+        except Exception:
+            logger.exception("disconnected event rules: could not tell agent {}; tried again at the next start", owner)
     if told:
         logger.info("disconnected event rules: told {} agent(s)", told)
     return told
