@@ -452,6 +452,35 @@ def test_launcher_shared_ownership_fixtures(tmp_path, fixture, self_identity):
         assert "refused to start:" in log
 
 
+@pytest.mark.parametrize("owned", [True, False])
+def test_launcher_logs_the_top_level_spawn_type_without_changing_ownership(tmp_path, owned):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
+    program = str(launcher) if owned else "/foreign/service"
+    job = (
+        "ai.corsia.service = {\n"
+        f" program = {program}\n"
+        " spawn type = interactive (4)\n"
+        " event triggers => {\n"
+        "  spawn type = nested (0)\n"
+        " }\n"
+        "}\n"
+    )
+    fake = tmp_path / "spawn-type-launchctl"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        " list) printf '123 0 ai.corsia.service\\n' ;;\n"
+        f" print) printf '%s' {shlex.quote(job)} ;;\n"
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    log = _launch(launcher, tmp_path / "state", env={"CORSIA_TEST_LAUNCHCTL": str(fake)})
+    assert "spawn type = interactive (4)" in log.splitlines()
+    assert "spawn type = nested" not in log
+    assert ("ARGS=" in log) is owned
+    assert ("refused to start:" in log) is not owned
+
+
 @pytest.mark.parametrize("details", ["state = first registration", "program = /foreign/service"])
 def test_launcher_parses_inherited_xpc_when_parent_is_not_launchd(tmp_path, details):
     launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
