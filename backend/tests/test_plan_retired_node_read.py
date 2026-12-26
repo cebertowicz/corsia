@@ -11,6 +11,9 @@ The read now serves any archived node from its durable row: its fields, its
 events, and a display that says what happened to it. Only closed nodes gained a
 new outcome, but serving closed alone would make "archived" a special case of
 itself, so every retirement reads the same way.
+
+A task sent back for changes, and whatever sits beneath it, is in no live view either,
+while the full listing with finished work still returns its id (#3748).
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ from infra.schema import SCHEMA_SQL
 from plans import archival, service
 from plans import operator_display_state
 from plans.boundary import PlanActor, mutate
-from plans.current import read_current_status
+from plans.current import read_current_plan, read_current_status
+from tests.plan_review_helpers import submit_review_evidence
 from tests.test_attention_queue import _mid, _seed, raise_decision  # noqa: F401
 
 OWNER = PlanActor("root", "user-1", "project-1")
@@ -128,6 +132,74 @@ def test_an_archived_settled_node_keeps_its_settled_outcome(db):
     detail = _read(db, node.id)
 
     assert detail["display"] == {"label_key": "finished", "tone_key": "failed"}
+
+
+def _submitted(db, plan_id: str, title: str):
+    """A piece of work up for review, with its one finished step beneath it."""
+    node = service.add_node(plan_id, kind="phase", title=title, acceptance_criteria="Done", db=db)
+    beneath = service.add_node(
+        plan_id, kind="task", title=f"{title}, first part", acceptance_criteria="Done",
+        parent_id=node.id, db=db,
+    )
+    for step in (beneath, node):
+        service.transition_node(step.id, "active", actor_id="root", db=db)
+        submit_review_evidence(step.id, db=db, actor_id="root")
+        if step is beneath:
+            service.transition_node(
+                step.id, "accepted", actor_id="root", verification_result="passed",
+                verified_by="root", db=db,
+            )
+    db.commit()
+    return node, beneath
+
+
+def _send_back(db, plan_id: str, node_id: str, feedback: str) -> None:
+    _mutate(db, plan_id, "reject", {
+        "node_id": node_id, "feedback": feedback, "expected_revision": _revision(db, node_id),
+    })
+    db.commit()
+
+
+def test_every_row_the_full_listing_returns_can_be_read(db):
+    plan = _plan(db)
+    node, beneath = _submitted(db, plan.id, "Draft")
+    _send_back(db, plan.id, node.id, "Shorten it")
+    _task(db, plan.id, "Open")
+
+    page = read_current_plan(actor=OWNER, include_folded=True, db=db)
+    listed = [row["id"] for row in page["nodes"]]
+
+    assert page["omitted_count"] == 0
+    assert {node.id, beneath.id} < set(listed) and len(listed) == 4
+    assert [_read(db, node_id)["id"] for node_id in listed] == listed
+
+
+def test_a_sent_back_step_reads_back_with_its_feedback_and_what_it_took(db):
+    plan = _plan(db)
+    node, beneath = _submitted(db, plan.id, "Draft")
+    for step, minutes in ((node, 5), (beneath, 2)):
+        db.execute(
+            """INSERT INTO active_turns
+               (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch,
+                plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role)
+               VALUES (?,'root',0,'test/model','completed','2026-09-12T10:00:00+00:00',?,'boot',
+                       ?,?,?,?,'execution')""",
+            (f"turn-{step.id}", f"2026-09-12T10:0{minutes}:00+00:00", plan.id, step.id,
+             f"attempt-{step.id}", step.id),
+        )
+    _send_back(db, plan.id, node.id, "Shorten it")
+
+    detail = _read(db, node.id)
+
+    assert detail["state"] == "closed"
+    assert detail["archived_at"] is None
+    assert detail["display"] == {"label_key": "finished", "tone_key": "closed"}
+    rejected = next(event for event in detail["events"] if event["event"] == "review_rejected")
+    assert rejected["payload"]["feedback"] == "Shorten it"
+    assert detail["execution_time"]["seconds"] == 300
+    assert detail["node_cost"]["own"]["execution"] == detail["execution_time"]
+    assert _read(db, beneath.id)["execution_time"]["seconds"] == 120
+    assert _read(db, beneath.id)["display"] == {"label_key": "finished", "tone_key": "complete"}
 
 
 def test_a_live_node_reads_exactly_as_it_did(db):

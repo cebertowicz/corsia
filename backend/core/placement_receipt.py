@@ -55,8 +55,8 @@ def verify(
             "with verdict trial, which writes the file and opens the review"
         )
     if not _delivered(db, thread_id, path, workspace, skills):
-        raise NotThere(
-            f"{path.relative_to(workspace)} is not delivered to this thread; "
+        raise NotThere(  # names what was given: a link may lead to a file this agent can't open
+            f"{destination} is not delivered to this thread; "
             "name its bootloader, a context file or skill it loads, or its "
             "agent reference"
         )
@@ -130,15 +130,18 @@ def _delivered(
     when a context-source loader that reaches this thread loads it
     (``classify_context_source``). The agent reference has no loader: the
     roster entry's reference directory, as ``thread_place`` reads it, is what
-    the agent is pointed at, so a Markdown file directly in it counts.
+    the agent is pointed at, so a Markdown file directly in it counts, unless a
+    link leads there to a file the agent can't open.
     """
+    from core.context_links import closed_links
     from core.context_source_paths import classify_context_source
     from core.placement_answer import thread_place
 
     place = thread_place(db, thread_id)
     reference = place.reference_dir
-    if reference is not None and path.parent == reference.resolve():
-        return path.suffix == ".md"
+    if place.tray is not None and reference is not None and path.parent == reference.resolve():
+        return path.suffix == ".md" and not closed_links(
+            [reference / path.name], root=place.tray.parent.parent, thread_id=thread_id, db=db)
     if any(row.path.resolve() == path for row in skills.offered):
         return True
     reaches = {

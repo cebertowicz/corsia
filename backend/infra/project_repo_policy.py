@@ -958,8 +958,8 @@ def list_registered_repo_policies(
 ) -> list[RepoPolicy]:
     """Return live policies scoped by project or by a contained path before coalescing."""
     workspace = workspace or WORKSPACE
-    owns_connection = db is None
     connection = db or get_db()
+    owns_connection = db is None and not connection.in_transaction  # closing rolls back a caller's open write
     try:
         try:
             where = " WHERE p.id = ?" if project_id is not None else ""

@@ -10,7 +10,9 @@ import pytest
 
 from host_access import browser_ports
 from host_access.browser_chrome import ChromeProcess
-from tests.browser_restricted_ports_fixture import assert_restricted_routes, listener_pair
+from tests.browser_restricted_ports_fixture import (
+    assert_restricted_routes, assert_waiting, listener_pair, waiting_port,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get('CORSIA_NATIVE_BROWSER_TEST') != '1', reason='explicit native-browser job only',
@@ -31,6 +33,29 @@ def _reserve_test_controls():
         for listener in held:
             listener.close()
         raise
+
+
+async def test_a_browser_starts_on_the_port_a_closed_one_left_waiting(tmp_path, monkeypatch):
+    """With no free port at all, the second Chrome has to listen on the one the first Chrome's exit left waiting."""
+    executable = Path(os.environ['CORSIA_NATIVE_CHROME_BINARY']).resolve(strict=True)
+
+    async def start_and_close(number, ports):
+        monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', ports)
+        chrome = await ChromeProcess.launch(str(executable), profile=str(tmp_path / 'chrome-profile'),
+                                            headless=True, ua=None, record=(tmp_path, f'session{number:06d}'))
+        try:
+            assert (chrome.cdp_port, chrome.stream_port) == ports  # Chrome's own port is the first
+            assert chrome.endpoint.startswith(f'ws://127.0.0.1:{ports[0]}/')
+        finally:
+            await chrome.close()
+
+    pair = _reserve_test_controls()
+    ports = tuple(listener.getsockname()[1] for listener in pair)
+    for listener in pair:
+        listener.close()
+    await start_and_close(1, ports)
+    assert_waiting(ports[0])
+    await start_and_close(2, (ports[0], waiting_port()))
 
 
 async def test_chrome_restricted_ports_refuse_all_page_routes(tmp_path, monkeypatch):

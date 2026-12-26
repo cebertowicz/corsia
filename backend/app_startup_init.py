@@ -28,9 +28,9 @@ def initialize_startup(logger) -> None:
         directory.mkdir(parents=True, exist_ok=True)
     phase_started = time.monotonic()
     logger.info("startup phase: database initialization started")
-    init_db()
-    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS.
-    logger.info("startup phase: database opened in {:.1f}s", time.monotonic() - phase_started)
+    steps = init_db()
+    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS and StepTimes.
+    logger.info("startup phase: database opened in {:.1f}s ({})", time.monotonic() - phase_started, steps)
     heal_moved_state_paths()
     repair_moved_projections()
     repair_worker_start_dirs()
@@ -49,6 +49,7 @@ def initialize_startup(logger) -> None:
     recover_interrupted_relocations()
     recover_interrupted_held_replies()
     sweep_owed_status()
+    _tell_agents_of_withdrawn_questions(logger)
     initialize_workspace(WORKSPACE, logger)
     _hand_priorities_to_person(WORKSPACE, logger)
     # Before the owner pass: handing a released file over counts as touching its row, so a row the
@@ -56,6 +57,16 @@ def initialize_startup(logger) -> None:
     _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
     _correct_instruction_owners(WORKSPACE, logger)
+
+
+def _tell_agents_of_withdrawn_questions(logger) -> None:
+    """Tell agents of questions lost to a send-back before #3966 was fixed; on error, retry at the next start."""
+    from plans import public as plans
+
+    try:
+        plans.tell_agents_of_withdrawn_questions()
+    except Exception:
+        logger.exception("withdrawn question notice failed; it runs again at the next start")
 
 
 def _correct_instruction_owners(workspace, logger) -> None:

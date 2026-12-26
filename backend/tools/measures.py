@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -53,35 +52,21 @@ def _read_declaration(path: str) -> tuple[Path, str]:
     return target, target.read_text(encoding="utf-8")
 
 
-_KPI_PERIOD_FIELDS = ("period", "value", "n", "unknown", "status", "reason", "partial")
-
-
-def _kpi_summary(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Trim the agent KPI read to each KPI's current and last completed period."""
-    def trim(period: dict[str, Any]) -> dict[str, Any]:
-        return {key: period[key] for key in _KPI_PERIOD_FIELDS if key in period}
-
-    return [{"name": item["name"], "definition_version": item["definition_version"], "workflow": item["workflow"],
-             "current": trim(item["periods"][-1]), "last_complete": trim(item["periods"][-2])}
-            for item in result["kpis"]]
-
-
 def _own_kpis_read(user_id: str, thread_id: str, grain) -> list[dict[str, Any]]:
     """The read and its trim. The bulk lane here and a helper process both run this."""
-    from api.measurement_agent_kpis import read_own
+    from api.measurement_agent_kpis import read_own, short_kpis
 
-    return _kpi_summary(read_own(user_id, thread_id, grain))
+    return short_kpis(read_own(user_id, thread_id, grain))
 
 
 async def _own_kpis(user_id: str, thread_id: str) -> list[dict[str, Any]] | str:
     from fastapi import HTTPException
 
+    from api.measurement_agent_kpis import short_grain
     from api.measurement_scope import resolve_grain
 
     try:
-        weeks = resolve_grain("weeks", "UTC")
-        # Only the two periods the summary keeps are read: the last complete week and the current one.
-        grain = replace(weeks, periods=weeks.periods[-1:], starts=weeks.starts[-2:])
+        grain = short_grain(resolve_grain("weeks", "UTC"))
         pooled = await _own_kpis_in_helper(user_id, thread_id, grain)
         if pooled is not None:
             return pooled
@@ -135,7 +120,7 @@ class MeasureSyncTool(Tool):
                 "whose own skill it is, or the `owner:` under `workflow:` in its corsia.yaml. Agent-level "
                 "measures go in your own thread folder. `path` is relative to the CORSIA workspace root, so a "
                 "project agent passes projects/<project>/.threads/<id>/measures.yaml. Validates names, "
-                "attributes, KPIs and views, then returns each item as added, changed, unchanged or removed, "
+                "attributes, KPIs and views, then returns each item as added, changed, moved, unchanged or removed, "
                 "plus a namespace_takeover list when it retired a departed holder's live events. For a duration, "
                 "an event may declare since: {event: <start event>, on: <shared attribute or map>, "
                 "as: <declared num or count attribute>}. Both join attributes must be declared; a map uses "
