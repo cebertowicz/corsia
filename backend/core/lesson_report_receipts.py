@@ -7,7 +7,7 @@ from typing import Any
 
 from core.guidance_manifest import SKILLS_INDEX_SOURCE_ID
 from core import lesson_report_offers as offers
-from core.lesson_report_sql import json_row_chunk_lists, json_row_chunks
+from core.lesson_report_sql import json_row_chunks
 
 
 _USAGE_SQL = """
@@ -94,10 +94,11 @@ def _identities(lessons: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 
 def _classify_groups(groups: list[dict[str, Any]], entries: dict[Any, Any]):
-    """Classify each distinct manifest once: its offered identities, period reasons and earliest calls."""
+    """Classify each distinct manifest once: its offered identities, its period reasons, and each
+    identity's earliest call with the identity's row of that call's manifest."""
     identities: list[list[Any]] = []
     reasoned: list[tuple[str, str, int]] = []
-    earliest: dict[tuple[str, str], tuple[str, str]] = {}
+    earliest: dict[tuple[str, str], tuple[tuple[str, str], list[Any]]] = {}
     period_calls = 0
     for group in groups:
         period_calls += group["period_calls"] or 0
@@ -108,10 +109,11 @@ def _classify_groups(groups: list[dict[str, Any]], entries: dict[Any, Any]):
             continue
         first = tuple(group["first_call"].split("\x1f", 1))
         for order, identity in enumerate(_identities(lessons or [])):
-            identities.append([group["manifest_id"], order, *identity])
+            row = [group["manifest_id"], order, *identity]
+            identities.append(row)
             # An identity's retained offer is its earliest call over every manifest carrying it.
-            if identity not in earliest or first < earliest[identity]:
-                earliest[identity] = first
+            if identity not in earliest or first < earliest[identity][0]:
+                earliest[identity] = first, row
     return identities, reasoned, earliest, period_calls
 
 
@@ -151,19 +153,17 @@ def read_offer_evidence(
         period_calls += chunk_calls
         for _first, reason, count in sorted(reasoned):
             period_reasons[reason] = period_reasons.get(reason, 0) + count
-        if not identities:
-            continue
         all_identities.update({(row[0], row[1]): row for row in identities})
-        # Only those earliest calls are read, to build the retained offers.
-        calls = json.dumps(sorted({call_id for _created_at, call_id in earliest.values()}))
-        for rows in json_row_chunk_lists(
-            db, offers.CALLS_SQL, (calls, json.dumps(identities), json.dumps(list(chunk)), user_id),
+        # A retained offer needs only its earliest call and its own row of that call's manifest. The
+        # group's other identities would be parsed and joined just to be thrown away.
+        missing = [found for identity, found in earliest.items() if identity not in retained]
+        calls = json.dumps(sorted({call_id for (_created_at, call_id), _row in missing}))
+        for offer in json_row_chunks(
+            db, offers.CALLS_SQL,
+            (calls, json.dumps([row for _first, row in missing]), json.dumps(list(chunk)), user_id),
             offers.FIELDS, offers.ORDER,
         ):
-            for offer in rows:
-                identity = offer["id"], offer["version"]
-                if offer["usage_id"] == earliest[identity][1]:
-                    retained.setdefault(identity, offer)
+            retained[offer["id"], offer["version"]] = offer
     period_offers = offers.DeferredOffers(list(owners), list(all_identities.values()), user_id, from_ts, to_ts)
     period_offers.collect(db, cancellation_event=cancellation_event)
     return {"retained": list(retained.values()), "period": {"offers": period_offers,
