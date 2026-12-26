@@ -130,16 +130,18 @@ def mutate(
             db, plan_id=plan_id, mutation_id=mutation_id, actor_id=actor.audit_id,
             operation=operation, fingerprint=fingerprint,
         )
-        if replay is not None:
-            result = replay
-        else:
+        result = replay or {}
+        if replay is None:
             with span("dispatch"):
                 result = _authorize_and_dispatch(
                     db, plan_id, operation, params, actor, provenance, plan, workflow_version, workflow_steps,
                 )
+        if actor.kind == "thread":  # before it is stored, so a retry repeats it
+            from plans.withheld_projection import edit_reply
+            result = edit_reply(result, operation=operation, params=params, recipient=actor.audit_id, plan=plan, db=db)
+        if replay is None:
             receipts.record(
-                db, plan_id=plan_id, mutation_id=mutation_id,
-                actor_id=actor.audit_id, operation=operation,
+                db, plan_id=plan_id, mutation_id=mutation_id, actor_id=actor.audit_id, operation=operation,
                 fingerprint=fingerprint, result=result,
             )
             changed = True
@@ -162,7 +164,6 @@ def mutate(
             drives=drives,
         )
     return notifications.DeferredMutation(result, ())
-
 
 
 def _required_mutation_id(value: str) -> str:
@@ -286,7 +287,6 @@ def authorize_thread_owner(db, owner_id: str, actor: PlanActor) -> None:
         if get_corsia_agent(db=db) == actor.thread_id:
             return
         raise PermissionError("plan is outside the current project scope")
-
 
 
 def _authorize_thread_mutation_owner(

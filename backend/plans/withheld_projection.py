@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime
 import json
+import re
 from typing import Any
 
 from infra.local_only import reads_on_cloud
@@ -14,7 +15,7 @@ from infra.project_fence import (
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
 from prompts.plan_local_only_chat import DELETED_CHAT, DELETED_CHAT_WAITS, LOCAL_ONLY_CHAT_WAITS
-from prompts.plan_tools import condition_text
+from prompts.plan_tools import HAS_CHILDREN, condition_text
 
 # These keys carry plan vocabulary rather than free-form text. Everything else
 # is withheld unless it is an identifier or a timestamp.
@@ -24,21 +25,23 @@ _STATES = frozenset({
     "awaiting_user",  # an approval's, in Activity
 })
 _ENUM_VALUES = {
-    **{key: _STATES for key in ("state", "prior_state", "new_state")},
+    **{key: _STATES for key in ("state", "prior_state", "new_state", "selected_node_state")},
     "status": _STATES | {"complete", "in_progress", "partial"},  # the last three are a cost's
     "kind": frozenset({"phase", "track", "task", "paused", "blocked", "waiting", "thread", "project_scope", "workspace_scope", "user", "external", "system", "human_review", "human_decision", "parent_agent"}),
     **{key: frozenset({"thread", "project_scope", "workspace_scope", "user", "external", "system"})
        for key in ("owner_kind", "held_by")},
-    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review", "terminal"}),
+    "condition": frozenset({"running", "waiting", "blocked", "paused", "ready", "review", "terminal",
+                            "executor_selected"}),  # a conflict's: another task holds the slot
     "condition_type": frozenset({"deadline", "dependency", "event", "milestone"}),
     "type": frozenset({"deadline", "dependency", "event", "milestone"}),
-    "label_key": frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"}),
+    **{key: frozenset({"working", "needs_you", "needs_agent_input", "waiting", "finished"})
+       for key in ("label_key", "label")},  # a status row's name for it is label
     "tone_key": frozenset({"active", "human-review", "waiting", "complete", "failed", "closed"}),
     "liveness": frozenset({"idle", "advancing", "waiting", "blocked", "paused", "needs-review"}),
     "assignee": frozenset({"user", "coordinator", "subagent"}),
     "size": frozenset({"XS", "S", "M", "L", "XL", "XXL", "unknown"}),
     "section": frozenset({"current", "recent", "later"}),
-    "severity": frozenset({"idle", "moving", "waiting", "blocked"}),
+    "severity": frozenset({"idle", "moving", "waiting", "blocked", "needs_input", "not_moving", "paused", "ready"}),
     "spawn_kind": frozenset({"delegated", "claude-code", "codex", "native"}),
 }
 # A page cursor and the reads a projection offers are built from ids and offsets,
@@ -46,6 +49,8 @@ _ENUM_VALUES = {
 _PAGING_KEYS = READ_KEYS | {"cursor", "next_cursor"}
 # Ids under names that don't say so.
 _ID_KEYS = frozenset({"id", "ranked_by", "written_by", "unmet_dependencies", "attention_path"})
+#: The ids CORSIA makes: a UUID, whole or its first 8 or 12 characters, or its 32 digits.
+_GENERATED_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{3}|-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})?")
 
 
 def _timestamp(key: str, value: str) -> bool:
@@ -62,11 +67,16 @@ def _timestamp(key: str, value: str) -> bool:
 def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> Any:
     """Keep structural facts; unknown string fields are withheld by default, ``words`` in their place."""
     if isinstance(value, dict):
-        return {k: project(v, k, words=words) for k, v in value.items()}
+        shown = {k: project(v, k, words=words) for k, v in value.items()}
+        if value.get("owner_kind") == "external" and value.get("owner_id"):
+            shown["owner_id"] = words  # someone outside CORSIA has no id it made
+        return shown
     if isinstance(value, (list, tuple)):
         return [project(item, key, words=words) for item in value]
     if isinstance(value, str):
         if key == "external_id":  # a document's is its file path, so it goes with the title
+            return words
+        if key == "owner_id" and not _GENERATED_ID.fullmatch(value):  # a blocker's can be a typed name
             return words
         if (key in _ID_KEYS or key.endswith(("_id", "_ids")) or key in _PAGING_KEYS
                 or value in _ENUM_VALUES.get(key, ()) or _timestamp(key, value)):
@@ -303,36 +313,49 @@ def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, 
                 node["execution"]["primary_reason"] = stand_in
 
 
-def admission_result(result: dict, *, recipient: str, plan_id: str, db) -> None:
-    """Project foreign dependency reasons in a mutation's admission result."""
-    execution = result.get("admission")
-    if not isinstance(execution, dict):
-        return
-    row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
-    owner = row["owner_id"] if row is not None and row["owner_kind"] == "thread" else None
-    dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=owner, db=db)
+def edit_reply(result: dict, *, operation: str, params: dict, recipient: str, plan, db) -> dict:
+    """The reply to recipient's own plan edit, by the rule its plan read follows.
+
+    An add or insert into another agent's plan answers with what its sender wrote, so that is kept.
+    """
+    if not withheld_projects(recipient, db=db):
+        return result
+    if operation not in {"add", "insert"}:
+        result = for_thread(result, recipient=recipient, owner=plan["owner_id"], db=db)
+    if isinstance(execution := result.get("admission"), dict):
+        dependencies({"nodes": [{"execution": execution}]}, recipient=recipient, plan_owner=plan["owner_id"], db=db)
+    if isinstance(block := result.get("next"), dict):
+        wake_next(block, recipient=recipient, plan_id=plan["id"], db=db, named=params.get("next_node_id"))
+    return result
 
 
-def wake_next(block: dict, *, recipient: str, plan_id: str, db, sent: bool = False) -> dict:
+def wake_next(
+    block: dict, *, recipient: str, plan_id: str, db, sent: bool = False, named: str | None = None,
+) -> dict:
     """Remove prerequisite reasons the recipient may not have from its next-work block.
 
     ``sent`` is a block inside a notice (``notice_words``); otherwise it answers the reader's own call.
+    ``named`` is the task that call asked to start next: when it could not, the block says what it waits on.
     """
     from plans import admission
+    from plans.close_next_refusals import NOT_READY
 
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is not None and row["owner_kind"] == "thread" and fences_thread(db, recipient, row["owner_id"]):
         return block  # The wake writer projects the entire source plan.
-    waits = [(item, admission.project(item["id"], db=db)) for item in block.get("open_tasks", [])
+    waits = [(item, "wait", admission.project(item["id"], db=db)) for item in block.get("open_tasks", [])
              if item.get("id") and item.get("wait")]
-    reasons = [execution["primary_reason"] for _item, execution in waits]
-    dependencies({"nodes": [{"execution": execution} for _item, execution in waits]},
+    refused = block.get("named") or {}
+    if named and refused.get("refusal") == NOT_READY and refused["reason"] != HAS_CHILDREN:
+        waits.append((refused, "reason", admission.project(named.strip(), db=db)))
+    reasons = [execution["primary_reason"] for _item, _key, execution in waits]
+    dependencies({"nodes": [{"execution": execution} for _item, _key, execution in waits]},
                  recipient=recipient, plan_owner=recipient, db=db, sent=sent)
-    for (item, execution), reason in zip(waits, reasons, strict=True):
+    for (item, key, execution), reason in zip(waits, reasons, strict=True):
         stand_in = execution["primary_reason"]
         if stand_in != reason:
-            item["wait"] = (stand_in if stand_in == WITHHELD_LOCAL_ONLY
-                            else condition_text(execution["condition"], stand_in))
+            item[key] = (stand_in if stand_in == WITHHELD_LOCAL_ONLY
+                         else condition_text(execution["condition"], stand_in))
     return block
 
 

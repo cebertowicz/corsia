@@ -61,9 +61,8 @@ from plans.withheld_answers import (
     envelope as withheld_envelope, of_plan as withheld_plan_part, thread_states as withheld_thread_states,
 )
 from plans.withheld_projection import (
-    DocumentWords, Withheld, admission_result as withhold_admission, for_activity as withhold_for_activity,
-    for_plan as withhold_for_plan, for_thread as withhold_for_thread, owners_of_asks as asks_plan_owners,
-    project as project_withheld, wake_next as withhold_next,
+    DocumentWords, Withheld, for_activity as withhold_for_activity, for_plan as withhold_for_plan,
+    for_thread as withhold_for_thread, owners_of_asks as asks_plan_owners, project as project_withheld,
 )
 from plans.decision_authz import resolve as resolve_decision
 from plans.decisions import (
