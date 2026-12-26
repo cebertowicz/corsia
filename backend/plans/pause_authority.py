@@ -80,8 +80,9 @@ def waits_on_resume(db, plan, projected) -> bool:
     Paused together, a worker left with only work it set aside has stopped, and
     its parent reads that in its next digest (#5025). One that still has work it
     can do has not stopped: the resume restarts it, unless it was idle when the
-    pause arrived (#5104). Nor has one whose step is with a helper the resume
-    restarts. A pause on the worker alone is not lifted by its parent, and the
+    pause arrived (#5104). Nor has one whose step is with a helper this pause
+    stopped too: it waits on that helper, as it does with nothing paused. A
+    pause on the worker alone is not lifted by its parent, and the
     news would start a Turn of a parent still running, so that parent is not
     told, then or at the resume (#5105).
     """
@@ -95,16 +96,16 @@ def waits_on_resume(db, plan, projected) -> bool:
     if parent is None:
         return True
     actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
-    return bool(actionable) or _helper_resumes(db, projected)
+    return bool(actionable) or _with_a_helper(db, projected)
 
 
-def _helper_resumes(db, projected) -> bool:
-    """Whether a step is with a helper the resume restarts, or one waiting on such a helper.
+def _with_a_helper(db, projected) -> bool:
+    """Whether a step is with a helper that a pause above it stopped, not one of its own.
 
-    The resume starts nothing for a helper with a pause of its own, one that was
-    not working when the pause arrived, or one with no work left that it can do.
+    What that helper was doing makes no difference. An idle one is still what the
+    step waits on, and the return of a finished one is taken after the resume,
+    which wakes the worker.
     """
-    from plans import projections
     from plans.lifecycle import cascade_paused
     from plans.wait_causes import DELEGATED_CHILD_PAUSED
 
@@ -118,16 +119,9 @@ def _helper_resumes(db, projected) -> bool:
         return False
     marks = ",".join("?" for _ in helpers)
     rows = db.execute(
-        f"SELECT * FROM plans WHERE owner_kind='thread' AND owner_id IN ({marks})", helpers,
+        f"SELECT id FROM plans WHERE owner_kind='thread' AND owner_id IN ({marks})", helpers,
     ).fetchall()
-    quiet = cascade_paused(db, [str(row["id"]) for row in rows])
-    for plan in rows:
-        if str(plan["id"]) not in quiet:
-            continue
-        actionable, below = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
-        if (actionable and not quiet[str(plan["id"])]) or _helper_resumes(db, below):
-            return True
-    return False
+    return bool(cascade_paused(db, [str(row["id"]) for row in rows]))
 
 
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:

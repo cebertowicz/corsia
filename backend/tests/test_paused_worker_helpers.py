@@ -1,7 +1,8 @@
 """A worker stops inside a pause while one of its steps is with a helper of its own (#5025).
 
-The stop is news for its parent exactly when the resume starts none of them. Each case
-resumes and looks, so what the parent is told can't drift from what the resume does.
+It waits on that helper, whatever the helper is doing, as it does with nothing paused.
+Each case is also stopped just before the pause, so the pause can't change what the
+parent is told.
 """
 
 from __future__ import annotations
@@ -9,8 +10,9 @@ from __future__ import annotations
 import pytest
 
 from automation import plan_liveness
-from plans import later_fields, mutations, service
+from plans import delegation, later_fields, mutations, service
 from tests.child_parent_notice_helpers import begin_worker_turn, delegated, seeded_db, wakes
+from tests.plan_execution_helpers import agent_watch
 from tests.test_paused_agent_news import _change, _worker_news
 
 
@@ -26,51 +28,77 @@ def _hand_to(db, plan, thread: str, *, spawned_by: str):
     return handed, helper_plan, part
 
 
+def _set_aside(db, node, thread: str) -> None:
+    later_fields.flip(db, node.id, later=True, reason="Not now", actor_id=thread, provenance="test")
+
+
 def _working(db, thread: str) -> None:
     """Between Turns with work to do: the state a pause stops and a resume restores."""
     plan_liveness.on_turn_complete(thread, db=db)
     assert plan_liveness.wake_for(thread, db)["status"] == plan_liveness.ARMED
 
 
-@pytest.mark.parametrize(("helper", "restarts"), [
-    ("working", True),
-    ("working_on_a_step_set_aside", True),
-    ("waiting_on_a_working_helper", True),
-    ("not_working", False),
-    ("finished_before_the_pause", False),
-    ("finished_during_the_pause", False),
-    ("paused_on_its_own", False),
+def _told(db) -> int:
+    """How many times the parent was told that its worker stopped."""
+    return len([row for row in wakes(db) if ":child_stopped_open:" in str(row["id"])])
+
+
+@pytest.mark.parametrize("order", ["stopped_before_the_pause", "stopped_during_it"])
+@pytest.mark.parametrize(("helper", "told"), [
+    ("working", 0),
+    ("working_on_a_step_set_aside", 0),
+    ("waiting_on_a_working_helper_it_set_aside", 0),
+    ("waiting_for_a_date", 0),
+    ("not_working", 0),
+    ("paused_on_its_own", 1),
 ])
-def test_the_parent_hears_of_the_stop_unless_the_resume_restarts_a_helper(helper, restarts) -> None:
+def test_the_pause_does_not_change_whether_the_parent_hears_of_the_stop(helper, told, order) -> None:
     db = seeded_db()
     _step, plan, node = delegated(db)
     handed, helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker")
-    if helper == "waiting_on_a_working_helper":
+    if helper == "waiting_on_a_working_helper_it_set_aside":
         mutations.fail_node(part.id, actor_id="helper", db=db)
-        _hand_to(db, helper_plan, "second", spawned_by="helper")
+        second, _plan, _part = _hand_to(db, helper_plan, "second", spawned_by="helper")
         _working(db, "second")
-    elif helper == "finished_before_the_pause":
-        mutations.fail_node(part.id, actor_id="helper", db=db)
+        _set_aside(db, second, "helper")
+    elif helper == "waiting_for_a_date":
+        agent_watch(db, part.id)
     elif helper != "not_working":
         _working(db, "helper")
     if helper == "working_on_a_step_set_aside":
-        later_fields.flip(db, handed.id, later=True, reason="Not now", actor_id="worker", provenance="test")
+        _set_aside(db, handed, "worker")
     begin_worker_turn(db)
     db.commit()
     if helper == "paused_on_its_own":
         _change(db, "helper", "pause")
-    _change(db, "parent", "pause")
-    if helper == "finished_during_the_pause":
-        mutations.fail_node(part.id, actor_id="helper", db=db)
 
+    if order == "stopped_during_it":
+        _change(db, "parent", "pause")
     _worker_news(db, plan, node, "stopped_with_later")
     db.commit()
 
-    told = [row for row in wakes(db) if ":child_stopped_open:" in str(row["id"])]
+    assert _told(db) == told
+
+
+@pytest.mark.parametrize("finished", ["before_the_pause", "during_it"])
+def test_a_finished_helpers_return_restarts_the_worker_so_the_parent_is_not_told(finished) -> None:
+    """The return waits out the pause. The first look after the resume takes it and wakes the worker."""
+    db = seeded_db()
+    _step, plan, node = delegated(db)
+    handed, _helper_plan, part = _hand_to(db, plan, "helper", spawned_by="worker")
+    if finished == "before_the_pause":
+        mutations.fail_node(part.id, actor_id="helper", db=db)
+    begin_worker_turn(db)
+    db.commit()
+    _change(db, "parent", "pause")
+    if finished == "during_it":
+        mutations.fail_node(part.id, actor_id="helper", db=db)
+    _worker_news(db, plan, node, "stopped_with_later")
+    db.commit()
+
+    assert _told(db) == 0
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
     _change(db, "parent", "resume")
-    armed = [
-        thread for thread in ("worker", "helper", "second")
-        if (wake := plan_liveness.wake_for(thread, db)) and wake["status"] == plan_liveness.ARMED
-    ]
-    assert bool(armed) is restarts
-    assert len(told) == (0 if restarts else 1)
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == [handed.id]
+    returned = [row for row in wakes(db, "worker") if ":child_returned:" in str(row["id"])]
+    assert [row["delivery_state"] for row in returned] == ["queued"]
