@@ -6,9 +6,22 @@ name: Fixed in dev
 # `fixed-in-dev` and comments the merge SHA, leaving it open; on a push to
 # main it closes every labeled issue whose merge SHAs are all in main's
 # history. "Refs #N" never labels or closes.
+#
+# A merged pull request from a fork is handled on pull_request_target: on
+# pull_request its run can wait for approval and its token is read-only.
+# GitHub takes this file and the checkout for pull_request_target from the
+# default branch (main), so pull requests from this repository stay on
+# pull_request, which runs dev's copy. The job's `if` gives each merge one run.
+#
+# The write-scoped token is safe there because no pull request code is checked
+# out or run: the checkout names no ref, and the pull request's text reaches
+# the script only through environment variables. Keep it that way.
 
 on:
   pull_request:
+    types: [closed]
+    branches: [dev]
+  pull_request_target:
     types: [closed]
     branches: [dev]
   push:
@@ -19,13 +32,18 @@ permissions:
   issues: write
 
 concurrency:
-  group: fixed-in-dev-${{ github.event.pull_request.number || github.sha }}
+  # The event name keeps a fork's waiting pull_request run out of the way.
+  group: fixed-in-dev-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: false
 
 jobs:
   fixed-in-dev:
     name: Label fixed issues on dev merge, close them on main
-    if: github.event_name == 'push' || github.event.pull_request.merged == true
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged == true &&
+       (github.event_name == 'pull_request_target') ==
+       (github.event.pull_request.head.repo.full_name != github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
