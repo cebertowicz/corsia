@@ -16,8 +16,8 @@ the all-threads dump goes ahead and a later tick writes the block; a short silen
 (``OWN_STACK_QUIET_SECONDS``) is taken as its end and a later tick writes any rest. Where the handler cannot be
 set up or signalled, one line says so and the rest of the recorder works without it.
 When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
-written and, if not, why (resumed before the watcher's check, the watcher was still reading memory for an
-earlier stall, dumps used up, or the write failed).
+written and, if not, why (resumed before the watcher's check, the watcher was still reading memory and disk
+for an earlier stall, dumps used up, or the write failed).
 Right after each dump the same watcher writes a second block on the same fd: the ``TOP_MEMORY_LINES``
 programs holding the most resident memory, largest first, each with its memory in MB, its process id and
 the start of its name (never a command line, path, environment or user), and a header saying how many
@@ -26,6 +26,14 @@ alone: the error goes on one line and the recorder keeps running. The reading ha
 one can cost a stall that begins during it its dump; that stall's line says so. Every dump is bounded, the block being at most
 ``TOP_MEMORY_LINES`` lines plus one header, so ``MAX_DUMPS`` dumps add at most that much per launch and the
 service log rotates on top of it (infra.service_log_rotation). No database, no lock, no new process.
+A third block follows (macOS only, see infra.proc_rusage): the ``TOP_DISK_LINES`` programs that read the most
+from the disk and as many that wrote the most, between a reading of every process's counters just before the
+memory reading and another just after its block, named as there, under a header giving that window's length
+and how many processes could and could not be compared. A process that refuses either reading or appears in
+only one counts as not readable. The window is only as long as the memory reading and its write, not the
+stall. The first reading comes ahead of the memory reading, so it delays that block by its own length. A
+failure costs the disk block alone and is said in the record. To remove it: ``_disk_sample``, ``_disk_block``,
+their calls, ``disk_error``, ``TOP_DISK_LINES`` and ``proc_rusage.disk_bytes``.
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
 shutdown-scope count bump once the stall cause is named; the memory block goes with the module, since it
@@ -49,6 +57,8 @@ import time
 import psutil
 from loguru import logger
 
+from infra import proc_rusage
+
 # Basis: the slow-request line flags any request over 5 s, and the freezes this is meant to explain
 # ran 8-48 s, so 5 s catches every one of them; a lower bar would also dump ordinary 1-4 s hiccups.
 STALL_SECONDS = 5.0
@@ -64,6 +74,8 @@ MAX_DUMPS = 50
 # Basis: this is a shortlist to read next to the stacks, not a limit on what is measured; every process
 # is still read and counted, and 10 lines is what one can hold in mind while reading a freeze dump.
 TOP_MEMORY_LINES = 10
+# Basis: the same shortlist reasoning, halved because reads and writes each get their own list.
+TOP_DISK_LINES = 5
 # Basis: psutil swaps a name of 15 or more characters for the first word of the process's command line when
 # that starts with the same text, and a program can put anything there. The first 15 characters are always
 # the system's own short name, so nothing past them is written.
@@ -95,8 +107,9 @@ class _Beat:
 
     ``at`` is the loop's last stamp, ``dumped_for`` the stamp of the stall last dumped, and ``error``
     why writing a dump failed, which stops the watcher; the loop reports it on resume. ``memory_until`` is
-    when the last memory reading ended (infinite while one runs), and ``memory_error`` why its block could
-    not be written, which stops nothing. ``own_reader`` is the pipe the loop thread's own stack arrives on
+    when the last memory and disk reading ended (infinite while one runs), and ``memory_error`` and
+    ``disk_error`` why that block could not be written, which stops nothing. ``own_reader`` is the pipe the
+    loop thread's own stack arrives on
     (None when unavailable) and ``own_dump`` the number of the last dump that asked for it.
     """
 
@@ -107,6 +120,7 @@ class _Beat:
         self.error: str | None = None
         self.memory_until = -math.inf
         self.memory_error: str | None = None
+        self.disk_error: str | None = None
         self.own_reader: int | None = None
         self.own_dump = 0
 
@@ -180,6 +194,11 @@ def _write_own_stack(beat: _Beat, fd: int, *, just_asked: bool = False) -> None:
         _drop_own_stack(beat, fd, exc)
 
 
+def _program_name(process: psutil.Process) -> str:
+    """The only thing about a program the log gets besides numbers: see NAME_CHARS."""
+    return os.path.basename(process.name())[:NAME_CHARS]
+
+
 def _memory_block() -> bytes:
     """One block naming the programs holding the most resident memory, for the fd the dump went to.
 
@@ -191,7 +210,7 @@ def _memory_block() -> bytes:
     try:
         for process in psutil.process_iter():
             try:
-                name = os.path.basename(process.name())[:NAME_CHARS]
+                name = _program_name(process)
                 rows.append((process.memory_info().rss, process.pid, name))
             except (psutil.Error, OSError):
                 unreadable += 1
@@ -204,6 +223,58 @@ def _memory_block() -> bytes:
     except Exception as exc:
         # Only the type, never its message: a message can carry a path or a command line.
         return f"memory by program at this stall could not be read ({type(exc).__name__})\n".encode()
+
+
+# One reading of every process's disk counters: when it began, then pid -> (name, (read, written), or None
+# when refused), or the type name of the error that stopped the whole reading.
+_DiskSample = tuple[float, dict[int, tuple[str, tuple[int, int] | None]] | str]
+
+
+def _disk_sample() -> _DiskSample:
+    at = time.monotonic()
+    try:
+        programs: dict[int, tuple[str, tuple[int, int] | None]] = {}
+        for process in psutil.process_iter():
+            try:
+                programs[process.pid] = (_program_name(process), proc_rusage.disk_bytes(process.pid))
+            except (psutil.Error, OSError):
+                programs[process.pid] = ("", None)
+        return at, programs
+    except Exception as exc:
+        return at, type(exc).__name__  # Never its message, as in _memory_block.
+
+
+def _disk_block(before: _DiskSample, after: _DiskSample) -> bytes:
+    """One block naming the programs that read and wrote the most on the disk between two readings."""
+    try:
+        (started, first), (ended, second) = before, after
+        if isinstance(first, str) or isinstance(second, str):
+            error = first if isinstance(first, str) else second
+            return f"disk by program at this stall could not be read ({error})\n".encode()
+        rows: list[tuple[tuple[int, int], int, str]] = []  # (bytes read, bytes written), pid, name
+        unreadable = 0
+        for pid in first.keys() | second.keys():
+            name, start = first.get(pid, ("", None))
+            end_name, end = second.get(pid, ("", None))
+            if start is None or end is None or name != end_name:
+                unreadable += 1
+            else:
+                rows.append(((end[0] - start[0], end[1] - start[1]), pid, name))
+        lines = [
+            f"disk by program at this stall, over {ended - started:.2f} s "
+            f"({len(rows)} read, {unreadable} not readable):\n"
+        ]
+        for column, label in enumerate(("read", "written")):
+            top = sorted((row for row in rows if row[0][column] > 0), key=lambda row: row[0][column], reverse=True)
+            lines += [
+                f"  {label} {moved[column] / 1024 / 1024:.1f} MB  pid {pid}  {name!r}\n"
+                for moved, pid, name in top[:TOP_DISK_LINES]
+            ]
+        if len(lines) == 1:
+            lines.append("  no program read or wrote\n" if rows else "  no program could be compared\n")
+        return "".join(lines).encode()
+    except Exception as exc:
+        return f"disk by program at this stall could not be read ({type(exc).__name__})\n".encode()
 
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
@@ -228,13 +299,20 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
         except OSError as exc:
             beat.error = f"{type(exc).__name__}: {exc}"
             return
-        # After the stacks and on this thread, so the memory reading can never delay them.
+        # After the stacks and on this thread, so the memory and disk readings can never delay them.
         beat.memory_until = math.inf
+        disk_before = _disk_sample()
         try:
             os.write(fd, _memory_block())
             beat.memory_error = None
         except OSError as exc:
             beat.memory_error = f"{type(exc).__name__}: {exc}"
+        # The second reading follows the memory block's write, so it cannot delay that block.
+        try:
+            os.write(fd, _disk_block(disk_before, _disk_sample()))
+            beat.disk_error = None
+        except OSError as exc:
+            beat.disk_error = f"{type(exc).__name__}: {exc}"
         beat.memory_until = time.monotonic()
 
 
@@ -243,6 +321,8 @@ def _dump_note(beat: _Beat, stamp: float) -> str:
     note = _stack_note(beat, stamp)
     if beat.memory_error is not None:
         note += f"; the last memory block could not be written ({beat.memory_error})"
+    if beat.disk_error is not None:
+        note += f"; the last disk block could not be written ({beat.disk_error})"
     return note
 
 
@@ -254,7 +334,7 @@ def _stack_note(beat: _Beat, stamp: float) -> str:
     if beat.dumps >= MAX_DUMPS:
         return f"no stack dump: all {MAX_DUMPS} dumps for this process are used"
     if beat.memory_until > stamp + STALL_SECONDS:
-        return "no stack dump: the watcher was still reading memory by program for an earlier stall"
+        return "no stack dump: the watcher was still reading memory and disk by program for an earlier stall"
     return "no stack dump: the loop resumed before the watcher's next check"
 
 

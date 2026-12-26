@@ -12,7 +12,8 @@ and answers them from the task, so one call is exact and cheap. Other platforms
 have no counterpart here: :func:`snapshot` returns ``None`` and the caller says
 so in its own words instead of printing a figure that never moves.
 :func:`disk_read_bytes` answers the second counter alone, and on Linux too, where
-``/proc/self/io`` keeps it.
+``/proc/self/io`` keeps it. :func:`disk_bytes` answers, on macOS only, what any
+one process has read from and written to the device.
 
 :func:`counters` adds, from the same call, what the scheduler did with the process:
 its CPU time, its runnable time and its CPU time in the low scheduling classes. Only
@@ -35,6 +36,9 @@ _USER_TIME_OFFSET = 16  # ri_user_time; this and every time below is in mach tic
 _SYSTEM_TIME_OFFSET = 24  # ri_system_time
 _PAGEINS_OFFSET = 48  # ri_pageins: pages brought in by fault
 _DISK_READ_OFFSET = 144  # ri_diskio_bytesread: bytes read from the device
+# struct rusage_info_v2, <sys/resource.h> lines 236-256: a 16-byte uuid, then 8-byte fields, ending with
+# ri_diskio_bytesread (line 254) and ri_diskio_byteswritten (line 255), 160 bytes in all.
+_DISK_WRITE_OFFSET = 152  # ri_diskio_byteswritten: bytes written to the device
 _QOS_MAINTENANCE_OFFSET = 168  # ri_cpu_time_qos_maintenance
 _QOS_BACKGROUND_OFFSET = 176  # ri_cpu_time_qos_background
 _QOS_UTILITY_OFFSET = 184  # ri_cpu_time_qos_utility
@@ -73,6 +77,17 @@ def _tick_seconds(library: Any) -> float | None:
     return None if refused or not timebase.denom else timebase.numer / timebase.denom / 1e9
 
 
+def _bind_call(library: Any) -> Any | None:
+    """``proc_pid_rusage`` with its argument types set, or None when the library has no such call."""
+    try:
+        call = library.proc_pid_rusage
+    except AttributeError:
+        return None
+    call.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    call.restype = ctypes.c_int
+    return call
+
+
 def _bind_darwin(library: Any = None) -> _Reader | None:
     """Return a reader for this process, or None when the call is unavailable.
 
@@ -87,11 +102,11 @@ def _bind_darwin(library: Any = None) -> _Reader | None:
     """
     try:
         library = library or ctypes.CDLL(None, use_errno=True)
-        call = library.proc_pid_rusage
-    except (AttributeError, OSError):
+    except OSError:
         return None
-    call.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    call.restype = ctypes.c_int
+    call = _bind_call(library)
+    if call is None:
+        return None
     pid = os.getpid()
     tick = _tick_seconds(library)
 
@@ -139,6 +154,22 @@ def _struct_address() -> int | None:
 
 
 _READ: _Reader | None = _bind_darwin() if os.uname().sysname == "Darwin" else None
+_CALL: Any | None = None if _READ is None else _bind_call(ctypes.CDLL(None, use_errno=True))
+
+
+def disk_bytes(pid: int) -> tuple[int, int] | None:
+    """``(bytes read, bytes written)`` on the device by process ``pid`` since it started.
+
+    ``None`` when the kernel refuses (no such process, or one this process may not
+    inspect) and on every platform but macOS.
+    """
+    if _CALL is None:
+        return None
+    address = _struct_address()  # passed as it is: see _bind_darwin on what a pointer to it would do
+    if address is None or _CALL(pid, _RUSAGE_INFO_V2, address) != 0:
+        return None
+    read, written = (_FIELD.from_address(address + offset).value for offset in (_DISK_READ_OFFSET, _DISK_WRITE_OFFSET))
+    return read, written
 
 
 def available() -> bool:

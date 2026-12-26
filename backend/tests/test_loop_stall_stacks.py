@@ -224,7 +224,7 @@ async def test_a_stall_missed_during_a_slow_memory_reading_says_so(tmp_path, mon
     stalls = [line for line in lines if "event loop stalled" in line]
     assert len(stalls) == 2
     assert "dump 1 of 50 above" in stalls[0]
-    assert "no stack dump: the watcher was still reading memory by program for an earlier stall" in stalls[1]
+    assert "no stack dump: the watcher was still reading memory and disk by program for an earlier stall" in stalls[1]
 
 
 @pytest.mark.asyncio
@@ -532,3 +532,89 @@ async def test_no_answer_is_said_before_the_all_threads_dump_starts(tmp_path, mo
     await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
     assert len(at_dump_start) == 1
     assert f"{_OWN_LABEL} the loop thread has not answered yet\n" in at_dump_start[0]
+
+
+def _disk_readings(monkeypatch, *readings: dict) -> None:
+    """Answer each call for a pid's disk counters from the next of ``readings`` that names that pid."""
+    queues: dict[int, list] = {}
+    for reading in readings:
+        for pid, counters in reading.items():
+            queues.setdefault(pid, []).append(counters)
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes", lambda pid: queues[pid].pop(0))
+
+
+def test_the_disk_block_names_who_read_and_wrote_and_counts_who_could_not_be_compared(monkeypatch):
+    staying = [
+        _FakeProc(1, "/usr/bin/reader", 0),
+        _FakeProc(2, "writer --token=hunter2", 0),
+        _FakeProc(3, "idle", 0),
+    ]
+    _disk_readings(
+        monkeypatch,
+        {1: (MB, 0), 2: (0, MB), 3: (5, 5), 4: (0, 0)},
+        {1: (13 * MB, 0), 2: (0, 5 * MB), 3: (5, 5), 5: (9 * MB, 9 * MB)},
+    )
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([*staying, _FakeProc(4, "vanishing", 0)]))
+    before = stall._disk_sample()
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([*staying, _FakeProc(5, "new", 0)]))
+    after = stall._disk_sample()
+    assert stall._disk_block((10.0, before[1]), (10.5, after[1])).decode() == (
+        "disk by program at this stall, over 0.50 s (3 read, 2 not readable):\n"
+        "  read 12.0 MB  pid 1  'reader'\n"
+        "  written 4.0 MB  pid 2  'writer --token='\n"
+    )
+
+
+def test_the_disk_block_lists_at_most_five_each_largest_first():
+    first = {pid: ("p", (0, 0)) for pid in range(1, 8)}
+    second = {pid: ("p", (pid * MB, (8 - pid) * MB)) for pid in range(1, 8)}
+    lines = stall._disk_block((0.0, first), (1.0, second)).decode().splitlines()[1:]
+    assert [int(line.split()[4]) for line in lines] == [7, 6, 5, 4, 3, 1, 2, 3, 4, 5]
+
+
+def test_the_disk_block_says_in_one_line_that_nothing_moved_or_could_be_compared():
+    still = {1: ("idle", (7, 7))}
+    assert stall._disk_block((0.0, still), (1.0, still)).decode().splitlines()[1:] == ["  no program read or wrote"]
+    refused = {1: ("other", None)}
+    assert stall._disk_block((0.0, refused), (1.0, refused)).decode().splitlines() == [
+        "disk by program at this stall, over 1.00 s (0 read, 1 not readable):",
+        "  no program could be compared",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_disk_reader_that_raises_keeps_the_stacks_and_the_memory_block(tmp_path, monkeypatch):
+    def refuse(pid):
+        raise RuntimeError("/a/private/path")
+
+    monkeypatch.setattr(stall.proc_rusage, "disk_bytes", refuse)
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("event loop stuck") == 2
+    assert "_block_the_loop_marker" in text
+    assert text.count("memory by program at this stall (1 read, 0 not readable):") == 2
+    assert text.count("disk by program at this stall could not be read (RuntimeError)") == 2
+    assert "/a/private/path" not in text
+    assert "dump 2 of 50 above" in [line for line in lines if "event loop stalled" in line][1]
+
+
+@pytest.mark.asyncio
+async def test_the_disk_block_follows_the_memory_block_and_a_failed_write_is_said(tmp_path, monkeypatch):
+    real_write = stall.os.write
+    attempted: list[bytes] = []
+
+    def refuse_disk(fd, data):
+        attempted.append(data)
+        if data.startswith(b"disk by program"):
+            raise OSError(28, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
+    monkeypatch.setattr(stall, "os", SimpleNamespace(write=refuse_disk, path=stall.os.path))
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    blocks = [data.split(b" by program")[0] for data in attempted if b" by program at this stall" in data]
+    assert blocks == [b"memory", b"disk"]
+    assert "the last disk block could not be written (OSError: [Errno 28] No space left on device)" in "".join(lines)
