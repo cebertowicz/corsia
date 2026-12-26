@@ -361,11 +361,11 @@ def _lexical_absolute(path: Path) -> Path:
     return Path(os.path.abspath(str(path.expanduser())))
 
 
-def is_path_allowed(path: Path, *, for_write: bool = False) -> bool:
-    """Return whether both the lexical path and resolved target are authorized."""
+def is_path_allowed(path: Path, *, for_write: bool = False, policies: list[RepoPolicy] | None = None) -> bool:
+    """Whether the lexical path and resolved target are authorized, by ``policies`` or a fresh read of them."""
     resolved = path.expanduser().resolve(strict=False)
     lexical = _lexical_absolute(path)
-    policies = _list_authoritative_repo_policies()
+    policies = _list_authoritative_repo_policies() if policies is None else policies
     exception_root = None
     if for_write:
         error, exception_root = _repo_write_check(resolved, policies)
