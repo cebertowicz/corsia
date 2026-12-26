@@ -94,7 +94,11 @@ def test_an_email_draft_leaves_once_with_its_raise_time(db, person, close, how, 
     elif close == "withdraw":
         action_drafts.withdraw_draft(draft["draft_id"], "owner", db=db)
     else:
-        action_drafts.claim_for_send(draft["draft_id"], db=db)
+        row = db.execute(
+            "SELECT id, recorded_revision, target_json FROM action_drafts WHERE id=?", (draft["draft_id"],),
+        ).fetchone()
+        action_drafts.claim_for_send(
+            {"id": row[0], "recorded_revision": row[1], "target_json": row[2]}, b"Subject: Hi\n\nHello", db=db)
         action_drafts.mark_sent(draft["draft_id"], "provider-1", db=db)
     attributes = _left(db, key)
     assert (attributes["how"], attributes["by"], attributes["raised_at"]) == (how, by, _zoned(created))

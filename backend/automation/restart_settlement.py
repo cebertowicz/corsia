@@ -50,6 +50,7 @@ async def settle_restart_control(
 async def _release_and_resume(operation_id, error, target, failure_code, failure_detail, before_resume) -> bool:
     from automation import restart
     from automation.update_failure_notice import tell_conductor_detached
+    from core.native_turn_control import cancel_native_restarts
     from infra import drain
     from infra.db_async import run_in_db
     from infra.thread_execution import drive_thread
@@ -63,6 +64,10 @@ async def _release_and_resume(operation_id, error, target, failure_code, failure
         restart._release_restart_control, operation_id, error, target == "cancelled",
         failure_code, failure_detail, **kwargs,
     )
+    # A start whose restart was already given up ends nothing here, but may have marked
+    # turns since. A before_resume refusal can mean the restart is going ahead.
+    if target in {"failed", "cancelled"} and (threads is not None or not before_resume):
+        cancel_native_restarts(operation_id, error)
     if threads is None:
         return False
     drain.cancel_drain_projection()

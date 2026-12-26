@@ -1,4 +1,4 @@
-"""The 7-day working sweep and the 180-day archive purge honor Keep (#4254).
+"""The 7-day working sweep and the cleanup of a purged thread's folder honor Keep (#4254).
 
 Every test here but the last drives the real
 ``core.thread_lifecycle.run_retention_sweep`` with its own ``now`` and
@@ -13,7 +13,7 @@ Two date rules shape the cases:
   under ``_unit_is_stale`` (its cutoff is ``now - 7d`` and the entries' newest time
   is their creation). That is how the reproduction on dev's tree does it.
 - The Keep reader's own dates come off the filesystem, and ``_entry_time`` takes the
-  newest of mtime, ctime and birthtime (``registry/keep_walk.py:16-21``). A file a
+  newest of mtime, ctime and birthtime (``registry/keep_walk.py``). A file a
   test creates therefore cannot look older than its creation, whatever ``os.utime``
   says. Every expected leave date below is computed from that, never assumed.
 """
@@ -46,9 +46,10 @@ def _sweep(db, workspace, *, days: int = 8):
     """One real sweep ``days`` from now, on a committed connection.
 
     ``run_retention_sweep`` refuses a connection that is inside a transaction
-    (``backend/core/thread_lifecycle.py:387-388``), so every case commits first.
+    (``backend/core/thread_lifecycle.py``), so every case commits first.
     """
     db.commit()
+    _retire_purged_files(db)
     return run_retention_sweep(db, now=_now() + days * DAY, workspace=workspace)
 
 
@@ -58,24 +59,29 @@ def _root(workspace: Path, sid: str) -> Path:
 
 
 def _worker(db, owner: str, now: datetime) -> str:
-    """A worker thread archived 181 days before ``now``: the purge's own candidate.
+    """A worker an earlier release purged for its age, whose folder is still to be cleaned up.
 
-    The same columns ``tests/test_thread_lifecycle.py:262-271`` writes for a purge
-    candidate, set by UPDATE on a thread built by ``_thread``: archived and
-    dormancy-reasoned so the resume branch cannot pull it back
-    (``backend/core/thread_lifecycle.py:280-295``), unpinned, not an agent, and old
-    enough that ``idle_days`` is past the dormancy threshold.
+    No release purges a thread any more, so the row is written as those left it.
     """
     worker = _thread(db, "worker", parent=owner)
     db.execute(
-        "UPDATE threads SET lifecycle_state='archived', archived_at=?, "
+        "UPDATE threads SET lifecycle_state='purged', purged_at=?, archived_at=?, "
         "archived_reason='dormancy', pinned=0, agent_enabled=0, "
         "created_at=?, updated_at=? WHERE id=?",
-        ((now - 181 * DAY).isoformat(), (now - 400 * DAY).isoformat(),
+        (now.isoformat(), (now - 181 * DAY).isoformat(), (now - 400 * DAY).isoformat(),
          (now - 400 * DAY).isoformat(), worker),
     )
     db.commit()
     return worker
+
+
+def _retire_purged_files(db) -> None:
+    """Archive a purged worker's temporary files' identities, as the purging release did."""
+    from registry import models
+
+    for row in db.execute("SELECT id FROM threads WHERE lifecycle_state='purged'").fetchall():
+        models.retire_owned_temporary(row["id"], db=db)
+    db.commit()
 
 
 def _state(db, sid: str) -> str:
@@ -508,7 +514,7 @@ async def test_s7_stale_units_in_two_threads_are_asked_once(
 
 
 def _purged(db, workspace, owner: str, now: datetime):
-    """A parent, a worker due for purge, and one unkept loose file in its folder."""
+    """A parent, a purged worker, and one unkept loose file in its folder."""
     worker = _worker(db, owner, now)
     root = _root(workspace, worker)
     loose = _file(workspace, worker, "loose.md")
@@ -656,7 +662,7 @@ async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
 
     report = _sweep(db, workspace, days=0)
 
-    assert _state(db, worker) == "purged", "the purge commits before the files are read"
+    assert _state(db, worker) == "purged"
     assert loose.exists(), "an unanswered candidate is never removed"
     assert out.exists(), "an unanswered candidate is never removed"
     assert root.is_dir()
@@ -703,7 +709,7 @@ async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
     # What happens, and why: the reader counts a ``.corsia-keep`` at an ancestor as a
     # mark dated by that file's own time (``registry/keep_state.py:92-105``), and that
     # time is the newest of mtime, ctime and birthtime
-    # (``registry/keep_walk.py:16-21``). A file this test creates cannot look 181 days
+    # (``registry/keep_walk.py``). A file this test creates cannot look 181 days
     # old, so the mark is dated today and has not lapsed, and the marker is itself an
     # entry the reader keeps on its own time. Both candidates are therefore KEPT:
     # nothing is removed, no error is counted, and the folder stays.
@@ -925,7 +931,7 @@ async def test_p13_an_answer_lands_on_the_spelling_the_deleter_gave(
     loose = _file(workspace, owner, "loose.md")
     link = tmp_path / "workspace-link"
     link.symlink_to(workspace, target_is_directory=True)
-    asked = [link / path.relative_to(workspace) for path in (mine.parent, kept.parent, loose)]
+    asked = [link / path.relative_to(workspace) for path in (mine.parent, kept, loose)]
     assert all(path != path.resolve() for path in asked)
     db.commit()
 

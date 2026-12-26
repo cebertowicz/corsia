@@ -271,9 +271,26 @@ def _facts(value, key="", at=""):
     return {at: value}
 
 
+#: The attention and plan reads; ``test_conductor_api_measurement_words`` has Measurement's.
+GUARDED = {path for path in READS if not path.startswith("/api/measurement")}
+
+
 def _cloud_off(db, on=True):
     set_project_cloud_models_off("beta", cloud_models_off=on, db=db)
     db.commit()
+
+
+#: Reads that answer the signed-in person only, so no agent's copy exists to withhold words from.
+PERSON_ONLY = {"/api/attention/places/nodes/{node_id}"}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_is_refused_a_person_only_read(scene):
+    path = f"/api/attention/places/nodes/{scene['task']}"
+    assert "SEALED reason" in json.dumps(_person(path, {}))
+    result = await CorsiaApiTool().execute("GET", path, query={}, _thread_id="agent")
+    assert json.loads(result)["status"] == 403
+    assert "SEALED" not in result
 
 
 def test_every_open_attention_and_plan_read_is_guarded():
@@ -284,7 +301,7 @@ def test_every_open_attention_and_plan_read_is_guarded():
     found = {route.path for route in registered_routes(app)
              if getattr(route, "path", "").startswith(words) and "GET" in (getattr(route, "methods", None) or ())
              and route_class(route) == "open"}
-    assert found == set(READS)
+    assert found == GUARDED | PERSON_ONLY
 
 
 def test_the_scene_lists_every_kind_of_activity_row(scene):
@@ -299,7 +316,7 @@ def test_the_scene_lists_every_kind_of_activity_row(scene):
 
 def test_the_scene_calls_every_guarded_route_but_the_review_bar(scene):
     called = {template.partition(" (")[0] for template in _paths(scene)}
-    assert called == set(READS) - {"/api/attention/{artifact_id}/review"}
+    assert called == GUARDED - {"/api/attention/{artifact_id}/review"}
 
 
 @pytest.mark.asyncio

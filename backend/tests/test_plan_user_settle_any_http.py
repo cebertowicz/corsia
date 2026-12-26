@@ -66,6 +66,45 @@ def test_the_user_settles_a_task_an_agent_owns(client, db, action):
 
 
 @pytest.mark.parametrize("action", ["mark_done", "close_node"])
+def test_a_settle_the_server_fails_answers_with_the_reference_it_was_logged_under(db, monkeypatch, caplog, action):
+    # Activity shows this reference under "Couldn't close this task": it must be the one in the log.
+    import main
+    from api import plans as api_plans
+    from fastapi.testclient import TestClient
+    from infra.failure_reference import REFERENCE
+    from tests.test_plan_user_action_http import _client
+
+    def _fail(*args, **kwargs):
+        raise RuntimeError("settle write failed")
+
+    monkeypatch.setattr(api_plans, "_mutation_operation", _fail)
+    monkeypatch.setattr(main, "emit_product_event", lambda *args, **kwargs: None)
+    app = _client(db, monkeypatch).app
+    app.add_exception_handler(Exception, main._emit_error_api)
+    plan = _plan(db)
+    node = _task(db, plan.id, title="Renew the permit", assignee="user")
+    revision = _row(db, node.id)["revision"]
+    with caplog.at_level("ERROR", logger="main"):
+        response = TestClient(app, raise_server_exceptions=False).post(
+            f"/api/plans/{plan.id}/mutations",
+            json={
+                "operation": action,
+                "mutation_id": f"{action}:{node.id}:{revision}",
+                "params": {"node_id": node.id, "expected_revision": revision},
+            },
+        )
+
+    assert response.status_code == 500
+    body = response.json()
+    assert body["detail"] == "Something went wrong in CORSIA. Try again."
+    assert REFERENCE.match(body["reference"])
+    line = f"API error reference={body['reference']} method=POST path=/api/plans/{plan.id}/mutations status=500"
+    logged = [record.getMessage() for record in caplog.records if record.name == "main"]
+    assert [entry for entry in logged if line in entry and "settle write failed" in entry], logged
+    assert _row(db, node.id)["state"] not in DONE.values()
+
+
+@pytest.mark.parametrize("action", ["mark_done", "close_node"])
 def test_the_user_settles_a_parent_and_every_open_step_under_it(client, db, action):
     plan = _plan(db)
     parent = _phase(db, plan.id, "Parent")
@@ -254,7 +293,7 @@ def test_the_user_drops_a_question_with_won_t_do(client, db):
     plan_id = decision["plan_id"]
     question = _node(db, decision["node_id"])
 
-    assert _row_in_pane(db, question.id)["user_actions"] == ["reorder", "pause_node", "close_node"]
+    assert _row_in_pane(db, question.id)["user_actions"] == ["reorder", "close_node"]
     response = _post(client, plan_id, "close_node", question)
 
     assert response.status_code == 200, response.text
