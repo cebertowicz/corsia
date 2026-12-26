@@ -12,7 +12,7 @@ import json
 import pytest
 
 from doc_feedback_helpers import add_comment, seed_document, seed_thread
-from doceditor import comment_recipients
+from doceditor import comment_acks, comment_recipients
 from infra import presence, state
 from infra.database import get_db
 from infra.tool_result_errors import is_error_result, reported_failure
@@ -132,16 +132,19 @@ def _stop_local_only(monkeypatch, *cloud: str) -> None:
         "infra.local_only.send_needs_hold", lambda _sender, recipient, **_kwargs: recipient["id"] in cloud)
 
 
+REFUSED = "owner is cloud-bound or has no model selected, and Local only applies to this chat or project."
+
+
 async def test_feedback_refused_as_local_only_is_failed_and_says_so(db, monkeypatch):
     artifact_id = seed_document(db, "owner")
-    first, _ = add_comment(db, artifact_id)
-    second, _ = add_comment(db, artifact_id)
+    ids = sorted(add_comment(db, artifact_id)[0]["id"] for _ in range(2))
     _stop_local_only(monkeypatch, "owner")
     refused = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
     answer = json.loads(refused)
-    assert answer["result"].startswith(f"Nothing was delivered. Comment {', '.join(sorted((first['id'], second['id'])))}: ")
-    assert "Local only applies" in answer["result"] and "delegate_send" in answer["result"]
-    assert answer["withheld_comments"] == sorted((first["id"], second["id"]))
+    assert answer["result"] == (
+        f"Nothing was delivered. Comments {', '.join(ids)} to owner were not delivered: {REFUSED} Send them with "
+        "delegate_send, which holds them for the person's approval, or send them to a local agent.")
+    assert (answer["withheld_comments"], answer["nothing_delivered"]) == (ids, True)
     assert answer["undelivered_batches"] == []
     _failed(refused)
     # The refusal is final, so a second send has nothing left to say.
@@ -150,7 +153,7 @@ async def test_feedback_refused_as_local_only_is_failed_and_says_so(db, monkeypa
     _done(again)
 
 
-async def test_a_partly_refused_send_is_done_and_names_what_was_left_out(db, monkeypatch):
+async def test_a_partly_refused_send_is_done_and_says_first_what_was_left_out(db, monkeypatch):
     seed_thread(db, "other")
     artifact_id = seed_document(db, "owner")
     root, _ = add_comment(db, artifact_id, author_id="other")
@@ -159,22 +162,53 @@ async def test_a_partly_refused_send_is_done_and_names_what_was_left_out(db, mon
     _stop_local_only(monkeypatch, "other")
     partial = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
     answer = json.loads(partial)
-    assert answer["result"].startswith(f"The rest of your feedback was delivered. Comment {reply['id']}: other is cloud-bound")
-    assert answer["withheld_comments"] == [reply["id"]]
+    assert answer["result"].startswith(f"Comment {reply['id']} to other was not delivered: other is cloud-bound")
+    assert answer["result"].endswith("Send it with delegate_send, which holds it for the person's approval, or send it "
+                                     "to a local agent. The rest of your feedback was delivered.")
+    assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], False)
     _done(partial)
 
 
-async def test_a_reply_to_someone_who_left_the_thread_is_not_called_delivered(db):
+def _stopped_reply(reply_id: str, why: str) -> str:
+    return (f"Comment {reply_id} to other was not delivered: other has {why} that comment thread. It stays on the "
+            'thread, unread by other. If other needs to see it, reply again with "other" in tagged_agent_ids.')
+
+
+@pytest.mark.parametrize("why", ["left", "acknowledged"])
+async def test_a_reply_its_recipient_no_longer_hears_says_why_and_how_to_bring_them_back(db, why):
+    """Replies stop for an agent that left the thread and for one that acknowledged it; a tag ends both."""
+    seed_thread(db, "other")
+    artifact_id = seed_document(db, "other")
+    root, _ = add_comment(db, artifact_id, author_id="other")
+    reply, _ = add_comment(db, artifact_id, parent_id=root["id"])
+    if why == "left":
+        comment_recipients.leave(db, root, "other")
+    else:
+        comment_acks.record(db, root["id"], "other", "other", True)
+    db.commit()
+    sent = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+    answer = json.loads(sent)
+    assert answer["result"] == f"Nothing was delivered. {_stopped_reply(reply['id'], why)}"
+    assert (answer["withheld_comments"], answer["nothing_delivered"]) == ([reply["id"]], True)
+    _failed(sent)
+
+
+async def test_a_send_with_comments_left_out_and_others_waiting_names_both(db):
+    """A retry can't help the comment that was left out, so it isn't folded into the retry sentence."""
     seed_thread(db, "other")
     artifact_id = seed_document(db, "owner")
     root, _ = add_comment(db, artifact_id, author_id="other")
     reply, _ = add_comment(db, artifact_id, parent_id=root["id"])
     comment_recipients.leave(db, root, "other")
+    db.execute("UPDATE threads SET model='missing/model' WHERE id='owner'")
     db.commit()
     sent = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
     answer = json.loads(sent)
-    assert f"Comment {reply['id']}: other has left that comment thread, so the reply wasn't delivered." in answer["result"]
-    assert answer["withheld_comments"] == [reply["id"]]
+    assert answer["result"] == (
+        f"{_stopped_reply(reply['id'], 'left')} Other feedback is still undelivered: owner unaddressable. Retry with "
+        "doc_feedback_send once the owner can receive it.")
+    assert answer["withheld_comments"] == [reply["id"]] and len(answer["undelivered_batches"]) == 1
+    _failed(sent)
 
 
 async def test_through_the_registry_a_failed_answer_gains_no_generic_hint(db, monkeypatch):

@@ -19,16 +19,16 @@ from tools.document_comment_target import json_result as _json, resolve_doc_targ
 def _delivery_text(
     pending: bool, undelivered: list[dict], reached: bool, withheld: list[feedback_withheld.Withheld],
 ) -> str:
+    left_out = " ".join(item.text for item in withheld)
     if undelivered:
         reason = undelivered[0]["undelivered_reason"].replace("_", " ")
+        what = f"{left_out} Other feedback" if withheld else "Feedback"
         return (
-            f"Feedback is still undelivered: {reason}. Retry with "
+            f"{what} is still undelivered: {reason}. Retry with "
             "doc_feedback_send once the owner can receive it."
         )
     if withheld:
-        left_out = " ".join(f"Comment {', '.join(item.comment_ids)}: {item.reason}" for item in withheld)
-        lead = "The rest of your feedback was delivered." if reached else "Nothing was delivered."
-        return f"{lead} {left_out}"
+        return f"{left_out} The rest of your feedback was delivered." if reached else f"Nothing was delivered. {left_out}"
     return "Feedback was delivered to the owner." if pending else "Nothing was pending for this document."
 
 
