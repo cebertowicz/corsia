@@ -76,10 +76,13 @@ type Variant = { widths: number[]; apply: (page: Page) => Promise<void> };
 
 /** No test residue on screen: a seeded id, a test label, or the mock model's name. */
 async function expectNoResidue(page: Page) {
+  const residue = /\be2e\b|\d{13}/i;
   await expect(page.locator('.version-overlay')).toHaveCount(0);
   await expect(page.getByText('Mock Test Model', { exact: true })).toHaveCount(0);
   // Read as shown, with a break between separate labels: a chart's numbers joined end to end look like a seeded id.
-  await expect(page.locator('body')).not.toContainText(/\be2e\b|\d{13}/i, { useInnerText: true });
+  await expect(page.locator('body')).not.toContainText(residue, { useInnerText: true });
+  // That break also falls inside a long name, which MiddleName draws in two pieces: read each of those whole.
+  await expect(page.locator('.name.cut').filter({ hasText: residue, visible: true })).toHaveCount(0);
 }
 
 async function capture(page: Page, request: APIRequestContext, name: string, output: string, selectedWidths?: number[]) {
