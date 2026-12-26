@@ -210,8 +210,8 @@ def test_history_results_label_thread_identity_and_title():
     )
     assert format_history_results([], "plan", "thread-1", "human") == (
         "No messages found matching 'plan' in thread thread-1 from sender human\n"
-        "Every word must be in one message. This searches messages and tool results, not tool calls "
-        "(a call's tool name and arguments)."
+        "Every word must be in one message. Tool calls (a call's tool name and arguments) aren't searched "
+        "and old tool results may be trimmed, so this doesn't show that a call was never made."
     )
 
 
