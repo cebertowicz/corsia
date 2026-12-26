@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 import pytest
@@ -635,8 +636,7 @@ class TestCollapseInteraction:
         conn.commit()
 
         # Display paging must render the page rather than 500 the thread; the
-        # corrupt result simply loses its linkage. Model replay retains the
-        # loud failure (see test_thread_history_tool_lineage).
+        # corrupt result simply loses its linkage.
         display, has_more, oldest = page_messages(conn, _SID, limit=1, before=None)
         assert display, "page renders despite the corrupt tool row"
 
@@ -782,15 +782,17 @@ def test_turn_summary_query_seeks_the_functional_index_at_64k_rows():
     )
     conn.commit()
 
-    plan = " ".join(row[3] for row in conn.execute(
+    plan = [row[3] for row in conn.execute(
         "EXPLAIN QUERY PLAN SELECT json_extract(metadata, '$.turn_id') FROM messages "
         "INDEXED BY idx_messages_turn_calls "
         "WHERE thread_id=? AND role='assistant' AND json_valid(metadata) "
         "AND json_extract(metadata, '$.turn_id') IN (?)",
         (_SID, turn_id),
-    ))
+    )]
 
-    assert "SEARCH messages USING INDEX idx_messages_turn_calls" in plan
+    # The read must seek the turn itself in the index. SQLite 3.55 labels the same seek COVERING; a SCAN fails.
+    seek = re.compile(r"SEARCH messages USING (COVERING )?INDEX idx_messages_turn_calls \(thread_id=\? AND role=\? AND <expr>=\?\)")
+    assert len(plan) == 1 and seek.fullmatch(plan[0]), plan
     assert page_turn_summaries(conn, _SID, [{
         "id": "target", "role": "assistant", "metadata": {"turn_id": turn_id},
     }])[turn_id]["activity_count"] == 1
