@@ -46,6 +46,13 @@ source "$ROOT/backend/tools/gws_release.py"
 readonly GWS_VERSION GWS_MAC_ARM64_SHA256
 readonly GWS_ARCHIVE="google-workspace-cli-aarch64-apple-darwin.tar.gz"
 readonly GWS_URL="https://github.com/googleworkspace/cli/releases/download/v${GWS_VERSION}/${GWS_ARCHIVE}"
+# The search program behind the server's file and knowledge searches, in libexec, on no PATH:
+# backend/tools/ripgrep_program.py starts it by full path. Built from its published source because
+# the maker's Mac build carries PCRE2 10.45, which has a published flaw (CVE-2025-58050) and which
+# no search here uses. The crate's Cargo.lock pins every dependency by checksum.
+readonly RIPGREP_VERSION="16.0.0"
+readonly RIPGREP_URL="https://static.crates.io/crates/ripgrep/ripgrep-${RIPGREP_VERSION}.crate"
+readonly RIPGREP_SHA256="bc0622e53bb9c097500ebbd2db7f00e4ec332cd1a2432cad3f127ee21655f41b"
 
 skip_dmg=false
 for argument in "$@"; do
@@ -93,6 +100,25 @@ fetch_gws() {
   printf 'gws %s\n%s\nsha256 %s\n' "$GWS_VERSION" "$GWS_URL" "$GWS_MAC_ARM64_SHA256" > "$BUNDLE_ROOT/licenses/gws/SOURCE"
   [ "$("$BUNDLE_ROOT/libexec/gws" --version | head -1)" = "gws $GWS_VERSION" ] \
     || fail "bundled gws does not report version $GWS_VERSION"
+}
+build_ripgrep() {
+  local archive="$BUILD_ROOT/downloads/ripgrep-${RIPGREP_VERSION}.crate"
+  local source="$BUILD_ROOT/ripgrep-${RIPGREP_VERSION}" target="$BUILD_ROOT/ripgrep-target" name
+  fetch_verified "$RIPGREP_URL" "$archive" "$RIPGREP_SHA256"
+  tar -xzf "$archive" -C "$BUILD_ROOT"
+  # ripgrep's build script writes the commit of the Git checkout around it into its version;
+  # the ceiling stops Git from finding this repository, which is not ripgrep's.
+  GIT_CEILING_DIRECTORIES="$BUILD_ROOT" \
+    cargo build --manifest-path "$source/Cargo.toml" --profile release-lto --locked --target-dir "$target"
+  mkdir -p "$BUNDLE_ROOT/libexec" "$BUNDLE_ROOT/licenses/ripgrep"
+  install -m 0755 "$target/release-lto/rg" "$BUNDLE_ROOT/libexec/rg"
+  # Cargo.lock names the crates compiled in, for scripts/third_party_notices.py.
+  for name in COPYING LICENSE-MIT UNLICENSE Cargo.lock; do
+    install -m 0644 "$source/$name" "$BUNDLE_ROOT/licenses/ripgrep/$name"
+  done
+  printf 'ripgrep %s\n%s\nsha256 %s\n' "$RIPGREP_VERSION" "$RIPGREP_URL" "$RIPGREP_SHA256" > "$BUNDLE_ROOT/licenses/ripgrep/SOURCE"
+  [ "$("$BUNDLE_ROOT/libexec/rg" --version | head -1)" = "ripgrep $RIPGREP_VERSION" ] \
+    || fail "bundled ripgrep does not report version $RIPGREP_VERSION"
 }
 build_git_runtime() {
   local archive="$BUILD_ROOT/downloads/$GIT_ARCHIVE"
@@ -249,6 +275,7 @@ build_git_runtime
 fetch_agent_browser
 fetch_safehouse
 fetch_gws
+build_ripgrep
 # The licence text of every package the app bundles, beside the per-tool licences above.
 install -m 0644 "$ROOT/THIRD-PARTY-NOTICES.md" "$BUNDLE_ROOT/licenses/THIRD-PARTY-NOTICES.md"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/backend/" "$BUNDLE_ROOT/backend/"
