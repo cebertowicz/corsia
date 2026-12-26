@@ -1,11 +1,12 @@
 //! "Start fresh": set an earlier install aside so first run can begin again.
 //!
 //! Every piece of the earlier install that first run detects (and the state folders
-//! its settings name) is renamed into `~/CORSIA backups/<YYYY-MM-DD HH-MM>/`,
-//! keeping its place relative to the home folder. Nothing is copied or deleted, so
-//! each move is undone by renaming it back. A journal in the app folder lists every
-//! move before the earlier install is stopped, and any failure, including the app
-//! closing partway, puts everything back and starts the earlier install again.
+//! its settings name, and a source install's default one) is renamed into
+//! `~/CORSIA backups/<YYYY-MM-DD HH-MM>/`, keeping its place relative to the home
+//! folder. Nothing is copied or deleted, so each move is undone by renaming it back.
+//! A journal in the app folder lists every move before the earlier install is stopped,
+//! and any failure, including the app closing partway, puts everything back and starts
+//! the earlier install again.
 //!
 //! A source install's code folder is never moved: when `~/.corsia` is a Git
 //! checkout only its `config.json` is set aside. A work folder the settings name
@@ -298,9 +299,10 @@ pub fn inventory(home: &Path, app_dir: &Path) -> Result<Inventory, StartFreshErr
     }
 
     // A state folder the earlier install's settings name moves when it holds that install's
-    // database. A work folder named there stays: it may hold the person's other work, and
-    // first run does not look at it.
-    let mut states = Vec::new();
+    // database, and so does the source default, which damaged settings can't name. A work
+    // folder named there stays: it may hold the person's other work, and first run does not
+    // look at it.
+    let mut states = vec![app_dir.join(app_paths::SOURCE_STATE_DIRECTORY)];
     let mut workspaces = Vec::new();
     if let Some(roots) = &plist_roots {
         states.extend(roots.state.iter().cloned());
@@ -320,7 +322,8 @@ pub fn inventory(home: &Path, app_dir: &Path) -> Result<Inventory, StartFreshErr
             && path.join("corsia.db").is_file()
             && path.starts_with(&home)
             && metadata.dev() == home_device
-            && !overlaps(&path, &app_dir)
+            // One inside the app folder moves; the app folder itself holds the journal and stays.
+            && !app_dir.starts_with(&path)
             && !overlaps(&path, &backups)
             && !checkouts.iter().any(|checkout| overlaps(&path, checkout));
         if movable {
@@ -774,8 +777,11 @@ impl LaunchdService {
                 .join(first_run::LEGACY_STATE_FOLDER)
                 .join("state"),
         );
+        let app_dir = app_paths::app_dir_for_home(home);
+        // Where a source install keeps its data unless its settings say otherwise.
+        states.push(app_dir.join(app_paths::SOURCE_STATE_DIRECTORY));
         // Where the data folder move puts an adopted install's data.
-        states.push(app_paths::app_dir_for_home(home).join(app_paths::STATE_DIRECTORY));
+        states.push(app_dir.join(app_paths::STATE_DIRECTORY));
         let databases = states.into_iter().map(|state| state.join("corsia.db")).collect();
         let launchd = SystemLaunchd { plist, port, listener_dir: plain, databases, python };
         Self { source, launchd, timeout: STOP_TIMEOUT }
@@ -1643,6 +1649,106 @@ mod tests {
             &format!(r#"{{"workspace":{{"root":"{}"}},"state_root":"{}"}}"#, home.0.join("corsia").display(), state.display()),
         );
         adoption::source_from_bootstrap(&home.0).unwrap()
+    }
+
+    const SOURCE_STATE: &str = "Library/Application Support/CORSIA/source-state";
+
+    /// Data in the source default folder, beside a file of the app's own that must stay.
+    fn data_inside_the_app_folder(home: &Home) {
+        home.write(&format!("{SOURCE_STATE}/corsia.db"), "db");
+        home.write(&format!("{SOURCE_STATE}/secrets/key"), "key");
+        home.write("Library/Application Support/CORSIA/window.json", "the app's own");
+    }
+
+    #[test]
+    fn data_inside_the_app_folder_moves_and_the_app_folder_stays() {
+        type Setup = fn(&Home);
+        let cases: [(&str, Setup); 3] = [
+            ("inside-plain", |home| drop(plain_install(home))),
+            ("inside-plist", |home| {
+                drop(plain_install(home));
+                plist(home, &home.0.join(".corsia"), &home.0.join("corsia"), &home.0.join(SOURCE_STATE));
+            }),
+            // Damaged settings name no folder, so the source default is looked at by itself.
+            ("inside-damaged", |home| home.write(".corsia/config.json", "{")),
+        ];
+        for (label, setup) in cases {
+            let home = Home::new(label);
+            setup(&home);
+            data_inside_the_app_folder(&home);
+
+            let preview = preview(&home.0, &home.app_dir()).unwrap();
+            assert!(preview.moves.contains(&format!("~/{SOURCE_STATE}")), "{label}: {:?}", preview.moves);
+            let backup = run(&home, &mut FakeService { running: true, ..Default::default() })
+                .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+
+            assert!(!home.0.join(SOURCE_STATE).exists(), "{label}: the data left the app folder");
+            assert_eq!(fs::read_to_string(backup.join(SOURCE_STATE).join("corsia.db")).unwrap(), "db", "{label}");
+            assert_eq!(fs::read_to_string(backup.join(SOURCE_STATE).join("secrets/key")).unwrap(), "key", "{label}");
+            assert!(home.app_dir().join("window.json").is_file(), "{label}: the app's own file stays");
+            assert!(!journal_path(&home.app_dir()).exists(), "{label}");
+            assert!(matches!(first_run::plan(&home.0, &home.app_dir()).unwrap(), FirstRun::Fresh { .. }), "{label}");
+        }
+    }
+
+    #[test]
+    fn data_inside_the_app_folder_is_put_back_after_a_failure_or_a_relaunch() {
+        let home = Home::new("inside-back");
+        plain_install(&home);
+        data_inside_the_app_folder(&home);
+        let whole = |home: &Home| {
+            assert_eq!(fs::read_to_string(home.0.join(SOURCE_STATE).join("corsia.db")).unwrap(), "db");
+            assert_eq!(fs::read_to_string(home.0.join(SOURCE_STATE).join("secrets/key")).unwrap(), "key");
+            assert!(home.0.join(".corsia/config.json").is_file());
+            assert!(home.backups().is_empty());
+            assert!(!journal_path(&home.app_dir()).exists());
+        };
+
+        // Every move is made before the restarted install is noticed, so each one is undone.
+        let mut service = FakeService { running: true, comes_back: true, ..Default::default() };
+        assert!(run(&home, &mut service).unwrap_err().restored);
+        whole(&home);
+
+        // The app closed with every move made.
+        let (_, moves) = journal_for(&home, None);
+        assert!(moves.iter().any(|step| step.from == home.0.join(SOURCE_STATE)), "{moves:?}");
+        for step in &moves {
+            fs::create_dir_all(step.to.parent().unwrap()).unwrap();
+            fs::rename(&step.from, &step.to).unwrap();
+        }
+        recover_on_launch(&home.app_dir(), |_| Ok(())).unwrap();
+        whole(&home);
+    }
+
+    #[test]
+    fn a_state_folder_that_is_or_holds_the_app_folder_never_moves() {
+        for (label, state) in [
+            ("is-app", "Library/Application Support/CORSIA"),
+            ("holds-app", "Library/Application Support"),
+        ] {
+            let home = Home::new(label);
+            plain_install(&home);
+            home.write(
+                ".corsia/config.json",
+                &format!(
+                    r#"{{"workspace":{{"root":"{}"}},"state_root":"{}"}}"#,
+                    home.0.join("corsia").display(),
+                    home.0.join(state).display()
+                ),
+            );
+            home.write(&format!("{state}/corsia.db"), "db");
+            fs::create_dir_all(home.app_dir()).unwrap();
+            let preview = preview(&home.0, &home.app_dir()).unwrap();
+            assert_eq!(preview.moves, vec!["~/.corsia/config.json".to_string()], "{label}");
+        }
+    }
+
+    #[test]
+    fn the_release_check_covers_the_source_default_when_the_settings_are_damaged() {
+        let home = Home::new("inside-release");
+        home.write(".corsia/config.json", "{");
+        let databases = earlier_service(&home, None).launchd.databases;
+        assert!(databases.contains(&home.0.join(SOURCE_STATE).join("corsia.db")), "{databases:?}");
     }
 
     fn earlier_service(home: &Home, source: Option<adoption::SourceInstall>) -> LaunchdService {
