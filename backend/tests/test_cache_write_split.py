@@ -196,6 +196,7 @@ class TestMigration230To231:
     def _version_230(self) -> sqlite3.Connection:
         db = sqlite3.connect(":memory:")
         initialize_schema(db)
+        db.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         db.execute(
@@ -207,7 +208,7 @@ class TestMigration230To231:
 
     def test_the_step_is_registered_and_the_version_is_current(self):
         assert MIGRATIONS[230] is migrate_230_to_231
-        assert SCHEMA_VERSION == 234
+        assert SCHEMA_VERSION == 235
 
     def test_upgrade_keeps_old_rows_null_and_new_writes_land(self):
         db = self._version_230()
@@ -625,11 +626,23 @@ class TestApiKeyAdaptersRecordBothNumbers:
         assert request._telemetry.cache_write_split == (1200, 340)
 
 
-class TestUnchangedReaders:
-    """The two new columns change no reader's answer, with or without a split."""
+class TestSplitPricedReaders:
+    """The recorded 1-hour part prices at its own rate. A row with no 1-hour count
+    keeps its old price exactly, and every figure that is not list-price dollars
+    stays equal however the split is recorded."""
+
+    # claude-opus-5-6's list rates per million tokens, read 2026-12-23. Literals on
+    # purpose: the test must not ask the code under test for its own answer.
+    INPUT, OUTPUT, WRITE_5M, WRITE_1H = 4, 20, 5, 8
+    # One seeded call: 1000 prompt, 10 completion, 1540 cache write, no cache read.
+    # 0.0119 dollars, worked by hand from the rates below.
+    CALL = (1000 * INPUT + 10 * OUTPUT + 1540 * WRITE_5M) / 1_000_000
+    # The mixed split's 340 one-hour tokens price 3 per million dollars higher:
+    # 0.00102, so one mixed call is 0.01292.
+    DELTA = 340 * (WRITE_1H - WRITE_5M) / 1_000_000
 
     @staticmethod
-    def _seeded_conn(path, *, with_split):
+    def _seeded_conn(path, *, split):
         from auth_fixtures import seed_test_accounts
         from core import node_usage_groups as groups
         from model_identity_fixtures import seed_identity_catalog
@@ -666,15 +679,15 @@ class TestUnchangedReaders:
                     "VALUES (?,?,'test','accepted','active','accepted','2026-09-30T00:00:00Z')",
                     (f"accept-{node}", node),
                 )
-        split_cols = ",cache_creation_5m_tokens,cache_creation_1h_tokens" if with_split else ""
-        split_vals = ",1200,340" if with_split else ""
+        split_cols = ",cache_creation_5m_tokens,cache_creation_1h_tokens" if split is not None else ""
+        split_vals = f",{split[0]},{split[1]}" if split is not None else ""
         for node in ("a", "b"):
             conn.execute(
                 "INSERT INTO llm_usage (id,thread_id,turn_id,model,prompt_tokens,completion_tokens,"
                 "cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd,source,created_at,"
                 "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role"
                 + split_cols +
-                ") VALUES (?,?,?, 'claude-code/opus',1000,10,1540,0,2550,0.05,"
+                ") VALUES (?,?,?, 'claude-code/claude-opus-5-6',1000,10,1540,0,2550,0.05,"
                 "'external_harness:claude-code','2026-09-29T12:00:00Z','plan',?,?,?,'execution'"
                 + split_vals + ")",
                 (f"u-{node}", "root", f"t-{node}", node, node, node),
@@ -708,27 +721,78 @@ class TestUnchangedReaders:
         hourly = [
             tuple(r) for r in conn.execute(
                 "SELECT hour,model,source,records,prompt_tokens,completion_tokens,"
-                "cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd "
+                "cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd,"
+                "cache_creation_1h_tokens "
                 "FROM llm_usage_hourly ORDER BY hour,model,source"
             )
         ]
-        # Node a carries the split and node b does not: every node-keyed figure
-        # must be identical between them.
+        # Both nodes carry the same recorded split, so their figures are identical.
         assert dollars["plan_node_id"]["a"] == dollars["plan_node_id"]["b"]
         assert repr(own["a"]) == repr(own["b"])
-        return repr((dollars, own, commitments, costs, hourly))
+        return {"usage_dollars": dollars, "own": own, "commitments": commitments,
+                "costs": costs, "hourly": hourly}
 
-    def test_every_reader_gives_the_same_figures_with_and_without_a_split(self, tmp_path) -> None:
+    def test_no_split_and_all_five_minute_keep_the_price_exactly(self, tmp_path) -> None:
         from datetime import datetime, timezone
 
         now = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
-        with_split = self._seeded_conn(tmp_path / "split.db", with_split=True)
-        without = self._seeded_conn(tmp_path / "plain.db", with_split=False)
+        without = self._seeded_conn(tmp_path / "plain.db", split=None)
+        five = self._seeded_conn(tmp_path / "five.db", split=(1540, 0))
         try:
-            assert self._figures(with_split, now) == self._figures(without, now)
+            plain, recorded = self._figures(without, now), self._figures(five, now)
+            # Older calls keep their price: a recorded all-5-minute split reads NULL.
+            for reader in ("usage_dollars", "own", "commitments", "costs", "hourly"):
+                assert plain[reader] == recorded[reader], reader
+            # Priced, not unknown, at the hand-worked figure: the fixture catalog has
+            # no row for this model, so this also proves the readers resolve the
+            # listed price rather than pricing nothing on both sides.
+            for column in ("plan_node_id", "plan_commitment_id"):
+                for node in ("a", "b"):
+                    assert plain["usage_dollars"][column][node] == {
+                        "known": pytest.approx(self.CALL), "unknown_rows": 0, "records": 1}, (column, node)
+            for node in ("a", "b"):
+                assert plain["own"][node]["model_cost_usd"] == {
+                    "known": pytest.approx(self.CALL), "unknown_rows": 0}, node
+            for commitment, figure in plain["commitments"].items():
+                assert figure["model_cost_usd"] == {
+                    "known": pytest.approx(self.CALL), "unknown_rows": 0}, commitment
+            for row in plain["costs"]:
+                assert row["outcome"] == "priced", row["task_id"]
+                assert row["dollars"] == pytest.approx(self.CALL), row["task_id"]
         finally:
-            with_split.close()
             without.close()
+            five.close()
+
+    def test_the_one_hour_part_prices_at_its_own_rate(self, tmp_path) -> None:
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+        plain = self._seeded_conn(tmp_path / "plain.db", split=None)
+        mixed = self._seeded_conn(tmp_path / "mixed.db", split=(1200, 340))
+        try:
+            f_plain, f_mixed = self._figures(plain, now), self._figures(mixed, now)
+            want = self.CALL + self.DELTA
+            # Reader by reader, so a reader that missed the 1-hour count is named.
+            for column in ("plan_node_id", "plan_commitment_id"):
+                for node in ("a", "b"):
+                    assert f_mixed["usage_dollars"][column][node]["known"] == pytest.approx(want), (column, node)
+            for node in ("a", "b"):
+                assert f_mixed["own"][node]["model_cost_usd"]["known"] == pytest.approx(want), node
+            for commitment, figure in f_mixed["commitments"].items():
+                assert figure["model_cost_usd"]["known"] == pytest.approx(want), commitment
+            for row in f_mixed["costs"]:
+                # One call per row: its 5-minute part at the 5-minute rate, its 1-hour part at its own.
+                assert row["dollars"] == pytest.approx(want), row["task_id"]
+            # What is not list-price dollars stays equal: tokens, records, stored charges.
+            assert f_mixed["own"]["a"]["tokens"] == f_plain["own"]["a"]["tokens"]
+            assert [row["records"] for row in f_mixed["costs"]] == [row["records"] for row in f_plain["costs"]]
+            # The hourly rows keep every old column and carry the summed 1-hour count.
+            assert [row[:-1] for row in f_mixed["hourly"]] == [row[:-1] for row in f_plain["hourly"]]
+            assert [row[-1] for row in f_mixed["hourly"]] == [680]
+            assert [row[-1] for row in f_plain["hourly"]] == [0]
+        finally:
+            plain.close()
+            mixed.close()
 
     def test_calculate_cost_ignores_the_split_keys(self, isolated_db) -> None:
         from infra.database import get_db
