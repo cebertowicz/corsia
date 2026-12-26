@@ -28,7 +28,7 @@ read fences every thread that has a project, never nothing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from infra.thread_confinement import Reader
@@ -84,6 +84,19 @@ _LOCAL_ONLY_COPY = (
 HISTORY_NOTICE = "History from projects this agent can't read was left out."
 WITHHELD_LOCAL_ONLY = "Withheld: this project is Local only."
 WITHHELD_LOCAL_ONLY_CHAT = "Withheld: this chat is Local only."
+WITHHELD_LEFT_LOCAL_ONLY = "Withheld: this chat was once in a Local only project."
+WITHHELD_PROJECT = "Withheld: this project is outside your scope."
+
+
+def withhold(item: dict, line: str | None, *words: str) -> dict:
+    """``item`` with ``line`` in place of what ``words`` hold, or unchanged when there is no line.
+
+    A field that held nothing still holds nothing, so its reader can tell the two apart.
+    """
+    if line is None:
+        return item
+    held = [key for key in words if item[key] and item[key] != "[]"]  # a list with nothing in it, stored as text
+    return {**item, **{key: [line] if isinstance(item[key], list) else line for key in held}}
 
 
 def refusal_copy(
@@ -213,6 +226,8 @@ class HistoryFence:
     person: bool = False
     everything: bool = False
     project_ids: frozenset[str] = frozenset()
+    #: The Local only projects, read by :meth:`for_list` alone: they only choose which line says why.
+    local_only_ids: frozenset[str] = frozenset()
 
     @classmethod
     def for_reader(cls, reader: Reader, *, db) -> HistoryFence:
@@ -223,6 +238,16 @@ class HistoryFence:
         if isinstance(fenced, _All):
             return cls(everything=True)
         return cls(project_ids=fenced)
+
+    @classmethod
+    def for_list(cls, reader: Reader, *, db) -> HistoryFence:
+        """The caller's fence for an answer that keeps every row and says why its words are withheld."""
+        fence = cls.for_reader(reader, db=db)
+        if not fence.any_walled:
+            return fence
+        from llm.locality import cloud_off_project_ids
+
+        return replace(fence, local_only_ids=frozenset(cloud_off_project_ids(db=db)))
 
     @property
     def any_walled(self) -> bool:
@@ -272,6 +297,26 @@ class HistoryFence:
             return FencedSubject()
         return FencedSubject(
             project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
+
+    def withheld_line(self, project_id: object) -> str | None:
+        """What stands in for a project's words here, or None when this caller may read them.
+
+        Ask it of a fence built with :meth:`for_list`.
+        """
+        if not self.fences_project(project_id):
+            return None
+        return WITHHELD_LOCAL_ONLY if project_id in self.local_only_ids else WITHHELD_PROJECT
+
+    def without_words(self, item: dict, *words: str) -> dict:
+        """A listed chat or turn with ``words`` withheld when its history is fenced from here; its status stays.
+
+        ``item`` carries its thread's ``project_id`` and ``local_only_cut_seq``. A chat with a cut has
+        them withheld whole, because a list doesn't say which message a preview came from.
+        """
+        line = self.withheld_line(item["project_id"])
+        if line is None and self.hidden_below(item["local_only_cut_seq"]) is not None:
+            line = WITHHELD_LEFT_LOCAL_ONLY
+        return withhold(item, line, *words)
 
     def hidden_below(self, cut: int | None) -> int | None:
         """The message number at and below which a thread's messages are hidden here.

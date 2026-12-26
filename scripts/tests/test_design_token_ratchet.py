@@ -39,6 +39,15 @@ def counts(**values: int) -> dict[str, int]:
     }
 
 
+def test_missing_baseline_requires_restoring_committed_file(token_ratchet):
+    module, _write, _baseline = token_ratchet
+
+    with pytest.raises(SystemExit, match="restore it from the last commit that has it"):
+        module.main([])
+
+    assert not module._BASELINE.exists()
+
+
 def test_equal_counts_pass(token_ratchet, capsys):
     module, write, baseline = token_ratchet
     path = "frontend/src/Card.svelte"

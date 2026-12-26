@@ -47,7 +47,7 @@ def run_engine(tmp_path):
         target = tmp_path / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source, encoding="utf-8")
-        config = load_config(tmp_path)
+        config = load_config()
         if config_overlay:
             for k, v in config_overlay.items():
                 if k == "rules":

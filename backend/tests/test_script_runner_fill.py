@@ -66,13 +66,27 @@ def test_two_queued_runs_of_one_script_do_not_leave_the_other_slot_empty(runs, m
 
     assert _drive_once() == script_runner.SCRIPT_RUN_CAP == 2
     passes = [set(_codes(runs))]  # runs one pass starts run together, so they call in no set order
-    assert passes == [{"a1", "b1"}]  # a2 waits for a1; the slot it can't take goes to b.sh
-    assert limits == [2, 1]  # the second read asks only for the slot still free
+    assert passes == [{"a1", "b1"}]  # a2 waits for a1; the other slot goes to b.sh
+    assert limits == [2]  # one read returns each rule's oldest run, so it fills both slots
     assert [outcome for outcome, _reason in _outcomes(first["id"])] == ["ran", "queued", "queued"]
 
     while _drive_once():
         passes.append(set(_codes(runs)) - set().union(*passes))
     assert passes == [{"a1", "b1"}, {"a2", "b2"}, {"a3"}]  # each script's own runs, oldest first
+
+
+def test_two_rules_of_one_script_do_not_leave_the_other_slot_empty(runs, monkeypatch):
+    shared = _script(runs, "a.sh")
+    _rule(shared)
+    _rule(shared)
+    _rule(_script(runs, "b.sh"), "two")
+    _emit(code="a1")  # one event, two rules of a.sh: the two oldest heads
+    _emit("qa.two", "b1")
+    limits = _read_limits(monkeypatch)
+
+    assert _drive_once() == 2
+    assert sorted(_codes(runs)) == ["a1", "b1"]
+    assert limits == [2, 1]  # the second read asks only for the slot still free
 
 
 def test_a_script_that_cannot_be_claimed_ends_the_pass(runs, monkeypatch):
@@ -83,7 +97,7 @@ def test_a_script_that_cannot_be_claimed_ends_the_pass(runs, monkeypatch):
     limits = _read_limits(monkeypatch)
 
     assert _drive_once() == 0
-    assert limits == [2, 2]  # one read per slot at most, never a loop on the same rows
+    assert limits == [2]  # a read that changes nothing ends the pass
     assert runs["calls"] == []
 
 
