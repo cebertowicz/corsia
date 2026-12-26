@@ -25,7 +25,7 @@ from host_access.credential_sanitizer import REDACTION_MARKER, sanitize_credenti
 from infra.auth import require_user
 from infra.background_tasks import track_background_task
 from infra.failure_reference import new_reference
-from infra.https_context import client_context
+from infra.https_context import certificate_list, client_context
 from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
 from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
@@ -142,23 +142,33 @@ def _download_script(vendor: str) -> Path:
         raise InstallerFailure(NO_INTERNET) from exc
     if len(script) > _MAX_SCRIPT_BYTES or not script.startswith(b"#!"):
         raise InstallerFailure(DOWNLOAD_UNVERIFIED)
+    return _private_file(script, ".sh")
+
+
+def _private_file(data: bytes, suffix: str) -> Path:
+    """Write one file the installer run needs where only this user can read it."""
     path: Path | None = None
     try:
-        descriptor, raw_path = private_mkstemp(CLI_INSTALLER_DIR, prefix="corsia-cli-install-", suffix=".sh")
+        descriptor, raw_path = private_mkstemp(CLI_INSTALLER_DIR, prefix="corsia-cli-install-", suffix=suffix)
         path = Path(raw_path)
         with os.fdopen(descriptor, "wb") as file:
-            file.write(script)
+            file.write(data)
     except OSError as exc:
-        log.exception("CLI installer script could not be written to a temp file")
+        log.exception("CLI installer file could not be written to a temp file")
         if path is not None:
             path.unlink(missing_ok=True)
         raise InstallerFailure(INSTALLER_STOPPED) from exc
     return path
 
 
-def _installer_env() -> dict[str, str]:
-    """Build the installer's minimal environment around the launchd service's executable PATH."""
+def _installer_env(certificates: Path | None = None) -> dict[str, str]:
+    """Build the installer's minimal environment around the launchd service's executable PATH.
+
+    ``certificates`` is the list the script's own ``curl`` trusts in place of the system's.
+    """
     env = {name: os.environ[name] for name in _ENV_PASSTHROUGH if name in os.environ}
+    if certificates is not None:
+        env["CURL_CA_BUNDLE"] = str(certificates)
     return {**env, "PATH": service_path(), "CODEX_NON_INTERACTIVE": "1"}
 
 
@@ -217,7 +227,10 @@ def _run_installer(vendor: str, job: InstallJob) -> str | None:
         if not job.cancelled:
             log.warning("CLI installer download for %s failed: %r", vendor, failure.__cause__)
         return None if job.cancelled else str(failure)
+    certificates: Path | None = None
     try:
+        if (kept := certificate_list()) is not None:
+            certificates = _private_file(kept.encode(), ".pem")
         with job.lock:
             if job.cancel_requested:
                 job.cancelled = True
@@ -225,7 +238,7 @@ def _run_installer(vendor: str, job: InstallJob) -> str | None:
             try:
                 process = subprocess.Popen(
                     ["bash", str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=_installer_env(), start_new_session=True,
+                    env=_installer_env(certificates), start_new_session=True,
                 )
             except OSError:
                 return INSTALLER_STOPPED
@@ -242,8 +255,12 @@ def _run_installer(vendor: str, job: InstallJob) -> str | None:
             job.cancelled = True
             return None
         return _failure_reason(vendor, subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+    except InstallerFailure as failure:
+        return str(failure)
     finally:
-        script.unlink(missing_ok=True)
+        for file in (script, certificates):
+            if file is not None:
+                file.unlink(missing_ok=True)
 
 
 def _pinned_failure_reason(error: Exception) -> str:

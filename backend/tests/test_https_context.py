@@ -15,6 +15,7 @@ import subprocess
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -171,6 +172,29 @@ def test_each_caller_refuses_a_withdrawn_root_and_reaches_the_rest(fetch, serve,
     while cause.__cause__ is not None:
         cause = cause.__cause__
     assert isinstance(getattr(cause, "reason", None), ssl.SSLCertVerificationError)
+
+
+def test_the_vendors_own_downloads_refuse_it_too(serve, system_list, tmp_path, monkeypatch):
+    """The vendor's script fetches the program with the system's curl, so the real curl runs here."""
+    withdrawn, trusted = _authority(tmp_path, "withdrawn"), _authority(tmp_path, "trusted")
+    system_list(withdrawn.ca_file.read_text(), trusted.ca_file.read_text())
+    _withdraw(monkeypatch, withdrawn)
+    script = tmp_path / "install.sh"
+    used = []
+
+    def update(server: str) -> tuple[str | None, str]:
+        script.write_text(
+            f'echo "$CURL_CA_BUNDLE" > "{tmp_path}/list"\ncurl -sS {server}/program -o "{tmp_path}/program"\n'
+            f'code=$?\necho $code > "{tmp_path}/code"\nexit $code\n')
+        monkeypatch.setattr(cli_install, "_download_script", lambda _vendor: script)
+        reason = cli_install._run_installer("codex", cli_install.InstallJob())
+        used.append(Path((tmp_path / "list").read_text().strip()))
+        return reason, (tmp_path / "code").read_text().strip()
+
+    assert update(serve(trusted)) == (None, "0")
+    assert (tmp_path / "program").read_bytes() == BODY
+    assert update(serve(withdrawn)) == (cli_install.INSTALLER_STOPPED, "60")  # curl's "certificate not trusted"
+    assert all(path.suffix == ".pem" and not path.exists() for path in used)
 
 
 def test_the_emsign_root_is_left_out(system_list, tmp_path):

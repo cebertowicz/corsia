@@ -2,7 +2,8 @@
 
 Python trusts the certificate list the operating system keeps in ``/etc/ssl``. This context trusts
 the same list, a certificate someone added there or through ``SSL_CERT_FILE`` included, less the
-roots Mozilla has withdrawn. Pass it to every ``urlopen`` that leaves this machine.
+roots Mozilla has withdrawn. Pass it to every ``urlopen`` that leaves this machine, and hand
+``certificate_list`` to a program CORSIA starts that would read the system's list itself.
 """
 
 from __future__ import annotations
@@ -44,12 +45,24 @@ def _default_certificates() -> list[bytes]:
     return list(found)
 
 
+def _kept_certificates() -> list[bytes] | None:
+    """The default certificates less the withdrawn roots; None when there is nothing to leave out."""
+    certificates = _default_certificates()
+    kept = [der for der in certificates if hashlib.sha256(der).hexdigest() not in WITHDRAWN_ROOTS]
+    return None if len(kept) == len(certificates) else kept
+
+
+def certificate_list() -> str | None:
+    """The kept certificates as PEM text; None when the system's own list needs no change."""
+    kept = _kept_certificates()
+    return None if kept is None else "".join(map(ssl.DER_cert_to_PEM_cert, kept))
+
+
 def client_context() -> ssl.SSLContext:
     """A fresh client context: certificate required, host name checked, withdrawn roots refused."""
     default = ssl.create_default_context()
-    certificates = _default_certificates()
-    kept = [der for der in certificates if hashlib.sha256(der).hexdigest() not in WITHDRAWN_ROOTS]
-    if len(kept) == len(certificates):
+    kept = _kept_certificates()
+    if kept is None:
         return default
     # A loaded root can't be taken out of a context, so build one from the rest.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
