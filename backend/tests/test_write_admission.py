@@ -244,10 +244,21 @@ def test_loop_thread_wait_uses_the_loop_bound(pooled, monkeypatch) -> None:
 
 
 def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monkeypatch) -> None:
-    bounds = {"impatient": 0.01, "patient": 10.0}
-    monkeypatch.setattr(write_admission, "_wait_bound", lambda: bounds[threading.current_thread().name])
     holder = pooled()
     ticket = _ticket(holder)
+
+    def queued() -> list[str]:
+        with ticket._lock:
+            return [waiter.scope for waiter in ticket._waiters]
+
+    def bound() -> float:
+        # Asked once a writer is queued: the first one's short wait starts only with the second behind it.
+        if threading.current_thread().name == "patient":
+            return 10.0
+        _wait_until(lambda: queued() == ["impatient", "patient"])
+        return 0.01
+
+    monkeypatch.setattr(write_admission, "_wait_bound", bound)
     ready, release = threading.Event(), threading.Event()
     holding = _hold(holder, "holder_scope", ready, release)
     outcomes: dict[str, str] = {}
@@ -262,14 +273,16 @@ def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monke
 
     impatient = threading.Thread(target=write, args=("impatient",), name="impatient")
     patient = threading.Thread(target=write, args=("patient",), name="patient")
-    impatient.start()
-    _wait_until(lambda: len(ticket._waiters) == 1)
-    patient.start()
-    impatient.join(timeout=10)
-    _wait_until(lambda: [w.scope for w in ticket._waiters] == ["patient"])
-    release.set()
-    for thread in (holding, patient):
-        thread.join(timeout=10)
+    try:
+        impatient.start()
+        _wait_until(lambda: queued() == ["impatient"])
+        patient.start()
+        impatient.join(timeout=10)
+        assert queued() == ["patient"]
+    finally:
+        release.set()
+        holding.join(timeout=10)
+    patient.join(timeout=10)
     assert "database is locked" in outcomes["impatient"]
     assert outcomes["patient"] == "written"
     assert _rows(holder) == ["patient"]
