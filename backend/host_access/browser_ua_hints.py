@@ -17,9 +17,10 @@ the override goes out on attach, before the page's response arrives. The overrid
 attached, so the keeper stays open until the browser closes.
 
 Under a page or frame the hold isn't limited to what the filter takes: Chrome also stops each dedicated worker and
-worklet the page starts, and one the filter leaves out never runs (measured on 152, 158 and 159). So the filter takes
-those too and the keeper lets them go at once, with no details set: workers aren't covered. Shared and service workers
-run without being attached.
+worklet the page starts, and one the filter leaves out never runs (measured on 152, 158 and 159). It stops a service
+worker as well once another connection attaches to all that opens under the page, as the agents' browser tool does on
+every page. So the filter takes all of those too and the keeper lets them go at once, with no details set: workers
+aren't covered. A shared worker runs without being attached, with or without that other connection.
 
 A shown window gets the same connection without the override, for ``FrameWatch`` (browser_frame_watch), which sees
 everything this connection attaches to and reads. If a connection FrameWatch uses drops while the browser runs, the
@@ -52,7 +53,7 @@ _PAGES = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "
 # All that Chrome holds under a page or frame, so that each can be released: a kind left out here is held for good. The
 # kinds excluded run when left out, so there is no need to attach to them.
 _INSIDE = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [
-    *({"type": kind, "exclude": True} for kind in ("browser", "tab", "page", "shared_worker", "service_worker")), {}]}
+    *({"type": kind, "exclude": True} for kind in ("browser", "tab", "page", "shared_worker")), {}]}
 _SESSION_GONE = -32001  # Chrome's code for a request to a session it has ended
 _BRANDS = "JSON.stringify(navigator.userAgentData ? navigator.userAgentData.brands : null)"
 _PLATFORMS = {"Darwin": "macOS", "Linux": "Linux"}

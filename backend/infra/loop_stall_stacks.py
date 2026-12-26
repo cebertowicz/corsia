@@ -5,6 +5,16 @@ process records what the main thread was running. The loop stamps the time once 
 thread wakes once a tick and, when the stamp is older than ``STALL_SECONDS``, writes a header line
 and every thread's stack (faulthandler) to stderr, which every launch mode sends to the service log.
 The loop's own cost is one attribute write a tick: it never starts, stops or waits on a thread.
+The all-threads dump stops at 100 threads, which can leave the loop's thread out, so the watcher also signals
+that thread (SIGUSR2) to write its own stack into a pipe, and copies it to the log as a block labelled
+"loop thread's own stack, dump N:", before the all-threads dump: on free-threaded Python that dump first
+stops every thread, so a loop held in a C call that never detaches keeps the watcher there for the whole
+stall. The handler (faulthandler) writes only to that pipe, in memory, never to the log, so a slow disk
+cannot hold the loop in it; a stack larger than the pipe loses its outermost frames. If the thread has not
+answered within ``OWN_STACK_WAIT_SECONDS`` (a signal does not interrupt every system call), one line says so,
+the all-threads dump goes ahead and a later tick writes the block; a short silence after a piece of an answer
+(``OWN_STACK_QUIET_SECONDS``) is taken as its end and a later tick writes any rest. Where the handler cannot be
+set up or signalled, one line says so and the rest of the recorder works without it.
 When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
 written and, if not, why (resumed before the watcher's check, the watcher was still reading memory for an
 earlier stall, dumps used up, or the write failed).
@@ -19,7 +29,8 @@ service log rotates on top of it (infra.service_log_rotation). No database, no l
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
 shutdown-scope count bump once the stall cause is named; the memory block goes with the module, since it
-is only lines on the same fd: cebertowicz/corsia#3953.
+is only lines on the same fd, and so do the SIGUSR2 handler and its pipe:
+cebertowicz/corsia#3953.
 """
 
 from __future__ import annotations
@@ -29,6 +40,8 @@ import faulthandler
 import io
 import math
 import os
+import select
+import signal
 import sys
 import threading
 import time
@@ -55,6 +68,26 @@ TOP_MEMORY_LINES = 10
 # that starts with the same text, and a program can put anything there. The first 15 characters are always
 # the system's own short name, so nothing past them is written.
 NAME_CHARS = 15
+# Basis: the signalled thread must get a core to start answering. On the machine this was written for, a thread
+# that always had work to do was measured left off a core for up to 295 ms at a time (load 54 to 66, 2026-12-25),
+# so this is a round figure above that longest stop. In this module's tests on that machine the answer began
+# between 0.03 ms and 12.3 ms after the signal (load average 40 to 90). The bound is spent in full only when the
+# thread does not start answering in that time (it cannot take the signal, or it is off a core that long), and
+# only then delays the all-threads dump by that much, on a stall already STALL_SECONDS old. An answer later than
+# that is written by a later tick, so no work stops.
+OWN_STACK_WAIT_SECONDS = 0.5
+# Basis: the handler writes a stack as a run of small writes with no other work between them (CPython's traceback
+# dump), so only a thread taken off its core mid-answer leaves a gap this long; the gaps themselves were not
+# measured. Every dump spends this much once, as the silence after the last piece: 1% of TICK_SECONDS, so it
+# cannot be told apart from detection's own spread of one tick. A thread taken off a core mid-answer for longer
+# gets its block cut, and a later tick writes the rest under the same label, so nothing is lost unless the process
+# ends first.
+OWN_STACK_QUIET_SECONDS = 0.01
+
+# The one pipe the loop thread's handler writes into, as (read end, write end). Never closed once the handler
+# is registered, and the handler never unregistered: a late signal must not meet the default action (ending
+# the process) or write into a reused descriptor.
+_own_stack_pipe: tuple[int, int] | None = None
 
 
 class _Beat:
@@ -63,7 +96,8 @@ class _Beat:
     ``at`` is the loop's last stamp, ``dumped_for`` the stamp of the stall last dumped, and ``error``
     why writing a dump failed, which stops the watcher; the loop reports it on resume. ``memory_until`` is
     when the last memory reading ended (infinite while one runs), and ``memory_error`` why its block could
-    not be written, which stops nothing.
+    not be written, which stops nothing. ``own_reader`` is the pipe the loop thread's own stack arrives on
+    (None when unavailable) and ``own_dump`` the number of the last dump that asked for it.
     """
 
     def __init__(self) -> None:
@@ -73,6 +107,77 @@ class _Beat:
         self.error: str | None = None
         self.memory_until = -math.inf
         self.memory_error: str | None = None
+        self.own_reader: int | None = None
+        self.own_dump = 0
+
+
+def _own_stack_reader() -> int:
+    """Set up the handler on first use, drop anything left in its pipe, and return the read end."""
+    global _own_stack_pipe
+    if _own_stack_pipe is None:
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.set_blocking(write_end, False)
+            faulthandler.register(signal.SIGUSR2, file=write_end, all_threads=False)
+        except Exception:
+            os.close(read_end)
+            os.close(write_end)
+            raise
+        _own_stack_pipe = (read_end, write_end)
+    try:
+        os.read(_own_stack_pipe[0], 1 << 16)
+    except BlockingIOError:
+        pass
+    return _own_stack_pipe[0]
+
+
+def _drop_own_stack(beat: _Beat, fd: int, exc: Exception) -> None:
+    """Stop asking for the loop thread's own stack and say so once; the rest of the recorder carries on."""
+    beat.own_reader = None
+    try:
+        os.write(fd, f"loop thread's own stack is no longer recorded ({type(exc).__name__})\n".encode())
+    except OSError:
+        pass  # The log cannot be written; the next dump reports that itself.
+
+
+def _ask_own_stack(beat: _Beat, fd: int, main_ident: int) -> None:
+    if beat.own_reader is None:
+        return
+    beat.own_dump = beat.dumps
+    try:
+        signal.pthread_kill(main_ident, signal.SIGUSR2)
+    except Exception as exc:
+        _drop_own_stack(beat, fd, exc)
+
+
+def _read_own_stack(reader: int, wait: float) -> bytes:
+    """What the handler has put in the pipe, giving it ``wait`` seconds to start; empty when nothing is there.
+
+    The handler writes a stack as many small writes, so once a piece is in, each next one is awaited too.
+    """
+    pipe = select.poll()  # Not select.select, which refuses a descriptor above 1023.
+    pipe.register(reader, select.POLLIN)
+    answer = b""
+    while pipe.poll(wait * 1000):
+        answer += os.read(reader, 1 << 16)
+        wait = OWN_STACK_QUIET_SECONDS
+    return answer
+
+
+def _write_own_stack(beat: _Beat, fd: int, *, just_asked: bool = False) -> None:
+    """Copy what the handler has put in the pipe to ``fd``, labelled with the dump that asked for it."""
+    if beat.own_reader is None or not beat.own_dump:
+        return
+    label = f"loop thread's own stack, dump {beat.own_dump}:"
+    try:
+        answer = _read_own_stack(beat.own_reader, OWN_STACK_WAIT_SECONDS if just_asked else 0.0)
+        if answer:
+            os.write(fd, f"{label}\n".encode() + answer)
+        elif just_asked:
+            os.write(fd, f"{label} the loop thread has not answered yet\n".encode())
+    except Exception as exc:
+        _drop_own_stack(beat, fd, exc)
 
 
 def _memory_block() -> bytes:
@@ -103,6 +208,7 @@ def _memory_block() -> bytes:
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
     while not stop.wait(TICK_SECONDS):
+        _write_own_stack(beat, fd)  # A late answer to an earlier dump.
         at = beat.at
         stuck = time.monotonic() - at
         if stuck < STALL_SECONDS or at == beat.dumped_for or beat.dumps >= MAX_DUMPS or stop.is_set():
@@ -111,10 +217,13 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
         beat.dumps += 1
         header = (
             f"event loop stuck {stuck:.1f} s; every thread's stack follows, main thread 0x{main_ident:016x} "
-            f"(dump {beat.dumps} of {MAX_DUMPS})\n"
+            f"(dump {beat.dumps} of {MAX_DUMPS}) at {time.strftime('%H:%M:%S', time.gmtime())} UTC\n"
         )
         try:
             os.write(fd, header.encode())
+            _ask_own_stack(beat, fd, main_ident)
+            # Before the all-threads dump, which can wait out the whole stall.
+            _write_own_stack(beat, fd, just_asked=True)
             faulthandler.dump_traceback(file=fd, all_threads=True)
         except OSError as exc:
             beat.error = f"{type(exc).__name__}: {exc}"
@@ -158,6 +267,10 @@ async def loop_stall_stacks_loop() -> None:
         logger.warning("event loop stall stacks unavailable: {}: {}", type(exc).__name__, exc)
         return
     beat = _Beat()
+    try:
+        beat.own_reader = _own_stack_reader()
+    except Exception as exc:
+        logger.warning("event loop stall stacks: the loop thread's own stack is unavailable ({})", type(exc).__name__)
     stop = threading.Event()
     main_ident = threading.get_ident()
     watcher = threading.Thread(
