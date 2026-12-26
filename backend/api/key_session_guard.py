@@ -7,13 +7,10 @@ the key behind it. Every attempt is logged by kind, name, action and token kind
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import HTTPException
+from loguru import logger
 
 from infra.auth import is_person_session
-
-log = logging.getLogger("corsia.key_audit")
 
 PERSON_ONLY = "Enter the key in Providers while signed in."
 
@@ -25,12 +22,12 @@ def _token_kind(user: dict) -> str:
 def require_person_for_key(user: dict, *, kind: str, name: str, action: str) -> None:
     """Refuse a key write or clear unless the caller holds a person's session."""
     if not is_person_session(user):
-        log.warning(
-            "key %s refused: kind=%s name=%s token_kind=%s", action, kind, name, _token_kind(user),
+        logger.warning(
+            "key {} refused: kind={} name={} token_kind={}", action, kind, name, _token_kind(user),
         )
         raise HTTPException(403, PERSON_ONLY)
 
 
 def audit_key_write(user: dict, *, kind: str, name: str, action: str) -> None:
     """Record that a key was written or cleared."""
-    log.info("key %s: kind=%s name=%s token_kind=%s", action, kind, name, _token_kind(user))
+    logger.info("key {}: kind={} name={} token_kind={}", action, kind, name, _token_kind(user))
