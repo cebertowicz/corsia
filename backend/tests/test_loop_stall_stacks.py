@@ -2,6 +2,8 @@
 
 import asyncio
 import io
+import re
+import signal
 import sys
 import threading
 import time
@@ -312,3 +314,86 @@ async def test_a_stderr_without_a_file_descriptor_stops_with_one_warning(monkeyp
     finally:
         stall.logger.remove(handler)
     assert [line for line in lines if "stall stacks unavailable" in line]
+
+
+_OWN_LABEL = "loop thread's own stack, dump 1:"
+
+
+def _own_block(text: str) -> str:
+    """The labelled block with the loop thread's stack, up to the block written after it."""
+    start = text.index(f"{_OWN_LABEL}\nStack (most recent call first):")
+    return text[start:].split("memory by program", 1)[0]
+
+
+@pytest.mark.asyncio
+async def test_the_loop_thread_s_stack_is_written_when_the_all_threads_dump_is_cut(tmp_path, monkeypatch):
+    release = threading.Event()
+    # Newer threads are listed first, so more than faulthandler's 100 leave the loop's thread out.
+    parked = [threading.Thread(target=release.wait, args=(30,), daemon=True) for _ in range(110)]
+    path = tmp_path / "stderr.txt"
+    try:
+        for thread in parked:
+            thread.start()
+        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    finally:
+        release.set()
+        for thread in parked:
+            thread.join()
+    text = path.read_text()
+    all_threads = text.split("every thread's stack follows", 1)[1].split("loop thread's own stack", 1)[0]
+    assert "_block_the_loop_marker" not in all_threads
+    assert "_block_the_loop_marker" in _own_block(text)
+    assert re.search(r"\(dump 1 of 50\) at \d\d:\d\d:\d\d UTC\n", text)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_thread_that_answers_late_is_written_on_a_later_tick(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+
+    def held_then_answering(seconds: float) -> None:
+        # A blocked signal stands in for a system call that a signal cannot interrupt.
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        try:
+            time.sleep(seconds)
+            assert f"{_OWN_LABEL} the loop thread has not answered yet\n" in path.read_text()
+            assert "Stack (most recent call first):" not in path.read_text()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        time.sleep(0.3)  # Still the same stall: the watcher's next ticks pick the answer up.
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_then_answering)
+    await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    text = path.read_text()
+    assert text.count("not answered yet") == 1
+    assert "held_then_answering" in _own_block(text)
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_cannot_be_registered_costs_only_the_own_stack(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("no handler")
+
+    monkeypatch.setattr(stall, "_own_stack_pipe", None)
+    monkeypatch.setattr(stall.faulthandler, "register", refuse)
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("event loop stuck") == 2
+    assert "_block_the_loop_marker" in text
+    assert "loop thread's own stack" not in text
+    assert len([line for line in lines if "own stack is unavailable (RuntimeError)" in line]) == 1
+    assert [line for line in lines if "event loop stalled" in line and "dump 2 of 50 above" in line]
+
+
+@pytest.mark.asyncio
+async def test_a_signal_that_cannot_be_sent_is_said_once_and_dumps_continue(tmp_path, monkeypatch):
+    def refuse(*args):
+        raise OSError(3, "No such process")
+
+    monkeypatch.setattr(stall.signal, "pthread_kill", refuse)
+    path = tmp_path / "stderr.txt"
+    await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("own stack is no longer recorded (ProcessLookupError)") == 1
+    assert text.count("event loop stuck") == 2
+    assert text.count("memory by program at this stall") == 2
