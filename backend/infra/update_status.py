@@ -31,6 +31,7 @@ import semver
 
 import infra.build_info as build_info
 from infra import platform_paths, update_changes
+from infra.backend_git import git_argv
 from infra.git_failure_text import git_failure_text
 from infra.repo_branch_identity import branch_from_head_ref
 
@@ -69,7 +70,7 @@ class UpdateStatus:
 def _git(args: list[str], timeout: int = 30) -> str:
     """Run one git command in the serving checkout; raise on failure."""
     result = subprocess.run(
-        ["git", *args],
+        git_argv(*args),
         cwd=_SERVING_ROOT,
         capture_output=True,
         text=True,
