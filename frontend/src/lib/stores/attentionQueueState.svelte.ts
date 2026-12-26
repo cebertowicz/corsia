@@ -1,10 +1,12 @@
 /**
  * The one logical owner of the attention queue's client state: the server
  * queue and whether the last read failed. The plan's decision rows read it;
- * Activity keeps its own read of the same server queue.
+ * it is kept current while a plan pane is shown. Activity keeps its own read
+ * of the same server queue.
  */
 import { derived, get, writable } from "svelte/store";
 import { fetchAttentionQueue, type AttentionQueue } from "$lib/api/attentionQueue";
+import { on } from "$lib/ws";
 import { token } from "$lib/stores/auth";
 
 export const EMPTY: AttentionQueue = { current: null, count: 0, items: [] };
@@ -29,12 +31,13 @@ export function __reset(): void {
   queue.set(EMPTY);
   stale.set(false);
   inFlight = null;
-  reloadPending = false;
+  queued = null;
   identityGeneration += 1;
 }
 
 let inFlight: Promise<void> | null = null;
-let reloadPending = false;
+/** The one read that starts when the running one ends, shared by every caller that arrives meanwhile. */
+let queued: Promise<void> | null = null;
 
 /**
  * Bumped whenever the signed-in identity changes. A response already in flight
@@ -47,9 +50,9 @@ let identityGeneration = 0;
 function clearForIdentityChange(): void {
   identityGeneration += 1;
   inFlight = null;
+  queued = null;
   queue.set(EMPTY);
   stale.set(false);
-  reloadPending = false;
 }
 
 // The token store is the identity of record, so every consumer of the queue
@@ -79,13 +82,19 @@ export async function checkDecision(itemId?: string): Promise<DecisionCheck> {
 }
 
 /**
- * Re-reads the canonical queue. Concurrent callers share one request, so a
- * route switch that remounts a consumer cannot double-fetch.
+ * Re-reads the canonical queue. Concurrent callers share the one request; a
+ * caller that arrives while a read is running waits for the read that starts
+ * after it — and only for that one, never for reads chained behind it.
  */
 export async function reload(): Promise<void> {
   if (inFlight) {
-    reloadPending = true;
-    return inFlight;
+    const generation = identityGeneration;
+    queued ??= inFlight.then(() => {
+      if (generation !== identityGeneration) return;
+      queued = null;
+      return reload();
+    });
+    return queued;
   }
   const bearer = get(token);
   if (!bearer) {
@@ -108,11 +117,35 @@ export async function reload(): Promise<void> {
     } finally {
       if (generation !== identityGeneration) return;
       inFlight = null;
-      if (reloadPending) {
-        reloadPending = false;
-        void reload();
-      }
     }
   })();
   return inFlight;
+}
+
+/**
+ * Keeps the queue current while a plan pane is shown: reads now, reads again
+ * after each event that can settle, answer or raise a decision, and reads
+ * when the pane is shown to a person who has just signed in. Returns the
+ * function that stops all of it. These are the reads the removed attention
+ * dock made.
+ */
+export function followQueue(): () => void {
+  void reload();
+  const offs = [
+    on("plans_changed", () => void reload()),
+    on("held_reply_changed", () => void reload()),
+    on("connected", () => void reload()),
+  ];
+  // Signing in while the pane is shown reads the new identity's queue. The
+  // first call, which comes at once on subscribing, must not read.
+  let lastToken = get(token);
+  const offToken = token.subscribe((value) => {
+    if (value === lastToken) return;
+    lastToken = value;
+    if (value) void reload();
+  });
+  return () => {
+    for (const off of offs) off();
+    offToken();
+  };
 }

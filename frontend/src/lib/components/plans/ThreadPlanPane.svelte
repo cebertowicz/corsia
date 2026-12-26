@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
 	import PlanDrillView from './PlanDrillView.svelte';
-	import { checkDecision, type DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
+	import { checkDecision, followQueue, type DecisionCheck, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
@@ -14,10 +14,8 @@
 	import { connectionState } from '$lib/stores/connection';
 	import { token } from '$lib/stores/auth';
 	import { activeThreadId } from '$lib/stores/threads';
-	import { visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import type { AttentionQueueItem } from '$lib/api/attentionQueue';
-	import { mutateUserTask } from '$lib/api/plans';
-	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
+	import { mutateUserTask, type OperatorArtifactLink, type OperatorNode, type OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
 	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
@@ -112,8 +110,11 @@
 		untrack(() => {
 			pendingFocus = null;
 			focusNotice = null;
+			decisionNote.clear(); // The note outlasts the next read: it must not show in another chat's plan.
 		});
 	});
+
+	onMount(followQueue);
 
 	$effect(() => {
 		const request = pendingFocus;
@@ -176,7 +177,7 @@
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
 		if (outcome === 'live') return;
-		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
+		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.', outcome === 'empty');
 		if (outcome === 'empty') query.retry();
 		void decisionNote.keepFocus(slot);
 	}

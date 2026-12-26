@@ -224,12 +224,6 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const composer = target.getByRole('textbox', { name: 'Message CORSIA' });
 		// The lane is open: its chat, or below 1280 px one of its documents in the chat's place, one press from it.
 		await expect(composer.or(target.getByRole('button', { name: 'Chat', exact: true })).first()).toBeVisible({ timeout: 20_000 });
-		// The pane's rows read the queue the app itself reads when a decision control is pressed, so that read is
-		// driven here; the press itself is the person's own click below.
-		await target.evaluate(async () => {
-			const { reload } = await import('/src/lib/stores/attentionQueueState.svelte.ts');
-			await reload();
-		});
 
 		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
 		const count = target.locator('.decision-indicator');
