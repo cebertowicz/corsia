@@ -29,7 +29,10 @@ def _capture_warnings():
     return lines, handler
 
 
-async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: int) -> list[str]:
+async def _run_with_blocks(
+    monkeypatch, path, blocks: list[float], max_dumps: int, own_wait: float = 0.05
+) -> list[str]:
+    monkeypatch.setattr(stall, "OWN_STACK_WAIT_SECONDS", own_wait)
     monkeypatch.setattr(stall, "STALL_SECONDS", 0.3)
     monkeypatch.setattr(stall, "TICK_SECONDS", 0.05)
     monkeypatch.setattr(stall, "MAX_DUMPS", max_dumps)
@@ -51,22 +54,27 @@ async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: in
 
 
 def _print_answer_times(monkeypatch) -> None:
-    """Print how long each signalled answer took to reach the pipe: the basis of OWN_STACK_WAIT_SECONDS."""
+    """Print how long each signalled answer took to reach the pipe, a figure OWN_STACK_WAIT_SECONDS quotes."""
     sent: list[float] = []
-    real_kill, real_select = signal.pthread_kill, select.select
+    real_kill, real_poll = signal.pthread_kill, select.poll
 
     def kill(*args):
         sent.append(time.monotonic())
         real_kill(*args)
 
-    def waiting(read, write, broken, timeout):
-        ready = real_select(read, write, broken, timeout)
-        if sent and ready[0]:
-            print(f"own stack readable {time.monotonic() - sent.pop():.6f} s after the signal")
-        return ready
+    def timed_poll():
+        pipe = real_poll()
+
+        def poll(milliseconds):
+            ready = pipe.poll(milliseconds)
+            if sent and ready:
+                print(f"own stack readable {time.monotonic() - sent.pop():.6f} s after the signal")
+            return ready
+
+        return SimpleNamespace(register=pipe.register, poll=poll)
 
     monkeypatch.setattr(stall.signal, "pthread_kill", kill)
-    monkeypatch.setattr(stall, "select", SimpleNamespace(select=waiting))
+    monkeypatch.setattr(stall, "select", SimpleNamespace(poll=timed_poll, POLLIN=select.POLLIN))
 
 
 class _FakeProc:
@@ -349,10 +357,9 @@ def _own_block(text: str) -> str:
     return text[text.index(_OWN_BLOCK) :]
 
 
-def _wait_for_the_whole_answer(monkeypatch) -> None:
-    """Make the watcher's waits hang guards, so no load on the machine can cut an answer short."""
-    monkeypatch.setattr(stall, "OWN_STACK_WAIT_SECONDS", 30.0)
-    monkeypatch.setattr(stall, "OWN_STACK_QUIET_SECONDS", 1.0)
+# The watcher's wait where a test needs the whole answer: far past any stop a loaded machine makes. Each such
+# dump spends it once, as the silence after the last piece.
+_WHOLE_ANSWER_WAIT = 5.0
 
 
 def _wait_until(path, written, what: str) -> None:
@@ -383,13 +390,12 @@ async def test_the_loop_thread_s_stack_is_written_when_the_all_threads_dump_is_c
     # Newer threads are listed first, so more than faulthandler's 100 leave the loop's thread out.
     parked = [threading.Thread(target=release.wait, args=(30,), daemon=True) for _ in range(110)]
     path = tmp_path / "stderr.txt"
-    _wait_for_the_whole_answer(monkeypatch)
     _print_answer_times(monkeypatch)
     _hold_each_stall_until_dumped(monkeypatch, path)
     try:
         for thread in parked:
             thread.start()
-        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50, own_wait=_WHOLE_ANSWER_WAIT)
     finally:
         release.set()
         for thread in parked:
@@ -483,9 +489,8 @@ async def test_the_whole_own_stack_is_in_the_log_before_the_all_threads_dump_sta
     )
     monkeypatch.setattr(stall, "os", short_reads)
     monkeypatch.setattr(stall.faulthandler, "dump_traceback", lambda **_: at_dump_start.append(path.read_text()))
-    _wait_for_the_whole_answer(monkeypatch)
     _hold_each_stall_until_dumped(monkeypatch, path)
-    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50, own_wait=_WHOLE_ANSWER_WAIT)
     assert len(at_dump_start) == 1
     assert at_dump_start[0].count(_OWN_BLOCK) == 1
     assert "held_until_dumped" in _own_block(at_dump_start[0])
