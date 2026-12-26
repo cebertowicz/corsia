@@ -902,7 +902,7 @@ def record_activation_wake_delivery(
     now: datetime | None = None,
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
-    """Confirm that the sole activation wake reached provider acceptance."""
+    """Record that the sole activation wake was queued for the requesting chat."""
     with _transaction(db) as connection:
         timestamp = _now(now)
         _expire_due(connection, timestamp)

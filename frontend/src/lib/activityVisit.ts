@@ -44,5 +44,5 @@ function closeVisitTab(visit: Visit, tab: ArtifactTab): void {
 	const keep = () => {
 		if (stillCloses()) mutateWorkspace(visit.threadId, (ws) => keepUnsavedTab(ws, tab.instanceId));
 	};
-	void requestArtifactTabClose(visit.threadId, tab, keep, stillCloses);
+	void requestArtifactTabClose(visit.threadId, tab, keep, false, stillCloses);
 }

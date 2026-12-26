@@ -439,6 +439,12 @@ def test_safehouse_protected_shell_cannot_read_or_write_a_fenced_project(world, 
 
     read = run(f"/bin/cat {fenced / 'other.txt'}")
     write = run(f"/usr/bin/touch {fenced / 'made.txt'}")
+    # A hard link has no target to resolve, so the sandbox is what must refuse making one.
+    allowed_link = run(f"/bin/ln {own / 'own.txt'} {own / 'own-link.txt'}")
+    fenced_link = run(f"/bin/ln {fenced / 'other.txt'} {own / 'fenced-link.txt'}")
+    assert allowed_link.returncode == 0 and (own / "own-link.txt").exists(), allowed_link.stderr
+    assert fenced_link.returncode != 0 and "Operation not permitted" in fenced_link.stderr
+    assert not (own / "fenced-link.txt").exists()
     assert read.returncode != 0 and "fenced-marker" not in read.stdout + read.stderr
     assert "Operation not permitted" in read.stderr
     assert write.returncode != 0 and "Operation not permitted" in write.stderr

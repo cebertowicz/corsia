@@ -64,6 +64,7 @@ export class LiveDocumentSession {
 		return this.ledger.rows;
 	}
 
+	get goneSaveLine(): string { return this.operationErrorKind === 'no_such_file' ? this.fileError : ''; }
 	get failureLines(): string[] {
 		const store = this.ledger.message('store_refused') ?? this.storeError;
 		const lines = store ? [`Not saved on the server: ${store}`] : [];

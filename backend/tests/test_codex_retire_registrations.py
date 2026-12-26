@@ -141,6 +141,7 @@ async def _checkpoint_continuation(monkeypatch) -> None:
     from llm.context_window import WindowFacts
     from registry.service import register_codex_thread
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from tests.test_checkpoint_codex_continuation import _checkpoint_tail_context
 
@@ -152,7 +153,7 @@ async def _checkpoint_continuation(monkeypatch) -> None:
     session = SimpleNamespace(
         binary="codex", working_dir="/tmp", project_id=None, effort="high", terminate=AsyncMock(),
     )
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-old", session=session, parent_thread_id=None, name="codex",
         catalog_model_id=target.catalog_id, corsia_turn=identity,
     )

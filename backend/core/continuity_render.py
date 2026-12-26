@@ -172,14 +172,13 @@ def render_continuity_entries(snapshot_json: str) -> str:
 
 def _render_entries(entries: list[ContinuitySnapshotEntry]) -> str:
     """Group canonical entries under their field heading in canonical order."""
-    groups: dict[str, list[tuple[int, dict]]] = {}
+    groups: dict[str, list[ContinuitySnapshotEntry]] = {}
     appearance_order: list[str] = []
     for entry in entries:
-        field, entry_id, body = entry.field, entry.entry_id, entry.body
-        if field not in groups:
-            groups[field] = []
-            appearance_order.append(field)
-        groups[field].append((entry_id, body))
+        if entry.field not in groups:
+            groups[entry.field] = []
+            appearance_order.append(entry.field)
+        groups[entry.field].append(entry)
 
     known_fields = [field for field in ENTRY_FIELDS if field in groups]
     other_fields = [field for field in appearance_order if field not in ENTRY_FIELDS]
@@ -189,15 +188,18 @@ def _render_entries(entries: list[ContinuitySnapshotEntry]) -> str:
     if any(field not in _FULL_FIELDS for field in ordered_fields):
         rendered.append(_FETCH_HINT)
     for field in ordered_fields:
-        full = field in _FULL_FIELDS
-        suffix = "" if full else _INDEX_HEADING_SUFFIX
+        suffix = "" if field in _FULL_FIELDS else _INDEX_HEADING_SUFFIX
         rendered.append(f"## {field}{suffix}")
-        for entry_id, body in groups[field]:
-            if full:
-                rendered.extend(_rendered_keys(entry_id, body))
-            else:
-                rendered.append(_index_line(entry_id, body))
+        for entry in groups[field]:
+            rendered.extend(render_entry_lines(entry))
     return "\n".join(rendered)
+
+
+def render_entry_lines(entry: ContinuitySnapshotEntry) -> list[str]:
+    """One entry's own lines in the block above: in full, or its one index line."""
+    if entry.field in _FULL_FIELDS:
+        return _rendered_keys(entry.entry_id, entry.body)
+    return [_index_line(entry.entry_id, entry.body)]
 
 
 def _validate_entry(entry: Any) -> tuple[str, int, dict]:

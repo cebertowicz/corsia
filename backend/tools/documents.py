@@ -91,8 +91,8 @@ class DocCommentsListTool(Tool):
                 if aid is None:
                     return {"found": False, "comments": [], "closed_count": 0}
                 comments, anchors_checked = anchored_threads(aid, path, db)
-                reader = ({'model': kwargs['_review_reader_model'], 'pending_model': None}
-                          if '_review_reader_model' in kwargs else None)
+                reader = ({'model': kwargs['_reader_model'], 'pending_model': None}
+                          if '_reader_model' in kwargs else None)
                 comments = visible_comment_threads(db, comments, actor_thread_id, reader=reader)
                 return {"found": True, "artifact_id": aid, "anchors_checked": anchors_checked,
                         **select_comment_threads(comments, status, comment_id)}

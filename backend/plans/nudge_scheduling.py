@@ -1,4 +1,4 @@
-"""Post-commit nudges for plan state that changes without a plan write."""
+"""Work a plan write leaves for after its commit when no caller awaits it: nudges and Turn starts."""
 
 from __future__ import annotations
 
@@ -86,6 +86,34 @@ def _schedule_delivery(plan_ids: tuple[str, ...]) -> None:
         app_loop.submit(_send())
     except app_loop.AppLoopUnavailable:
         logger.debug("plans_changed not sent: no live event loop; clients reload on reconnect")
+
+
+def drive_after_commit(connection, woken: Iterable[str]) -> None:
+    """Start the Turns of the threads a write woke once it commits, for a write no caller awaits (#3191, #4757).
+
+    Their wakes are durable in their FIFOs either way; with no application
+    loop (a script, a unit test) the next input claims them, as before.
+    """
+    woken = tuple(woken)
+    if not woken:
+        return
+    import infra.app_loop as app_loop
+    from infra.database import TransactionOwnershipError
+    from infra.write_effects import after_commit
+    from plans.notifications import drive_threads
+
+    def submit() -> None:
+        try:
+            app_loop.submit(drive_threads(woken))
+        except app_loop.AppLoopUnavailable:
+            logger.debug("no application loop to drive %s; their wakes stay queued", woken)
+
+    try:
+        after_commit(connection, submit)
+    except TransactionOwnershipError:
+        # As plans_changed and the status drain do: the write stands and the wakes stay queued.
+        logger.warning("woken agents %s not driven: the write's transaction is not owned here; "
+                       "their wakes stay queued", woken)
 
 
 def schedule_for_accepted_input(thread_id: str, *, db) -> None:

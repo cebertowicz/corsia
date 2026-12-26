@@ -1,9 +1,9 @@
-"""F3 wired at its real call sites: user archive, purge, and not dormancy.
+"""F3 wired at its real call sites: user archive, and not dormancy.
 
 The hard-delete row is covered at its own call site in
 ``test_thread_delete.py`` (``TestDeleteWakesDelegatingParent``), which needs
 the full ``delete_thread`` HTTP path rather than this module's helpers.
-Directly exercising ``core.thread_lifecycle``'s own three functions here
+Directly exercising ``core.thread_lifecycle``'s own functions here
 proves each production call site, not just the shared
 ``delegation_child_lifecycle.on_child_thread_ended`` unit covered in
 ``test_child_parent_notice_dead_child.py``.
@@ -157,18 +157,6 @@ def test_f3_leaves_a_dormancy_archive_alone(db):
     assert refreshed["spawned_thread_id"] == "worker"
 
 
-def test_f3_nightly_purge_wakes_and_releases_the_attachment(db):
-    node_id = _delegate_to_worker(db)
-
-    lifecycle._apply_purge(db, "worker", NOW)
-
-    assert "purged" in _wake_content(db).lower()
-    refreshed = db.execute(
-        "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
-    ).fetchone()
-    assert refreshed["spawned_thread_id"] is None
-
-
 def test_f4_the_plans_own_settle_of_its_worker_never_wakes(db):
     """F4: the plan standing its own worker down is not a thread-lifecycle event.
 
@@ -184,17 +172,3 @@ def test_f4_the_plans_own_settle_of_its_worker_never_wakes(db):
     assert db.execute(
         "SELECT COUNT(*) c FROM messages WHERE id LIKE 'plan-wake:%'"
     ).fetchone()["c"] == 0
-
-
-def test_f3_purge_after_a_user_archive_ends_the_delegation(db):
-    """Archive reported the pause; purge reports the end and releases the node."""
-    node_id = _delegate_to_worker(db)
-
-    _archive(db, "worker", archived=True, now=NOW)
-    lifecycle._apply_purge(db, "worker", NOW)
-    lifecycle._apply_purge(db, "worker", NOW)
-
-    assert _wake_count(db) == 2
-    assert db.execute(
-        "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
-    ).fetchone()["spawned_thread_id"] is None

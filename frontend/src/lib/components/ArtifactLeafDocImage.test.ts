@@ -2,13 +2,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ fetchContent: vi.fn(), fetchRevision: vi.fn(), addDocImageComment: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetchContent: vi.fn(), writeContent: vi.fn(), fetchRevision: vi.fn(), addDocImageComment: vi.fn() }));
 vi.mock('$lib/ws', () => ({ on: vi.fn(() => () => {}) }));
 vi.mock('$lib/api/docs', () => ({
 	fetchContent: mocks.fetchContent,
 	fetchRevision: mocks.fetchRevision,
 	fetchComments: vi.fn(async () => ({ comments: [], feedback: { owner_label: null, undelivered_batches: [] } })),
-	writeContent: vi.fn(),
+	writeContent: mocks.writeContent,
 	registerArtifact: vi.fn(),
 }));
 vi.mock('$lib/api/docFeedback', async (importOriginal) => ({
@@ -41,6 +41,7 @@ import { paneCollapsed, paneSnapping } from '$lib/stores/paneCollapsed';
 import { paneOpen } from '$lib/stores/paneOpen';
 import { token } from '$lib/stores/auth';
 import { ImageFileError } from '$lib/docOpenRefusal';
+import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 
 const THREAD = 'thread-doc-image';
 const OTHER = 'thread-other';
@@ -116,6 +117,7 @@ beforeEach(() => {
 	localStorage.clear();
 	threadWorkspaces.set({});
 	mocks.addDocImageComment.mockReset().mockResolvedValue('new');
+	mocks.writeContent.mockReset();
 	paneCollapsed.set(false);
 	paneOpen.set(false);
 	resetBackLayers();
@@ -226,6 +228,32 @@ describe('an image of a document opened in the canvas', () => {
 		await settle();
 		expect(host.querySelector('.image-overlay')).toBeNull();
 		expect(tabViewState(THREAD, closing)).toBeNull();
+	});
+
+	it('closes the image and keeps the typing when the document’s file is gone, since the image hid the reason', async () => {
+		component = mount(ArtifactLeafModeTestHost, { target: host });
+		await settle();
+		const instance = activeInstance();
+		const message = 'Couldn’t save because this document was deleted.';
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		Element.prototype.scrollIntoView = vi.fn();
+		// jsdom lays nothing out: the page answers with the message only while no image hides the document.
+		document.elementFromPoint = () => host.querySelector('.doc-host:not(.covered) .save-error');
+		mocks.writeContent.mockRejectedValue(new Error(`404 ${JSON.stringify({ detail: { code: 'no_such_file', message } })}`));
+		const editor = EditorView.findFromDOM(host.querySelector<HTMLElement>('.doc-host .cm-content')!)!;
+		editor.dispatch({ changes: { from: editor.state.doc.length, insert: 'typed' }, userEvent: 'input.type' });
+		await settle();
+		await flushDraft({ instanceId: instance });
+		await openImageFromDocument();
+		expect(host.querySelector('.image-overlay')).not.toBeNull();
+		await new Promise((resolve) => setTimeout(resolve, 1_600));
+		host.querySelector<HTMLButtonElement>('[aria-label="Close notes.md"]')!.click();
+		await vi.waitFor(() => expect(host.querySelector('.image-overlay')).toBeNull());
+		expect(existingDraft({ instanceId: instance })?.editText).toBe(`${DOC.text}typed`);
+		expect(host.querySelector('.doc-host:not(.covered) .save-error')?.textContent).toContain(message);
+		await new Promise((resolve) => setTimeout(resolve, 1_600));
+		host.querySelector<HTMLButtonElement>('[aria-label="Close notes.md"]')!.click();
+		await vi.waitFor(() => expect(existingDraft({ instanceId: instance })).toBeUndefined());
 	});
 
 	it('goes back to the same document from its Back button and from Escape', async () => {

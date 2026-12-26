@@ -341,7 +341,7 @@ async def save_document_text(
     ``by_agent`` saves as ``body.thread_id``, not as the user: guidance history is authored
     by that thread, and the scope-structure rules apply as they do to its file tools.
     """
-    in_process = current_internal_user() is not None  # read here: the DB pool drops context variables
+    in_process = current_internal_user() is not None  # who asked, settled before any job runs
     resolved = await run_in_db(lambda: _validate_document_write(body, user_id, moved_notice=not by_agent, in_process=in_process))
     from doceditor.live_admission import falls_back_to_plain
     from doceditor.live_runtime import get_documents

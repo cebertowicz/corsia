@@ -1,5 +1,7 @@
 """The shown test (browser_shown) on real Chrome: a field the person can't see is never shown, one they can is.
 
+Also: a sign-in page stays restricted for the agent when Chrome shows the same document again.
+
 Runs only when CORSIA_TEST_CHROME names a Chrome or Chromium binary, like test_browser_frame_password_real.
 """
 import asyncio
@@ -11,8 +13,10 @@ from threading import Thread
 
 import pytest
 
-from host_access import browser_cdp, browser_shown
+from host_access import browser_cdp, browser_control, browser_pane, browser_shown, browser_step_lifecycle
+from host_access.browser_session_state import BrowserSessionError
 from tests.test_browser_frame_password_real import _chrome
+from tests.test_browser_person_step import THREAD, plan  # noqa: F401 - plan is a fixture
 
 CHROME = os.environ.get("CORSIA_TEST_CHROME", "")
 pytestmark = pytest.mark.skipif(not (CHROME and os.access(CHROME, os.X_OK)), reason="set CORSIA_TEST_CHROME to a Chrome binary")
@@ -39,6 +43,17 @@ CASES = {
 }
 
 
+# Show password puts a new text input, holding what was typed, in the password field's place.
+SIGN_IN = """<!doctype html><title>Sign in</title><input id="pw" type="password"><input id="show" type="checkbox">
+<script>show.addEventListener('change', () => {
+  const plain = document.createElement('input');
+  plain.id = 'plain';
+  plain.value = pw.value;
+  pw.replaceWith(plain);
+});</script>"""
+NEXT = "<!doctype html><title>Next</title><p>Signed in</p>"
+
+
 def _page() -> str:
     parts = []
     for name, (markup, style, _shown) in CASES.items():
@@ -50,15 +65,15 @@ def _page() -> str:
 
 
 @contextmanager
-def _site():
-    body = _page().encode()
+def _site(path: str = "/page.html"):
+    pages = {"/page.html": _page(), "/sign-in.html": SIGN_IN, "/next.html": NEXT}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(pages.get(self.path, "").encode())
 
         def log_message(self, *_args):
             pass
@@ -66,7 +81,7 @@ def _site():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/page.html"
+        yield f"http://127.0.0.1:{server.server_port}{path}"
     finally:
         server.shutdown()
 
@@ -114,3 +129,68 @@ async def test_the_probe_reports_a_field_in_a_zero_high_wrapper_as_visible_but_n
     assert {clipped, plain} <= probe.visible_nodes
     assert plain in probe.shown_nodes and clipped not in probe.shown_nodes
     assert probe.shown_nodes <= probe.visible_nodes
+
+
+async def _value(endpoint: str, expression: str) -> object:
+    async with browser_cdp.CdpClient(endpoint) as cdp:
+        answer = await cdp.call("Runtime.evaluate", expression=expression, returnByValue=True)
+    return answer["result"].get("value")
+
+
+async def _until_true(endpoint: str, expression: str) -> None:
+    deadline = time.monotonic() + 15
+    while await _value(endpoint, expression) is not True:
+        assert time.monotonic() < deadline, f"never true: {expression}"
+        await asyncio.sleep(0.05)
+
+
+async def _person_types_q(endpoint: str) -> None:
+    """One key press in the pane, sent to the page as the stream sends it."""
+    for kind in ("keyDown", "keyUp"):
+        event = {"eventType": kind, "key": "q", "code": "KeyQ", "keyCode": 81,
+                 "text": "q" if kind == "keyDown" else "", "modifiers": 0}
+        await browser_pane.before_person_input(THREAD, "input_keyboard", event, "pane")
+        await browser_cdp.dispatch_key_event(endpoint, event)
+        browser_control.person_input(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_page_shown_again_stays_restricted_after_its_field_is_swapped(plan, monkeypatch):  # noqa: F811
+    """The restriction belongs to the document, so it holds after the person moves on and returns, with the password
+    field swapped for a text field by the page's own Show password box."""
+    with _site("/sign-in.html") as url, _chrome(url) as endpoint:
+        async def probe(known):
+            return await browser_cdp.page_password_probe(endpoint, known)
+
+        async def page_endpoint(*_args):
+            return endpoint
+
+        async def agent(*command):
+            return await browser_control.check_page_access(THREAD, probe, command, session="session-one")
+
+        monkeypatch.setattr(browser_pane, "session_identity", lambda _thread: "session-one")
+        monkeypatch.setattr(browser_pane, "_page_endpoint", page_endpoint)
+        # Only the agent's own check sees the page move on; a timed check could fall in the middle of the move.
+        monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 60)
+        monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 60)
+        browser_control.pane_connected(THREAD, "pane", None, probe, session=lambda: "session-one")
+        await _until_true(endpoint, "document.readyState === 'complete' && !!window.show")
+        with pytest.raises(BrowserSessionError, match="asks for a password"):
+            await agent("snapshot")
+        await _value(endpoint, "window.kept = true; pw.focus()")
+        await _person_types_q(endpoint)
+        await _until_true(endpoint, "pw.value === 'q'")
+
+        # The page moves on: the next page is the agent's, screenshots included.
+        await _value(endpoint, "location.href = '/next.html'")
+        await _until_true(endpoint, "document.title === 'Next' && document.readyState === 'complete'")
+        assert not (await agent("snapshot")).filled_field_visit
+        await agent("screenshot", "shot.png")
+
+        await _value(endpoint, "history.back()")
+        await _until_true(endpoint, "document.title === 'Sign in' && window.kept === true")
+        await _value(endpoint, "show.click()")
+        await _until_true(endpoint, "!!window.plain && plain.value === 'q' && !document.getElementById('pw')")
+        assert (await agent("snapshot")).filled_field_visit
+        with pytest.raises(BrowserSessionError, match="until you open another page or reload"):
+            await agent("screenshot", "shot.png")

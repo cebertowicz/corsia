@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('$lib/api/docFeedback', async (original) => ({
 	...(await original<typeof import('$lib/api/docFeedback')>()), sendDocFeedback: vi.fn(async () => ({})),
 }));
+const writeContent = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/docs', async (original) => ({ ...(await original<typeof import('$lib/api/docs')>()), writeContent }));
 
 import { endActivityVisit, startActivityVisit } from './activityVisit';
 import { landOnChat } from './artifactVisitTabs';
@@ -12,6 +14,8 @@ import {
 	closeArtifactTab, mutateWorkspace, openAgentDocumentTab, openArtifactTab, openBrowserPane, openLinkLoadingTab,
 	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, threadWorkspaces,
 } from '$lib/stores/artifactWorkspace';
+import { patchDraft } from '$lib/stores/docSaveDrafts';
+import { clearDraft, existingDraft, flushDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 
 const CHAT = 'thread-1';
 const LINK = { href: 'notes.md', projectId: 'project-1' };
@@ -52,6 +56,24 @@ describe('a visit from Activity to a chat’s tabs', () => {
 		endActivityVisit();
 		await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md']));
 		expect(vi.mocked(sendDocFeedback).mock.calls).toEqual([['art-item']]);
+	});
+
+	it('keeps typed text whose file is gone, though the person has read that: they moved on, they did not press close', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		writeContent.mockRejectedValue(new Error('404 {"detail":{"code":"no_such_file","message":"This document was deleted."}}'));
+		open('mine');
+		startActivityVisit(CHAT);
+		const instanceId = open('item');
+		const target = { instanceId, path: '/docs/item.md', name: 'item.md', artifactId: 'art-item', projectId: null, threadId: CHAT };
+		seedDraft(target, 'server text');
+		setDraftText(target, 'typed text');
+		await flushDraft(target);
+		patchDraft(instanceId, { failure: { ...existingDraft(target)!.failure!, read: true } });
+		endActivityVisit();
+		await vi.waitFor(() => expect(front()?.instanceId).toBe(instanceId));
+		expect(existingDraft(target)).toMatchObject({ editText: 'typed text', failure: { code: 'no_such_file', read: true } });
+		clearDraft(target);
+		logged.mockRestore();
 	});
 
 	it('ends once: a late end of an earlier visit leaves the next one alone', async () => {

@@ -65,7 +65,7 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
 
     _reset_runtime()
     delegated(lineage, with_worker_node=kind == "child_turn_errored")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )
@@ -99,7 +99,7 @@ def test_a_codex_release_failure_still_drives_the_parent_it_woke(
 
     _reset_runtime()
     delegated(lineage)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )
@@ -156,7 +156,7 @@ async def test_cc_result_keeps_event_db_but_uses_canonical_terminal_owner(
     assert terminal.effects.plans_changed == ()
     commit.assert_awaited_once_with(
         identity.turn_id, "error", "provider ended",
-        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL,
+        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL, admission_failure_hook=None,
     )
     assert marker.call_args.kwargs["db"] is lineage
     row = lineage.execute(
@@ -196,7 +196,7 @@ async def test_cc_non_owner_returns_no_terminal_carrier(lineage, monkeypatch):
     ).fetchone() is None
     claim.assert_awaited_once_with(
         identity.turn_id, "error", "provider ended",
-        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL,
+        quarantine=cc_event_context._UNSETTLED_AT_TERMINAL, admission_failure_hook=None,
     )
 
 

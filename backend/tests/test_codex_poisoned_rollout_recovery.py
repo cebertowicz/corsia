@@ -16,11 +16,12 @@ async def test_transport_exit_preserves_durable_resume_identity(
 ) -> None:
     from core.turn_core import TurnTerminalResult
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
     thread_id = "codex-transport-exit"
     session = object()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=session,
         parent_thread_id=None,
@@ -288,10 +289,11 @@ async def test_interrupted_turn_settles_tool_debt_before_terminal(
     """Stop/retire/preempt terminals settle durable debt before the claim."""
     from core.turn_core import TurnIdentity, TurnTerminalResult
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
     thread_id = "codex-interrupt-settles-debt"
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=object(),
         parent_thread_id=None,

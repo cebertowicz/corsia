@@ -20,7 +20,7 @@ from connections.calendar_document import Invite, compose_document, parse_time, 
 from infra.db_async import run_in_db
 from tools.action_drafts import DraftError
 from tools.reviewed_drafts import DraftStorageRefused, open_draft, save_draft
-from tools.action_gate import Refusal, STALE_REVISION, check_action
+from tools.action_gate import Approved, Refusal, STALE_REVISION, check_action
 from tools.base import Tool
 from tools.mail_backends import Gate, MailBackend, backend_for
 
@@ -209,10 +209,10 @@ class CalendarSendInviteTool(Tool):
             return "Error: Not sent: couldn't check the invite draft. Try again."
         if isinstance(prepared, str):
             return prepared
-        backend, account, invite = prepared
-        return await backend.send_invite(draft_id, account, invite, GATE)
+        approved, backend, account, invite = prepared
+        return await backend.send_invite(approved, account, invite, GATE)
 
-    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[MailBackend, dict, Invite] | str:
+    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[Approved, MailBackend, dict, Invite] | str:
         row = await run_in_db(open_draft, str(thread_id), draft_id, "invite")
         if row is None:
             return f"Error: {NO_OPEN_DRAFT}"
@@ -234,4 +234,4 @@ class CalendarSendInviteTool(Tool):
             return f"Error: Not sent: {exc}"
         if str(account["address"]).lower() != draft.address.lower():
             return f"Error: {BAD_DOCUMENT}"
-        return backend, account, draft.invite
+        return verdict, backend, account, draft.invite

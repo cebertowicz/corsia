@@ -12,6 +12,7 @@ def test_setup_poll_and_source_read_budget(isolated_db, monkeypatch, tmp_path, c
     from infra import database
     from infra.default_port import DEFAULT_BACKEND_PORT
     from infra import setup_progress
+    from infra.os_region import os_region
     from llm import local_setup, local_setup_prepare, local_sources, network_discovery
     from llm.managed_omlx_binary import MANAGED_INSTANCE_ID, managed_omlx_paths
 
@@ -31,6 +32,7 @@ def test_setup_poll_and_source_read_budget(isolated_db, monkeypatch, tmp_path, c
     base_url = f"http://127.0.0.1:{DEFAULT_BACKEND_PORT}"
     client = TestClient(app, base_url=base_url, client=("127.0.0.1", 50100))
     paths = managed_omlx_paths()
+    os_region()  # Read once per process, from a file on a Mac; left to the first status read, it would count there.
     counts = {"subprocesses": 0, "file_reads": 0, "queries": 0}
     original_open = Path.open
     original_make = database._make_connection

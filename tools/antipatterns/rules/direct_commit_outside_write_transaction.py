@@ -49,6 +49,8 @@ _READ_SNAPSHOTS = {
     ("backend/infra/checkpoint_install_preflight.py", "_plan_status_view"),
     # Read-only and rolls back; only inspect uses it, every edit keeps write_transaction.
     ("backend/tools/continuity.py", "_read_snapshot"),
+    # Read-only offer look-up after a commit; rolls back before anything is scheduled.
+    ("backend/connections/account_rollover.py", "_offer_committed"),
 }
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _TRANSACTION_SQL = re.compile(r"^\s*(BEGIN|COMMIT)\b", re.IGNORECASE)

@@ -104,12 +104,13 @@ def _model_marks(db, grain: Grain) -> list[dict[str, str]]:
     return _model_marks_from_raters(grain, counted_raters(db))
 
 
-def _metadata(
-    db, metrics: Iterable[str], grain: Grain, *, with_marks: bool = True,
+def _start_instants(
+    db, groups: tuple[str, ...], *, with_marks: bool,
 ) -> tuple[dict[str, str | None], list[dict[str, str]]]:
-    """The one read-only resolver for metric starts and, unless only starts are asked for, comparable marks."""
-    requested = tuple(metrics)
-    groups = tuple(dict.fromkeys(source_group(metric) for metric in requested))
+    """The one read-only resolver for starts: each group's seeded instant, else its live one.
+
+    ``with_marks`` also returns the stored marks, read in the same statement as the live starts.
+    """
     seeded = _seeded_starts(db, groups)
     live_groups = tuple(group for group in groups if not seeded[group] and has_live_start(group))
     row = db.execute(_breaks_query(live_groups, with_marks)).fetchone() if live_groups or with_marks else None
@@ -117,13 +118,24 @@ def _metadata(
         group: str(row[live_source(group)]) if group in live_groups and row and row[live_source(group)] else None
         for group in groups
     }
-    starts = {group: _period(grain, seeded[group] or live[group]) for group in groups}
+    stored = json.loads(str(row["marks"]) if with_marks and row and row["marks"] else "[]")
+    return {group: seeded[group] or live[group] for group in groups}, stored
+
+
+def _metadata(
+    db, metrics: Iterable[str], grain: Grain,
+) -> tuple[dict[str, str | None], list[dict[str, str]]]:
+    """Each requested source's start and the comparable marks, in the viewer's periods."""
+    requested = tuple(metrics)
+    groups = tuple(dict.fromkeys(source_group(metric) for metric in requested))
+    instants, stored = _start_instants(db, groups, with_marks=True)
+    starts = {group: _period(grain, instant) for group, instant in instants.items()}
     marks = [
         {"period": grain.period_of(str(item["period"])), "kind": str(item["kind"]),
          "reason": str(item["reason"]), "metric_group": item["metric_group"]}
-        for item in json.loads(str(row["marks"]) if with_marks and row and row["marks"] else "[]")
+        for item in stored
     ]
-    if with_marks and "estimated_human_hours_per_active_hour" in requested:
+    if "estimated_human_hours_per_active_hour" in requested:
         marks.extend(_model_marks(db, grain))
     return starts, marks
 
@@ -149,9 +161,15 @@ def derive_breaks(db, metrics: Iterable[str], grain: Grain) -> dict[str, list[di
     return result
 
 
+def source_start_instant(db, metric: str) -> str | None:
+    """Return one metric's canonical start as the stored instant, for a caller that needs its date."""
+    group = source_group(metric)
+    return _start_instants(db, (group,), with_marks=False)[0][group]
+
+
 def source_started_period(db, metric: str, grain: Grain) -> str | None:
     """Return a non-series caller's canonical start from the same resolver."""
-    return _metadata(db, (metric,), grain, with_marks=False)[0][source_group(metric)]
+    return _period(grain, source_start_instant(db, metric))
 
 
 def first_availability_period(breaks: Iterable[dict[str, str]]) -> str | None:

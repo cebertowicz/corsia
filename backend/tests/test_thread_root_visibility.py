@@ -264,6 +264,7 @@ async def test_codex_turn_activity_frame_names_the_visible_root(isolated_db):
     """The Codex live-turn start broadcast carries the same root contract."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
     _seed_threads(
@@ -272,7 +273,7 @@ async def test_codex_turn_activity_frame_names_the_visible_root(isolated_db):
     )
     identity = TurnIdentity("turn-cx", 6)
     frames: list[dict] = []
-    live = codex_runtime._LiveCodex(session=None, parent_thread_id=None, name="cx-child")
+    live = codex_runtime_state._LiveCodex(session=None, parent_thread_id=None, name="cx-child")
 
     accepted = await codex_turn_settlement._start_live_turn(
         "cx-child",

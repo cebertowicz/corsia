@@ -179,11 +179,7 @@ async def test_shell_prepares_its_envelope_off_the_loop(isolated_db, tmp_path, m
 
     assert result == "clean", result
     assert spawned and spawned[0][0] == str(fake_safehouse.resolve())
-    # The process owner writes the capped foreground log on the loop, so a
-    # cancellation cannot separate it from the process's terminal bookkeeping.
-    owner_log = [entry for entry in blocking if "_write_foreground_log" in entry]
-    assert len(owner_log) == 1, owner_log
-    assert [entry for entry in blocking if entry not in owner_log] == [], "\n".join(blocking)
+    assert blocking == [], "\n".join(blocking)
 
 
 class _FinishedProcess:
@@ -397,6 +393,96 @@ async def test_a_script_deletes_its_staged_input_off_the_loop(tmp_path, monkeypa
 
     assert staged == [b"{}"]
     assert deletes == [("rule-input", False)]
+    assert list(tmp_path.iterdir()) == []
+
+
+def _stageable_script(tmp_path, monkeypatch):
+    """``run_script`` with stdin, its temp root in ``tmp_path`` and no real run."""
+    from automation import script_sandbox
+
+    async def ready():
+        return None
+
+    async def run(*_args):
+        return None
+
+    monkeypatch.setattr(script_sandbox, "_checked_environment", ready)
+    monkeypatch.setattr(script_sandbox, "corsia_temp_root_for_bind", lambda _thread: tmp_path)
+    monkeypatch.setattr(script_sandbox, "_run", run)
+    return script_sandbox, script_sandbox.run_script(
+        THREAD, None, tmp_path / "script", run_id="run", timeout_seconds=5, stdin=b"{}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_script_stages_its_input_off_the_loop(tmp_path, monkeypatch):
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+    calls: list[tuple[str, bool]] = []
+    create, reopen = script_sandbox.tempfile.mkstemp, script_sandbox.os.fdopen
+
+    def mkstemp(*args, **kwargs):
+        calls.append(("create", _runs_on_the_loop()))
+        return create(*args, **kwargs)
+
+    def fdopen(*args, **kwargs):
+        calls.append(("write", _runs_on_the_loop()))
+        return reopen(*args, **kwargs)
+
+    monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(script_sandbox.os, "fdopen", fdopen)
+
+    await script
+
+    assert calls == [("create", False), ("write", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_input_is_staged_leaves_no_file(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+    loop = asyncio.get_running_loop()
+    staging = asyncio.Event()
+    release = threading.Event()
+    create = script_sandbox.tempfile.mkstemp
+
+    def mkstemp(*args, **kwargs):
+        loop.call_soon_threadsafe(staging.set)
+        release.wait(30)  # hang guard; the file is created only after the cancel
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", mkstemp)
+    running = asyncio.ensure_future(script)
+    await asyncio.wait_for(staging.wait(), 30)
+    running.cancel()
+    await asyncio.sleep(0)  # deliver the cancel while the worker is still held
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await loop.shutdown_default_executor()  # no worker is left that could still create it
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ("create", "write"))
+async def test_a_script_input_that_cannot_be_staged_fails_as_before(tmp_path, monkeypatch, step):
+    script_sandbox, script = _stageable_script(tmp_path, monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    if step == "create":
+        monkeypatch.setattr(script_sandbox.tempfile, "mkstemp", refuse)
+        expected, message = script_sandbox.ScriptSandboxError, "the event input could not be staged: disk full"
+    else:
+        monkeypatch.setattr(script_sandbox.os, "fdopen", refuse)
+        expected, message = OSError, "disk full"
+
+    with pytest.raises(expected, match=message):
+        await script
+
     assert list(tmp_path.iterdir()) == []
 
 

@@ -109,6 +109,8 @@ def _summary(row: dict[str, Any], offers: DeferredOffers, body_reads: int, deliv
           "next_call": (
         f"lesson_report(lesson_id={json.dumps(row['id'])}, version={json.dumps(row['version'])})"
     )}
+    if "known_files" in row:
+        summary["known_files"] = row["known_files"]
     if "correction_status" in row:
         summary.update({key: row[key] for key in ("correction_status", "recurrence_count")})
     statement = (row["current_source"] or {}).get("statement")

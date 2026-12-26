@@ -29,8 +29,9 @@ from codex_runtime_fixtures import (
 
 def _live_handle(session=None):
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
-    return codex_runtime._LiveCodex(
+    return codex_runtime_state._LiveCodex(
         codex_thread_id="t1", session=session, parent_thread_id=None, name="codex",
     )
 
@@ -404,6 +405,7 @@ class TestFeedLivePreemptConfirmation:
     def test_steer_binds_persisted_input_to_existing_turn(self):
         from core.turn_core import TurnIdentity
         from subagents import codex_runtime
+        from subagents import codex_live_feed
 
         calls: list[tuple] = []
 
@@ -422,7 +424,7 @@ class TestFeedLivePreemptConfirmation:
         live = self._wire_live(session)
         live.corsia_turn = TurnIdentity("turn-existing", 1)
         bcast = MagicMock()
-        assert _run(codex_runtime._feed_live(
+        assert _run(codex_live_feed._feed_live(
             "s1", "more input", broadcast=bcast,
             successor_turn_id="turn-successor",
             bind_input_turn=_bind_input_turn,
@@ -438,6 +440,7 @@ class TestFeedLivePreemptConfirmation:
     def test_unsteerable_leaves_the_current_turn_untouched(self):
         """A normal input never interrupts a turn Codex will not steer."""
         from subagents import codex_runtime
+        from subagents import codex_live_feed
         from core.turn_core import TurnIdentity
 
         calls: list[tuple] = []
@@ -461,7 +464,7 @@ class TestFeedLivePreemptConfirmation:
         # send seam read that ``None`` as "this thread cannot be continued" and
         # reported a Codex rejection for input Codex never saw.
         with pytest.raises(codex_runtime.CodexLiveTurnBusy):
-            _run(codex_runtime._feed_live(
+            _run(codex_live_feed._feed_live(
                 "s1", "more input",
                 successor_turn_id="turn-successor",
                 bind_input_turn=_bind_input_turn,
@@ -476,13 +479,14 @@ class TestFeedLivePreemptConfirmation:
 
     def test_live_without_corsia_turn_never_calls_steer(self):
         from subagents import codex_runtime
+        from subagents import codex_live_feed
 
         session = _make_mock_app_session()
         session.steer = AsyncMock(return_value=True)
         self._wire_live(session)
         bind_input_turn = AsyncMock()
 
-        assert _run(codex_runtime._feed_live(
+        assert _run(codex_live_feed._feed_live(
             "s1", "must fail closed",
             successor_turn_id="turn-successor",
             bind_input_turn=bind_input_turn,
@@ -495,6 +499,7 @@ class TestFeedLivePreemptConfirmation:
     def test_ambiguous_steer_keeps_input_on_existing_turn(self):
         from core.turn_core import TurnIdentity
         from subagents import codex_runtime
+        from subagents import codex_live_feed
         from subagents import codex_turn_spawn
 
         calls: list[tuple] = []
@@ -519,7 +524,7 @@ class TestFeedLivePreemptConfirmation:
         with patch.object(
             codex_turn_spawn, "_start_live_turn", new=start_live_turn,
         ), pytest.raises(ConnectionError, match="after write"):
-            _run(codex_runtime._feed_live(
+            _run(codex_live_feed._feed_live(
                 "s1", "ambiguous input",
                 successor_turn_id="turn-successor",
                 bind_input_turn=_bind_input_turn,
@@ -574,6 +579,7 @@ class TestFeedLivePreemptConfirmation:
         """terminate() raising = old runtime not proven dead → refuse the
         input rather than start a turn beside a possibly-live one."""
         from subagents import codex_runtime
+        from subagents import codex_live_feed
 
         session = _make_mock_app_session()
         session.steer = AsyncMock(return_value=False)
@@ -582,7 +588,7 @@ class TestFeedLivePreemptConfirmation:
         session.start_turn = AsyncMock()
         live = self._wire_live(session)
         with patch.object(codex_runtime, "_spawn_turn", new=AsyncMock()) as spawn:
-            assert _run(codex_runtime._feed_live(
+            assert _run(codex_live_feed._feed_live(
                 "s1",
                 "urgent",
                 successor_turn_id="turn-successor",

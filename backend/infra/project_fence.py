@@ -18,9 +18,9 @@ the union of two rules over the thread it belongs to:
   carries earlier continuity entries and narrative forward whatever message number
   it was written at.
 
-The cut fences everyone but the person, including the thread's own project: moving
-out of a Local only project is something an agent can do to its own thread, so a
-cut that hid only from outsiders would hide nothing. A cut only ever fences more.
+The cut fences everyone but the person, including the thread's own project: a chat
+can leave a Local only project for one whose agents run on cloud models, so a cut
+that hid only from outsiders would not hide it from them. A cut only ever fences more.
 
 A person's own session (no thread) is never fenced. A caller thread that cannot be
 read fences every thread that has a project, never nothing.
@@ -258,6 +258,20 @@ class HistoryFence:
             local_only=row["cloud_models_off"] == 1,
             conductor=row["conductor_thread_id"],
         )
+
+    def fenced_project(self, db, project_id: str) -> FencedSubject | None:
+        """What the refusal copy needs when a whole project is fenced from here."""
+        if not self.fences_project(project_id):
+            return None
+        row = db.execute(
+            "SELECT p.name, p.conductor_thread_id, pi.cloud_models_off FROM projects p"
+            " LEFT JOIN project_inference_policies pi ON pi.project_id = p.id WHERE p.id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            return FencedSubject()
+        return FencedSubject(
+            project=row["name"], local_only=row["cloud_models_off"] == 1, conductor=row["conductor_thread_id"])
 
     def hidden_below(self, cut: int | None) -> int | None:
         """The message number at and below which a thread's messages are hidden here.

@@ -95,6 +95,25 @@ async def test_recorded_closed_origin_is_cleared(monkeypatch):
                                           "storageTypes": "all"}) in fake.calls
 
 
+@pytest.mark.asyncio
+async def test_a_recorded_storage_key_is_cleared_and_its_failure_fails_the_clear(monkeypatch):
+    fake, key = FakeCdp(), "https://example.com/^0https://outer.org"
+    monkeypatch.setattr(browser_site_clear.browser_cdp, "CdpClient", lambda *_a, **_kw: fake)
+    await browser_site_clear.clear("ws://test", "https://example.com", recorded_keys=(key,))
+    assert ("Storage.clearDataForStorageKey", {"storageKey": key, "storageTypes": "all"}) in fake.calls
+
+    call = browser_site_clear._call
+
+    async def refused(cdp, method, **params):
+        if method == "Storage.clearDataForStorageKey":
+            raise browser_site_clear.CdpCallError(method, "refused")
+        return await call(cdp, method, **params)
+
+    monkeypatch.setattr(browser_site_clear, "_call", refused)
+    with pytest.raises(browser_site_clear.CdpCallError):
+        await browser_site_clear.clear("ws://test", "https://example.com", recorded_keys=(key,))
+
+
 def test_inherited_frame_security_origin_is_included():
     tree = {"frame": {"url": "about:blank", "securityOrigin": "https://sub.example.com:8443"}}
     assert browser_site_clear._frames(tree, "example.com") == {"https://sub.example.com:8443"}

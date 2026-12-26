@@ -76,6 +76,11 @@ class ListPrice:
     idle_utc_hours: tuple[int, int] | None = None
     provider: str | None = None
     listing: str | None = None
+    # The rate for a cache write kept 1 hour instead of 5 minutes: a part of
+    # ``cache_creation_tokens``, never a bucket of its own. Only Anthropic
+    # publishes one (2x the base input rate); the long vector has its own.
+    one_hour_cache_write_per_million: float | None = None
+    long_one_hour_cache_write_per_million: float | None = None
 
 
 # Static rates, one dated public source per entry. They carry no price history:
@@ -83,19 +88,31 @@ class ListPrice:
 # the ledger does not record is absent rather than guessed, as is an External
 # identity missing from its provider's public list.
 LIST_PRICES: tuple[ListPrice, ...] = (
-    ListPrice("claude-opus-5-6", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-12-21"),
-    ListPrice("claude-opus-5-5", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-opus-5", 5, 6.25, 0.50, 25, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-fable-5-2", 8, 10, 0.20, 40, ANTHROPIC_PRICING, "2026-11-13"),
-    ListPrice("claude-sonnet-5-6", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-12-21"),
-    ListPrice("claude-sonnet-5-5", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-11-13"),
-    ListPrice("claude-sonnet-5", 2, 2.5, 0.20, 10, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-sonnet-4-6", 3, 3.75, 0.30, 15, ANTHROPIC_PRICING, "2026-12-14"),
-    ListPrice("claude-fable-5-1", 10, 12.5, 0.25, 50, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-fable-5", 10, 12.5, 1, 50, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-haiku-4-5-20251001", 1, 1.25, 0.10, 5, ANTHROPIC_PRICING, "2026-10-07"),
-    ListPrice("claude-haiku-5-5", 0.10, 0.125, 0.01, 0.50, ANTHROPIC_PRICING, "2026-11-13",
-              0.50, 0.625, 0.05, 2.50, ANTHROPIC_HAIKU_LONG_CONTEXT_INPUT_TOKENS),
+    ListPrice("claude-opus-5-6", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=8),
+    ListPrice("claude-opus-5-5", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=8),
+    ListPrice("claude-opus-5", 5, 6.25, 0.50, 25, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=10),
+    ListPrice("claude-fable-5-2", 8, 10, 0.20, 40, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=16),
+    ListPrice("claude-sonnet-5-6", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=4),
+    ListPrice("claude-sonnet-5-5", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=4),
+    ListPrice("claude-sonnet-5", 2, 2.5, 0.20, 10, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=4),
+    ListPrice("claude-sonnet-4-6", 3, 3.75, 0.30, 15, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=6),
+    ListPrice("claude-fable-5-1", 10, 12.5, 0.25, 50, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=20),
+    ListPrice("claude-fable-5", 10, 12.5, 1, 50, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=20),
+    ListPrice("claude-haiku-4-5-20251001", 1, 1.25, 0.10, 5, ANTHROPIC_PRICING, "2026-12-23",
+              one_hour_cache_write_per_million=2),
+    ListPrice("claude-haiku-5-5", 0.10, 0.125, 0.01, 0.50, ANTHROPIC_PRICING, "2026-12-23",
+              0.50, 0.625, 0.05, 2.50, ANTHROPIC_HAIKU_LONG_CONTEXT_INPUT_TOKENS,
+              one_hour_cache_write_per_million=0.20, long_one_hour_cache_write_per_million=1),
     # OpenAI Standard short and long vectors. Long context is >272K input
     # tokens; cache-write ``None`` is unavailable publicly, not $0. Where the
     # page lists 30-minute and 12-hour cache writes, the 30-minute rate is kept.

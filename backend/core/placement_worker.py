@@ -20,7 +20,8 @@ Every entry ends in exactly one logged outcome with its own reason:
 * ``refused``: the entry has no source at all, or a wider-audience proposal has
   no source a reviewer can open;
 * unplaced (mark cleared, the next checkpoint reconsiders it): an answer that no
-  longer checks out (``invalid-output``), over the cap, a verbatim proposal, no
+  longer checks out (``invalid-output``), a destination behind a link the agent
+  can't open (``closed-link``), over the cap, a verbatim proposal, no
   room that checks out (``no-room``), a fold that dropped the lesson
   (``fold-lost-lesson``), a destination that changed since the fork made room
   (``destination-changed``), Git history off, a failed commit, and any cause that can outlast every wake:
@@ -37,8 +38,8 @@ from typing import Any
 from loguru import logger
 
 from core import placement_outcomes as outcomes
-from core.placement_answer import load, thread_place
-from core.placement_decide import InvalidDecision, ThreadPlace, map_destination
+from core.placement_answer import ClosedDestination, load, open_destination, thread_place
+from core.placement_decide import Decision, Destination, InvalidDecision, ThreadPlace
 from infra.db_async import run_in_db, run_off_db
 
 _task: asyncio.Task | None = None
@@ -120,7 +121,10 @@ async def _place(entry: dict[str, Any]) -> None:
     place = await run_in_db(_thread_place, entry["thread_id"])
     try:
         decision, room = load(entry["answer"])
-        destination = map_destination(place, decision)
+        destination = await run_in_db(_destination, place, decision)
+    except ClosedDestination:
+        await run_in_db(outcomes.settle, entry, "unplaced", "closed-link")
+        return
     except InvalidDecision:
         await run_in_db(outcomes.settle, entry, "unplaced", "invalid-output")
         return
@@ -147,6 +151,16 @@ def _read(reader, entry: dict[str, Any]):
     db = get_db()
     try:
         return reader(db, entry["thread_id"], entry["history_epoch"], entry["entry_id"])
+    finally:
+        db.close()
+
+
+def _destination(place: ThreadPlace, decision: Decision) -> Destination:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return open_destination(db, place, decision)
     finally:
         db.close()
 

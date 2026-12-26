@@ -133,7 +133,7 @@ def world(isolated_db, monkeypatch):  # noqa: ARG001 - isolated_db builds the sc
     db.commit()
     # Tools hand their job to the DB pool; run it inline on this connection.
     for module in ("tools.query_projects", "tools.query_search", "tools.query_checkpoints",
-                   "tools.delegation"):
+                   "tools.delegation", "tools.conversation_project"):
         monkeypatch.setattr(f"{module}.run_in_db", _inline)
     return db
 
@@ -281,9 +281,11 @@ async def test_both_move_writers_record_the_cut(world):
     _sql("UPDATE threads SET project_id = ? WHERE id = ?", (P_SECRET, T_ALPHA))
     for seq in (3, 4):
         _message(T_ALPHA, seq, f"second secret-era note {seq}")
-    from tools.query_projects import SetConversationProjectTool
+    from tools.conversation_project import SetConversationProjectTool
 
-    await SetConversationProjectTool().execute(T_ALPHA, project_id=P_BETA, **_caller(None))
+    # The tool is the CORSIA agent's, which leaves a Local only project only while Local only itself.
+    _sql("UPDATE threads SET local_only = 1 WHERE id = ?", (CORSIA_AGENT,))
+    await SetConversationProjectTool().execute(T_ALPHA, project_id=P_BETA, **_caller(CORSIA_AGENT))
     assert cut() == 4
 
 

@@ -22,7 +22,7 @@ review or is archived); so is anything after the node settles. Causes that
 overlap count once. An interval still open runs to ``now``.
 
 Nothing is stored. Intervals are rebuilt from the append-only
-``plan_node_events`` (state transitions, dependency added/removed), the plan's
+``plan_node_events`` (state transitions, dependency added/removed, decision moved), the plan's
 own ``plan_events`` state transitions (its pauses), and each
 watch's, hold's and artifact link's own timestamps -- a watch resolved by
 worker retirement or expired by the continuation runner does not always leave
@@ -165,14 +165,15 @@ def _read(connection, ids: list[str], rows_in: Callable) -> dict[str, dict]:
         connection,
         """SELECT node_id,event,prior_state,new_state,created_at,
                   CASE WHEN event<>'state_transition' AND json_valid(payload_json)
-                       THEN json_extract(payload_json,'$.depends_on_node_id') END AS depends_on
+                       THEN json_extract(payload_json,'$.depends_on_node_id') END AS depends_on,
+                  CASE WHEN event='decision_moved' THEN json_extract(payload_json,'$.review_node_id') END AS moved_step
            FROM plan_node_events
            WHERE node_id IN ({marks})
-             AND event IN ('state_transition','dependency_added','dependency_removed')
+             AND event IN ('state_transition','dependency_added','dependency_removed','decision_moved')
            ORDER BY created_at,rowid""",
         ids,
     ):
-        kind = "transitions" if row["event"] == "state_transition" else "edges"
+        kind = {"state_transition": "transitions", "decision_moved": "moved"}.get(row["event"], "edges")
         facts[str(row["node_id"])][kind].append(row)
     queries = (
         ("live", "SELECT node_id,depends_on_node_id,created_at FROM plan_node_dependencies "
@@ -309,6 +310,10 @@ def own_waiting_intervals(
         rows_in, clock,
     )
     review_steps = decision_projection.review_steps(node_ids, db=connection)
+    # A question that moved on when its task was sent back was this task's until then.
+    for node_id, fact in facts.items():
+        if fact["moved"]:
+            review_steps.setdefault(node_id, []).extend(str(row["moved_step"]) for row in fact["moved"])
     prerequisites = sorted({
         str(row["depends_on"]) for fact in facts.values() for row in fact["edges"]
         if row["depends_on"] is not None

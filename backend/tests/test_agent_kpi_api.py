@@ -382,3 +382,67 @@ def test_a_retracted_row_is_gone_from_the_level_read_as_from_every_other(client,
     result = read(http, timezone="UTC", grain="days")
     assert period(result, "installed", "2026-12-10")["value"] == 100
     assert period(result, "days_reported", "2026-12-10")["value"] == 1
+
+
+def test_an_unfit_kpi_is_partial_only_in_the_unfinished_period(client, monkeypatch):
+    # The route judges "unfinished" by the real clock, so the page's today is the real one here.
+    monkeypatch.setattr("core.measurement_scope._now", lambda: datetime.now(timezone.utc))
+    http, path = client
+    db = get_db()
+    definition(db, path, "event", "demo.done", {"attributes": {}})
+    # Two KPIs with one reason: an answer shared between them would carry the first one's flag to the second.
+    for name in ("broken_a", "broken_b"):
+        definition(db, path, "kpi", name, {"formula": "mystery", "num": {"event": "demo.done"}, "min_n": 1})
+    fact(db, "demo.done", 5, {"workflow_version": "abc"})
+    db.commit()
+    db.close()
+    result = read(http)
+    for name in ("broken_a", "broken_b"):
+        periods = item(result, name)["periods"]
+        unfinished = [False] * (len(periods) - 1) + [True]
+        assert len(periods) > 2
+        assert {row["status"] for row in periods} == {"not tracked"}
+        assert [row["partial"] for row in periods] == unfinished
+        assert [[part["partial"] for part in row["versions"]] for row in periods] == [[flag] for flag in unfinished]
+
+
+def test_a_stored_empty_den_reads_as_not_tracked_while_the_other_kpi_still_reads(client):
+    http, path = client
+    db = get_db()
+    definition(db, path, "event", "demo.done", {"attributes": {}})
+    definition(db, path, "kpi", "broken_den", {"formula": "count", "num": {"event": "demo.done"}, "min_n": 1, "den": None})
+    definition(db, path, "kpi", "items", {"formula": "count", "num": {"event": "demo.done"}, "min_n": 1})
+    for day in (5, 6, 7):
+        fact(db, "demo.done", day, {})
+    db.commit()
+    db.close()
+    result = read(http)
+    row = period(result, "broken_den")
+    assert row["status"] == "not tracked"
+    assert row["reason"] == ("den is empty or not a mapping; give it an event or a builtin, or remove it "
+                             "in the measures file, then run measure_sync")
+    assert period(result, "items")["value"] == 3
+
+
+@pytest.mark.parametrize("spec", [
+    {"formula": "count", "num": {"builtin": "runs"}, "min_n": 1},
+    {"formula": "ratio", "num": {"event": "demo.done"}, "den": {"builtin": "runs"}, "min_n": 1},
+    {"formula": "rate_per_run", "num": {"event": "demo.done"}, "min_n": 1},
+])
+def test_a_kpi_whose_workflow_is_gone_reads_as_not_tracked_while_the_other_kpi_still_reads(client, spec):
+    http, path = client
+    db = get_db()
+    definition(db, path, "event", "demo.done", {"attributes": {}})
+    definition(db, path / "gone", "kpi", "per_run", spec)  # no workflow of the agent holds this file any more
+    definition(db, path, "kpi", "items", {"formula": "count", "num": {"event": "demo.done"}, "min_n": 1})
+    for day in (5, 6, 7):
+        fact(db, "demo.done", day, {})
+    db.commit()
+    db.close()
+    result = read(http)
+    row = period(result, "per_run")
+    assert row["status"] == "not tracked"
+    assert row["reason"] == ("the workflow whose runs it counts was moved, removed or is no longer yours. "
+                             "To keep it, sync it from the folder of a workflow you own. To drop it, do that once, "
+                             "then delete it in the measures file, then run measure_sync")
+    assert period(result, "items")["value"] == 3

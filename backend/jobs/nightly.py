@@ -22,11 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import subprocess
-import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from loguru import logger
 
@@ -39,6 +35,7 @@ from infra.constants import (
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
+from jobs.history_graph import update_history_graph
 
 
 def _has_run_today() -> bool:
@@ -193,6 +190,12 @@ async def _run_job_safely() -> None:
                 await run_in_db(_record_maintenance_terminal, run_date, status, error=error)
             except Exception as rec_err:
                 logger.warning("nightly_job: terminal record failed for status={}: {}", status, rec_err)
+    # The reaper pass starts before the follow-up jobs, not after them: the
+    # follow-ups can be slow or a restart can cut the night short, and neither
+    # should keep the removal pass from starting at all. The day is already
+    # claimed, so a pass that never starts waits until the next night. It stays
+    # a detached task and no second pass starts beside a running one.
+    _start_worktree_reaper()
     # Follow-up jobs run after the terminal record: their failures cannot change
     # the maintenance disposition already written. The model-free verdict batch shares
     # the same once-per-day claim.
@@ -200,8 +203,7 @@ async def _run_job_safely() -> None:
     await _run_workflow_verdicts_safely()
     await _run_machinery_cost_safely()
     await _run_kpi_thresholds_safely(run_date)
-    await _update_history_graph_safely()
-    _start_worktree_reaper()
+    await update_history_graph()
 
 
 async def _run_scheduled_update_if_due(now: datetime | None = None) -> str | None:
@@ -249,6 +251,7 @@ def _kpi_window(run_date: str) -> tuple[datetime | None, datetime | None]:
     """The recorded times of the latest earlier run and of this one: the KPI step judges what settled between.
 
     Both ends are the same recorded ``ran_at`` values, so consecutive runs split time with no overlap and no gap.
+    Maintenance passes an ISO date. Cleanup keys start with ``file-cleanup:`` and sort after all ISO dates.
     """
     db = get_db()
     try:
@@ -300,94 +303,16 @@ async def _reap_worktrees_safely() -> None:
         logger.exception("nightly_job: worktree reaper failed")
 
 
-_HISTORY_GRAPH_TIMEOUT = 300
-_HISTORY_GRAPH_FILTERS = 100_000
-
-
-def _graph_filters_computed(stderr: bytes) -> int | None:
-    """Read Git's trace counter; an absent counter is not proof of completion."""
-    for line in stderr.splitlines():
-        try:
-            event = json.loads(line)
-            if event.get("category") == "commit-graph" and event.get("key") == "filter-computed":
-                return int(event["value"])
-        except (ValueError, TypeError, AttributeError, KeyError):
-            continue
-    return None
-
-
-def _update_history_graph() -> None:
-    """Bound Git's work and report progress without blocking document saves."""
-    from infra.backend_git import git_argv
-    from infra.config import WORKSPACE
-    from infra.guidance_git import workspace_repository
-    from infra.guidance_states import history_is_off
-
-    started = time.monotonic()
-    count = "unknown"
-    try:
-        repo, reason = workspace_repository(Path(WORKSPACE))
-        if repo is None:
-            if history_is_off(reason):
-                logger.info("nightly_job: history graph outcome=off commits={} elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
-            else:
-                logger.warning("nightly_job: history graph outcome=unavailable commits={} elapsed_ms={:.0f}: {}", count, (time.monotonic() - started) * 1000, reason)
-            return
-        remaining = _HISTORY_GRAPH_TIMEOUT - (time.monotonic() - started)
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired("rev-list", _HISTORY_GRAPH_TIMEOUT)
-        git = git_argv("-C", str(repo), "-c", "commit.gpgsign=false", "-c", "safe.bareRepository=explicit")
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        count = subprocess.run(
-            [*git, "rev-list", "--count", "--all"],
-            check=True, capture_output=True, timeout=remaining, env=env,
-        ).stdout.decode().strip()
-        remaining = _HISTORY_GRAPH_TIMEOUT - (time.monotonic() - started)
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired("commit-graph", _HISTORY_GRAPH_TIMEOUT)
-        args = [*git, "commit-graph", "write", "--reachable", "--changed-paths",
-                "--split=replace", f"--max-new-filters={_HISTORY_GRAPH_FILTERS}"]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env={**env, "GIT_TRACE2_EVENT": "1"}) as process:
-            try:
-                _, stderr = process.communicate(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                try:
-                    process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.communicate()
-                    raise RuntimeError("Git did not stop after SIGTERM; its graph lock may need attention")
-                raise
-            if process.returncode:
-                raise subprocess.CalledProcessError(process.returncode, args, stderr=stderr)
-        computed = _graph_filters_computed(stderr)
-        if computed is None:
-            logger.warning("nightly_job: history graph outcome=unknown commits={} filters=unknown elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
-            return
-        outcome = "still filling" if computed >= _HISTORY_GRAPH_FILTERS else "complete"
-        logger.info("nightly_job: history graph outcome={} commits={} filters={} elapsed_ms={:.0f}", outcome, count, computed, (time.monotonic() - started) * 1000)
-    except subprocess.TimeoutExpired:
-        logger.warning("nightly_job: history graph outcome=stopped at bound commits={} filters=unknown elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
-    except Exception:
-        logger.exception("nightly_job: history graph outcome=failed commits={} filters=unknown elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
-
-
-async def _update_history_graph_safely() -> None:
-    """Keep path-limited history reads fast without holding up saves."""
-    try:
-        await asyncio.to_thread(_update_history_graph)
-    except Exception:
-        logger.exception("nightly_job: history graph update failed")
-
-
 async def nightly_job_loop() -> None:
     """Background loop for maintenance only; correction recording is arrival-driven."""
+    from jobs.file_cleanup_job import start_if_due as start_file_cleanup
+
+    await start_file_cleanup(recovery_only=True)
     await asyncio.sleep(STARTUP_DELAY)
     logger.info("nightly_job: loop started (checking every {}s)", CHECK_INTERVAL)
     while True:
         try:
+            await start_file_cleanup()
             await _run_scheduled_update_if_due()
             if await run_in_db(_should_run_nightly):
                 logger.info("nightly_job: nightly trigger fired (02:00 window)")

@@ -42,7 +42,7 @@ async def _read_messages(session, stdout_limit: int, log: logging.Logger) -> Non
             # One unplaceable result is a transcript hole, not authority to
             # kill the session and leave all remaining calls unanswered.
             log.exception(
-                "codex_app_server: tool result could not be bound on session "
+                "codex_app_server: tool result could not be bound on thread "
                 "%s; skipping this message and keeping the session alive",
                 session.corsia_thread_id,
             )

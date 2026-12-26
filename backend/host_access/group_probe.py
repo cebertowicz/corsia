@@ -6,6 +6,8 @@ import os
 
 import psutil
 
+from infra.process_start import start_time
+
 
 def current_control_plane_pids() -> frozenset[int]:
     protected = {0, 1, os.getpid()}
@@ -48,7 +50,8 @@ def group_pids(pgid: int, *, ignore_zombie_leader: bool = False) -> tuple[int, .
 
 
 def group_member_births(pgid: int) -> dict[int, float]:
-    """Create time of each readable member of the group, keyed by pid.
+    """Start time of each readable member of the group, keyed by pid, on a scale a system clock
+    change doesn't move.
 
     A member that exits mid-read or can't be read is left out, and a refused
     enumeration gives an empty answer: a caller can only prove less from it.
@@ -61,7 +64,7 @@ def group_member_births(pgid: int) -> dict[int, float]:
     for pid in pids:
         try:
             if pid > 1 and os.getpgid(pid) == pgid:
-                births[pid] = psutil.Process(pid).create_time()
+                births[pid] = start_time(psutil.Process(pid))
         except (psutil.Error, OSError, SystemError):
             continue
     return births
@@ -81,7 +84,7 @@ def holds_recorded_member(pgid: int, births: dict[int, float]) -> bool:
     """
     for pid, birth in births.items():
         try:
-            if os.getpgid(pid) == pgid and psutil.Process(pid).create_time() == birth:
+            if os.getpgid(pid) == pgid and start_time(psutil.Process(pid)) == birth:
                 return True
         except (psutil.Error, OSError, SystemError):
             continue

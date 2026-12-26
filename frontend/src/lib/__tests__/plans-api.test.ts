@@ -84,6 +84,21 @@ describe('plan lifecycle mutations', () => {
 			message: 'The server had a problem handling this request.',
 		});
 	});
+
+	it('carries the reference a server failure was logged under, and still not its detail', async () => {
+		mockFetch(500, { detail: 'Something went wrong in CORSIA. Try again.', reference: 'K7Q2MX' });
+		expect(await mutatePlanLifecycle('p', 'resume', 2, 'resume:p:2')).toEqual({
+			status: 'error',
+			message: 'The server had a problem handling this request.',
+			reference: 'K7Q2MX',
+		});
+		// A refusal is not a failure of the server's own: nothing was logged under a reference, and none is passed on.
+		mockFetch(422, { detail: 'refused', reference: 'K7Q2MX' });
+		expect(await mutatePlanLifecycle('p', 'resume', 2, 'resume:p:2')).toEqual({
+			status: 'error',
+			message: 'Unable to load this scope (HTTP 422).',
+		});
+	});
 });
 
 describe('compact Activity reads', () => {

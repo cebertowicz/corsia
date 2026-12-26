@@ -190,9 +190,10 @@ async def test_a_reprobe_on_another_target_settles_neither_kind(plan, kind):
 
 
 @pytest.mark.asyncio
-async def test_a_declare_on_an_open_password_step_leaves_it_a_password_step(plan):
+async def test_a_declare_on_an_open_password_step_leaves_it_a_password_step(plan, monkeypatch):
     """The declaration is refused like any command on a password page, and never rewrites the step."""
     page, db = Page(), plan["db"]
+    monkeypatch.setattr(lifecycle, "REPROBE_EVERY", 60)  # a re-check between commands adds a notice or ends the step
     page.show("visit-one", frozenset({42}))
     with pytest.raises(BrowserSessionError, match="asks for a password") as agent:
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))

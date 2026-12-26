@@ -74,7 +74,7 @@ def test_a_job_settles_the_accepted_outcomes_once(isolated_db, measurement_clock
 @pytest.mark.parametrize("roots", [False, True])
 def test_the_prepared_figures_are_the_ones_a_fresh_settlement_gives(isolated_db, measurement_clock, roots):
     """Everything derived from the one settlement equals what settling each time served before."""
-    from api.measurement_queries import outcome_ctes, prepare_outcome_periods
+    from api.measurement_queries import _rejection_periods, outcome_ctes, prepare_outcome_periods
     from api.measurement_size import _PREPARED_ALL_NODES_SQL, _classified, _newest_facts_sql, _nodes_sql, _sized_nodes
     from core.measurement_scope import query_params, resolve_grain, scope_cte
     from datetime import datetime, timezone
@@ -88,7 +88,10 @@ def test_the_prepared_figures_are_the_ones_a_fresh_settlement_gives(isolated_db,
     try:
         prefix = scope_cte() + outcome_ctes(grain)
         reference_periods = [tuple(row) for row in db.execute(
-            prefix + "SELECT o.period,o.outcomes,o.first_try,COALESCE(r.rejections,0) "
+            prefix + ", outcome_periods AS ("
+            "SELECT period, COUNT(*) AS outcomes, SUM(first_try) AS first_try FROM outcome_rows GROUP BY period)"
+            + _rejection_periods(grain) +
+            "SELECT o.period,o.outcomes,o.first_try,COALESCE(r.rejections,0) "
             "FROM outcome_periods o LEFT JOIN rejection_periods r USING(period) ORDER BY o.period", bound).fetchall()]
         nodes_sql = _nodes_sql("o.id", "outcome_rows", "o.first_try")
         reference_nodes = _classified(db.execute(prefix + nodes_sql, bound).fetchall(),

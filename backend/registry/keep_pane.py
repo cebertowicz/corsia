@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
-from registry.keep_areas import WorkAreas
+from registry.keep_areas import WorkAreas, is_purge_only
 from registry.keep_facts import cached_states
 from registry.keep_state import collect_marks, keep_state, leave_date
 from registry.keep_walk import _entry_time, entry_estimate, folder_may_hide_marker
@@ -31,6 +31,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
     list costs a few lstats per row. An estimate can only be earlier than the walk's
     answer, so an estimated leave date that has already passed is not shown. An unkept
     folder may hold a nested marker the estimate cannot see, so it reads unknown.
+    What goes only once its agent is purged has no leave date.
     """
     states = cached_states(db, list(resolved_paths.values()))
     unknown = set()
@@ -82,7 +83,7 @@ def pane_keep_fields(db, resolved_paths: dict, now, *, policies=None, policy_inv
                 row_change = datetime.fromtimestamp(newest_rows[entry], timezone.utc)
                 state = {**state, 'last_change': max(state['last_change'], row_change)}
             leave, show = leave_date(state, db, now, rollout=rollout[0])
-            if entry in estimated and leave < now:
+            if is_purge_only(entry) or (entry in estimated and leave < now):
                 show = False
             entries[entry] = (state['kept'], leave.isoformat() if show else None)
     result = {path: entries[state['entry']] for path, resolved in resolved_paths.items()

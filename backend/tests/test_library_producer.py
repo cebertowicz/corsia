@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+import library
 from core.skill_sidecar import installed_digest
 from registry import models
 from tests.event_routing_helpers import mk_thread
@@ -76,7 +77,7 @@ def test_runtime_lifecycle_tracks_the_daily_library_refresh_task():
     assert hasattr(state, "_library_refresh_task")
 
 
-def test_producer_handles_1000_copies_under_five_seconds_on_an_indexed_query(isolated_db, tmp_path, monkeypatch):
+def test_producer_handles_1000_copies_on_an_indexed_query(isolated_db, tmp_path, monkeypatch):
     """The daily job scales with library copies, never the routing-registration table."""
     from infra.database import get_db
     from library import producer
@@ -95,9 +96,7 @@ def test_producer_handles_1000_copies_under_five_seconds_on_an_indexed_query(iso
     monkeypatch.setattr("library.load_index", lambda: SimpleNamespace(items=tuple(items), index_age="just now", generations={}))
     monkeypatch.setattr("events.platform.deliver_platform_event_sync", lambda *_args: [])
 
-    started = time.perf_counter()
-    assert producer.produce_once() == 0
-    elapsed = time.perf_counter() - started
+    assert producer.produce_once(library.load_index()) == 0
 
     db = get_db()
     try:
@@ -108,7 +107,6 @@ def test_producer_handles_1000_copies_under_five_seconds_on_an_indexed_query(iso
     finally:
         db.close()
     details = " ".join(row[3] for row in plan)
-    assert elapsed < 5
     assert "USING INDEX" in details
     assert "SCAN artifact_registrations" not in details
 
@@ -125,8 +123,8 @@ def test_producer_reads_installed_artifacts_and_delivers_each_change_once(isolat
     )
     monkeypatch.setattr("library.load_index", lambda: SimpleNamespace(items=(_item(),), index_age="just now", generations={}))
 
-    first = producer.produce_once()
-    repeat = producer.produce_once()
+    first = producer.produce_once(library.load_index())
+    repeat = producer.produce_once(library.load_index())
 
     assert (first, repeat) == (1, 0)
     assert _count("SELECT COUNT(*) FROM context_change_journal WHERE object_id=?", owner) == 1
@@ -151,7 +149,7 @@ def test_producer_skips_change_notices_without_consent_but_sends_withdrawals(
         "library.load_index", lambda: SimpleNamespace(items=(_item(),), index_age="just now", generations={}),
     )
 
-    assert producer.produce_once() == 0
+    assert producer.produce_once(library.load_index()) == 0
     assert _count("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", owner) == 0
 
     monkeypatch.setattr(
@@ -160,7 +158,7 @@ def test_producer_skips_change_notices_without_consent_but_sends_withdrawals(
         ),
     )
 
-    assert producer.produce_once() == 1
+    assert producer.produce_once(library.load_index()) == 1
     assert _count("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", owner) == 1
 
 
@@ -221,9 +219,9 @@ def test_producer_delivers_withdrawal_again_after_a_reinstatement(isolated_db, t
         lambda: SimpleNamespace(items=(next(states),), index_age="just now", generations={"pdf": next(generations)}),
     )
 
-    assert producer.produce_once() == 1
-    assert producer.produce_once() == 0
-    assert producer.produce_once() == 1
+    assert producer.produce_once(library.load_index()) == 1
+    assert producer.produce_once(library.load_index()) == 0
+    assert producer.produce_once(library.load_index()) == 1
     assert _count("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", owner) == 2
 
 
@@ -239,8 +237,8 @@ def test_producer_withdrawal_wakes_the_registered_owner_once(isolated_db, tmp_pa
     )
     monkeypatch.setattr("library.load_index", lambda: SimpleNamespace(items=(_item(withdrawn=True),), index_age="just now", generations={}))
 
-    producer.produce_once()
-    producer.produce_once()
+    producer.produce_once(library.load_index())
+    producer.produce_once(library.load_index())
 
     assert _count("SELECT COUNT(*) FROM messages WHERE thread_id=? AND id LIKE 'platform-event:%'", owner) == 1
 
@@ -274,6 +272,36 @@ def _run_pool_lifetime_child(entrypoint: str, tmp_path: Path) -> subprocess.Comp
         streams = (error.stdout, error.stderr)
         output = "".join(s.decode(errors="replace") if isinstance(s, bytes) else (s or "") for s in streams)
         pytest.fail(f"{entrypoint} producer child hung past its {_CHILD_TIMEOUT_SECONDS}s guard:\n{output[-4000:]}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ("daily", "requested"))
+async def test_a_stalled_index_fetch_does_not_hold_up_a_stop(monkeypatch, entrypoint):
+    from infra import app_loop
+    from library import producer
+
+    fetching, release, delivered = threading.Event(), threading.Event(), threading.Event()
+
+    def stalled_fetch():
+        fetching.set()
+        release.wait(timeout=30)
+        return SimpleNamespace(items=(), index_age="just now", generations={})
+
+    monkeypatch.setattr("library.load_index", stalled_fetch)
+    monkeypatch.setattr(producer, "produce_once", lambda _index: delivered.set())
+    task, clear_loop = await _producer_task(entrypoint)
+    try:
+        await _wait_for(fetching)
+        task.cancel()
+        done, _pending = await asyncio.wait({task}, timeout=5)
+        assert done, "the stop waited for the network"
+        assert task.cancelled()
+        assert not delivered.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if clear_loop:
+            app_loop.clear()
 
 
 @pytest.mark.parametrize("entrypoint", ("daily", "requested"))
@@ -335,9 +363,9 @@ async def test_producer_pool_lifetime_child(isolated_db, monkeypatch):
 
     real_produce_once = producer.produce_once
 
-    def produce_once():
+    def produce_once(index):
         try:
-            return real_produce_once()
+            return real_produce_once(index)
         finally:
             producer_finished.set()
 

@@ -81,10 +81,11 @@ def _store_idle(provider: str):
 def _run(provider: str, turn: str, epoch: int):
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     session = _store_idle(provider)
     session.wait_dynamic_tool_requests_idle = AsyncMock()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=provider, session=session, parent_thread_id=None, name="codex",
         corsia_turn=TurnIdentity(turn, epoch),
     )
@@ -346,7 +347,7 @@ async def test_session_whose_stop_failed_is_replaced_and_stopped_again_at_shutdo
     old.terminate.assert_awaited_once()
 
     if survives:
-        with pytest.raises(RuntimeError, match=f"{THREAD}: a replaced app-server survived shutdown"):
+        with pytest.raises(RuntimeError, match=f"{THREAD}: a set-aside app-server survived shutdown"):
             await codex_runtime.shutdown_all()
     else:
         await codex_runtime.shutdown_all()

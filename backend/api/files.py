@@ -57,13 +57,20 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
         db = get_db()
         try:
             roots = tree_roots(project_id, db)
+            # An agent's own call (corsia_api) lists no folder its file tools can't open.
+            closed = {}
+            if user.get("token_kind") == "internal":
+                from tools.project_fence import fence_for_thread
+
+                closed = {"closed": fence_for_thread(user["thread_id"], db=db).matching_root}
+                roots = [root for root in roots if not closed["closed"](Path(root["path"]))]
             if not nodes:
                 return {"roots": roots}
             by_path = artifact_index(db)
             project = shared_projector(db, user_id=user["id"])
             for r in roots:
                 path = Path(r["path"])
-                walked, capped = walk(path)
+                walked, capped = walk(path, **closed)
                 annotate(walked, path, by_path, project)
                 r["nodes"] = walked
                 r["capped"] = capped
@@ -209,7 +216,8 @@ async def write_content(token: str, body: WriteBody):
         if word := _REFUSED_SAVE_WORDS.get(exc.kind):
             await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
-            raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
+            # The tab keys on the code: once the person has read this, closing drops the text, as it says.
+            raise HTTPException(404, {"code": exc.kind, "message": MISSING_SAVE_MESSAGE}) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.
             # Typed text is different: nothing retries, the tab keeps it, and the person decides.

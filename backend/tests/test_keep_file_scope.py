@@ -66,7 +66,7 @@ async def test_a_parent_keeps_its_workers_file_before_and_after_archive(
     assert archive_settled_worker(db, worker)
     after = json.loads(await _keep(path, caller, folder))
 
-    assert before["entry"] == after["entry"] == str(folder / ".threads" / worker / "scratch")
+    assert before["entry"] == after["entry"] == str(path)
     assert len(_marks(db)) == 1
 
 

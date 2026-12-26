@@ -35,6 +35,9 @@ _TWICE = 'saved_items names "{name}" twice; each saved item has one place.'
 _LOGIN_GIVEN = "A saved login is never given to a script; CORSIA sends it only to the login's own site."
 _LOGIN_PLACE = "A saved login goes only to the site it was saved for, {host}."
 _LOGIN_PORT = "A saved login whose site uses a port other than 443 can't be used by a script."
+# Registering a script gives the person no sign-in step, so this names what makes the login usable again.
+_LOGIN_OUT_OF_DATE = ("The saved login for {site} is out of date, so a script can't use it.\nUsername: {username}. Ask the "
+                      "person to sign in to {site} in the browser and save the login when it's offered.")
 _NEEDS_AUTH = "saved_items needs authenticated=true: the person approves a script that uses a saved item."
 _LOGIN_LABEL = "Saved login for {host} ({username})"
 
@@ -107,7 +110,10 @@ def valid_place(place: object) -> str:
 def _login_entry(thread_id: str, entry: dict[str, Any]) -> dict[str, Any]:
     if entry.get("given") is not None:
         raise ValueError(_LOGIN_GIVEN)
-    login, _record = saved_fill_identity.usable_login(thread_id, entry["login"])
+    try:
+        login, _record = saved_fill_identity.usable_login(thread_id, entry["login"])
+    except saved_fill_identity.FillLoginOutOfDate as exc:
+        raise ValueError(_LOGIN_OUT_OF_DATE.format(site=exc.site, username=exc.username)) from None
     parts = urlsplit(login.site)
     if parts.port not in (None, 443):
         raise ValueError(_LOGIN_PORT)

@@ -152,7 +152,7 @@ async def test_a_project_owned_instruction_file_still_gets_the_old_project_refus
 
 def _ship_owned_by(monkeypatch, owner):
     monkeypatch.setattr("registry.instruction_owners.workflow_owner",
-                        lambda file, db: owner if file.workflow_ref == "ship" else None)
+                        lambda file, db, workflows=None: owner if file.workflow_ref == "ship" else None)
 
 
 @pytest.mark.asyncio
@@ -179,9 +179,9 @@ async def test_the_hand_over_reads_no_workflow_inside_its_write_transaction(worl
     seen = []
     real = instruction_owners.workflow_owner
 
-    def recording(file, db):
+    def recording(file, db, workflows=None):
         seen.append(db.in_transaction)
-        return real(file, db=db)
+        return real(file, db=db, workflows=workflows)
 
     monkeypatch.setattr("registry.instruction_owners.workflow_owner", recording)
     for holder in ("agent-a", "lead"):

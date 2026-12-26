@@ -35,7 +35,6 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -249,7 +248,7 @@ async def _enforce_limit(row: Mapping[str, Any]) -> None:
     ``no_result``, only when its turn ended by that stop. Anything else (a failed stop, a turn
     still queued, another turn) settles nothing: the next pass checks again."""
     check = json.loads(row["run_input"] or "{}")
-    limit = worker_settings.past_limit(check)
+    limit = await worker_settings.past_limit(check, row["worker_thread_id"])
     if limit is None or not await worker_settings.stop_worker(row["worker_thread_id"]):
         return
     await _end(row, check, NO_RESULT, f"the agent ran past its {limit}-minute limit")
@@ -307,7 +306,7 @@ async def _start(row: Mapping[str, Any], run_input: dict[str, Any]) -> int:
                 raise inputs.StartRefused(f"Couldn’t read the workflow result inputs. {worker_settle.NO_RESULT_NEXT}") from exc
         read_paths, task = await asyncio.to_thread(_write, found, row["id"], run_input)
         check = json.dumps({"workflow": found["workflow"], "schema": found["schema"],
-                            "settings": {**found["settings"], "started_at": datetime.now(timezone.utc).isoformat()},
+                            "settings": found["settings"],
                             "item_version": found["facts"].get(inputs.HEAD_SHA_FACT),
                             "result_context": run_input.get("result_context")})
 

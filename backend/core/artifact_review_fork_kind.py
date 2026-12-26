@@ -44,7 +44,7 @@ async def execute_review_tool(
         return f"{str(error).capitalize()}. {ARTIFACT_REVIEW_KIND.tool_refusal}"
     with tool_invocation_context(None), without_host_lease():
         return await await_or_cancel(agent.tools.execute(
-            name, arguments, review_request_id=request_id, review_reader_model=request.target.catalog_id), cancel_event)
+            name, arguments, review_request_id=request_id, reader_model=request.target.catalog_id), cancel_event)
 
 
 ARTIFACT_REVIEW_KIND = ForkKind(

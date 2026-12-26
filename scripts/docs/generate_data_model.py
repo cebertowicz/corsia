@@ -106,7 +106,8 @@ def sqlite_tables(connection, temporary=False):
         foreign = connection.execute(f"PRAGMA {schema}foreign_key_list({quote(name)})").fetchall()
         indexes = connection.execute(f"PRAGMA {schema}index_list({quote(name)})").fetchall()
         tables[name] = {
-            "columns": [(r[1], r[2] or "", bool(r[3]), bool(r[5]), r[4]) for r in columns],
+            # A hidden column of a virtual table (1) is SQLite's own. 3.55 gives it a type and older versions don't: show none.
+            "columns": [(r[1], "" if r[6] == 1 else r[2] or "", bool(r[3]), bool(r[5]), r[4]) for r in columns],
             "foreign": [(r[3], r[2], r[4]) for r in foreign],
             "indexes": sorted((r[1], index_kind(r[2], r[4]), ", ".join(
                 str(c[2]) if c[2] is not None else "expression"

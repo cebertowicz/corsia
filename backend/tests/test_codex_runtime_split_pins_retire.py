@@ -19,9 +19,10 @@ def _clean_runtime():
 
 def _seed_live(thread_id: str, *, turn=None):
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     session = _make_mock_app_session(f"provider-{thread_id}")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,

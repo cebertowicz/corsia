@@ -593,33 +593,6 @@ async def test_native_result_row_records_the_dispatched_tool(isolated_db):
     assert captured["dispatcher"] == "tool_call"
 
 
-def test_history_pruning_sees_the_tool_behind_a_dispatch():
-    from core.message_pruning import prune_old_tool_results
-
-    def dispatched(call_id: str, tool: str, arguments: dict) -> dict:
-        return {"id": call_id, "type": "function", "function": {
-            "name": "tool_call",
-            "arguments": json.dumps({"name": tool, "arguments": arguments}),
-        }}
-
-    messages = [
-        {"role": "assistant", "content": "", "tool_calls": [
-            dispatched("c1", "web_search", {"query": "q"}),
-            dispatched("c2", "web_fetch", {"url": "https://example.com"}),
-        ]},
-        {"role": "tool", "tool_call_id": "c1", "name": "tool_call",
-         "content": "Top result line\n" + "r" * 400},
-        {"role": "tool", "tool_call_id": "c2", "name": "tool_call",
-         "content": "fetched"},
-    ]
-
-    pruned = prune_old_tool_results(messages)
-
-    assert pruned[1]["content"].startswith("[web_search: ")
-    assert "Top result line" in pruned[1]["content"]
-    assert pruned[2]["content"] == "fetched"
-
-
 async def test_harness_plan_notice_sees_the_tool_behind_a_dispatch():
     from subagents.harness_tool_publication import _foreground_result
     from tools.recorded_call import CompletedToolCall

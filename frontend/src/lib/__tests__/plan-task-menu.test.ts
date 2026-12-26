@@ -4,8 +4,15 @@ import PlanTree from '$lib/components/plans/PlanTree.svelte';
 import type { OperatorNode } from '$lib/api/plans';
 import { node } from './fixtures/planTreeNode';
 import { withFolds } from './fixtures/planFolds';
+import { get } from 'svelte/store';
+import { toasts } from '$lib/stores/toast';
 
 const { dismissCommentAttention } = vi.hoisted(() => ({ dismissCommentAttention: vi.fn() }));
+const { readNodeAsk, moveAsk, restoreAsk } = vi.hoisted(() => ({ readNodeAsk: vi.fn(), moveAsk: vi.fn(), restoreAsk: vi.fn() }));
+vi.mock('$lib/api/activityQueue', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/api/activityQueue')>()),
+	readNodeAsk, moveAsk, restoreAsk,
+}));
 vi.mock('$lib/api/docs', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/api/docs')>()),
 	dismissCommentAttention,
@@ -113,13 +120,13 @@ describe('PlanTree task context menu', () => {
 		expect(document.body.querySelector('[role="menu"]')).toBeNull();
 	});
 
-	it('offers one-tap Mark done and Won’t do on a user step’s plan row', async () => {
+	it('offers one-tap Done and Won’t do on a user step’s plan row', async () => {
 		const row = mountTree({ assignee: 'user', user_actions: ['mark_done', 'resume_node', 'close_node'] }, vi.fn());
 
 		rightClick(row);
 		await settle();
 
-		expect(labels()).toEqual(['Mark done', 'Resume', 'Won’t do']);
+		expect(labels()).toEqual(['Resume', 'Done', 'Won’t do']);
 	});
 
 	it('does not open, and leaves the browser menu, where nothing applies', async () => {
@@ -198,8 +205,8 @@ describe('PlanTree task context menu', () => {
 
 		rightClick(row);
 		await settle();
-		expect(labels()).toEqual(['Mark done', 'Dismiss all']);
-		(menu()!.querySelector('[role="menuitem"]') as HTMLButtonElement).click();
+		expect(labels()).toEqual(['Dismiss all', 'Done']);
+		(menu()!.querySelector('[data-menu-id="mark_done"]') as HTMLButtonElement).click();
 		await settle();
 
 		expect(menu()!.querySelector('[role="alert"]')!.textContent).toBe('The agent set this task aside, and only it resumes it.');
@@ -298,6 +305,32 @@ describe('PlanTree task context menu', () => {
 		expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String) }), 'pause_node');
 	});
 
+	it('keeps focus in the menu when the held finger lifts beside it, so Escape closes it', async () => {
+		vi.useFakeTimers();
+		const row = mountTree({ user_actions: ['pause_node', 'close_node'] }, vi.fn());
+		row.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true, clientX: 10, clientY: 10 }));
+		vi.advanceTimersByTime(501);
+		flushSync();
+		const backdrop = document.body.querySelector('.menu-backdrop') as HTMLElement;
+		const press = () => new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+
+		// The browser moves focus to what a mousedown lands on unless the event is cancelled.
+		row.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', bubbles: true }));
+		const lift = press();
+		backdrop.dispatchEvent(lift);
+		expect(lift.defaultPrevented).toBe(true);
+		backdrop.click();
+		expect(menu()!.contains(document.activeElement)).toBe(true);
+
+		const next = press();
+		backdrop.dispatchEvent(next);
+		expect(next.defaultPrevented).toBe(false);
+
+		document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(menu()).toBeNull();
+	});
+
 	it('cancels the long-press when the finger lifts early or moves', async () => {
 		vi.useFakeTimers();
 		const row = mountTree({ user_actions: ['pause_node', 'close_node'] }, vi.fn());
@@ -312,5 +345,251 @@ describe('PlanTree task context menu', () => {
 		row.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', bubbles: true, clientX: 40, clientY: 10 }));
 		vi.advanceTimersByTime(600);
 		expect(menu()).toBeNull();
+	});
+});
+
+describe('A plan row that waits on the person', () => {
+	const SERVER_NOW = '2026-12-17T20:00:00+00:00';
+	const found = (place: 'today' | 'later') => ({ ask: { key: 'task:task', place }, nodeRevision: 3, serverNow: SERVER_NOW, timeZone: 'UTC' });
+	const own = (over: Partial<OperatorNode> = {}): Partial<OperatorNode> =>
+		({ assignee: 'user', requires_user_action: true, ask_open: true, user_actions: ['reorder', 'mark_done', 'close_node'], ...over });
+	const ids = () => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => item.dataset.menuId);
+	/** The menu's groups, each as its items' ids, split where a line is drawn. */
+	const groups = () => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"], [role="separator"]')]
+		.reduce<string[][]>((all, el) => {
+			if (el.getAttribute('role') === 'separator') all.push([]);
+			else all.at(-1)!.push(el.dataset.menuId!);
+			return all;
+		}, [[]]);
+	const pick = async (id: string) => {
+		menu()!.querySelector<HTMLButtonElement>(`[data-menu-id="${id}"]`)!.click();
+		await drain();
+	};
+	async function drain() {
+		for (let i = 0; i < 8; i += 1) { await Promise.resolve(); await tick(); }
+		flushSync();
+	}
+	beforeEach(() => { readNodeAsk.mockReset(); moveAsk.mockReset(); restoreAsk.mockReset(); moveAsk.mockResolvedValue({ was: 'here' }); });
+
+	it('offers set aside, then the plan’s own actions, then Done and Won’t do, a line between each', async () => {
+		readNodeAsk.mockResolvedValue(found('today'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+
+		expect(readNodeAsk).toHaveBeenCalledWith('task', 1);
+		expect(groups()).toEqual([
+			['later', 'tomorrow', 'next-week', 'pick'], ['move_up', 'move_down', 'move_top'], ['mark_done', 'close_node'],
+		]);
+		expect(menu()!.querySelector('[data-menu-id="tomorrow"]')!.textContent).toMatch(/Tomorrow.*18/);
+	});
+
+	it('offers Back to Today first on a task that is set aside', async () => {
+		readNodeAsk.mockResolvedValue(found('later'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+
+		expect(ids()[0]).toBe('today');
+		await pick('today');
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'today', undefined);
+	});
+
+	it('offers Back to Today, and no Pause, on a task its agent put in Later', async () => {
+		readNodeAsk.mockResolvedValue(found('later'));
+		mountTree(own({ later: true, requires_user_action: false }), vi.fn());
+		host.querySelector<HTMLButtonElement>('[aria-label="Show 1 later tasks"]')!.click();
+		await drain();
+		rightClick([...host.querySelectorAll<HTMLElement>('.tree-row')].find((row) => row.textContent!.includes('Write the report'))!);
+		await drain();
+
+		expect(groups()[0]).toEqual(['today', 'later', 'tomorrow', 'next-week', 'pick']);
+		expect(ids()).not.toContain('pause_node');
+		await pick('today');
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'today', undefined);
+	});
+
+	it('offers no set aside on a paused task, and reads nothing', async () => {
+		rightClick(mountTree(own({
+			requires_user_action: false, ask_open: false, user_actions: ['reorder', 'mark_done', 'resume_node', 'close_node'],
+		}), vi.fn()));
+		await drain();
+
+		expect(groups()).toEqual([['move_up', 'move_down', 'move_top', 'resume_node'], ['mark_done', 'close_node']]);
+		expect(readNodeAsk).not.toHaveBeenCalled();
+	});
+
+	it('moves the ask Activity lists, says where it went, and Undo puts it back', async () => {
+		readNodeAsk.mockResolvedValue(found('today'));
+		const onAction = vi.fn();
+		rightClick(mountTree(own(), onAction));
+		await drain();
+		await pick('tomorrow');
+
+		expect(menu()).toBeNull();
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'later', '2026-12-18');
+		expect(onAction).not.toHaveBeenCalled();
+		get(toasts).at(-1)!.action!.run();
+		await drain();
+		expect(restoreAsk).toHaveBeenCalledWith('task:task', { was: 'here' });
+	});
+
+	it('sets a picked day from the day picker', async () => {
+		readNodeAsk.mockResolvedValue(found('today'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		await pick('pick');
+
+		const input = document.body.querySelector<HTMLInputElement>('#set-aside-day')!;
+		input.value = '2026-12-24';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await drain();
+		input.form!.requestSubmit();
+		await drain();
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'later', '2026-12-24');
+		expect(document.body.querySelector('#set-aside-day')).toBeNull();
+	});
+
+	it('opens without waiting on a slow read, never adds an item afterwards, and a choice waits for the read', async () => {
+		vi.useFakeTimers();
+		let answer!: (value: unknown) => void;
+		readNodeAsk.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		expect(menu()).toBeNull();
+
+		await vi.advanceTimersByTimeAsync(400);
+		await drain();
+		const before = ids();
+		expect(before.slice(0, 4)).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		await pick('later');
+		expect(moveAsk).not.toHaveBeenCalled();
+		answer(found('later'));
+		await drain();
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'later', undefined);
+	});
+
+	it('keeps an open menu still when the slow read lands', async () => {
+		vi.useFakeTimers();
+		let answer!: (value: unknown) => void;
+		readNodeAsk.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+		rightClick(mountTree(own(), vi.fn()));
+		await vi.advanceTimersByTimeAsync(400);
+		await drain();
+		const before = ids();
+		answer(found('later'));
+		await drain();
+		expect(ids()).toEqual(before);
+	});
+
+	it('acts on the second row when its menu is asked for while the first row’s read is still out', async () => {
+		const answers = new Map<string, (value: unknown) => void>();
+		readNodeAsk.mockImplementation((id: string) => new Promise((resolve) => { answers.set(id, resolve); }));
+		component = mount(PlanTree, {
+			target: host,
+			props: withFolds({ nodes: [node({ id: 'first', title: 'First', ...own() }), node({ id: 'second', title: 'Second', ...own() })], onUserAction: vi.fn() }),
+		});
+		flushSync();
+		const [first, second] = host.querySelectorAll<HTMLElement>('.tree-row');
+		rightClick(first);
+		await drain();
+		rightClick(second);
+		await drain();
+		expect(menu()).toBeNull();
+
+		answers.get('first')!({ ...found('later'), ask: { key: 'task:first', place: 'later' } });
+		await drain();
+		expect(menu()).toBeNull();
+		answers.get('second')!({ ...found('today'), ask: { key: 'task:second', place: 'today' } });
+		await drain();
+		expect(menu()!.getAttribute('aria-label')).toBe('Actions for Second');
+		expect(ids().slice(0, 4)).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		await pick('later');
+		expect(moveAsk).toHaveBeenCalledTimes(1);
+		expect(moveAsk).toHaveBeenCalledWith('task:second', 'later', undefined);
+	});
+
+	it('still offers set aside when the read fails, and reads again on the choice', async () => {
+		readNodeAsk.mockRejectedValueOnce(new Error('offline'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		expect(groups()[0]).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		readNodeAsk.mockResolvedValueOnce(found('today'));
+		await pick('later');
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'later', undefined);
+	});
+
+	it('says set aside failed when the second read fails too, and sends nothing', async () => {
+		readNodeAsk.mockRejectedValue(new Error('offline'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		await pick('later');
+		expect(moveAsk).not.toHaveBeenCalled();
+		expect(get(toasts).at(-1)!.message).toBe('Couldn’t set this aside. Try again.');
+	});
+
+	it('offers no set aside when the row is no ask of the person’s', async () => {
+		readNodeAsk.mockResolvedValue({ ask: null, nodeRevision: null, serverNow: null, timeZone: null });
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		expect(groups()).toEqual([['move_up', 'move_down', 'move_top'], ['mark_done', 'close_node']]);
+	});
+
+	it('offers only Move, Done and Won’t do when Activity has no row for its open ask', async () => {
+		readNodeAsk.mockResolvedValue({ ask: null, nodeRevision: null, serverNow: null, timeZone: null });
+		rightClick(mountTree(own({ requires_user_action: false }), vi.fn()));
+		await drain();
+
+		expect(readNodeAsk).toHaveBeenCalledTimes(1);
+		expect(groups()).toEqual([['move_up', 'move_down', 'move_top'], ['mark_done', 'close_node']]);
+	});
+
+	it('moves nothing, and says why, when a slow read finds no row in Activity after set aside was picked', async () => {
+		vi.useFakeTimers();
+		let answer!: (value: unknown) => void;
+		readNodeAsk.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+		rightClick(mountTree(own({ requires_user_action: false }), vi.fn()));
+		await vi.advanceTimersByTimeAsync(400);
+		await drain();
+		expect(groups()[0]).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		await pick('later');
+		answer({ ask: null, nodeRevision: null, serverNow: null, timeZone: null });
+		await drain();
+		expect(moveAsk).not.toHaveBeenCalled();
+		expect(get(toasts).at(-1)!.message).toBe('This isn’t waiting on you anymore.');
+	});
+
+	it('marks the row from the press, before the read answers, until the menu closes', async () => {
+		readNodeAsk.mockReturnValue(new Promise(() => {}));
+		vi.useFakeTimers();
+		const row = mountTree(own(), vi.fn());
+		rightClick(row);
+		expect(menu()).toBeNull();
+		expect(row.closest('.tree-row')!.hasAttribute('data-menu-open')).toBe(true);
+		await vi.advanceTimersByTimeAsync(400);
+		await drain();
+		menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('hands focus back to the row’s own control after a right-click on its words', async () => {
+		readNodeAsk.mockResolvedValue(found('today'));
+		const row = mountTree(own(), vi.fn()).closest('.tree-row')!;
+		row.querySelector('.row-body span')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+		await drain();
+		menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		expect(document.activeElement).toBe(row.querySelector('.row-body'));
+	});
+
+	it('reads nothing for an agent’s task', async () => {
+		rightClick(mountTree({ user_actions: ['reorder', 'mark_done', 'pause_node', 'close_node'] }, vi.fn()));
+		await drain();
+		expect(groups()).toEqual([['move_up', 'move_down', 'move_top', 'pause_node'], ['mark_done', 'close_node']]);
+		expect(readNodeAsk).not.toHaveBeenCalled();
+	});
+
+	it('offers a comment task Move, then Dismiss all, never Done', async () => {
+		rightClick(mountTree(own({ comment_attention: { artifact_id: 'doc', comments: 2, suggestions: 0, system_task: true } }), vi.fn()));
+		await drain();
+		expect(groups()).toEqual([['move_up', 'move_down', 'move_top'], ['dismiss_comments']]);
+		expect(readNodeAsk).not.toHaveBeenCalled();
 	});
 });

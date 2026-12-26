@@ -34,9 +34,9 @@ from infra.failure_reference import new_error_reference
 from registry import artifact_record
 from tools.mail_backends import MailBackend, backend_for
 from doceditor.document_scope import revision as document_revision
-from tools.action_drafts import DraftError, discard_draft, record_draft
+from tools.action_drafts import DraftError, discard_draft
 from tools.action_gate import _read_bytes
-from tools.email_send_approved import IN_FLIGHT, NEWER, SENT, UNCONFIRMED, SendResult, send_approved
+from tools.email_send_approved import IN_FLIGHT, MOVED, NEWER, SENT, UNCONFIRMED, SendResult, send_approved
 from tools.reviewed_drafts import draft_lock, draft_record_at, draft_target, settle_review_and_drive, working_root
 
 router = APIRouter(prefix="/api/email-drafts", tags=["email-drafts"])
@@ -260,16 +260,14 @@ async def send_now(artifact_id: str, body: SendNow, user: dict = Depends(require
         live = await asyncio.to_thread(_read_bytes, str(draft["path"]))
         if live is None or live != body.text.encode("utf-8") or body.target_version != target_version(draft):
             raise HTTPException(409, {"state": "changed", "message": CHANGED})
+        # The send claims the row with these exact bytes, so the record afterwards names what is sent.
         revision = document_revision(live)
-        if revision != draft["recorded_revision"]:
-            # The person edited the draft: record what they approved, so the record names exactly what is sent.
-            try:
-                await run_in_db(record_draft, str(draft["id"]), live)
-            except DraftError:
-                return await _now_settled(artifact_id, user["id"], draft)
         result: SendResult = await send_approved(draft, live, read_at=_read_at(body.read_at))
     if result.state == NEWER:
         raise HTTPException(409, {"state": NEWER, "message": NEWER_LINE})
+    if result.state == MOVED:
+        # The row moved between the check and the claim: nothing went out and the draft stays open.
+        raise HTTPException(409, {"state": "changed", "message": CHANGED})
     if result.state == IN_FLIGHT:
         # Another click or tab claimed it first; answer where that one stands now.
         return await _now_settled(artifact_id, user["id"], draft)

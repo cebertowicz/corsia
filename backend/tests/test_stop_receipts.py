@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _clear_live_turn_state():
     from infra import state
-    from subagents import cc_runtime, codex_runtime
+    from subagents import cc_runtime, codex_runtime, codex_runtime_support
 
     state._active_turns.clear()
     state._active_llm_tasks.clear()
@@ -20,6 +20,8 @@ def _clear_live_turn_state():
     state._active_llm_tasks.clear()
     cc_runtime._LIVE.reset()
     codex_runtime._LIVE.reset()
+    # Stop keeps an app-server whose exit it couldn't confirm, and a fake one never confirms it.
+    codex_runtime_support._SET_ASIDE_SESSIONS.clear()
 
 
 def _active_turn(main_db, turn_id: str, thread_id: str = "main-1"):

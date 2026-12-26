@@ -23,9 +23,10 @@ from loguru import logger
 
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
+from infra.git_failure_text import git_failure_text
 from infra.guidance_cache_lock import cache_lock
 from infra.guidance_history_paths import digest as digest, file_version as file_version, is_empty_git_dir, write_bytes as _write_bytes
-from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
+from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records, still_behind
 from infra.guidance_messages import (
     SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_NOT_KEPT, SAVE_UNRECORDED, commit_message,
     is_person_author, recorded_reason, unforgeable,
@@ -63,7 +64,7 @@ def _git_bytes(repo: Path, *args: str, env: dict[str, str] | None = None,
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitFault(f"git {args[0]}: {exc}") from exc
     if done.returncode not in ok:
-        raise GitFault(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[:200] or done.returncode}")
+        raise GitFault(f"git {args[0]} failed: {git_failure_text(done.stderr.decode(errors='replace')) or done.returncode}")
     return done.stdout
 
 
@@ -244,6 +245,7 @@ def _commit(
     if unsynced:
         logger.warning("guidance commit {} landed; index sync failed for {}: {}", sha, unsynced, fault)
     repaired, notes = _repair(repo, set(files), git_dir)
+    unsynced = still_behind(_git, repo, sha, unsynced)  # the repair, or the lock's holder, may have caught them up
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
 
 

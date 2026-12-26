@@ -1,0 +1,153 @@
+"""document_open and doc_feedback_send say when they failed, whatever their first word.
+
+Both answer in JSON, so the prefix rule read every answer as done (corsia#4149): a
+refused open and feedback that is still undelivered now report failed themselves. A
+link to give the user is document_open's working answer, so it still reads done.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from doc_feedback_helpers import add_comment, seed_document, seed_thread
+from infra import presence, state
+from infra.database import get_db
+from infra.tool_result_errors import is_error_result, reported_failure
+from registry import models as registry_models
+from tests.test_artifact_tools_project_fence import two_projects, workspace  # noqa: F401 - fixtures
+from tools.document_feedback import DocFeedbackSendTool
+from tools.document_open import DocumentOpenTool
+from tools.registry import ToolRegistry
+
+pytestmark = pytest.mark.asyncio
+
+_HINT = "Analyze the error above"
+
+
+def _failed(result: str) -> None:
+    assert reported_failure(result) is True
+    assert is_error_result(result)
+
+
+def _done(result: str) -> None:
+    assert reported_failure(result) is False
+    assert not is_error_result(result)
+
+
+@pytest.fixture
+def db(isolated_db, monkeypatch):
+    async def drive_threads(_thread_ids):
+        return None
+
+    monkeypatch.setattr("plans.public.drive_threads", drive_threads)
+    connection = get_db()
+    seed_thread(connection, "owner")
+    seed_thread(connection, "author")
+    connection.commit()
+    yield connection
+    connection.close()
+
+
+def _seen(monkeypatch, verdict: str, sessions: frozenset[str], already_open: bool = False, sent: int = 1) -> None:
+    monkeypatch.setattr(
+        presence, "document_open_snapshot",
+        lambda *_args: presence.DocumentOpenSnapshot(verdict, sessions, already_open),
+    )
+    monkeypatch.setattr(state, "send_to_thread_sessions", lambda *_args: sent)
+
+
+async def test_a_refused_open_is_failed(db):
+    missing = await DocumentOpenTool().execute(artifact_id="no-such-artifact", _thread_id="owner")
+    assert json.loads(missing) == {"outcome": "refused", "reason": "not_found"}
+    _failed(missing)
+
+    image = registry_models.register_artifact(
+        integration="local", type="image", external_id="/workspace/shared/plot.png", parent_thread_id="owner",
+        title="plot.png", path="/workspace/shared/plot.png", metadata={"zone": "workspace"}, db=db,
+    )
+    db.commit()
+    not_a_document = await DocumentOpenTool().execute(artifact_id=str(image["id"]), _thread_id="owner")
+    assert json.loads(not_a_document) == {"outcome": "refused", "reason": "not_a_document"}
+    _failed(not_a_document)
+
+    artifact_id = seed_document(db, "owner")
+    db.execute("UPDATE threads SET user_id='someone-else' WHERE id='author'")
+    db.commit()
+    no_access = await DocumentOpenTool().execute(artifact_id=artifact_id, _thread_id="author")
+    assert json.loads(no_access) == {"outcome": "refused", "reason": "no_access", "message": "Artifact not found"}
+    _failed(no_access)
+
+
+async def test_an_open_refused_for_another_projects_file_is_failed(two_projects):  # noqa: F811 - the imported fixture
+    path = two_projects / "projects" / "beta" / "working" / "notes.md"
+    result = await DocumentOpenTool(two_projects).execute(path=str(path), _thread_id="alpha-agent")
+    answer = json.loads(result)
+    assert (answer["outcome"], answer["reason"]) == ("refused", "no_access")
+    assert "is in project `beta`, outside your scope." in answer["message"]
+    _failed(result)
+
+
+@pytest.mark.parametrize("seen, outcome", [
+    (("away", frozenset()), "link"),
+    (("unknown", frozenset()), "link"),
+    (("here", frozenset()), "link"),
+    (("here", frozenset({"session"}), False, 0), "link"),
+    (("here", frozenset({"session"}), True), "already_open"),
+    (("here", frozenset({"session"})), "requested"),
+], ids=("user-left", "view-unknown", "cannot-show", "delivery-lost", "already-open", "requested"))
+async def test_a_link_or_an_open_is_done(db, monkeypatch, seen, outcome):
+    artifact_id = seed_document(db, "owner")
+    _seen(monkeypatch, *seen)
+    result = await DocumentOpenTool().execute(artifact_id=artifact_id, _thread_id="owner")
+    assert json.loads(result)["outcome"] == outcome
+    _done(result)
+
+
+async def test_feedback_still_undelivered_is_failed(db):
+    db.execute("UPDATE threads SET model='missing/model' WHERE id='owner'")
+    artifact_id = seed_document(db, "owner")
+    add_comment(db, artifact_id, submit=True)
+    result = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+    assert json.loads(result)["result"].startswith("Feedback is still undelivered: owner unaddressable.")
+    _failed(result)
+
+
+async def test_delivered_feedback_and_nothing_pending_are_done(db):
+    artifact_id = seed_document(db, "owner")
+    add_comment(db, artifact_id)
+    delivered = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+    assert json.loads(delivered)["result"] == "Feedback was delivered to the owner."
+    _done(delivered)
+    nothing = await DocFeedbackSendTool().execute(artifact_id=artifact_id, _thread_id="author")
+    assert json.loads(nothing)["result"] == "Nothing was pending for this document."
+    _done(nothing)
+
+
+async def test_through_the_registry_a_failed_answer_gains_no_generic_hint(db, monkeypatch):
+    async def _reminder(result, _name, _params):
+        return result
+
+    monkeypatch.setattr("tools.registry.remind_current_turn", _reminder)
+    registry = ToolRegistry()
+    registry.register(DocumentOpenTool())
+    registry.register(DocFeedbackSendTool())
+    db.execute("UPDATE threads SET model='missing/model' WHERE id='owner'")
+    artifact_id = seed_document(db, "owner")
+    add_comment(db, artifact_id, submit=True)
+
+    async def _context(self):
+        return {"id": "author", "project_id": None}, None
+
+    monkeypatch.setattr(ToolRegistry, "_load_thread_context", _context)
+
+    refused = await registry.execute("document_open", {"artifact_id": "no-such-artifact"})
+    _failed(refused)
+    assert refused.startswith('{"outcome": "refused", "reason": "not_found"}')
+    assert _HINT not in refused
+
+    undelivered = await registry.execute("doc_feedback_send", {"artifact_id": artifact_id})
+    _failed(undelivered)
+    assert _HINT not in undelivered
+    assert json.loads(undelivered)["undelivered_batches"][0]["undelivered_reason"] == "owner_unaddressable"

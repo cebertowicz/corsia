@@ -282,29 +282,6 @@ def test_each_archive_writer_rehomes_shared_document(lifecycle_scope, writer):
     assert _rehome_events(scope["db"], artifact["id"]) == 1
 
 
-def test_purge_writer_rehomes_shared_document(lifecycle_scope):
-    from datetime import datetime, timezone
-
-    from core.thread_lifecycle import _apply_purge
-    from infra.database import write_transaction
-
-    scope = lifecycle_scope
-    artifact = _register_file(
-        scope,
-        scope["worker"],
-        scope["category"] / "purged.md",
-    )
-    with write_transaction(scope["db"], scope="purge_shared_owner") as connection:
-        _apply_purge(
-            connection,
-            scope["worker"],
-            datetime(2026, 9, 29, tzinfo=timezone.utc),
-        )
-
-    assert _owner(scope["db"], artifact["id"]) == scope["parent"]
-    assert _rehome_events(scope["db"], artifact["id"]) == 1
-
-
 def test_family_delete_writer_rehomes_once_to_final_live_owner(lifecycle_scope):
     from core.thread_family import delete_thread_family, thread_family_ids
     from infra.database import write_transaction

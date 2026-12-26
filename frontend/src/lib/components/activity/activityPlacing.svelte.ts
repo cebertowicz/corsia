@@ -1,8 +1,40 @@
 import { ActivityMoveError, moveAsk, putTimeZone, restoreAsk, type ActivityQueue, type ActivityQueueItem } from '$lib/api/activityQueue';
 import { toasts } from '$lib/stores/toast';
-import { isLater, moveFor, nextChangeDelay, setAsideToast, todayIn, type PlaceClock, type SetAsideChoice } from './activityPlace';
+import { isLater, moveFor, nextChangeDelay, setAsideToast, todayIn, type PlaceClock, type PlaceMove, type SetAsideChoice } from './activityPlace';
 
-const refused = (error: unknown) => (error instanceof ActivityMoveError ? error.message : 'Couldn’t move it. Try again.');
+/** What a set-aside choice that didn't go through says, when the server gave no reason of its own. */
+export const moveFailed = (choice: SetAsideChoice) =>
+	choice === 'today' ? 'Couldn’t move this back to Today. Try again.' : 'Couldn’t set this aside. Try again.';
+const refused = (error: unknown, failed: string) => (error instanceof ActivityMoveError && error.message) || failed;
+
+/**
+ * Sends one set-aside choice and says where the ask went, with Undo; a refusal says why instead. Returns the move, or
+ * null when it was refused. `reload` re-reads what shows the ask's place after the Undo.
+ */
+export async function placeAsk(
+	key: string, choice: SetAsideChoice, day: string, reload: () => void | Promise<void>,
+): Promise<PlaceMove | null> {
+	const move = moveFor(choice, day);
+	let replaced: Record<string, unknown>;
+	try {
+		replaced = await moveAsk(key, move.place, move.until);
+	} catch (error) {
+		toasts.show(refused(error, moveFailed(choice)), 'error');
+		return null;
+	}
+	toasts.showAction(setAsideToast(choice, day), {
+		label: 'Undo',
+		run: async () => {
+			try {
+				await restoreAsk(key, replaced);
+			} catch (error) {
+				toasts.show(refused(error, 'Couldn’t undo that. Try again.'), 'error');
+			}
+			await reload();
+		},
+	});
+	return move;
+}
 
 /** This browser's zone, or null when it reports none. */
 export function browserZone(): string | null {
@@ -46,27 +78,9 @@ export function createPlacing(options: {
 	const today = () => todayIn(clock);
 
 	async function choose(item: ActivityQueueItem, choice: SetAsideChoice) {
-		const day = today();
-		const move = moveFor(choice, day);
-		let replaced: Record<string, unknown>;
-		try {
-			replaced = await moveAsk(item.key, move.place, move.until);
-		} catch (error) {
-			// A refused move leaves the row where it was and says why.
-			toasts.show(refused(error), 'error');
-			return;
-		}
-		toasts.showAction(setAsideToast(choice, day), {
-			label: 'Undo',
-			run: async () => {
-				try {
-					await restoreAsk(item.key, replaced);
-				} catch (error) {
-					toasts.show(refused(error), 'error');
-				}
-				await options.reload();
-			},
-		});
+		const move = await placeAsk(item.key, choice, today(), options.reload);
+		// A refused move leaves the row where it was.
+		if (!move) return;
 		if (item.key === options.openKey() && !isLater(item) && move.place === 'later' && !move.stays) options.onLeft(item.key);
 		await options.reload();
 	}

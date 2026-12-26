@@ -97,10 +97,11 @@ def metadata_for_process(process: psutil.Process, values: frozenset[str] | None)
     """One process's metadata, its arguments with every saved value blanked as out of a command's output.
 
     ``values`` comes from :func:`saved_values`; when it is None (they couldn't be read) the arguments are empty.
-    When the system denies the executable of a process of CORSIA's own account (macOS withholds a hardened app's),
-    its other fields are kept, with ``executable`` and ``executable_fingerprint`` None; nothing can signal it without
-    a fingerprint. Any other process whose executable can't be read is unavailable, as Linux denies it for every
-    other account's process.
+    When the executable of a running process of CORSIA's own account can't be read (macOS withholds a hardened app's,
+    and gives an empty path once the file is removed, as an app update does), its other fields are kept, with
+    ``executable`` and ``executable_fingerprint`` None; nothing can signal it without a fingerprint. Another account's
+    process whose executable can't be read is unavailable, as Linux denies it for every one of them. So is one with no
+    arguments: a Linux kernel thread, which is root's own when CORSIA runs as root.
     """
     try:
         arguments = process.cmdline()
@@ -117,7 +118,7 @@ def metadata_for_process(process: psutil.Process, values: frozenset[str] | None)
     try:
         executable, executable_fingerprint = fingerprint_executable(process)
     except ProcessBindingError as exc:
-        if not (own_account and isinstance(exc.__cause__, psutil.AccessDenied)):
+        if not (own_account and arguments) or isinstance(exc.__cause__, psutil.NoSuchProcess):
             raise
         executable = executable_fingerprint = None
     return ProcessMetadata(

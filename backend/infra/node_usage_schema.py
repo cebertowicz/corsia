@@ -41,7 +41,7 @@ NODE_USAGE_TABLES: dict[str, str] = {
         records INTEGER NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
         cache_creation_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL,
         total_tokens INTEGER NOT NULL, total_known INTEGER NOT NULL, total_odd INTEGER NOT NULL,
-        last_at TEXT NOT NULL,
+        last_at TEXT NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (plan_node_id, group_key, admission, input_tier, idle_hours)
     ) WITHOUT ROWID""",
     # Commitment reads (``plans.usage_cost``, ``plans.commitment_cost``) look groups up by commitment.

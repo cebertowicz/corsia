@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
+import infra.gc_totals as gc_totals  # mypy resolves a new submodule only this way
 from infra import proc_rusage
 
 _local = threading.local()
@@ -46,15 +47,14 @@ def span(name: str) -> Iterator[None]:
         spans[name] = (count + 1, total + elapsed)
 
 
-# One sampling of the hold's window: the process's getrusage reading, and proc_rusage's
-# (pages brought in, bytes read from the device) pair, which is None where the platform
-# keeps no such counter.
-Usage = tuple[resource.struct_rusage, tuple[int, int] | None]
+# One sampling of the hold's window: the process's getrusage reading, proc_rusage's
+# counters, which are None where the platform keeps none, and the collections so far.
+Usage = tuple[resource.struct_rusage, proc_rusage.Counters | None, tuple[int, float]]
 
 
 def usage() -> Usage:
-    """This process's resource usage now: one getrusage call and one proc_rusage snapshot."""
-    return resource.getrusage(resource.RUSAGE_SELF), proc_rusage.snapshot()
+    """This process's resource usage now: one getrusage call, one proc_rusage read and the gc totals."""
+    return resource.getrusage(resource.RUSAGE_SELF), proc_rusage.counters(), gc_totals.totals.read()
 
 
 def format_usage(started: Usage | None) -> str:
@@ -69,12 +69,25 @@ def format_usage(started: Usage | None) -> str:
     """
     if started is None:
         return ""
-    then, then_proc = started
+    then, then_proc, _ = started
+    return _format_getrusage(then) + proc_rusage.format_window(None if then_proc is None else then_proc[:2])
+
+
+def format_hold(started: Usage | None) -> str:
+    """``format_usage`` for the slow-hold warning, which also says whether the process's threads were
+    waiting for a core (``proc_rusage.format_hold``) or stopped by a collection (``gc_totals``).
+    """
+    if started is None:
+        return ""
+    then, then_proc, then_gc = started
+    return _format_getrusage(then) + proc_rusage.format_hold(then_proc) + gc_totals.format_hold(then_gc)
+
+
+def _format_getrusage(then: resource.struct_rusage) -> str:
     now = resource.getrusage(resource.RUSAGE_SELF)
     cpu = (now.ru_utime + now.ru_stime) - (then.ru_utime + then.ru_stime)
     return (f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - then.ru_majflt}"
-            f" inblock={now.ru_inblock - then.ru_inblock} oublock={now.ru_oublock - then.ru_oublock}"
-            f"{proc_rusage.format_window(then_proc)}")
+            f" inblock={now.ru_inblock - then.ru_inblock} oublock={now.ru_oublock - then.ru_oublock}")
 
 
 def format_spans(spans: dict[str, tuple[int, float]]) -> str:

@@ -23,13 +23,14 @@ from connections.microsoft.provider import MICROSOFT
 from infra.database import get_db
 from infra.db_async import run_in_db
 from tools.action_delivery import deliver_claimed
+from tools.action_gate import Approved, STALE_REVISION
 from tools.mail_backends import Gate, backend_for
 from tools.mail_guard_runtime import new_arrival
 from tools.reviewed_drafts import draft_target
 
 log = logging.getLogger(__name__)
 
-SENT, FAILED, UNCONFIRMED, NEWER, IN_FLIGHT = "sent", "failed", "unconfirmed", "newer", "sending"
+SENT, FAILED, UNCONFIRMED, NEWER, IN_FLIGHT, MOVED = "sent", "failed", "unconfirmed", "newer", "sending", "moved"
 
 NO_ACCOUNT = "this draft isn't tied to an email account"
 BAD_DOCUMENT = "the draft isn't in the email format, so it can't be read as an email"
@@ -112,6 +113,9 @@ async def _outcome(draft_id: str, account: str, result: str) -> SendResult:
     if result == f"Error: {STILL_SENDING}":
         # Another click claimed this draft first; its own request reports what happened.
         return SendResult(IN_FLIGHT, account)
+    if result == f"Error: {STALE_REVISION}":
+        # The row moved between the check and the claim: nothing went out and the draft stays open.
+        return SendResult(MOVED, account)
     state = await run_in_db(_draft_state, draft_id)
     # The provider accepted it: it went out, even when marking the draft sent failed afterwards (the row stays 'sending',
     # so the button can't send it twice).
@@ -123,27 +127,33 @@ async def _outcome(draft_id: str, account: str, result: str) -> SendResult:
 
 
 async def send_approved(draft: dict, data: bytes, *, read_at: datetime | None) -> SendResult:
-    """Send ``data``, the open draft's live bytes the person approved; never raises for a send outcome."""
+    """Send ``data``, the open draft's live bytes the person approved; never raises for a send outcome.
+
+    The delivery claims the draft with these exact bytes, which become the row's ``recorded_revision``, so the record
+    afterwards names what went out even when the person edited the document after the agent's last save.
+    """
     target = draft_target(draft)
     account_id = target.get("account_id")
     thread_id = str(draft["thread_id"])
     if not account_id:
         return SendResult(FAILED, None, NO_ACCOUNT)
+    approved = Approved(draft, data)
     try:
         if await run_in_db(_provider, str(account_id)) == MICROSOFT.name:
-            return await _send_microsoft(draft, data, str(account_id), thread_id)
-        return await _send_mail(draft, data, str(account_id), thread_id, target, read_at)
+            return await _send_microsoft(approved, str(account_id), thread_id)
+        return await _send_mail(approved, str(account_id), thread_id, target, read_at)
     except Exception:
         log.exception("send_now: draft %s could not be prepared", draft["id"])
         return SendResult(FAILED, target.get("account"), UNEXPECTED)
 
 
 async def _send_mail(
-    draft: dict, data: bytes, account_id: str, thread_id: str, target: dict, read_at: datetime | None,
+    approved: Approved, account_id: str, thread_id: str, target: dict, read_at: datetime | None,
 ) -> SendResult:
     """Gmail and mail hosts: the send ``email_send`` made, from the bound account."""
     from tools.google_email import _font
 
+    draft, data = approved.draft, approved.data
     label = target.get("account")
     try:
         account = await run_in_db(resolve_for_thread, account_id, thread_id)
@@ -175,11 +185,11 @@ async def _send_mail(
         await asyncio.to_thread(attachments.add, thread_id, message, target.get("attachments") or [])
     except (DraftRefused, AccountError) as exc:
         return SendResult(FAILED, label, str(exc))
-    result = await backend.send_email(str(draft["id"]), account, message, target, GATE)
+    result = await backend.send_email(approved, account, message, target, GATE)
     return await _outcome(str(draft["id"]), label, result)
 
 
-async def _send_microsoft(draft: dict, data: bytes, account_id: str, thread_id: str) -> SendResult:
+async def _send_microsoft(approved: Approved, account_id: str, thread_id: str) -> SendResult:
     """Microsoft: the send ``microsoft_mail_send`` made, under the same designated-thread and reach checks."""
     from connections.microsoft import client, mail
     from connections.microsoft.errors import MicrosoftError
@@ -187,6 +197,7 @@ async def _send_microsoft(draft: dict, data: bytes, account_id: str, thread_id: 
     from tools.microsoft_account import _designated
     from tools.microsoft_actions import _visible_account
 
+    draft, data = approved.draft, approved.data
     refusal = await _designated({"_thread_id": thread_id})
     if refusal:
         return SendResult(FAILED, None, refusal.removeprefix("Error: "))
@@ -201,7 +212,7 @@ async def _send_microsoft(draft: dict, data: bytes, account_id: str, thread_id: 
     if parsed["from"] is not None and parsed["from"].lower() != label.lower():
         return SendResult(FAILED, label, FROM_MISMATCH.format(account=label))
     result = await deliver_claimed(
-        str(draft["id"]),
+        approved,
         acquire=lambda: client.access_token(account_id),
         provider_errors=(MicrosoftError,),
         send=lambda token: mail.send(account_id, parsed["to"], parsed["subject"], parsed["body"], cc=parsed["cc"], token=token),

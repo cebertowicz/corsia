@@ -49,7 +49,7 @@ def record_launched_chrome(directory: Path, session: str, chrome, profile: str |
     """Record a just-launched Chrome before the native daemon attaches."""
     pid = chrome.process.pid
     process = identity.process_for_identity(pid)
-    birth = identity.process_create_time(process)
+    birth = identity.process_start_time(process)
     try:
         if identity.is_dead_status(process.status()):
             raise identity.BrowserPidAbsent

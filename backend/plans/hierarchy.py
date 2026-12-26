@@ -256,23 +256,19 @@ def shown_worker_plans(db, nodes) -> dict[str, Any]:
     return shown
 
 
-#: Attachment levels walked above a touched plan. Chains are shallow (workers
-#: are almost always first-level); the bound also ends a malformed cycle.
-_MAX_ANCESTOR_DEPTH = 8
-
-
 def with_attaching_plans(plan_ids: Iterable[str], *, db) -> tuple[str, ...]:
     """Add the thread-owned plans that attach each plan's owner, nearest first.
 
     A parent's row roll-up and chat-list state embed its children's progress,
     so a child's change also changes the plan above it. This walks the
     ``parent_plan_id`` relation the roll-up reads through
-    ``hierarchy.attaching_nodes``.
+    ``hierarchy.attaching_nodes``, to the top or to a plan already found, so a
+    malformed cycle ends too.
     """
     found: dict[str, None] = dict.fromkeys(plan_ids)
     for plan_id in tuple(found):
         current = plan_id
-        for _ in range(_MAX_ANCESTOR_DEPTH):
+        while True:
             row = db.execute(
                 "SELECT parent.id AS id FROM plans child "
                 "JOIN plans parent ON parent.id=child.parent_plan_id "

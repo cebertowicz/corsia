@@ -104,7 +104,9 @@ def test_a_close_by_someone_else_tells_the_executor_once_with_its_next_facts():
         closed = [row for row in wakes if row["id"].startswith("plan-wake:task_closed:")]
         assert len(closed) == 1
         assert closed[0]["id"] == f"plan-wake:task_closed:{reviewed.id}:{_revision(db, reviewed.id)}"
-        assert "Draft the brief was closed by another actor." in closed[0]["content"]
+        # HUMAN is the person's own identity, so the sentence names them and the outcome: the close
+        # that keeps "another actor" is one a thread wrote (test_plan_wake_person_close.py).
+        assert 'The person marked "Draft the brief" done.' in closed[0]["content"]
         # The same facts a close returns: the executor's slot and open tasks.
         assert '"executor_thread_id": "owner"' in closed[0]["content"]
         assert queued.title in closed[0]["content"]

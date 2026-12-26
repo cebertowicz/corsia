@@ -259,7 +259,7 @@ describe('DocFeedbackStatus', () => {
 		expect(get(deliveryConfirmation)?.message).toBe('2 comments sent');
 	});
 
-	it('does not offer the image Retry for a failed default-mode delivery', () => {
+	it('offers the image Retry for a failed default-mode delivery, and it retries from the image lane', async () => {
 		unmount(component!);
 		host.remove();
 		host = document.createElement('div');
@@ -273,7 +273,12 @@ describe('DocFeedbackStatus', () => {
 		});
 		flushSync();
 
-		expect(host.querySelector('button')).toBeNull();
+		expect(host.textContent).toContain('1 comment not delivered: this document has no owner');
+		fetchMock.mockResolvedValueOnce(result([], 1));
+		host.querySelector<HTMLButtonElement>('button')!.click();
+		await vi.waitFor(() => expect(host.textContent).not.toContain('not delivered'));
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ artifact_id: 'artifact-1', delivery_policy: 'image-held' });
 	});
 
 	it('confirms nothing for a send of another document that ended undelivered', async () => {
