@@ -94,8 +94,11 @@ async def _fail_on_stale_receipt(client, backend, thread_id):
     ), rows
     # The failed Turn never answered the person, so one wake answers it once
     # (the mock's second reply; an exhausted queue would repeat the tool call).
+    # No Turn is active between the failure and the wake, so wait for the answer too.
     for _ in range(150):
-        if await client.active_turn_count(thread_id) == 0:
+        answered = any("WAKE_ANSWERED" in str(row.get("content") or "")
+                       for row in await client.messages(thread_id))
+        if answered and await client.active_turn_count(thread_id) == 0:
             break
         await asyncio.sleep(0.1)
     assert await client.active_turn_count(thread_id) == 0, backend.log_tail(60)
