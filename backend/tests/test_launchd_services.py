@@ -595,6 +595,45 @@ def test_noncanonical_discard_prepared_is_guarded_before_deletion(tmp_path):
     assert "requires explicit corsia_workspace" in proc.stderr.lower()
 
 
+@pytest.mark.parametrize("source", ["environment", "env_file"])
+def test_script_ignores_an_outside_serving_checkout_override(tmp_path, source):
+    """SELF_CHECKOUT is for tests that source runtime.sh, not for the script."""
+    checkout = fake_checkout(tmp_path / "checkout")
+    other = tmp_path / "other-checkout"
+    own_stage, other_stage = (
+        root / "frontend" / "node_modules" / ".corsia-dist-stage"
+        for root in (checkout, other)
+    )
+    own_stage.mkdir(parents=True)
+    other_stage.mkdir(parents=True)
+    # A supplied caller value means the script does not mint one.
+    caller_variable = "CORSIA_RESTART_CALLER_" + "TOKEN"
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": SYSTEM_PATH,
+        "BACKEND_PORT": "3999",
+        "CORSIA_WORKSPACE": str(tmp_path / "workspace"),
+        "CORSIA_STATE_DIR": str(tmp_path / "state"),
+        caller_variable: "unused",
+    }
+    if source == "environment":
+        env["SELF_CHECKOUT"] = str(other)
+    else:
+        (checkout / ".env").write_text(f"SELF_CHECKOUT='{other}'\n")
+
+    proc = subprocess.run(
+        ["bash", str(checkout / "scripts" / "corsia"), "discard-prepared"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    assert other_stage.exists(), "the script acted on the overriding checkout"
+    assert not own_stage.exists()
+
+
 def test_noncanonical_logs_remain_read_only(tmp_path):
     """Reading this checkout's resolved log is not reported as a mutation."""
     home = tmp_path / "home"

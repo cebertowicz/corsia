@@ -54,6 +54,7 @@ from tools.host_access_external import (
     ExternalLaunchMismatch,
     classify_external_launch,
 )
+from tools.host_path_resolution import canonical as _canonical_path
 from tools.sandbox_config import check_repo_write_path, is_path_allowed
 
 
@@ -119,11 +120,9 @@ def _tool_workspace(tool: Any) -> Path:
 
 
 def _absolute_path(value: Any, *, base: Path) -> tuple[Path, Path]:
-    raw = Path(_text(value, "path")).expanduser()
-    if not raw.is_absolute():
-        raw = base / raw
+    raw = base / Path(_text(value, "path")).expanduser()  # an absolute path replaces the base
     lexical = Path(os.path.abspath(str(raw)))
-    return lexical, lexical.resolve(strict=False)
+    return lexical, _canonical_path(lexical)
 
 
 def _make_prepared(
