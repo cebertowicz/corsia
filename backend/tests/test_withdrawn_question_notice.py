@@ -154,6 +154,33 @@ def test_a_question_open_beside_the_lost_one_does_not_stand_for_it(db, monkeypat
     assert _start(db) == 1
 
 
+@pytest.mark.parametrize(("asked_again", "told"), [(0, 2), (1, 2), (2, 0)])
+def test_one_question_asked_again_stands_for_only_one_of_two_lost(db, asked_again, told):
+    """Nothing stored says which of the two was asked again, so the agent is told of both."""
+    step = _step(db, "root")
+    lost = [_ask(db, "root", step, reviewer="root") for _ in range(2)]
+    _submit(db, "root", step)
+    with _before_the_fix():
+        revision = _send_back(db, "root", step)
+    assert [_state(db, decision["id"]) for decision in lost] == ["invalidated"] * 2
+    for _ in range(asked_again):
+        _ask(db, "root", revision, reviewer="root")
+    assert _start(db) == told
+    assert _start(db) == 0
+
+
+def test_a_question_asked_again_for_one_its_agent_was_told_of_does_not_hide_an_earlier_one(db):
+    _earlier, revision = _lost(db)
+    told_of = _ask(db, "root", revision, reviewer="root")
+    _submit(db, "root", revision)
+    with _before_the_fix(told=True):
+        latest = _send_back(db, "root", revision)
+    assert _state(db, told_of["id"]) == "invalidated"
+    assert len(_owner_wakes(db, "root")) == 1
+    _ask(db, "root", latest, reviewer="root")
+    assert _start(db) == 1
+
+
 def test_an_archived_agent_is_not_woken(db):
     _lost(db)
     _archive(db, "root")

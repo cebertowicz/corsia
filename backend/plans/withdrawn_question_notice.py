@@ -12,8 +12,9 @@ the stored questions once and writes nothing.
 
 The question itself stays withdrawn. Its agent may have settled it another way since, so whether the
 person should be asked again is the agent's to say, and it can raise the question from the revision.
-A question on the same work asked after that withdrawal stands for the lost one while it is open or
-once it is answered. One asked beside the lost question, before the withdrawal, does not.
+A question on the same work asked after that withdrawal stands for one lost question while it is open
+or once it is answered. One asked beside the lost question, before the withdrawal, does not. When
+fewer were asked again than were lost, nothing stored says which, so the agent is told of each.
 
 Remove this module once every supported install has started a release that contains it.
 """
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
 
 from loguru import logger
 
@@ -66,29 +68,39 @@ def _without_notice(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[sql
     return [row for row, notice in zip(rows, ids, strict=True) if notice not in sent]
 
 
+def _each_asked_again(lost_at: list[str], asked_at: list[str]) -> bool:
+    """Whether every lost question can have a question of its own that was asked after it was withdrawn."""
+    latest = sorted(asked_at)[-len(lost_at):]
+    return len(latest) == len(lost_at) and all(
+        asked > lost for lost, asked in zip(sorted(lost_at), latest, strict=True))
+
+
 def _untold(db: sqlite3.Connection) -> list[sqlite3.Row]:
     """The questions a send-back withdrew whose work is still open and whose agent was not told."""
     rows = db.execute(_QUESTIONS, (decision_lifecycle.SOURCE_CLOSED,)).fetchall()
-    lost = _without_notice(db, [row for row in rows if row["state"] == "invalidated" and row["lost_at"]])
-    if not lost:
+    untold = _without_notice(db, [row for row in rows if row["state"] == "invalidated" and row["lost_at"]])
+    if not untold:
         return []
-    plans = {row["plan_id"] for row in lost}
+    plans = {row["plan_id"] for row in untold}
     beside = [row for row in rows if row["plan_id"] in plans]
     ends = revision_walk.chain_ends(db, sorted({str(row["source_id"]) for row in beside}))
     open_ends = {str(row["id"]) for row in db.execute(
         f"SELECT n.id FROM plan_nodes n WHERE n.id IN (SELECT value FROM json_each(?)) "
         f"AND {node_states.open_sql('n')} AND {node_states.outside_retired_branch_sql('n')}",
-        (json.dumps(sorted({ends[row["source_id"]] for row in lost})),),
+        (json.dumps(sorted({ends[row["source_id"]] for row in untold})),),
     )}
-    standing: dict[str, str] = {}
+    # A question whose agent was told is counted too: a later one may be that question asked again.
+    lost_at: dict[str, list[str]] = defaultdict(list)
+    asked_at: dict[str, list[str]] = defaultdict(list)
     for row in beside:
         if row["state"] != "invalidated":
-            end = ends[row["source_id"]]
-            standing[end] = max(standing.get(end, ""), row["created_at"])
+            asked_at[ends[row["source_id"]]].append(row["created_at"])
+        elif row["lost_at"]:
+            lost_at[ends[row["source_id"]]].append(row["lost_at"])
+    to_tell = open_ends - {end for end, times in lost_at.items() if _each_asked_again(times, asked_at[end])}
     return [
-        row for row in lost
-        if ends[row["source_id"]] in open_ends
-        and standing.get(ends[row["source_id"]], "") <= row["lost_at"]
+        row for row in untold
+        if ends[row["source_id"]] in to_tell
         and thread_admission_state(db, str(row["owner_id"]), allow_unavailable=True) is not None
     ]
 
