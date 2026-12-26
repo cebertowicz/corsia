@@ -86,7 +86,7 @@ class FakeOmlx:
             # 0.8.5 reports any cache field as the group "cache" (admin/routes.py, update_global_settings).
             if set(body) & {"ssd_cache_dir", "cache_enabled", "hot_cache_write_through", "hot_cache_max_size"}:
                 applied.append("cache")
-            self.skip = self.skip or body.get("skip_api_key_verification") is True
+            self.skip = body.get("skip_api_key_verification", self.skip)
             self.saved.update(body)
             if self.settings_unanswered:
                 raise httpx.ReadTimeout("no answer", request=request)

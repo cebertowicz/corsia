@@ -20,6 +20,7 @@ from llm.providers import omlx_process as process
 from llm.providers import omlx_restart as restart
 from llm.providers.omlx_endpoints import _resolve_endpoint as _resolve_endpoint_via_freshness
 from llm.providers.omlx_endpoints import health_url
+from llm.providers.omlx_settings import require_key
 from llm.providers.omlx_supervisor_endpoints import mark_endpoint_alive as _mark_endpoint_alive
 from llm.providers.omlx_supervisor_config import (
     client_host as _client_host,
@@ -214,6 +215,8 @@ async def _confirm_ready(
                 if require_preload and health == "timed_out":
                     await restart.require_stopped(lambda: _stop_server({"server_id": sid, "host": host, "port": port}))
                 return _failed_boot_result(sid, host, port, pid, reason=health, timeout_s=timeout_s)
+        if managed:
+            await require_key(sid)
         await run_in_db(_mark_endpoint_alive, sid, host, port, managed and timeout_s is not None)
         watch(sid, pid)
         return None

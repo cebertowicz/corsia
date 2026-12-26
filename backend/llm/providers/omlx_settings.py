@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from host_access.credential_sanitizer import is_credential_name
+from llm.local_setup_auth import SKIP_AUTH_SETTING
 from llm.model_metadata import extract_context_length
 from llm.providers.omlx_public_auth import public_headers
 from llm.providers.omlx_endpoints import (
@@ -232,6 +233,18 @@ async def get_model_runtime_info(cfg: dict, model_id: str) -> dict[str, Any]:
             return {"ok": False, "message": f"Model not found: {model_id}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
+
+
+async def require_key(server_id: str) -> None:
+    """Have CORSIA's managed oMLX ask every request for its key.
+
+    oMLX applies it at once and saves it. Written at every start, so a start that
+    couldn't write it still runs and the next one writes it.
+    """
+    result = await save_global_settings({"server_id": server_id}, {SKIP_AUTH_SETTING: False})
+    if not result.get("ok"):
+        log.warning("oMLX key check not confirmed for %s; the next start writes it again: %s",
+                    server_id, result.get("message"))
 
 
 _OMLX_FIELD_ALIASES = {
