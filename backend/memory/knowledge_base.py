@@ -12,6 +12,7 @@ from typing import Any
 
 from loguru import logger
 
+from host_access.credential_sanitizer import sanitize_credential_text
 from infra.config import WORKSPACE
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
@@ -256,33 +257,28 @@ def _search_ripgrep(
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
             return None
 
-        file_matches: dict[str, list[str]] = {}
+        # ripgrep only says which files to read. What is shown comes from the judged file's own text.
+        matched: dict[str, None] = {}
         # A name or a line can hold any character, so only the NUL after a name and the newline after a line count.
         for line in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
             filepath, _, numbered = line.partition("\0")
             if not Path(filepath).is_relative_to(target):
                 continue
-            for text in numbered.partition(":")[2].splitlines():
-                stripped = text.strip()
-                if stripped in ("---",) or re.match(r"^(id|category|created_at|updated_at):", stripped):
-                    continue
-                file_matches.setdefault(filepath, []).append(stripped)
+            if _shown_lines(numbered.partition(":")[2]):
+                matched[filepath] = None
 
         results = []
         # Judged by the path in the knowledge folder, which is the one that shows a linked folder.
-        found = {folder / Path(filepath).relative_to(target): lines for filepath, lines in file_matches.items()}
-        for path, file in _opened(list(found), thread_id).items():
+        found = [folder / Path(filepath).relative_to(target) for filepath in matched]
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        for path, file in _opened(found, thread_id).items():
             content = _read_entry(path, file)
-            if content is None:
-                continue
-            # ripgrep follows a link put there since, so only lines the judged file holds are shown.
-            held = {line.strip() for line in content.removeprefix("\ufeff").splitlines()}
-            lines = [line for line in found[path] if line in held]
-            if not lines:
+            # ripgrep may have read through a link put there since, so the judged file must match too.
+            if content is None or not _matching_lines(content, pattern):
                 continue
             entry = _entry_meta(path, content)
-            clean = [s for s in lines if s and not s.startswith("#")]
-            entry["snippet"] = " … ".join(clean[:2]) if clean else ""
+            lines = _matching_lines(_hidden(content), pattern)
+            entry["snippet"] = " … ".join([line for line in lines if not line.startswith("#")][:2])
             results.append(entry)
             if len(results) >= limit:
                 break
@@ -302,19 +298,42 @@ def _search_python(
 
     for md_file, file in _entry_files(root, thread_id).items():
         content = _read_entry(md_file, file)
-        m = pattern.search(content) if content is not None else None
-        if content is None or m is None:
+        if content is None or pattern.search(content) is None:
             continue
 
         entry = _entry_meta(md_file, content)
-        start = max(0, m.start() - 60)
-        end = min(len(content), m.end() + 60)
-        entry["snippet"] = "…" + content[start:end].strip() + "…"
+        shown = _hidden(content)
+        m = pattern.search(shown)
+        entry["snippet"] = "…" + shown[max(0, m.start() - 60):m.end() + 60].strip() + "…" if m else ""
         results.append(entry)
         if len(results) >= limit:
             break
 
     return results
+
+
+def _hidden(content: str) -> str:
+    """An entry's whole text with saved passwords and keys hidden, or nothing when that fails."""
+    try:
+        return sanitize_credential_text(content)
+    except Exception as e:
+        logger.warning(f"KB entry shown without a snippet: {type(e).__name__}")  # its text can hold the entry's
+        return ""
+
+
+def _shown_lines(text: str) -> list[str]:
+    """The lines of ``text`` a search may show: not blank, and not an entry's own header."""
+    lines = (line.strip() for line in text.splitlines())
+    return [
+        line for line in lines
+        if line and line != "---" and not re.match(r"(id|category|created_at|updated_at):", line)
+    ]
+
+
+def _matching_lines(text: str, pattern: re.Pattern[str]) -> list[str]:
+    """What a search may show of the lines that match. As in ripgrep, only a newline ends a line."""
+    matching = (line for line in text.removeprefix("\ufeff").split("\n") if pattern.search(line))
+    return [shown for line in matching for shown in _shown_lines(line)]
 
 
 def _entry_files(root: tuple[Path, Path], thread_id: str | None) -> dict[Path, Path]:
