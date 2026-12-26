@@ -1,4 +1,4 @@
-"""Hold ``corsia_api``'s document, file, instruction and project set-up routes to the tools' project rule.
+"""Hold ``corsia_api``'s document, file, chat, instruction and project set-up routes to the tools' project rule.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This asks for
 them, before the route runs: it turns what the call names (an id, a comment, a path, an identity, a
@@ -33,8 +33,6 @@ _COMMENT_ROUTE = "/api/comments/{comment_id}"
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
 #: Routes that read or change the instruction files and skills of a project or chat.
 _INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
-#: Returns the instructions a chat's next turn would start with.
-_NEXT_TURN_ROUTE = "/api/threads/{thread_id}/context-snapshot/next-turn"
 #: Calls that give a project a folder or take one from it, and so decide whose documents are in it.
 SETUP_CALLS = frozenset({
     ("POST", "/api/projects"),
@@ -44,11 +42,38 @@ SETUP_CALLS = frozenset({
 })
 #: The two routes a document's current owner may always use, wherever that agent works now.
 _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"})
+_CHAT = "/api/threads/{thread_id}"
+#: Routes that return what a chat holds.
+_CHAT_HISTORY = frozenset({
+    ("GET", f"{_CHAT}/messages"),
+    ("POST", f"{_CHAT}/messages/refresh"),
+    ("GET", f"{_CHAT}/messages/{{message_id}}/tool-results/{{tool_call_id}}"),
+    ("GET", f"{_CHAT}/checkpoints"),
+    ("GET", f"{_CHAT}/updates"),
+    ("GET", f"{_CHAT}/context-snapshot/next-turn"),
+    ("GET", "/api/doc-feedback/thread/{thread_id}"),
+    # Both answer with the chat's comment threads, whatever else they do.
+    ("POST", f"{_CHAT}/chat-comments"),
+    ("POST", f"{_CHAT}/chat-comment-threads"),
+})
+#: Routes that add to a chat's history, or change what its agent is for.
+_CHAT_CHANGES = frozenset({
+    ("POST", f"{_CHAT}/checkpoints"),
+    ("POST", f"{_CHAT}/checkpoints/{{checkpoint_id}}/cancel"),
+    ("POST", f"{_CHAT}/system-message"),
+    ("POST", f"{_CHAT}/messages/{{message_id}}/comments/{{cid}}/viewed"),
+    ("PATCH", "/api/agents/{thread_id}"),
+    ("DELETE", "/api/agents/{thread_id}"),
+})
+_LEFT_LOCAL_ONLY = (
+    "`{}` was once in a Local only project, so corsia_api doesn't return its history. "
+    "Use get_thread_history, which returns the messages sent since it left.")
 
 
-def holds_to_project(path: str) -> bool:
-    """Whether a registered route reaches documents, files or instructions, by its path template."""
-    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path in (_COMMENT_ROUTE, _NEXT_TURN_ROUTE) or (
+def holds_to_project(method: str, path: str) -> bool:
+    """Whether a registered route reaches documents, files, chats, instructions or a project's folders."""
+    return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path == _COMMENT_ROUTE or (
+        (method, path) in _CHAT_HISTORY | _CHAT_CHANGES | SETUP_CALLS) or (
         "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
@@ -153,6 +178,11 @@ class _Check:
             return refusal
         return self.listing(_text(values, "thread_id"), _text(values, "project_id"))
 
+    def history(self, thread_id: str) -> str | None:
+        """A chat that left a Local only project: these routes can't leave out only the part before that."""
+        row = get_thread_for_user(thread_id, self.user_id, db=self.db)
+        return _LEFT_LOCAL_ONLY.format(thread_id) if row and row["local_only_cut_seq"] is not None else None
+
     def instructions(self, values: dict[str, Any]) -> str | None:
         """The project or chat whose instructions these are, and each file the call would add to them."""
         target = _text(values, "target_id")
@@ -175,6 +205,17 @@ class _Check:
         added = [file for name in named if not {name, file := str((root / name).resolve())} & listed]
         return other_project_refusal(self.actor, *added, db=self.db)
 
+    def new_skill(self, body: dict[str, Any]) -> str | None:
+        """The file a new skill would be written to, where any link on the way really leads."""
+        from api.skills import CreateSkillBody, new_skill_path
+
+        try:
+            _, path = new_skill_path(CreateSkillBody(**body), self.user_id, self.db)
+        except (HTTPException, ValueError):  # the route refuses it
+            return None
+        file = str(path.resolve(strict=False))
+        return other_project_refusal(self.actor, file, db=self.db, names={file: str(path)})
+
     def set_up(self, project_id: str | None, body: dict[str, Any]) -> str | None:
         """The project whose folders change, and each folder it would be given."""
         folders = [folder for key in ("path", "repo_path") if (folder := _text(body, key))]
@@ -184,7 +225,7 @@ class _Check:
             self.actor, *folders, project_name=None if project_id else _text(body, "name"), db=self.db)
 
     def listing(self, thread_id: str | None, project_id: str | None) -> str | None:
-        """A whole thread's or project's documents."""
+        """A whole chat or project."""
         fence = HistoryFence.for_reader(Reader.agent(self.actor), db=self.db)
         if thread_id and thread_id != self.actor and get_thread_for_user(thread_id, self.user_id, db=self.db):
             if (subject := fence.wholly_fenced(self.db, thread_id)) is not None:
@@ -194,18 +235,17 @@ class _Check:
         return None
 
 
-def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload: bytes) -> str | None:
+def project_route_refusal(actor: str, user_id: str, route, scope: dict, payload: bytes) -> str | None:
     """Why this agent may not make this call, or None."""
     template = getattr(route, "path", "")
-    sets_up = (scope["method"], template) in SETUP_CALLS
-    if not sets_up and not holds_to_project(template):
+    if not holds_to_project(scope["method"], template):
         return None
     opens_files = template.startswith(_FILE_ROUTES)
     params, places = _targets(route, scope, payload)
     db = get_db()
     try:
         check = _Check(actor, user_id, scope["method"], db)
-        if sets_up:
+        if (scope["method"], template) in SETUP_CALLS:
             _, body = places
             # A project's name, description and colour aren't its folders.
             changes_folder = scope["method"] != "PATCH" or _text(body, "path")
@@ -216,8 +256,13 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return refusal
         if refusal := check.listing(params.get("thread_id"), params.get("project_id")):
             return refusal
+        if (scope["method"], template) in _CHAT_HISTORY:
+            return check.history(params["thread_id"])
         if template.startswith(_INSTRUCTION_ROUTES):
-            return next(filter(None, (check.instructions(place) for place in places)), None)
+            refusal = next(filter(None, (check.instructions(place) for place in places)), None)
+            if refusal is None and (scope["method"], template) == ("POST", "/api/skills"):
+                return check.new_skill(places[1])
+            return refusal
         if opens_files:
             return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES

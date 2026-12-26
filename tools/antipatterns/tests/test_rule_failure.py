@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from antipatterns import cli
 from antipatterns.config import load_config
 from antipatterns.engine import Engine
+from antipatterns.rules import discover_rules
 from antipatterns.rules._base import Rule
 
 
@@ -54,8 +57,25 @@ def test_a_rule_that_raises_fails_the_gate_and_the_other_rules_still_run(
     'x = """never closed\n',
     "if x:\n        a = 1\n    b = 2\n",
 ], ids=["open-bracket", "open-string", "bad-dedent"])
-def test_no_shipped_rule_raises_on_a_file_that_does_not_parse(run_engine, broken):
-    findings = run_engine("scripts/example.py", "# TODO: later\n" + broken)
+def test_no_shipped_rule_raises_on_a_file_that_does_not_parse(tmp_path, broken):
+    ran = set()
 
-    assert [(f.rule_id, f.severity, f.line) for f in findings] == [("untracked-todo", "warning", 1)]
-    assert "comment has no tracking marker" in findings[0].message
+    def recorded(rule):
+        def check(ctx):
+            ran.add(rule.id)
+            return rule.check(ctx)
+        return replace(rule, check=check)
+
+    engine = Engine.from_config(
+        load_config(), repo_root=tmp_path, rules=[recorded(rule) for rule in discover_rules()],
+    )
+    targets = [tmp_path / "backend" / "example.py", tmp_path / "frontend" / "src" / "example.ts"]
+    for target in targets:
+        target.parent.mkdir(parents=True)
+        target.write_text("# TODO: later\n" + broken, encoding="utf-8")
+
+    findings = engine.run(targets)
+
+    assert [f.message for f in findings if "This is a rule bug" in f.message] == []
+    assert ran == {rule.id for rule in engine.rules}
+    assert ("untracked-todo", "backend/example.py", 1) in [(f.rule_id, f.file, f.line) for f in findings]
