@@ -7,6 +7,8 @@ import fcntl
 import io
 import mmap
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -204,3 +206,51 @@ def test_this_kernel_answers_the_scheduling_counters():
     assert first.scheduling is not None and second.scheduling is not None
     assert first.scheduling.cpu > 0 and first.scheduling.runnable > 0
     assert all(after >= before for before, after in zip(first.scheduling, second.scheduling))
+
+
+# Writes past the buffer cache and syncs, so the bytes are on the device, then waits to be read.
+_WRITER = """
+import fcntl, os, sys
+sys.stdin.readline()
+descriptor = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.fcntl(descriptor, int(sys.argv[2]), 1)
+os.write(descriptor, os.urandom(int(sys.argv[3])))
+os.fsync(descriptor)
+print("written", flush=True)
+sys.stdin.readline()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="proc_pid_rusage is macOS only")
+def test_this_and_a_child_process_s_disk_bytes_rise_by_what_the_child_wrote(tmp_path):
+    size = 4 << 20
+    own = proc_rusage.disk_bytes(os.getpid())
+    assert own is not None and all(value >= 0 for value in own)
+    command = [sys.executable, "-c", _WRITER, str(tmp_path / "written.bin"), str(_F_NOCACHE), str(size)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        before = proc_rusage.disk_bytes(child.pid)
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        assert child.stdout.readline() == "written\n"
+        after = proc_rusage.disk_bytes(child.pid)
+        child.stdin.write("done\n")
+    assert before is not None and after is not None
+    assert after[1] - before[1] >= size
+    assert after[0] >= before[0]
+
+
+def test_a_process_that_does_not_exist_has_no_disk_bytes():
+    assert proc_rusage.disk_bytes(2**31 - 1) is None
+
+
+def test_each_disk_figure_is_read_from_its_own_field(monkeypatch):
+    library, struct, asked = _kernel()
+    monkeypatch.setattr(proc_rusage, "_CALL", proc_rusage._bind_call(library))
+
+    assert proc_rusage.disk_bytes(1) == (struct.ri_diskio_bytesread, struct.ri_diskio_byteswritten)
+    assert asked == [2]
+
+
+def test_a_system_without_the_call_has_no_disk_bytes(monkeypatch):
+    monkeypatch.setattr(proc_rusage, "_CALL", None)
+    assert proc_rusage.disk_bytes(os.getpid()) is None
