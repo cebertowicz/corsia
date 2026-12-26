@@ -96,6 +96,12 @@ OVER_ROOM_TEXT = (
 SIDE_RUN_STARTED = ("A side run of yours (you, copied from where you were) is working on {page}, because {who} "
                     "{why}. Don't change that page or its comments until it ends.")
 SIDE_RUN_ENDED = "Your side run on {page} has ended."
+# In place of SIDE_RUN_ENDED when the launch was refused after the start note and someone still waits on the page.
+SIDE_RUN_NOT_STARTED = (
+    "A side run of yours on {page} couldn't start, so it answered nothing: {who} is still waiting, and the page's "
+    "task is still open. Carry on with your own task. You'll be told when to take the page, or if another side run "
+    "starts on it."
+)
 WRAP_UP_LINE = (
     "This side run stops in about {n} minute{plural}. Finish the comment you're on if you can. If you can't, "
     "first add what's left as a follow-up to this page's task, then reply with what's done and what's "

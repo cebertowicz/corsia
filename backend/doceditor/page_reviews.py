@@ -33,6 +33,20 @@ def waiting(db, thread_id: str, node_id: str):
     ).fetchone()
 
 
+def running(db, thread_id: str, node_id: str, artifact_id: str | None = None) -> str | None:
+    """The fork id of a review fork of the thread already running on this page, or None."""
+    from doceditor import page_claims
+
+    artifact_id = artifact_id or page_claims.page_artifact(db, node_id)
+    if artifact_id is None:
+        return None
+    row = db.execute(
+        "SELECT fork_id FROM doc_review_requests WHERE artifact_id=? AND reviewer_thread_id=? AND state='forked' "
+        "AND fork_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (artifact_id, thread_id),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def claim_running(db, thread_id: str, node_id: str, artifact_id: str | None = None) -> bool:
     """A review fork already running on this page takes its task's claim; True when it did.
 
@@ -41,14 +55,8 @@ def claim_running(db, thread_id: str, node_id: str, artifact_id: str | None = No
     """
     from doceditor import page_claims
 
-    artifact_id = artifact_id or page_claims.page_artifact(db, node_id)
-    if artifact_id is None:
-        return False
-    row = db.execute(
-        "SELECT fork_id FROM doc_review_requests WHERE artifact_id=? AND reviewer_thread_id=? AND state='forked' "
-        "AND fork_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (artifact_id, thread_id),
-    ).fetchone()
-    return row is not None and page_claims.take(db, node_id, thread_id, page_claims.FORK, str(row[0]))
+    fork_id = running(db, thread_id, node_id, artifact_id)
+    return fork_id is not None and page_claims.take(db, node_id, thread_id, page_claims.FORK, fork_id)
 
 
 def route(db, thread_id: str, node_id: str, fork_id: str) -> tuple[str, bool]:

@@ -4,7 +4,8 @@ The page claim names the run (``doc_page_claims.fork_id``) and commits before ``
 submitted (``doceditor.page_claims``). The run starts as an exact copy of what the agent last sent its
 model, mid-turn or not, the same way a review fork starts (``core.fork_last_send``). It never starts cold:
 when no exact copy can be made, or the copy is refused at launch, it doesn't start, and the page goes as
-``doceditor.side_run_not_started`` says. Its clean end releases the claim with the re-read;
+``doceditor.side_run_not_started`` says; one refused because the chat was too full is tried again after the
+chat's next summary (``core.side_run_after_summary``). Its clean end releases the claim with the re-read;
 a failure releases it without one, or blocks the page at an account usage limit.
 """
 
@@ -21,9 +22,10 @@ from core.artifact_review_runtime import REVIEW_WALL_SECONDS
 from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
 from core.fork_failures import at_usage_limit
 from core.fork_runtime import ForkHandle, forget, handles
-from core import side_run_wrap_up
+from core import side_run_after_summary, side_run_wrap_up
 from core.comment_side_run_state import (_starting, _steps, _follow_ups, _started, _spend,
                                          _start_mode, _start_case, _done)
+from core.side_run_end_line import add_spend, log_end
 
 logger = logging.getLogger(__name__)
 def owed_wrap_up(fork_id: str) -> str | None:
@@ -258,7 +260,10 @@ async def failed(fork_id: str, error=None) -> None:
     how = ("not_started" if no_copy or _start_mode.get(fork_id) in (None, "not_started")
            else "usage_limit" if at_limit else "out_of_time" if error is None else "failed")
     outcome = "usage_limit" if at_limit else "wall" if error is None else "failed"
+    page = await _in_db(side_run_after_summary.refused_page, fork_id) if no_copy else None
     woken = await _in_db(_fail, fork_id, at_limit, outcome, no_copy=no_copy, how=how)
+    if isinstance(error, NoColdStart):
+        side_run_after_summary.refused(fork_id, error.case, page)
     _forget(fork_id)
     await _drive(woken)
 
@@ -267,42 +272,7 @@ def _forget(fork_id: str) -> None:
     for kept in (_steps, _follow_ups, _started, _spend, _start_mode, _start_case):
         kept.pop(fork_id, None)
     _done.discard(fork_id)
-
-
-def _log_end(db, fork_id: str, outcome: str) -> None:
-    """One INFO line per side run, read before its end changes what it was given: how it ended, whether a
-    person's or only agents' items started it, whether it started (``start_case``: the case that stopped it),
-    how long it ran, how many
-    items it was given, and its spend as recorded on the agent (not the page task), cache reads and writes
-    included. cost_usd is - when no call recorded a cost (a
-    subscription seat), and 0.000000 only when calls recorded a zero (a local model)."""
-    batches = db.execute("SELECT author_kind, item_count FROM doc_feedback_batches WHERE given_run=?",
-                         (fork_id,)).fetchall()
-    started, spend = _started.get(fork_id), _spend.get(fork_id) or Counter()
-    logger.info(
-        "comment side run end fork_id=%s outcome=%s trigger=%s start=%s start_case=%s seconds=%s "
-        "items=%d tokens_in=%d tokens_out=%d tokens_cached=%d tokens_cache_write=%d calls=%d cost_usd=%s",
-        fork_id, outcome, "person" if any(row["author_kind"] == "user" for row in batches) else "agent",
-        _start_mode.get(fork_id, "-"), _start_case.get(fork_id) or "-",
-        "-" if started is None else round(time.monotonic() - started), sum(int(row["item_count"]) for row in batches),
-        *(spend[key] for key in _TOKEN_KEYS), spend["calls"],
-        f"{spend['cost_micro_usd'] / 1_000_000:.6f}" if spend["costed"] else "-",
-    )
-
-
-# The four disjoint token buckets a call reports (core.measurement_token_contract.TOKEN_BUCKETS), in end-line order.
-_TOKEN_KEYS = ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_creation_tokens")
-
-
-def add_spend(fork_id: str, measured: dict) -> None:
-    """Count one call's measured spend toward its side run's end line."""
-    spend = _spend.setdefault(fork_id, Counter())
-    spend["calls"] += 1
-    for key in _TOKEN_KEYS:
-        spend[key] += int(measured.get(key) or 0)
-    if measured.get("cost_usd") is not None:
-        spend["costed"] += 1
-        spend["cost_micro_usd"] += round(float(measured["cost_usd"]) * 1_000_000)
+    side_run_after_summary.forget(fork_id)
 
 
 def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
@@ -312,7 +282,7 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
 
     db = get_db()
     try:
-        _log_end(db, fork_id, "clean")
+        log_end(db, fork_id, "clean")
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_release") as connection:
             with public.collect_wake_recipients(connection, woken):
@@ -331,7 +301,7 @@ def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False, 
 
     db = get_db()
     try:
-        _log_end(db, fork_id, outcome)
+        log_end(db, fork_id, outcome)
         woken: list[str] = []
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
