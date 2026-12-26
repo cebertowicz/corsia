@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from automation import plan_liveness
 from automation.continuation import recovery, runner, triggers
+from automation.continuation.sources.liveness import LivenessSource
 from automation.continuation.sources.watchdog import WatchdogSource
 from core.thread_lifecycle import set_user_archive_state
 from core.thread_lifecycle_workers import archive_stopped_worker, reactivate_retired_worker
@@ -312,6 +314,41 @@ def test_an_archived_owner_is_skipped_once_and_owes_no_wakes_when_back(isolated_
     assert [tuple(row) for row in db.execute(
         "SELECT state, reason FROM continuation_triggers"
     )] == [("suppressed", "owner_unavailable")]
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    drive.assert_not_awaited()
+    db.close()
+
+
+@pytest.mark.parametrize(("archive", "bring_back"), ARCHIVES)
+def test_an_archived_chats_reminder_of_open_work_stalls_unsent(isolated_db, archive, bring_back):
+    """The other wake for unfinished work ends as a refused one did, with no try and no report."""
+    from infra.database import get_db
+    from tests.event_routing_helpers import mk_thread
+
+    mk_thread("owner")
+    db = get_db()
+    _active_node(db)
+    assert plan_liveness.on_turn_complete("owner", db=db) is not None
+    db.commit()
+    archive(db)
+    assert plan_liveness.wake_for("owner", db)["status"] == "armed"
+
+    def sweep(at: str) -> dict:
+        return asyncio.run(runner.sweep(at, db=db, sources=[LivenessSource()]))
+
+    drive = AsyncMock(return_value=None)
+    with patch("infra.send_service._deliver_admission", drive):
+        first = sweep("2099-01-01T08:00:00+00:00")
+        again = sweep("2099-01-01T08:01:00+00:00")
+        bring_back(db)
+        back = sweep("2099-01-01T08:02:00+00:00")
+
+    assert [tuple(row) for row in db.execute(
+        "SELECT state, reason FROM continuation_triggers"
+    )] == [("stalled", "owner_unavailable")]
+    assert first["stalled"] == ["owner"]
+    assert not any(any(result.values()) for result in [again, back])
+    assert plan_liveness.wake_for("owner", db)["status"] == "stalled"
     assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
     drive.assert_not_awaited()
     db.close()

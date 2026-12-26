@@ -9,6 +9,7 @@ from automation.continuation.progress import (
     wake_snapshot,
 )
 from automation.continuation.triggers import Trigger, TriggerRequest
+from infra.queries import thread_available_sql
 from infra.thread_input_rows import (
     liveness_wake_queued,
     turn_running_before,
@@ -17,13 +18,15 @@ from infra.thread_input_rows import (
 from plans.public import liveness_signal
 
 
-def _scope(thread_id: str, db) -> str:
+def _owner(thread_id: str, db) -> tuple[str, bool]:
+    """Return the chat's scope, and whether it can be woken at all."""
     row = db.execute(
-        "SELECT project_id FROM threads WHERE id=?", (thread_id,)
+        f"SELECT project_id, {thread_available_sql()} AS available FROM threads WHERE id=?",
+        (thread_id,),
     ).fetchone()
     if row is None:
-        return "__workspace__"
-    return row["project_id"] or "__workspace__"
+        return "__workspace__", True
+    return row["project_id"] or "__workspace__", bool(row["available"])
 
 
 def _transition(wake) -> str:
@@ -62,17 +65,22 @@ class LivenessSource:
 
     def _request(self, wake, db, now: str) -> TriggerRequest:
         signal = self._signal(wake.thread_id, db)
+        scope_id, available = _owner(wake.thread_id, db)
         outcome = None
         reason = None
         if signal.count <= 0:
             outcome, reason = "cancelled", "no_actionable_work"
+        elif not available:
+            # A chat archived on purpose, or purged, refuses every wake. The row
+            # ends stalled, as a refused wake leaves it, but nothing is sent.
+            outcome, reason = "stalled", "owner_unavailable"
         else:
             progress = classify_progress(signal, wake_snapshot(wake))
             reason = f"progress_{progress}"
         return TriggerRequest(
             kind=self.kind,
             thread_id=wake.thread_id,
-            scope_id=_scope(wake.thread_id, db),
+            scope_id=scope_id,
             subject_id=wake.id,
             transition=_transition(wake),
             outcome=outcome,
