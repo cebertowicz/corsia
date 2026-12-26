@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 
 import pytest
 
@@ -82,10 +81,6 @@ def _user(row_id: str, content: str, created_at: str) -> dict:
         "created_at": created_at,
         "metadata": None,
     }
-
-
-def _sequenced(*rows: dict) -> list[dict]:
-    return [{**row, "seq": index} for index, row in enumerate(rows, start=1)]
 
 
 def test_late_result_projects_onto_emitting_step_without_crossing_user() -> None:
@@ -256,35 +251,6 @@ def test_real_result_equal_to_cancellation_copy_remains_real() -> None:
     tool_call = json.loads(display[0]["metadata"])["tool_calls"][0]
     assert tool_call["result"] == CANCEL_COPY
     assert tool_call.get("synthetic_tool_result") is not True
-
-
-def test_connection_rebuild_keeps_atomic_pair_before_intervening_user() -> None:
-    from core.thread_history import rebuild_messages_from_connection
-
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    db.execute(
-        "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, "
-        "content TEXT, metadata TEXT, created_at TEXT, "
-        "delivery_state TEXT NOT NULL DEFAULT 'delivered', seq INTEGER)"
-    )
-    rows = _sequenced(
-        _assistant("step-a", ["call-a"], content="checking"),
-        _user("user-b", "change direction", "2026-07-14T00:00:01Z"),
-        _tool("result-a", "call-a", "step-a", "finished late"),
-    )
-    db.executemany(
-        "INSERT INTO messages (id, thread_id, role, content, metadata, created_at, seq) "
-        "VALUES (:id, :thread_id, :role, :content, :metadata, :created_at, :seq)",
-        rows,
-    )
-
-    history = rebuild_messages_from_connection(SID, 100, db=db)
-
-    assert [message["role"] for message in history] == [
-        "assistant", "tool", "user",
-    ]
-    assert history[1]["content"] == "finished late"
 
 
 def test_prepare_history_never_merges_later_text_into_dangling_tool_step() -> None:

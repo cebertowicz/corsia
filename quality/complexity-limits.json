@@ -185,7 +185,6 @@
     "backend/core/media_delivery.py::expected_image_digests": 17,
     "backend/core/message_history.py::db_to_llm_history": 21,
     "backend/core/message_history.py::render_agent_envelope": 21,
-    "backend/core/message_pruning.py::_find_superseded_indices": 17,
     "backend/core/node_usage_groups.py::recount": 23,
     "backend/core/placement_decide.py::map_destination": 16,
     "backend/core/placement_room.py::_checked_spans": 19,
