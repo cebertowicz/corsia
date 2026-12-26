@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
@@ -311,7 +312,7 @@ async def test_a_stalled_index_fetch_does_not_hold_up_a_stop(monkeypatch, entryp
 @pytest.mark.parametrize(("answer", "level", "cause"), [
     (URLError("no route to host"), "WARNING", "no route to host"),
     (TimeoutError(), "WARNING", "TimeoutError"),
-    (HTTPError("https://library.invalid", 404, "Not Found", None, None), "ERROR", "HTTP Error 404"),
+    (HTTPError("https://library.invalid", 404, "Not Found", Message(), None), "ERROR", "HTTP Error 404"),
     (b'{"skills": [THE-BODY', "ERROR", "JSONDecodeError"),
     (b'{"skills": ["THE-BODY\xff"]}', "ERROR", "UnicodeDecodeError"),
     (b'{"skills": "THE-BODY"}', "ERROR", "top-level skills list"),
