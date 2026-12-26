@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -112,6 +113,22 @@ async def test_failed_reads_never_raise(monkeypatch):
     monkeypatch.setattr(poller, "gated_read", broken)
     got = await facts.head_facts(None, "o/r", 7, {"sha": "h1", "draft": False})
     assert got == {"sha": "h1", "draft": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spent, cause", [(poller.repo_read.MAX_HOURLY_READS, "budget_exhausted"), (0, "http_404")])
+async def test_a_failed_read_logs_why(monkeypatch, caplog, spent, cause):
+    now = poller._stamp(poller._now())
+    monkeypatch.setattr(poller, "_locks", {})
+    monkeypatch.setattr(poller, "_repo_state", lambda _repo: {"reads": [now] * spent})
+    monkeypatch.setattr(poller, "_save_state", lambda *_args: None)
+
+    def missing(args, *, timeout):
+        return subprocess.CompletedProcess(args, 1, "HTTP/2.0 404 Not Found\n\n{}", "")
+
+    assert await facts.head_facts(missing, "o/r", 7, {"sha": "h1"}) == {"sha": "h1"}
+    assert [r.getMessage() for r in caplog.records] == [
+        f"github-pr-facts: read failed for repos/o/r/pulls/7: {cause}"]
 
 
 @pytest.mark.asyncio

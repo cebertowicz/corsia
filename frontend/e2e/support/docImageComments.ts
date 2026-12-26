@@ -64,13 +64,14 @@ export const docImage = (page: Page) => page.locator('.cm-md-image img').first()
 export const imageSurface = (page: Page) => overlay(page).locator('[data-image-regions]');
 export const imageTag = (page: Page, number: number) => overlay(page).locator(`[data-region-tag="${number}"]:not([inert])`);
 
-export async function openDocument(page: Page, seeded: { threadTitle: string }, width: number) {
+/** Opens the thread's document with "Deliver immediately" turned off, unless `hold` is false and the person's own choice stands. */
+export async function openDocument(page: Page, seeded: { threadTitle: string }, width: number, hold = true) {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(seeded.threadTitle).first().click();
 	await expect(docImage(page)).toBeVisible();
 	await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(DOC_IMAGE_NATURAL.width);
-	await turnOffDocumentComments(page);
+	if (hold) await turnOffDocumentComments(page);
 }
 
 /** Clicks the document's image where none of its comment pins is drawn, as a person opening the image does: a pin opens its thread. */

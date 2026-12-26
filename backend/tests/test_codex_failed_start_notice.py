@@ -24,6 +24,7 @@ def worker(isolated_db, monkeypatch):
     from infra.thread_driver import admit_input
     from plans import public
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     _reset_runtime()
@@ -38,7 +39,7 @@ def worker(isolated_db, monkeypatch):
     admitted = admit_input("worker", role="user", content="work", intent="apply_now", message_id="input",
                            turn_id="turn", boot_epoch="boot", admitted_at="t", metadata=FROM_PARENT, db=db)
     db.commit()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-worker", session=_make_mock_app_session("provider-worker"),
         parent_thread_id=None, name="codex", catalog_model_id="codex/gpt-5-codex",
         corsia_turn=admitted.batch.identity)

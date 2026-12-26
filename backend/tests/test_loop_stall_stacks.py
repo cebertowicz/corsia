@@ -2,6 +2,10 @@
 
 import asyncio
 import io
+import os
+import re
+import select
+import signal
 import sys
 import threading
 import time
@@ -44,6 +48,30 @@ async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: in
                 await task
             stall.logger.remove(handler)
     return lines
+
+
+def _print_answer_times(monkeypatch) -> None:
+    """Print how long each signalled answer took to reach the pipe, a figure OWN_STACK_WAIT_SECONDS quotes."""
+    sent: list[float] = []
+    real_kill, real_poll = signal.pthread_kill, select.poll
+
+    def kill(*args):
+        sent.append(time.monotonic())
+        real_kill(*args)
+
+    def timed_poll():
+        pipe = real_poll()
+
+        def poll(milliseconds):
+            ready = pipe.poll(milliseconds)
+            if sent and ready:
+                print(f"own stack readable {time.monotonic() - sent.pop():.6f} s after the signal")
+            return ready
+
+        return SimpleNamespace(register=pipe.register, poll=poll)
+
+    monkeypatch.setattr(stall.signal, "pthread_kill", kill)
+    monkeypatch.setattr(stall, "select", SimpleNamespace(poll=timed_poll, POLLIN=select.POLLIN))
 
 
 class _FakeProc:
@@ -222,6 +250,7 @@ async def test_a_failed_memory_write_keeps_the_dump_and_the_recorder(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_a_stall_dumps_the_blocking_frame_once_and_logs_it(tmp_path, monkeypatch):
+    _print_answer_times(monkeypatch)
     path = tmp_path / "stderr.txt"
     lines = await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
     text = path.read_text()
@@ -312,3 +341,194 @@ async def test_a_stderr_without_a_file_descriptor_stops_with_one_warning(monkeyp
     finally:
         stall.logger.remove(handler)
     assert [line for line in lines if "stall stacks unavailable" in line]
+
+
+_OWN_LABEL = "loop thread's own stack, dump 1:"
+
+
+_OWN_BLOCK = f"{_OWN_LABEL}\nStack (most recent call first):"
+
+
+def _own_block(text: str) -> str:
+    """Everything from the labelled block with the loop thread's stack on."""
+    return text[text.index(_OWN_BLOCK) :]
+
+
+def _wait_for_the_whole_answer(monkeypatch) -> None:
+    """Make the watcher's waits hang guards, so no load on the machine can cut an answer short."""
+    monkeypatch.setattr(stall, "OWN_STACK_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr(stall, "OWN_STACK_QUIET_SECONDS", 1.0)
+
+
+def _wait_until(path, written, what: str) -> None:
+    """Block this thread until ``written(log text)`` holds; the 30 s is only a hang guard."""
+    hang_guard = time.monotonic() + 30
+    while not written(path.read_text()):
+        assert time.monotonic() < hang_guard, f"hang guard: {what} was never written"
+        time.sleep(0.01)
+
+
+def _hold_each_stall_until_dumped(monkeypatch, path) -> None:
+    """Keep each block of the loop going until that stall's stacks and memory block are in the log."""
+    stalls: list[float] = []
+
+    def held_until_dumped(seconds: float) -> None:
+        stalls.append(seconds)
+        time.sleep(seconds)
+        _wait_until(
+            path, lambda text: text.count("memory by program at this stall") >= len(stalls), "the stall's dump"
+        )
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_until_dumped)
+
+
+@pytest.mark.asyncio
+async def test_the_loop_thread_s_stack_is_written_when_the_all_threads_dump_is_cut(tmp_path, monkeypatch):
+    release = threading.Event()
+    # Newer threads are listed first, so more than faulthandler's 100 leave the loop's thread out.
+    parked = [threading.Thread(target=release.wait, args=(30,), daemon=True) for _ in range(110)]
+    path = tmp_path / "stderr.txt"
+    _wait_for_the_whole_answer(monkeypatch)
+    _print_answer_times(monkeypatch)
+    _hold_each_stall_until_dumped(monkeypatch, path)
+    try:
+        for thread in parked:
+            thread.start()
+        await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    finally:
+        release.set()
+        for thread in parked:
+            thread.join()
+    text = path.read_text()
+    # The own-stack block comes first; the all-threads dump starts at its first thread's line.
+    block = _own_block(text)
+    first_thread = re.search(r"^(?:Current thread|Thread) 0x", block, re.MULTILINE).start()
+    all_threads = block[first_thread:].split("memory by program", 1)[0]
+    assert "held_until_dumped" in block[:first_thread]
+    assert "held_until_dumped" not in all_threads
+    assert re.search(r"\(dump 1 of 50\) at \d\d:\d\d:\d\d UTC\n", text)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_thread_that_answers_late_is_written_on_a_later_tick(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+
+    def held_then_answering(seconds: float) -> None:
+        # A blocked signal stands in for a system call that a signal cannot interrupt.
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        try:
+            time.sleep(seconds)
+            _wait_until(
+                path,
+                lambda text: f"{_OWN_LABEL} the loop thread has not answered yet\n" in text,
+                "the 'has not answered yet' line",
+            )
+            assert "Stack (most recent call first):" not in path.read_text()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        # Still the same stall: a later tick of the watcher picks the answer up.
+        _wait_until(
+            path,
+            lambda text: _OWN_BLOCK in text and "held_then_answering" in _own_block(text),
+            "the loop thread's block",
+        )
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_then_answering)
+    await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    text = path.read_text()
+    assert text.count("not answered yet") == 1
+    assert "held_then_answering" in _own_block(text)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cut_by_a_silence_is_finished_by_a_later_tick(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    first, rest = "Stack (most recent call first):\n  the first piece\n", "  the rest\n"
+    # The test writes the answer itself, so the second piece can be held until the first is in the log.
+    monkeypatch.setattr(stall.signal, "pthread_kill", lambda *_: os.write(stall._own_stack_pipe[1], first.encode()))
+
+    def held_between_pieces(seconds: float) -> None:
+        time.sleep(seconds)
+        _wait_until(path, lambda text: f"{_OWN_LABEL}\n{first}" in text, "the first piece")
+        os.write(stall._own_stack_pipe[1], rest.encode())
+        _wait_until(path, lambda text: f"{_OWN_LABEL}\n{rest}" in text, "the rest")
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_between_pieces)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    assert path.read_text().count(_OWN_LABEL) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_cannot_be_registered_costs_only_the_own_stack(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("no handler")
+
+    monkeypatch.setattr(stall, "_own_stack_pipe", None)
+    monkeypatch.setattr(stall.faulthandler, "register", refuse)
+    path = tmp_path / "stderr.txt"
+    _hold_each_stall_until_dumped(monkeypatch, path)
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("event loop stuck") == 2
+    assert "held_until_dumped" in text
+    assert "loop thread's own stack" not in text
+    assert len([line for line in lines if "own stack is unavailable (RuntimeError)" in line]) == 1
+    assert [line for line in lines if "event loop stalled" in line and "dump 2 of 50 above" in line]
+
+
+@pytest.mark.asyncio
+async def test_a_signal_that_cannot_be_sent_is_said_once_and_dumps_continue(tmp_path, monkeypatch):
+    def refuse(*args):
+        raise OSError(3, "No such process")
+
+    monkeypatch.setattr(stall.signal, "pthread_kill", refuse)
+    path = tmp_path / "stderr.txt"
+    _hold_each_stall_until_dumped(monkeypatch, path)
+    await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("own stack is no longer recorded (ProcessLookupError)") == 1
+    assert text.count("event loop stuck") == 2
+    assert text.count("memory by program at this stall") == 2
+
+
+@pytest.mark.asyncio
+async def test_the_whole_own_stack_is_in_the_log_before_the_all_threads_dump_starts(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    at_dump_start: list[str] = []
+    # Short reads: the answer reaches the watcher in pieces, as it does while the handler is still writing.
+    short_reads = SimpleNamespace(
+        pipe=os.pipe,
+        set_blocking=os.set_blocking,
+        close=os.close,
+        write=os.write,
+        path=os.path,
+        read=lambda fd, size: os.read(fd, 8),
+    )
+    monkeypatch.setattr(stall, "os", short_reads)
+    monkeypatch.setattr(stall.faulthandler, "dump_traceback", lambda **_: at_dump_start.append(path.read_text()))
+    _wait_for_the_whole_answer(monkeypatch)
+    _hold_each_stall_until_dumped(monkeypatch, path)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    assert len(at_dump_start) == 1
+    assert at_dump_start[0].count(_OWN_BLOCK) == 1
+    assert "held_until_dumped" in _own_block(at_dump_start[0])
+
+
+@pytest.mark.asyncio
+async def test_no_answer_is_said_before_the_all_threads_dump_starts(tmp_path, monkeypatch):
+    path = tmp_path / "stderr.txt"
+    at_dump_start: list[str] = []
+    monkeypatch.setattr(stall.faulthandler, "dump_traceback", lambda **_: at_dump_start.append(path.read_text()))
+
+    def held_unanswering(seconds: float) -> None:
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        try:
+            time.sleep(seconds)
+            _wait_until(path, lambda text: "memory by program at this stall" in text, "the stall's dump")
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+    monkeypatch.setattr(sys.modules[__name__], "_block_the_loop_marker", held_unanswering)
+    await _run_with_blocks(monkeypatch, path, [0.6], max_dumps=50)
+    assert len(at_dump_start) == 1
+    assert f"{_OWN_LABEL} the loop thread has not answered yet\n" in at_dump_start[0]

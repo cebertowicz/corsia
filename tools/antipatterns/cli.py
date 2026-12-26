@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.repo_root
         else Path.cwd().resolve()
     )
-    config = load_config(repo_root)
+    config = load_config()
     if args.staged:
         try:
             paths = _git_staged_files(repo_root)

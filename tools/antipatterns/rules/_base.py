@@ -38,7 +38,7 @@ class RuleContext:
         is_python: True iff file ends in `.py` (rules can early-out otherwise).
         is_test_path: True iff file matches a test-path glob (used by rules
             like `mock-where-real-needed` that only fire in non-test code).
-        config: The merged config (default + per-repo). Rules read their
+        config: The loaded config. Rules read their
             section under `config.rules[rule_id]` for tuning.
     """
 
@@ -61,7 +61,7 @@ class Rule:
     """
 
     id: str
-    severity: str  # default; can be overridden via per-repo config.
+    severity: str  # default; default-config.toml overrides it.
     description: str
     false_positive_examples: list[str]
     fix_hint: str

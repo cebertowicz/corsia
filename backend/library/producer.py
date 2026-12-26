@@ -6,6 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 from events.connectors.library import (
     INSTALLED_SKILL_TYPE,
@@ -18,7 +19,7 @@ from events.connectors.library import (
     LIBRARY_INTEGRATION,
 )
 from infra.db_async import run_off_db
-from library.index import LibraryIndex
+from library.index import LibraryIndex, LibraryUnreachableError
 from library.installed import local_edits, read_origin, follow_conductor
 from library.items import corsia_authored, item_manifest, source_ref
 
@@ -198,13 +199,28 @@ async def _refresh_once() -> None:
     await run_off_db(produce_once, index)
 
 
+def _is_offline(error: Exception) -> bool:
+    """Whether the index's source never answered. An HTTP error or an unreadable index is an answer someone must fix."""
+    cause = error.__cause__
+    return isinstance(error, LibraryUnreachableError) and isinstance(cause, OSError) and not isinstance(cause, HTTPError)
+
+
+async def _refresh_and_log() -> None:
+    """Run one refresh and log its failure. Being offline is ordinary, so it is a warning with no traceback."""
+    try:
+        await _refresh_once()
+    except Exception as error:
+        if _is_offline(error):
+            cause = error.__cause__
+            log.warning("library notice refresh skipped: %s (%s: %s)", error, type(cause).__name__, cause)
+        else:
+            log.exception("library notice refresh failed")
+
+
 async def library_refresh_loop() -> None:
     """Run an initial check then one read-only producer pass per day."""
     while True:
-        try:
-            await _refresh_once()
-        except Exception:
-            log.exception("library notice refresh failed")
+        await _refresh_and_log()
         await asyncio.sleep(REFRESH_SECONDS)
 
 
@@ -212,14 +228,8 @@ def request_refresh() -> None:
     """Schedule one producer pass after an agent refreshes the library index."""
     import infra.app_loop as app_loop
 
-    async def refresh() -> None:
-        try:
-            await _refresh_once()
-        except Exception:
-            log.exception("library notice refresh failed")
-
     try:
-        app_loop.submit(refresh())
+        app_loop.submit(_refresh_and_log())
     except app_loop.AppLoopUnavailable:
         # Calls before startup and after shutdown have no live recipient; the
         # daily startup loop remains the recovery path.

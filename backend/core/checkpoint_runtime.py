@@ -7,8 +7,7 @@ from dataclasses import replace
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
-from core.checkpoint_capture import commit_end, failure_text
-from core.checkpoint_capture import read_checkpoint as _read
+from core.checkpoint_capture import commit_end, failure_text, read_checkpoint as _read
 from core.checkpoint_cold_fallback import invoke_with_cold_correction
 from core.checkpoint_fold_gate import refuse_limited_target as _refuse_limited_target
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
@@ -119,8 +118,9 @@ async def _notify_completion(record: CheckpointRecord) -> None:
             logger.exception(
                 "checkpoint completion receipt broadcast failed: {}", record.id,
             )
-        from core import placement_worker
+        from core import checkpoint_sizes, placement_worker
 
+        checkpoint_sizes.start_save(record.id)
         placement_worker.poke()
 
     # A failed wake belongs to its thread: the input stays in the durable FIFO

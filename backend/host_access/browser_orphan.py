@@ -12,7 +12,7 @@ from typing import Callable
 
 import psutil
 
-from host_access import browser_chrome, browser_identity as identity, browser_session_launch
+from host_access import browser_chrome, browser_identity as identity, browser_ports, browser_session_launch
 
 logger = logging.getLogger(__name__)
 HEADED_HOLDER = "A CORSIA browser window left from before a restart is still open. Please close that window, then try again."
@@ -22,7 +22,7 @@ UNCHECKED_PROFILE = ("CORSIA couldn't check whether a browser is still using the
 _SAFE_STARTUP_MESSAGES = frozenset({
     browser_chrome.CHROME_EXITED, browser_chrome.CHROME_NOT_STARTED,
     browser_chrome.LISTENER_UNVERIFIED, browser_chrome.ENDPOINT_MISMATCH,
-    browser_session_launch.STREAM_MISMATCH,
+    browser_ports.PORTS_UNAVAILABLE, browser_session_launch.STREAM_MISMATCH,
 })
 
 

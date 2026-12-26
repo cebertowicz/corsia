@@ -30,7 +30,19 @@ DB_PATH="$(/usr/bin/python3 -c '
 import json
 import os
 import pathlib
+import stat
 import sys
+
+def bootstrap_is_file(path: pathlib.Path) -> bool:
+    # is_file() is False when the check itself is refused (e.g. an
+    # unsearchable folder), which would wrongly redirect backups away from
+    # a bootstrap that exists. Any other OSError must fail the program.
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        raise SystemExit("CORSIA bootstrap file could not be checked")
 
 state_override = os.environ.get("CORSIA_STATE_DIR")
 bootstrap = pathlib.Path.home() / ".corsia" / "config.json"
@@ -38,7 +50,7 @@ workspace_override = os.environ.get("CORSIA_WORKSPACE")
 
 if state_override:
     state_root = pathlib.Path(state_override).expanduser().resolve()
-elif bootstrap.is_file():
+elif bootstrap_is_file(bootstrap):
     payload = json.loads(bootstrap.read_text(encoding="utf-8"))
     workspace = payload.get("workspace")
     if payload.get("version") == 2 and isinstance(workspace, dict):
