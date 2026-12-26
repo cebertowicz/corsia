@@ -1950,6 +1950,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
     from subagents import codex_runtime_retire
     from subagents import codex_live_fence
@@ -2006,7 +2007,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
             self.calls.append("terminate")
 
     old_session = Session("old")
-    old_live = codex_runtime._LiveCodex(
+    old_live = codex_runtime_state._LiveCodex(
         codex_thread_id=old_session.codex_thread_id,
         session=old_session,
         parent_thread_id=None,
@@ -2474,11 +2475,12 @@ async def test_codex_stop_does_not_reclassify_postwrite_start_failure() -> None:
     """A Stop latch cannot erase observed provider-write ambiguity."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_spawn
 
     thread_id = "codex-stop-postwrite-start"
     session = SimpleNamespace(_closing=True)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="codex",
@@ -2513,6 +2515,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     """Inherited Stop cancellation cannot become checkpoint rejection error."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents import codex_turn_settlement
 
@@ -2533,7 +2536,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         project_id=None,
         effort=None,
     )
-    old_live = codex_runtime._LiveCodex(
+    old_live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="old",
@@ -2544,7 +2547,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     rejected = []
 
     async def spawn_replacement(*_args, **kwargs):
-        replacement = codex_runtime._LiveCodex(
+        replacement = codex_runtime_state._LiveCodex(
             session=SimpleNamespace(),
             parent_thread_id=None,
             name="replacement",
@@ -2697,16 +2700,17 @@ async def test_codex_stop_does_not_follow_different_turn_replacement(
     """A captured Stop never signals a successor installed behind its lock."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-different-turn-replacement"
-    captured = codex_runtime._LiveCodex(
+    captured = codex_runtime_state._LiveCodex(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="captured",
         corsia_turn=TurnIdentity("turn-captured", 1),
     )
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         session=SimpleNamespace(),
         parent_thread_id=None,
         name="successor",
@@ -2759,12 +2763,13 @@ async def test_codex_stop_accepts_owner_finishing_during_fence(monkeypatch) -> N
     """Natural completion during the Stop fence is already settled."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents.codex_turn_transitions import _settle_stop_owner
 
     thread_id = "codex-stop-fence-race"
     session = SimpleNamespace()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         session=session,
         parent_thread_id=None,
         name="codex",
@@ -2804,6 +2809,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
     """A stopped Codex source cannot recursively acquire its transition lock."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-pending-switch"
@@ -2830,7 +2836,7 @@ async def test_codex_stop_drives_pending_switch_after_releasing_transition_lock(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread",
         session=session,
         parent_thread_id=None,
@@ -2882,6 +2888,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     """A post-commit Codex marker error cannot strand the committed successor."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
     from subagents import codex_turn_settlement
 
@@ -2909,7 +2916,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=session,
         parent_thread_id=None, name="codex", model="source",
         catalog_model_id="codex/source", corsia_turn=identity,
@@ -2961,6 +2968,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
     """Caller cancellation cannot strand a Turn after Codex has been halted."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_live_fence
 
     thread_id = "codex-stop-caller-cancelled"
@@ -2987,7 +2995,7 @@ async def test_codex_stop_finishes_after_caller_cancelled_post_halt(
             events.append("runtime_retired")
 
     session = Session()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=session,
         parent_thread_id=None, name="codex", model="source",
         catalog_model_id="codex/source", corsia_turn=identity,
@@ -3134,6 +3142,7 @@ async def test_codex_stop_fails_loudly_when_transition_lock_stays_held(monkeypat
     holder hung the user's Stop forever. It now fails within the shared bound."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions, live_registry
+    from subagents import codex_runtime_state
 
     thread_id = "codex-stop-lock-held-by-stalled-transition"
     identity = TurnIdentity("turn-codex-stalled-holder", 1)
@@ -3147,7 +3156,7 @@ async def test_codex_stop_fails_loudly_when_transition_lock_stays_held(monkeypat
         async def terminate(self) -> None:
             return None
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-provider-thread", session=Session(), parent_thread_id=None,
         name="stalled", model="codex/source", catalog_model_id="codex/source",
         corsia_turn=identity,
