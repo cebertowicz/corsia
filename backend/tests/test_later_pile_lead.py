@@ -190,8 +190,8 @@ def test_a_changed_ask_is_read_again_before_and_returns_to_today_after(db, rank)
         db.commit()
 
     change("Sign both forms")
-    assert rank("place", key=old, place="later", reason=WHY) == (
-        f"Error: {key} changed since you read it. Read its page again, then place it.")
+    answer = rank("place", key=old, place="later", reason=WHY)
+    assert answer.startswith(f"Error: {key} changed since you read it. Read its page again, then place it. ")
     rank("place", key=_shown(rank, key), place="later", reason=WHY)
     assert [place for place, _ in _views(rank, key)] == ["later", "later"]
     change("Sign all three forms")

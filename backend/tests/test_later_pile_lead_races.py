@@ -77,8 +77,11 @@ def test_an_ask_rewritten_meanwhile_is_read_again_first(db, rank, meanwhile):  #
     ask = _task_ask(db)
     shown = _shown(rank, ask["key"])
     meanwhile(lambda: _node_op(db, ask["plan"], ask["node"], "edit", title="Sign both forms"))
-    assert rank("place", key=shown, place="later", reason=WHY) == (
-        f"Error: {ask['key']} changed since you read it. Read its page again, then place it.")
+    answer = rank("place", key=shown, place="later", reason=WHY)
+    now = _shown(rank, ask["key"])
+    assert now != shown and answer.startswith(
+        f"Error: {ask['key']} changed since you read it. Read its page again, then place it. Its page now shows:\n"
+        f"1. key {now}, task, \"Sign both forms\", age ")
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 

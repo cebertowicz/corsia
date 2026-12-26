@@ -14,7 +14,7 @@ from core.token_estimation import _estimate_tokens
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
 from plans import ask_review, service
 from prompts import ask_review as text
-from tests.test_agent_later_asks import ASKS, _decision_ask, _park, _task_ask
+from tests.test_agent_later_asks import ASKS, _decision_ask, _node_op, _park, _task_ask
 from tests.test_ask_review import sweep  # noqa: F401
 from tests.test_conductor_api_words import scene  # noqa: F401
 from tests.test_instruction_owners import workspace  # noqa: F401
@@ -218,12 +218,27 @@ def test_a_finished_review_covers_what_it_listed(db, sweep, rank):  # noqa: F811
     assert sweep(minutes=1) == sweep(minutes=2) == []
 
 
+def test_an_ask_that_changes_after_the_last_page_is_shown_again_as_it_is_refused(db, sweep, rank):  # noqa: F811
+    """No page is left to go back to, and the plain read has no text, so the refusal is where the lead reads it."""
+    ask = _task_ask(db)
+    sweep()
+    [shown] = _keys(_read_all(rank)[-1])
+    words = "The oven waits on this. Already tried: the online form."
+    _node_op(db, ask["plan"], ask["node"], "edit", description=words)
+    assert _review(rank) == text.NO_REVIEW and "oven" not in rank("read")
+
+    refused = rank("place", key=shown, place="later", reason=WHY)
+    assert refused.endswith(f'text: "{words}"')
+    [now] = _keys(refused)
+    assert now != shown and rank("place", key=now, place="later", reason=WHY).startswith("Placed: ")
+
+
 @pytest.mark.parametrize("sealed_by", ["project", "chat"])
 def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypatch):  # noqa: F811
     """A sealed chat's asks, an open chat's ask on a sealed document, and a sealed owner's older request."""
     from registry.ownership import rehome_artifact
     from tests.test_conductor_api_words import USER, _actor, _ask_review, _cloud_off, _document
-    from tools import attention_review
+    from tools import attention_place, attention_review
 
     db = scene["db"]
     db.execute("UPDATE projects SET conductor_thread_id=NULL")  # so the workspace agent places every ask
@@ -241,6 +256,12 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
         return "\n".join(f"{one.head} {one.body}"
                          for one in attention_review.ask_blocks(db, "agent", USER, rows, asks))
 
+    def refusals() -> str:
+        """What a place with an old version answers for every ask, read or not."""
+        return "\n".join(attention_place.place(db, "agent", USER, key=f"{row['key']}@00000000", to="later",
+                                               until=None, reason=WHY)
+                         for row in attention_review.listed(db, USER, None))
+
     handed = _document(db, scene["root"], "sealed", "alpha", "handed.md", "PLAIN handed over")
     ask("sealed", "beta", handed, "SEALED older request")
     [row] = db.execute("SELECT integration,type,external_id FROM artifact_identities WHERE id=?", (handed,)).fetchall()
@@ -255,7 +276,7 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
 
     before = page()
     assert "SEALED errand" in before and "PLAIN newer request / SEALED older request" in before
-    assert "Words about a sealed document" in before
+    assert "Words about a sealed document" in before and "SEALED errand" in refusals()
     if sealed_by == "project":
         _cloud_off(db)
     else:
@@ -263,5 +284,6 @@ def test_a_page_leaves_out_what_its_lead_may_not_read(scene, sealed_by, monkeypa
         db.commit()
     after = page()
     assert "SEALED" not in after and "PLAIN errand" in after
+    assert "SEALED" not in refusals() and "PLAIN errand" in refusals()
     assert "PLAIN newer request / " in after  # the older request says why its words are missing
     assert ("Words about a sealed document" in after) is (sealed_by == "chat")

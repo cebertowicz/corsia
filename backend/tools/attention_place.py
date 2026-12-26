@@ -2,7 +2,8 @@
 
 The lead of the ask's own project places it, whichever list it was read from. The person's live
 choice and the asker's arrived date always stand, so each is a refusal here, never a write. What
-the lead read is named by the version on the key: an ask that has changed since is read again first.
+the lead read is named by the version on the key: one that has changed since is refused, and the
+refusal carries its page line as it is now, since a review that has ended has no page to go back to.
 The order (``activity_ranks``) is never touched.
 """
 from __future__ import annotations
@@ -15,7 +16,9 @@ from loguru import logger
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import reason_problem
 from infra.database import write_transaction
-from plans.public import PlanInputError, ask_place, lead_place_line
+from plans.public import PlanInputError, ask_pages, ask_place, lead_place_line, read_asks
+from prompts.ask_review import PAGE_NOW
+from tools.attention_review import ask_blocks, listed, placed
 
 PLACES = ('later', 'today', 'clear')
 _VERSIONED = re.compile(r'^(.+)@([0-9a-f]{8})$')
@@ -50,25 +53,41 @@ def place(db, thread_id: str, user_id: str, *, key: Any, to: Any, until: Any, re
     if version is None:
         return (f'Error: {bare} needs its version. Copy the key exactly as the page shows it, '
                 'for example task:4f2a@7c1e0b22.')
+    project_id = None if scope == 'workspace' else source['project_id']
     if version != ask.version:
-        return f'Error: {_CHANGED.format(key=bare)}'
+        return _changed(db, thread_id, user_id, project_id, bare)
     with write_transaction(db, scope='attention_place') as tx:
         # Read again inside the hold: the ask may have closed or changed since. A document's stored
         # row is found by its oldest open item, so an old one would miss the person's own choice.
         ask = ask_place.probe(tx, user_id, bare)
-        if not ask.open or ask.version != version:
-            return f'Error: {(_CHANGED if ask.open else _GONE).format(key=bare)}'
-        row = ask_place.sides(tx, user_id, bare, ask.instance)
-        if refused := _stands(bare, row, to, today):
-            return f'Error: {refused}'
-        if to != 'clear' or row['lead_place'] is not None:
-            row = ask_place.lead_move(
-                tx, row, ask, None if to == 'clear' else to, lead_id=thread_id, until=until,
-                reason=None if to == 'clear' else reason.strip(),
-                source=ask_place.Source(agent_thread_id=thread_id, project_id=source['project_id']))
+        if not ask.open:
+            return f'Error: {_GONE.format(key=bare)}'
+        same = ask.version == version
+        if same:
+            row = ask_place.sides(tx, user_id, bare, ask.instance)
+            if refused := _stands(bare, row, to, today):
+                return f'Error: {refused}'
+            if to != 'clear' or row['lead_place'] is not None:
+                row = ask_place.lead_move(
+                    tx, row, ask, None if to == 'clear' else to, lead_id=thread_id, until=until,
+                    reason=None if to == 'clear' else reason.strip(),
+                    source=ask_place.Source(agent_thread_id=thread_id, project_id=source['project_id']))
+    if not same:
+        return _changed(db, thread_id, user_id, project_id, bare)
     ask_place.notify(user_id, scope)
     logger.info('activity place scope={} key={} place={} lead={}', scope, bare, to, thread_id)
     return lead_place_line(db, user_id, bare, row, ask, cleared=to == 'clear')
+
+
+def _changed(db, thread_id: str, user_id: str, project_id: str | None, key: str) -> str:
+    """The refusal for an ask that moved on, with the line its page would show now, if this lead may read it."""
+    asks = read_asks(db, user_id, [key])  # before its words: an older version is only refused again
+    rows = [row for row in placed(db, thread_id, user_id, listed(db, user_id, project_id)) if row['key'] == key]
+    refusal = f'Error: {_CHANGED.format(key=key)}'
+    if not rows or not asks[key].open:
+        return refusal
+    line = ask_pages.cut(ask_blocks(db, thread_id, user_id, rows, asks), [], 1).lines
+    return f'{refusal} {PAGE_NOW}\n{line}'
 
 
 def _malformed(key: Any, to: Any, until: Any, reason: Any, today: date) -> str | None:

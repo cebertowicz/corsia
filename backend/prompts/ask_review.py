@@ -35,6 +35,7 @@ PAGE_EMPTY = "None of the asks left to read is still waiting on the person."
 PAGE_NEXT_REVIEW = "next page: {page} (not done: read it next)"
 PAGE_NEXT_ARRIVALS = "next page: {page} (not done: call attention_rank read with arrivals: true again)"
 PAGE_LAST = "last page"
+PAGE_NOW = "Its page now shows:"
 PAGE_GONE = "No longer waiting on the person"
 PAGE_NOT_YOURS = "Not yours to place"
 
