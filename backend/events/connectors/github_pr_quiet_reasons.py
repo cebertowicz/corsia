@@ -82,8 +82,8 @@ class PrView:
 @dataclass(frozen=True, slots=True)
 class CiState:
     """The head's latest run of each Actions workflow: started, and finished at
-    ``completed_at``. ``cancelled`` names the ones cancelled with no rerun or
-    successor, as ``(workflow name, run id)``. ``suites`` is each finished run's
+    ``completed_at``. ``cancelled`` names the ones whose latest run was cancelled
+    and counts (``ci_state``), as ``(workflow name, run id)``. ``suites`` is each finished run's
     ``(check suite id, latest attempt started at)``; ``attempt`` fingerprints
     them, so a rerun or a new run is a new CI attempt.
     """
@@ -140,20 +140,28 @@ def _latest_per_workflow(runs: list[dict]) -> list[dict]:
     """A rerun keeps its run; a superseding run of the same workflow and trigger
     is newer. Runs of one workflow from different triggers (``push`` and
     ``pull_request`` on one head) run side by side, so neither hides the other.
+    When a duplicate trigger starts two runs and the newer one is cancelled, the
+    older one, passed or still going, is the head's result.
     """
     latest: dict[Any, dict] = {}
-    for run in runs:
+    for run in sorted(runs, key=lambda run: run.get("id") or 0):
         key = (run.get("workflow_id"), run.get("event"))
-        if key not in latest or (run.get("id") or 0) > (latest[key].get("id") or 0):
-            latest[key] = run
+        if run.get("conclusion") == _CANCELLED and _passed_or_going(latest.get(key)):
+            continue
+        latest[key] = run
     return list(latest.values())
+
+
+def _passed_or_going(run: dict | None) -> bool:
+    return run is not None and (run.get("status") != "completed" or run.get("conclusion") == "success")
 
 
 def ci_state(body: Any) -> CiState:
     """Summarize ``GET actions/runs?head_sha=H`` by each workflow's latest run.
 
-    A cancelled run superseded by a newer run of its workflow drops out; one
-    with no successor is a non-green ``cancelled`` result, never a pass.
+    A cancelled run drops out when a newer run of its workflow and trigger
+    superseded it, or when an older one passed or is still going. Any other is a
+    non-green ``cancelled`` result, never a pass.
     """
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     latest = _latest_per_workflow([run for run in runs or [] if isinstance(run, dict)])

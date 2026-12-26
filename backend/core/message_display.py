@@ -105,7 +105,7 @@ def llm_to_display(rows: list[dict]) -> list[dict]:
     provider `result` row shows only as a failed Turn's notice.
     """
     try:
-        lineage = resolve_tool_lineage(rows, lenient=True)
+        lineage = resolve_tool_lineage(rows)
     except ToolLineageError as error:
         # Second layer of the same guarantee: even an index-level lineage
         # anomaly (for example a duplicate Assistant Step id) must degrade to

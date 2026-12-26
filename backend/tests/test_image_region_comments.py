@@ -43,8 +43,8 @@ def _register(client, path: Path, thread_id: str | None = None) -> str:
     return r.json()["artifact"]["id"]
 
 
-def _region_comment(client, artifact_id: str, region: dict, body: str = "Fix this.") -> dict:
-    r = client.post(_url(f"/api/artifacts/{artifact_id}/comments"), json={"delivery_policy": "immediate", "body": body, "region": region})
+def _region_comment(client, artifact_id: str, region: dict, body: str = "Fix this.", *, lane: str = "immediate") -> dict:
+    r = client.post(_url(f"/api/artifacts/{artifact_id}/comments"), json={"delivery_policy": lane, "body": body, "region": region})
     assert r.status_code == 200, r.text
     return r.json()["comment"]
 
@@ -110,32 +110,73 @@ def _person_lanes(artifact_id: str) -> list[str]:
         db.close()
 
 
-@pytest.mark.parametrize("lane", ["immediate", "document-held"])
-def test_a_reopened_region_comment_is_image_held_whatever_lane_the_person_names(integration_client, image_file, lane):
+# A region comment keeps an "immediate" ask; with the setting off (document-held) it waits in the image lane.
+_REGION_LANES = [("immediate", "immediate"), ("document-held", "image-held")]
+
+
+def _drop_person_batches(artifact_id: str) -> None:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        db.execute("DELETE FROM doc_feedback_batches WHERE author_kind='user' AND artifact_id=?", (artifact_id,))
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("lane", "queued"), _REGION_LANES)
+@pytest.mark.parametrize(
+    "region", [{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}, {"x": 0, "y": 0, "w": 1, "h": 1}], ids=["box", "whole-image"],
+)
+def test_a_new_and_a_reopened_region_comment_queue_in_the_lane_the_setting_gives(
+    integration_client, image_file, region, lane, queued,
+):
+    """The image view posts the whole image as the region {0, 0, 1, 1}; it posts and re-opens like any other pin."""
     artifact_id = _register(integration_client, image_file, _mk_thread(integration_client, _OWNER, title="Owner"))
-    pin = _region_comment(integration_client, artifact_id, {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2})
-    assert _person_lanes(artifact_id) == ["image-held"]
+    pin = _region_comment(integration_client, artifact_id, region, lane=lane)
+    assert _person_lanes(artifact_id) == [queued]
     assert integration_client.patch(_url(f"/api/comments/{pin['id']}"), json={"resolved": True}).status_code == 200
+    _drop_person_batches(artifact_id)
 
     r = integration_client.patch(_url(f"/api/comments/{pin['id']}"), json={"resolved": False, "delivery_policy": lane})
 
     assert r.status_code == 200, r.text
-    # The create and the re-open share one open image-held batch; neither opened a document lane.
-    assert _person_lanes(artifact_id) == ["image-held"]
+    assert _person_lanes(artifact_id) == [queued]
 
 
-@pytest.mark.parametrize("lane", ["immediate", "document-held"])
-def test_a_reopened_whole_image_comment_from_the_image_view_is_image_held(integration_client, image_file, lane):
-    """The image view posts the whole image as the region {0, 0, 1, 1}; it re-opens like any other pin."""
+def _person_batches(artifact_id: str) -> list[tuple[str, str, int]]:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        rows = db.execute(
+            "SELECT delivery_policy,state,item_count FROM doc_feedback_batches "
+            "WHERE author_kind='user' AND artifact_id=? ORDER BY created_at, id",
+            (artifact_id,),
+        )
+        return [tuple(row) for row in rows]
+    finally:
+        db.close()
+
+
+def test_immediate_marks_share_one_batch_until_the_idle_window_closes(integration_client, image_file):
+    from datetime import datetime, timedelta, timezone
+
+    from doceditor import feedback_batches
+    from doceditor.feedback_batch_core import IMMEDIATE_IDLE
+
     artifact_id = _register(integration_client, image_file, _mk_thread(integration_client, _OWNER, title="Owner"))
-    whole = _region_comment(integration_client, artifact_id, {"x": 0, "y": 0, "w": 1, "h": 1})
-    assert _person_lanes(artifact_id) == ["image-held"]
-    assert integration_client.patch(_url(f"/api/comments/{whole['id']}"), json={"resolved": True}).status_code == 200
+    _region_comment(integration_client, artifact_id, {"x": 0.1, "y": 0.1})
+    _region_comment(integration_client, artifact_id, {"x": 0.5, "y": 0.5})
+    assert _person_batches(artifact_id) == [("immediate", "open", 2)]
 
-    r = integration_client.patch(_url(f"/api/comments/{whole['id']}"), json={"resolved": False, "delivery_policy": lane})
+    feedback_batches.close_due((datetime.now(timezone.utc) + timedelta(seconds=IMMEDIATE_IDLE + 1)).isoformat())
+    assert _person_batches(artifact_id) == [("immediate", "delivered", 2)]
 
-    assert r.status_code == 200, r.text
-    assert _person_lanes(artifact_id) == ["image-held"]
+    # A mark made after that delivery is its own batch.
+    _region_comment(integration_client, artifact_id, {"x": 0.8, "y": 0.8})
+    assert _person_batches(artifact_id) == [("immediate", "delivered", 2), ("immediate", "open", 1)]
 
 
 @pytest.fixture
@@ -178,7 +219,7 @@ def test_a_reopened_document_comment_on_an_image_reference_keeps_its_lane(integr
 def test_a_reopened_text_comment_in_a_region_document_keeps_its_lane(integration_client, image_file, lane):
     """A reply on a pin has no region of its own, so re-opening it follows the lane named."""
     artifact_id = _register(integration_client, image_file, _mk_thread(integration_client, _OWNER, title="Owner"))
-    pin = _region_comment(integration_client, artifact_id, {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2})
+    pin = _region_comment(integration_client, artifact_id, {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}, lane="document-held")
     reply = integration_client.post(
         _url(f"/api/artifacts/{artifact_id}/comments"),
         json={"delivery_policy": "immediate", "body": "Agreed.", "parent_id": pin["id"]},

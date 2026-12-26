@@ -132,7 +132,7 @@ async def test_every_new_page_is_filled_then_released(chrome):
     assert socket.closed
 
 
-@pytest.mark.parametrize("kind", ["worker", "worklet"])
+@pytest.mark.parametrize("kind", ["worker", "worklet", "service_worker"])
 @pytest.mark.parametrize("under", ["open-tab", "frame"])
 async def test_a_held_worker_is_released_and_nothing_else(chrome, kind, under):
     socket = chrome["socket"] = _Chrome()
@@ -161,8 +161,8 @@ async def test_every_kind_chrome_holds_inside_a_page_is_taken(chrome):
 
     def taken(kind: str) -> bool:
         return next(not row.get("exclude") for row in inside["filter"] if row.get("type", kind) == kind)
-    assert all(taken(kind) for kind in ("iframe", "worker", "worklet", "a kind Chrome adds later"))
-    assert not any(taken(kind) for kind in ("shared_worker", "service_worker"))
+    assert all(taken(kind) for kind in ("iframe", "worker", "worklet", "service_worker", "a kind Chrome adds later"))
+    assert not taken("shared_worker")
 
 
 GONE = -32001
