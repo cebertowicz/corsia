@@ -213,7 +213,7 @@ async def test_a_list_chosen_by_a_sign_in_frame_on_another_site_names_that_site_
     names the page's site and is refused; the list names the frame's site, and naming that site reaches the login."""
     agent.page_url = f"{SITE}/sign-in-frame"  # _page_url's answer: the origin of the frame holding the field
     refused = await _fill(saved_login={"site": "https://shop.example.net", "username": USER})
-    assert refused == ("No saved login you may use matches that site and username. Saved logins you may use on this "
+    assert refused == ("No saved login you may use matches that site and username.\nSaved logins you may use on this "
                        f"page, with site {SITE}: {USER}.")
     assert _requests() == []
     named = await _fill(saved_login={"site": SITE, "username": USER})

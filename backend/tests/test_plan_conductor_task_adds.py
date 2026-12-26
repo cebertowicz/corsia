@@ -172,6 +172,7 @@ def test_plan_activity_counts_real_conductor_adds_and_unique_receipts(db, monkey
          for operation, key in (
              ("attach_spawned_thread", "delegate_task-attach-child-node"),
              ("attach_spawned_thread", "delegate_send-attach-child-node"),
+             ("attach_spawned_thread", "delegate_send-attach-child-node-3"),
              ("start", "first-run-start:lane"),
              ("archive_node", "first-run-app-reconcile:lane:node"),
              ("reorder", "first-run-app-order:lane:node:1"),

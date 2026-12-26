@@ -222,7 +222,7 @@ def _fixed_text(
     place = thread_place(connection, thread_id)
     where = {
         "thread": {"title": place.title, "persistent_agent": place.agent},
-        "destinations": destination_texts(place, include_bootloader=include_bootloader),
+        "destinations": destination_texts(place, db=connection, include_bootloader=include_bootloader),
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"

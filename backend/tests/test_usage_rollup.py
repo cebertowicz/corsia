@@ -232,9 +232,14 @@ def test_a_step_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_db):
 def test_an_upgrade_that_leaves_usage_alone_keeps_the_rollup_covered():
     from api.usage_rollup import rollup_through
     from infra.database_migrations import migrate_to_current
+    from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
+    from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
     from infra.schema import SCHEMA_VERSION
 
     db = v041_database()
+    # Today's builder writes the 1-hour sum, so the old database needs its columns before a build.
+    migrate_230_to_231(db)
+    migrate_234_to_235(db)
     _seed(db, random.Random(9))
     _build(db)
     before = rollup_through(db)
@@ -417,6 +422,8 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_229_to_230_thread_names.py": False,
         # Adds two nullable cache-write split columns; not a rollup grain or value.
         "migration_230_to_231_cache_write_split.py": False,
+        # Adds a ledger index and summary columns without changing existing ledger rows.
+        "migration_234_to_235_one_hour_writes.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()

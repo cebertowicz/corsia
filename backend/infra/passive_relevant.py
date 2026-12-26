@@ -18,7 +18,7 @@ def agent_roster_scope_id(user_id: str, project_id: str | None) -> str:
 
 
 def corsia_agent_contact_scope_id(user_id: str) -> str:
-    """Return the project-agent subscription key for a CORSIA agent."""
+    """Return the key every caller of a user reads for CORSIA agent contact changes."""
     return f"user:{user_id}:corsia-agent-contact"
 
 
@@ -28,6 +28,99 @@ def corsia_agent_contact_scope_id(user_id: str) -> str:
 # comment.created: feedback_comments.recipients() wakes the owner, tagged agents
 # and agents on the thread, and nobody else is told.
 REVIEWER_CHANGE_KINDS = ("comment.created", "content_edited")
+
+# What a thread is owed, one entry for each kind of row the general read covers: which of the
+# kind's rows, and the ids they can be looked up by. The read reaches rows both ways, so both are
+# built from this one table; an entry's ids must take in every row its condition accepts.
+_REGISTERED = (
+    "EXISTS (SELECT 1 FROM artifact_registrations AS registration "
+    "WHERE registration.artifact_id=change.object_id AND registration.parent_thread_id=:thread)"
+)
+# The distinct ids of a kind every thread is owed, one index seek each, so the rows of that kind
+# a thread has already read are not visited.
+_EVERY_ID = (
+    "WITH RECURSIVE shared(id) AS ("
+    " SELECT MIN(object_id) FROM context_change_journal WHERE object_kind='{kind}'"
+    " UNION ALL SELECT (SELECT MIN(object_id) FROM context_change_journal"
+    "  WHERE object_kind='{kind}' AND object_id>shared.id) FROM shared WHERE shared.id IS NOT NULL"
+    ") SELECT id FROM shared WHERE id IS NOT NULL"
+)
+OWED_ROWS = {
+    "artifact": (
+        f"((change.change_kind NOT IN (:reviewer_kind_1,:reviewer_kind_2) AND {_REGISTERED})"
+        " OR (change.change_kind IN (:reviewer_kind_1,:reviewer_kind_2) AND EXISTS ("
+        "  SELECT 1 FROM json_each(:watched) AS watch "
+        "  WHERE json_extract(watch.value,'$.id')=change.object_id "
+        "  AND julianday(change.created_at)>=julianday(json_extract(watch.value,'$.since')))))",
+        "SELECT artifact_id AS id FROM artifact_registrations WHERE parent_thread_id=:thread"
+        " UNION SELECT json_extract(watch.value,'$.id') FROM json_each(:watched) AS watch",
+    ),
+    "plan": (
+        "EXISTS (SELECT 1 FROM plans WHERE plans.id=change.object_id "
+        "AND plans.owner_kind='thread' AND plans.owner_id=:thread)",
+        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=:thread",
+    ),
+    "project_context": ("change.object_id=:project", "SELECT :project AS id"),
+    "workspace_context": ("1", _EVERY_ID.format(kind="workspace_context")),
+    "global_context": ("1", _EVERY_ID.format(kind="global_context")),
+    "agent_roster": (
+        "(change.object_id=:roster OR change.object_id=:contact)",
+        "SELECT :roster AS id UNION SELECT :contact",
+    ),
+}
+_MISSED_ROWS = "context_change_journal AS change WHERE "
+_OWN_OBJECT_ROWS = (
+    "("
+    + " UNION ALL ".join(f"SELECT '{kind}' AS kind, id FROM ({ids})" for kind, (_, ids) in OWED_ROWS.items())
+    + ") AS object CROSS JOIN context_change_journal AS change "
+    "WHERE change.object_kind=object.kind AND change.object_id=object.id AND "
+)
+# ``+object_kind`` keeps the missed-rows read on the seq range. Production never runs
+# ANALYZE, and without it the planner walks every artifact and plan row the journal ever had.
+_OWED_READ_SQL = (
+    f"SELECT change.*, change.object_kind='artifact' AND NOT {_REGISTERED} AS review_row FROM {{source}}"
+    "change.seq>:after AND change.seq<=:through "
+    "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>:thread) AND ("
+    + " OR ".join(f"(+change.object_kind='{kind}' AND {owed})" for kind, (owed, _) in OWED_ROWS.items())
+    + ") ORDER BY change.seq DESC LIMIT :rows"
+)
+
+# The newest missed rows are always walked, whoever they concern. The read asks for
+# ``DETAIL_LIMIT + 1`` = 101 rows, so 2,000 fill it by themselves when one row in nineteen is owed
+# (one in twenty leaves it a row short), and a thread that is caught up looks nothing else up. It
+# bounds no digest: the read goes on to the oldest missed row until it has enough.
+_ROWS_WALKED = 2_000
+# How much longer each stretch of the journal is than the newer one before it. A looked-up stretch
+# seeks each of the thread's objects once, so ten reaches back 22 million rows in four of them.
+_STRETCH_GROWTH = 10
+
+
+def _owed_rows(db: sqlite3.Connection, values: dict, *, after: int, through: int, limit: int) -> list[sqlite3.Row]:
+    """The newest ``limit`` rows the thread is owed. Runs under the write lock each input is admitted in.
+
+    Walking stops at the row that fills the digest, but for a thread that was quiet for weeks and is
+    owed little it goes through millions of rows. Looking up the thread's own objects skips everyone
+    else's rows, but pays a seek for every document it has before it returns one row. So it goes back
+    in longer and longer stretches, walking until it has walked as many rows as the thread has
+    documents and looking up from then on, and stops once it has enough.
+    """
+    found: list[sqlite3.Row] = []
+    head, stretch, source = through, _ROWS_WALKED, _MISSED_ROWS
+    while through > after and len(found) < limit:
+        start = max(after, through - stretch)
+        if source is _MISSED_ROWS and through < head:
+            more_documents_than_rows_walked = db.execute(
+                "SELECT 1 FROM artifact_registrations WHERE parent_thread_id=? LIMIT 1 OFFSET ?",
+                (values["thread"], head - through),
+            ).fetchone()
+            source = _MISSED_ROWS if more_documents_than_rows_walked else _OWN_OBJECT_ROWS
+        found += db.execute(
+            _OWED_READ_SQL.format(source=source),
+            {**values, "after": start, "through": through, "rows": limit - len(found)},
+        ).fetchall()
+        through, stretch = start, stretch * _STRETCH_GROWTH
+    return found
+
 
 # One journal row per connected-app state change, however many chats it reaches.
 # ``app`` steps through the distinct app ids in the journal, one index seek each
@@ -192,54 +285,21 @@ def relevant_changes(
 
     notes = _addressed_notes(db, thread_id=thread_id, after=after, through=through)
     kept = notes[:DETAIL_LIMIT]
-    kinds = ",".join("?" for _ in REVIEWER_CHANGE_KINDS)
-    # ``+object_kind`` keeps this read on the seq range the thread missed. Production never runs
-    # ANALYZE, and without it the planner walks every artifact and plan row the journal ever had,
-    # under the write lock each input is admitted in.
-    others = db.execute(
-        "SELECT change.*, change.object_kind='artifact' AND NOT EXISTS ("
-        " SELECT 1 FROM artifact_registrations AS owner "
-        " WHERE owner.artifact_id=change.object_id AND owner.parent_thread_id=?"
-        ") AS review_row FROM context_change_journal AS change "
-        "WHERE change.seq>? AND change.seq<=? "
-        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
-        "AND ("
-        " (+change.object_kind='artifact' "
-        f" AND change.change_kind NOT IN ({kinds}) AND EXISTS ("
-        "  SELECT 1 FROM artifact_registrations AS registration "
-        "  WHERE registration.artifact_id=change.object_id "
-        "  AND registration.parent_thread_id=?))"
-        " OR (+change.object_kind='artifact' "
-        f"  AND change.change_kind IN ({kinds}) AND EXISTS ("
-        "  SELECT 1 FROM json_each(?) AS watch "
-        "  WHERE json_extract(watch.value,'$.id')=change.object_id "
-        "  AND julianday(change.created_at)>=julianday(json_extract(watch.value,'$.since'))))"
-        " OR (+change.object_kind='plan' AND EXISTS ("
-        "  SELECT 1 FROM plans WHERE plans.id=change.object_id "
-        "  AND plans.owner_kind='thread' AND plans.owner_id=?))"
-        " OR (+change.object_kind='project_context' AND change.object_id=?)"
-        " OR +change.object_kind IN ('workspace_context', 'global_context')"
-        " OR (+change.object_kind='agent_roster' AND ("
-        "  change.object_id=? OR (change.object_id=? AND ? IS NOT NULL)"
-        " ))"
-        ") ORDER BY change.seq DESC LIMIT ?",
-        (
-            thread_id,
-            after,
-            through,
-            thread_id,
-            *REVIEWER_CHANGE_KINDS,
-            thread_id,
-            *REVIEWER_CHANGE_KINDS,
-            watch_json(watched or {}),
-            thread_id,
-            project_id,
-            agent_roster_scope_id(user_id, project_id),
-            corsia_agent_contact_scope_id(user_id),
-            project_id,
-            DETAIL_LIMIT + 1,
-        ),
-    ).fetchall()
+    others = _owed_rows(
+        db,
+        {
+            "thread": thread_id,
+            "reviewer_kind_1": REVIEWER_CHANGE_KINDS[0],
+            "reviewer_kind_2": REVIEWER_CHANGE_KINDS[1],
+            "watched": watch_json(watched or {}),
+            "project": project_id,
+            "roster": agent_roster_scope_id(user_id, project_id),
+            "contact": corsia_agent_contact_scope_id(user_id),
+        },
+        after=after,
+        through=through,
+        limit=DETAIL_LIMIT + 1,
+    )
     room = DETAIL_LIMIT - len(kept)
     overflow = len(notes) > DETAIL_LIMIT or len(others) > room
     rows = sorted([*kept, *others[:room]], key=lambda row: row["seq"], reverse=True)

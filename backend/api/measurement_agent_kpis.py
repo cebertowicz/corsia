@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from api.measurement_partial import grain_instant
 from api.measurement_scope import MeasurementScope, resolve_grain, validate_scope
 from core.agent_kpi_eval import ActivityIndex, KpiRead
-from core.agent_kpi_formula import cost_ids, evaluate, prepare, unfit
+from core.agent_kpi_formula import cost_ids, prepare, unfit, unfit_answer
 from core.agent_kpi_operands import Event, timestamp
 from core.agent_kpi_read import (bounded_names, definitions, event_names, facts, history_events,
                                  lookback_names)
@@ -140,30 +140,31 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     zone = ZoneInfo(grain.zone)
     now = datetime.now(timezone.utc)
     workflow_names: dict[str, set[str]] = {}
-    # A KPI the evaluator can't compute selects no operands; evaluate reads it as not tracked.
-    fit = [unfit(item["spec"]) is None for item in kpis]
-    for item, ok in zip(kpis, fit):
-        if ok and item['workflow'] and (needed := _builtins(item['spec'])):
+    # A KPI the evaluator can't compute selects no operands and reads as not tracked, with its reason.
+    problems = [unfit(item["spec"]) for item in kpis]
+    for item, problem in zip(kpis, problems):
+        if problem is None and item['workflow'] and (needed := _builtins(item['spec'])):
             workflow_names.setdefault(item['workflow'], set()).update(needed)
     windows = list(zip(boundaries, boundaries[1:]))
     builtin_reads, prepared = _workflow_builtin_reads(db, user_id, scope, workflow_names, windows)
-    selections = [prepare(item["spec"], events) if ok else {} for item, ok in zip(kpis, fit)]
+    selections = [prepare(item["spec"], events) if problem is None else {}
+                  for item, problem in zip(kpis, problems)]
     # Each fitted KPI's buckets are grouped once here; every period and version reads from
     # them, instead of re-scanning the facts per call as evaluate does (#3210).
     day_windows = [(start.astimezone(zone).date(), end.astimezone(zone).date())
                    for start, end in windows]
     activity = ActivityIndex(events)
-    reads = [KpiRead(item["spec"], windows, day_windows, chosen, activity) if ok else None
-             for item, ok, chosen in zip(kpis, fit, selections)]
+    reads = [KpiRead(item["spec"], windows, day_windows, chosen, activity) if problem is None else None
+             for item, problem, chosen in zip(kpis, problems, selections)]
     # A cost_of operand's threads are priced once for every KPI and period.
     costs = thread_costs(db, user_id, set().union(*(cost_ids(item["spec"], chosen)
                                                     for item, chosen in zip(kpis, selections))))
     results = []
-    for item, ok, selected, read in zip(kpis, fit, selections, reads):
+    for item, problem, read in zip(kpis, problems, reads):
         spec = item["spec"]
         file_events = {entry["name"] for entry in declarations
                        if entry["kind"] == "event" and entry["file_path"] == item["file_path"]}
-        builtin_names = _builtins(spec) if ok else set()
+        builtin_names = _builtins(spec) if problem is None else set()
         version_rows = [event for event in events if event.name in file_events or event.name in event_names(spec)]
         if builtin_names and item['workflow']:
             version_rows += [Event('', timestamp(row['created_at']), {}, None, row['workflow_version'], 'Observed')
@@ -179,9 +180,7 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
                                                           for name, result in builtin_results.items()},
                                    thread_costs=costs, days=days)
             else:
-                value = evaluate(spec, events, start, end,
-                                 builtins={name: _builtin_value(result, None) for name, result in builtin_results.items()},
-                                 selected=selected, thread_costs=costs, days=days)
+                value = unfit_answer(problem)
             value["partial"] |= now < settles_at(end, spec)
             by_version = []
             for version in versions:
@@ -191,9 +190,7 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
                     part = read.value(index, version["version"], builtins=version_builtins,
                                       thread_costs=costs, days=days)
                 else:
-                    part = evaluate(spec, events, start, end, version["version"],
-                                    builtins=version_builtins, selected=selected,
-                                    thread_costs=costs, days=days)
+                    part = unfit_answer(problem)
                 part["partial"] |= now < settles_at(end, spec)
                 by_version.append({"version": version["version"], **part})
             periods.append({"period": period, **value, "versions": by_version})

@@ -77,8 +77,8 @@ def set_corsia_agent(thread_id: str | None, db=None) -> bool:
     """Designate (or clear, with None) the CORSIA agent thread.
 
     Always True: the workspace scope always exists. The prior and the new
-    designation each get a fresh runtime context epoch, and every project agent
-    hears that the contact changed.
+    designation each get a fresh runtime context epoch, and every agent of that
+    user hears that the contact changed.
     """
     from core.file_cleanup_notes import withdraw_corsia_notes
     from infra.conductor import bump_context_epochs
