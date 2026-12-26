@@ -160,10 +160,16 @@ def _command_update(args: argparse.Namespace) -> int:
     if not args.reason.strip():
         print("a baseline change needs a one-line reason", file=sys.stderr)
         return 2
-    old = _load(args.baseline) if args.baseline.exists() else {}
-    fresh = ratchet.new_baseline(_load(args.current), args.reason.strip(), old.get("ceilings"))
+    old = _load(args.baseline) if args.baseline.exists() else None
+    fresh = ratchet.new_baseline(_load(args.current), args.reason.strip(), old)
     args.baseline.write_text(json.dumps(fresh, indent=2, sort_keys=True) + "\n")
-    print(f"baseline written: {len(fresh['routes'])} routes, {len(fresh['grandfathered'])} over a ceiling")
+    print(f"baseline written: {len(fresh['routes'])} routes, {len(fresh['grandfathered'])} grandfathered over a ceiling")
+    held = [route for route, cost in fresh["routes"].items()
+            if ratchet.over_ceiling(cost, fresh["ceilings"]) and route not in fresh["grandfathered"]]
+    if held:
+        print(f"over a ceiling and not grandfathered, so the gate still fails: {', '.join(held)}. Bring each under the "
+              f"ceiling or, if its cost is intended, add it to \"grandfathered\" in {args.baseline} by hand and say why "
+              "in the file's \"reason\".")
     return 0
 
 
