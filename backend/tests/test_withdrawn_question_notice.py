@@ -96,6 +96,27 @@ def test_a_workers_question_is_reported_to_the_worker(db):
     assert _owner_wakes(db, "root") == []
 
 
+def test_a_question_whose_work_goes_on_in_the_item_above_is_reported(db):
+    """The step's own revision is done, then the item that holds it is sent back: the work is open there."""
+    plan_id = service.ensure_plan("thread", "root", db=db).id
+    above = str(service.add_node(plan_id, kind="phase", title="The page", acceptance_criteria="Done", db=db).id)
+    step = _step(db, "root", parent_id=above)
+    _ask(db, "root", step, reviewer="root")
+    _submit(db, "root", step)
+    with _before_the_fix():
+        revision = _send_back(db, "root", step)
+    _submit(db, "root", revision)
+    service.transition_node(
+        revision, "accepted", actor_id="root", db=db, verification_result="passed", verified_by="root")
+    db.commit()
+    assert _start(db) == 0
+
+    _submit(db, "root", above)
+    _send_back(db, "root", above)
+    assert _start(db) == 1
+    assert len(_owner_wakes(db, "root")) == 1
+
+
 def test_a_question_whose_work_has_ended_is_left_alone(db):
     _decision, revision = _lost(db)
     closure.close_node(revision, reason="Not needed", actor_id="root", provenance="test", db=db)

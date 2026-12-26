@@ -5,7 +5,8 @@ on in the task's revision. Since #3504 the agent that asked is told when its que
 question withdrawn before that went without a word, to the person or to the agent.
 
 At every start, until this module is removed, the agent is sent that same notice for each such
-question whose work is still open. It has the identity the notice sent at the withdrawal has, so an
+question whose work is still open, in its task's revision or in that of an item above the task
+(``plans.revision_walk``). It has the identity the notice sent at the withdrawal has, so an
 agent already told, then or by an earlier start, is not told again. An archived agent takes no
 notice; it gets it at the first start after it is brought back. With none left to tell, a start reads
 the stored questions once and writes nothing.
