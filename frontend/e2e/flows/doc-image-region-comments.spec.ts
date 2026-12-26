@@ -26,7 +26,7 @@ const query = `?token=${encodeURIComponent(TEST_TOKEN)}`;
 
 /**
  * A comment a person makes in the document itself, with the delivery preference off, is document-held: the header's Send
- * is its sender. A re-opened image comment is image-held again, so it never stands in for one.
+ * is its sender. With the preference off a re-opened image comment is image-held again, so it never stands in for one.
  */
 async function holdOneDocumentComment(page: Page) {
 	holdPersonBatches(true);
