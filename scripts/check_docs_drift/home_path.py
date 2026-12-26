@@ -7,7 +7,11 @@ legitimately owns a canonical copy of that rule's own pattern, needed at
 runtime by the docs-drift checks, and the exemption is recorded where an
 owner reviewing the anti-pattern config can see and revoke it.
 
-The one capture group isolates the segment after ``/Users/`` so callers can
+Covers the macOS (``/Users/``) and Linux (``/home/``) forms. ``/home/`` is also
+an ordinary folder or URL segment, so it counts only where it starts a path:
+not after a letter, digit, dot, dash or slash, except right after ``file://``.
+
+The one capture group isolates the segment after the prefix so callers can
 classify it (e.g. an ellipsis placeholder) without re-deriving the prefix
 length as a second, separately-maintained literal.
 """
@@ -16,4 +20,6 @@ from __future__ import annotations
 
 import re
 
-HOME_PATH_RE = re.compile(r"/Users/([^/\s`)\"']+)")
+HOME_PATH_RE = re.compile(
+    r"(?:/Users/|(?:(?<![A-Za-z0-9.\-/])|(?<=file://))/home/)([^/\s`)\"']+)"
+)

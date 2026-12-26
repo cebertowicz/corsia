@@ -237,7 +237,8 @@
 		}
 	}
 	function onKeys(event: KeyboardEvent): void {
-		if (event.key !== 'Escape') return;
+		// A layer above, such as a sheet open over the composer, prevents the default of an Escape it used.
+		if (event.key !== 'Escape' || event.defaultPrevented) return;
 		event.stopPropagation();
 		if (open !== null) back(); else onClose();
 	}

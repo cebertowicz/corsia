@@ -5,7 +5,7 @@ from typing import Callable
 
 from host_access import browser_cdp_frames, browser_login_frames
 from host_access.browser_cdp import CdpClient, protocol_int
-from host_access.browser_shown import SHOWN
+from host_access.browser_shown import SHOWN, Shown
 from host_access.browser_session_state import BrowserSessionError
 
 
@@ -60,14 +60,15 @@ async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[s
                      secure: Secure) -> tuple[str, str, str] | None:
     """(site, username, typed) from the step's shown fields, in the top document or any frame inside it.
 
-    A field in a frame of another site is read through that frame's own session, and only while every frame element
-    above it shows; the site is the security origin of the frame holding the field, never the page's. A frame that
-    isn't https (`secure`) is skipped. Two filled fields holding different values (a change-password form) make no
-    offer.
+    A field in a frame of another site is read through that frame's own session. A field in any frame is read only while
+    every frame element above it shows; the site is the security origin of the frame holding the field, never the page's.
+    A frame that isn't https (`secure`) is skipped. Two filled fields holding different values (a change-password form)
+    make no offer.
     """
     sessions: dict[int | None, tuple[browser_cdp_frames.Session, list[tuple[str, str]]] | None] = {None: (cdp, frames)}
     worlds: dict[tuple[int | None, str], int | None] = {}
     found: list[tuple[str, str, str]] = []
+    shows = Shown()
     for key in sorted(nodes):
         document, node = browser_cdp_frames.split_key(key)
         if document not in sessions:
@@ -83,7 +84,7 @@ async def read_login(cdp: CdpClient, nodes: frozenset[int], frames: list[tuple[s
                 worlds[document, frame_id] = await world(session, frame_id, name)
             read = await call_on(session, node, worlds[document, frame_id], READ_LOGIN)
             if read is not None:
-                if read[0]:
+                if read[0] and await shows(session, node):
                     found.append((origin, read[1], read[0]))
                 break
     if len({entry[2] for entry in found}) != 1:
@@ -135,7 +136,8 @@ async def _frame_documents(cdp: CdpClient) -> dict[int | None, tuple[browser_cdp
 async def world(cdp: browser_cdp_frames.Session, frame_id: str, name: str) -> int | None:
     """A fresh isolated world in the frame, or None if this target cannot reach it."""
     try:
-        result = await cdp.call("Page.createIsolatedWorld", frameId=frame_id, worldName=name, grantUniveralAccess=False)
+        result = await cdp.call("Page.createIsolatedWorld", frameId=frame_id,
+                                worldName=browser_cdp_frames.world_name(name, frame_id), grantUniveralAccess=False)
         return protocol_int(result.get("executionContextId"))
     except BrowserSessionError:
         return None

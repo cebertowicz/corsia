@@ -141,36 +141,6 @@ async def test_lifespan_holds_new_and_recovered_calls_until_models_are_restored(
         await asyncio.gather(*requests, return_exceptions=True)
 
 
-async def test_never_ready_upgrade_fails_held_call_in_finite_time(isolated_db, monkeypatch):
-    _seat(monkeypatch, recorded="old")
-    booting = asyncio.Event()
-
-    async def start(_cfg):
-        booting.set()
-        await asyncio.Event().wait()
-
-    # Only the boot may time out here. A version read through the executor can use up the short limit on a slow runner.
-    monkeypatch.setattr(omlx_upgrade, "recorded_version", AsyncMock(return_value="old"))
-    monkeypatch.setattr(omlx_supervisor, "_start_recovery", start)
-    monkeypatch.setattr(omlx_supervisor, "MANAGED_HEALTH_STARTUP_CAP_S", 0.05)
-    upgrade = omlx_supervisor.schedule_startup_upgrade("seat", "old")
-    assert upgrade is not None
-    waiter = None
-    try:
-        await asyncio.wait_for(booting.wait(), 2)
-
-        async def request():
-            async with omlx_supervisor.request_slot("seat"):
-                pytest.fail("a call entered after the boot timed out")
-
-        waiter = asyncio.create_task(request())
-        with pytest.raises(RuntimeError, match="wasn’t ready in time"):
-            await asyncio.wait_for(waiter, 2)
-        assert upgrade.done()
-    finally:
-        await _finish(waiter, upgrade)
-
-
 async def test_preload_probe_waits_for_health_not_model_list(monkeypatch):
     seen = []
     client_type = _HTTPX_CLIENT

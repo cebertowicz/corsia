@@ -81,7 +81,7 @@ _PLACEHOLDER_SEGMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# This module's own pattern literally contains the `/Users/` substring it
+# This module's own pattern literally contains the home-path prefixes it
 # exists to detect -- an inherent, permanent self-match, not a leak. Without
 # this exemption, this check could never pass on a clean tree, because it
 # would always flag its own necessary internals.
@@ -105,7 +105,7 @@ def _is_fixture_path(rel: str) -> bool:
 # just read binary garbage. Everything else `git ls-files` reports is scanned.
 _BINARY_EXTENSIONS = frozenset(
     {
-        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp",
+        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
         ".woff", ".woff2", ".ttf", ".eot", ".otf",
         ".pdf", ".zip", ".gz", ".tar", ".whl",
         ".db", ".sqlite", ".sqlite3",

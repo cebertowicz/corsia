@@ -6,6 +6,7 @@ from collections import Counter
 
 import pytest
 
+from core import lesson_report_offers as offers_module
 from core.lesson_report_receipts import _lessons, read_offer_evidence
 from core.lesson_report_reads import _candidate_groups, _read_call
 from core.lesson_report_sql import json_row_chunks, read_file_metadata_predicate
@@ -291,6 +292,33 @@ def test_receipts_match_across_thread_chunks_and_first_retained_offer(db):
     old = old_read_offer_evidence(db, **kwargs)
     assert len(old["retained"]) == 2 and old["period"]["calls"] > 1000
     assert_materialized_equals_the_scan(new, old)
+
+
+def test_the_retained_lookup_is_given_one_row_per_lesson_it_still_needs(db):
+    """However many manifests list a lesson, its retained offer is found from one of them, once."""
+    lookups = []
+
+    class Watched:
+        def execute(self, sql, params=()):
+            if offers_module.CALLS_SQL in sql:
+                lookups.append([json.loads(value) for value in params[:2]])
+            return db.execute(sql, params)
+
+    threads = []
+    for index in range(600):  # Two groups of owners; the second repeats the first one's lessons and adds one.
+        threads.append(f"t{index:04d}")
+        db.execute("INSERT INTO threads(id,user_id,model,created_at,updated_at) VALUES(?,'user','m','t','t')", threads[-1:])
+        lessons = [_lesson("one"), _lesson("two", "b"), *([_lesson("late")] if index > 550 else [])]
+        _manifest(db, f"m-{index}", [{"source_id": "dynamic:skills-index", "lessons": lessons}])
+        _usage(db, f"call-{index:04d}", f"m-{index}", "2026-09-22T00:00:00", thread=threads[-1])
+    kwargs = dict(user_id="user", thread_ids=tuple(threads), from_ts="2026-09-21", to_ts="2026-09-28")
+    new = read_offer_evidence(Watched(), **kwargs)
+
+    assert lookups == [
+        [["call-0000"], [["m-0", 0, "one", "a" * 64], ["m-0", 1, "two", "b" * 64]]],
+        [["call-0551"], [["m-551", 2, "late", "a" * 64]]],
+    ]
+    assert_materialized_equals_the_scan(new, old_read_offer_evidence(db, **kwargs))
 
 
 def test_receipts_with_no_usage_or_no_threads_are_empty(db):

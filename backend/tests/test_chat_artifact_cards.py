@@ -582,11 +582,11 @@ def test_a_long_unbroken_run_without_a_url_is_read_in_linear_time():
     # The URL mask scan was quadratic over such a run: about 0.3 s for this 10 KB one.
     text = "tool" * 2500 + " see notes/one.md"
 
-    started = time.perf_counter()
+    started = time.thread_time()  # processor time, so a busy machine doesn't count
     found = targets(text)
 
     assert found == ["notes/one.md"]
-    assert time.perf_counter() - started < 0.1
+    assert time.thread_time() - started < 0.1
 
 
 # Reference cards: the registered files a message names.
@@ -862,16 +862,17 @@ def test_a_reference_card_carries_the_artifact_type_the_canvas_uses_for_images(d
 def test_a_long_unbroken_run_beside_a_link_does_not_blow_up_the_link_scan() -> None:
     """A link plus a 200k-character run (a hash, a base64 blob) costs what the text costs.
 
-    The test measures growth, not a wall clock: eight times the text costs about eight
-    times as long when linear and about sixty-four times when quadratic.
+    The test measures growth in this thread's processor time, so a busy machine doesn't
+    count: eight times the text costs about eight times as much when linear and about
+    sixty-four times when quadratic.
     """
     from registry import path_cards
 
     def scan(size: int) -> float:
         text = f"see https://example.com/x and {'a' * size}"
-        started = time.perf_counter()
+        started = time.thread_time()
         path_cards._mask_urls(text)
-        return time.perf_counter() - started
+        return time.thread_time() - started
 
     small = min(scan(25_000) for _ in range(3))
     large = min(scan(200_000) for _ in range(3))
@@ -887,9 +888,9 @@ def test_nested_schemes_in_one_token_cost_what_the_text_costs() -> None:
 
     def scan(separators: int) -> float:
         text = "see " + ("a" + ":" + "//") * separators + " end"
-        started = time.perf_counter()
+        started = time.thread_time()
         path_cards._mask_urls(text)
-        return time.perf_counter() - started
+        return time.thread_time() - started
 
     small = min(scan(8_000) for _ in range(3))
     large = min(scan(64_000) for _ in range(3))

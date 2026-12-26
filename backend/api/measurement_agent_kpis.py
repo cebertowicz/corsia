@@ -1,6 +1,7 @@
 """Read an agent's declared KPI values from Measurement's event store."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from core.agent_kpi_read import (bounded_names, definitions, event_names, facts,
                                  lookback_names)
 from core.correction_attribution import attributed_facts
 from core.kpi_thread_cost import thread_costs
+from core.measurement_scope import Grain
 from core.workflow_builtin_operands import Value, prepare_builtin, read_builtin, scoped_runs
 from infra.auth import require_user
 from infra.database import get_db
@@ -23,6 +25,24 @@ from infra.db_async import run_bulk
 from tools.workflow_task_fields import version_short_hash
 
 router = APIRouter()
+
+
+_SHORT_PERIOD_FIELDS = ("period", "value", "n", "unknown", "status", "reason", "partial")
+
+
+def short_grain(grain: Grain) -> Grain:
+    """``grain`` narrowed to the two periods the short form keeps: the last complete one and the current one."""
+    return replace(grain, periods=grain.periods[-1:], starts=grain.starts[-2:])
+
+
+def short_kpis(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The short form: each KPI of a read with only its current and last completed period."""
+    def trim(period: dict[str, Any]) -> dict[str, Any]:
+        return {key: period[key] for key in _SHORT_PERIOD_FIELDS if key in period}
+
+    return [{"name": item["name"], "definition_version": item["definition_version"], "workflow": item["workflow"],
+             "current": trim(item["periods"][-1]), "last_complete": trim(item["periods"][-2])}
+            for item in result["kpis"]]
 
 
 def settles_at(end: datetime, spec: dict[str, Any]) -> datetime:
@@ -213,7 +233,14 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
 @router.get("/agent-kpis")
 async def agent_kpis(project: str = Query(...), agent: str = Query(...),
                      timezone_name: str = Query(..., alias="timezone"), grain: str = "days",
-                     user: dict = Depends(require_user)):
-    """Return each synced KPI's per-period and per-version values."""
+                     summary: bool = False, user: dict = Depends(require_user)):
+    """Return each synced KPI's per-period and per-version values.
+
+    With ``summary``, return only each KPI's current and last completed period, for a reader that can't
+    take the whole answer.
+    """
     page_grain = resolve_grain(grain, timezone_name)
-    return await run_bulk(_read, user["id"], project, agent, page_grain)
+    if not summary:
+        return await run_bulk(_read, user["id"], project, agent, page_grain)
+    result = await run_bulk(_read, user["id"], project, agent, short_grain(page_grain))
+    return {"scope": result["scope"], "kpis": short_kpis(result)}

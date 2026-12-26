@@ -20,6 +20,9 @@ use std::{
 /// `APP_FOLDER` and the launcher's `CORSIA_APP_FOLDER` by a parity test.
 pub const APP_FOLDER: &str = "CORSIA";
 pub(crate) const STATE_DIRECTORY: &str = "state";
+/// A source install's default state folder, inside the app folder. Held equal to the
+/// backend's `SOURCE_STATE_DIRECTORY` by a parity test.
+pub(crate) const SOURCE_STATE_DIRECTORY: &str = "source-state";
 pub(crate) const UPDATE_LOCK_FILE: &str = "update.lock";
 
 pub fn app_dir_for_home(home: &Path) -> PathBuf {

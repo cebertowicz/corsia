@@ -105,15 +105,18 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     follow-up lineage, checkpoint and watchdog settings) and never a subset.
     Detail is a deliberate additional read, so nothing here is bounded. A node
     outside this plan is refused by name, so the caller need not reread the
-    plan to learn why. An archived node in this plan is served from its durable
-    row by ``node_history.retired_detail``: the live projection never holds it.
+    plan to learn why. A node of this plan that the live projection does not hold
+    is served from its durable row by ``node_history.retired_detail``: an archived
+    one, and a sent-back round or a node beneath one (``open_rollup.rollup_open``).
     """
     clock = clock or service._now()
     durable = db.execute(
         "SELECT * FROM plan_nodes WHERE id=? AND plan_id=?",
         (node_id, str(plan_row["id"])),
     ).fetchone()
-    if durable is not None and durable["archived_at"] is not None:
+    if durable is None:
+        raise PlanError(f"node {node_id!r} is not in this plan; read plan_read() for its rows")
+    if durable["archived_at"] is not None:
         return node_history.retired_detail(db, durable, clock=clock)
     facts = _facts(db, plan_row, actor, clock, detail_id=node_id)
     from plans.withheld_projection import dependencies
@@ -121,8 +124,8 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     dependencies(facts, recipient=actor.thread_id if actor.kind == "thread" else None,
                  plan_owner=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None, db=db)
     node = next((n for n in facts["nodes"] if n["id"] == node_id), None)
-    if durable is None or node is None:
-        raise PlanError(f"node {node_id!r} is not in this plan; read plan_read() for its rows")
+    if node is None:
+        return node_history.retired_detail(db, durable, clock=clock)
     from plans import intent_creation
 
     return {
