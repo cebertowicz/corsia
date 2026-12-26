@@ -275,9 +275,10 @@ def _record_side_run_end(db, claim, how: str, starter: str | None = None, *, wra
     end(db, claim, how, starter, wrapped_up=wrapped_up)
 
 
-def _write_end_note(db, claim, request, *, told: bool) -> None:
+def _write_end_note(db, claim, request, *, told: bool, not_started: bool = False) -> None:
     """The ending run's end note: a review copy's when ``request`` is given, else the comment run's holding
-    ``claim``. ``told`` is whether main was told of the end live in this write, never a guess at it."""
+    ``claim``. ``told`` is whether main was told of the end live in this write, never a guess at it;
+    ``not_started`` is a comment run whose launch was refused."""
     from doceditor import side_run_notes, side_run_progress
 
     if request is not None:
@@ -286,7 +287,8 @@ def _write_end_note(db, claim, request, *, told: bool) -> None:
         node_id = str(claim["node_id"])
         side_run_notes.write_comment_end_note(
             db, str(claim["fork_id"]), thread_id=str(claim["thread_id"]), node_id=node_id,
-            page=side_run_progress.page_name(db, node_id), told=told, since=str(claim["claimed_at"]))
+            page=side_run_progress.page_name(db, node_id), told=told, since=str(claim["claimed_at"]),
+            not_started=not_started)
 
 
 def _wall_minutes(how: str) -> int | None:
@@ -337,7 +339,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     if no_copy:
         # A launch refused after 'warm' already wrote its start note: the one rule ends it here, so
         # main never reads a stale "is working on" for a run that could not start. No start note, no note.
-        _write_end_note(db, claim, request, told=False)
+        _write_end_note(db, claim, request, told=False, not_started=True)
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
