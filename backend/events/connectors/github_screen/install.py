@@ -106,6 +106,23 @@ def _rule(db, *, rule_id: str, project: str, owner: str, connector: str, event_t
     )
 
 
+def _rule_ids(key: str) -> list[str]:
+    ids = [key + suffix for suffix in ("_opened", "_synchronize", "_start", "_triage_start")]
+    ids.extend(key + "_triage_" + event.replace(".", "_") for event in TRIAGE_EVENTS)
+    return ids
+
+
+def _settle_runs(db, ids: list[str]) -> bool:
+    """Skip these rules' waiting script runs, at most ``rule_runs.SETTLE_LIMIT`` in this write
+    transaction; True when none is left waiting."""
+    room = rule_runs.SETTLE_LIMIT
+    for (rule_id,) in db.execute(
+            f"SELECT id FROM event_rules WHERE id IN ({','.join('?' for _ in ids)}) AND origin LIKE ? "
+            "AND action='run_script'", (*ids, ORIGIN_PREFIX + "%")).fetchall():
+        room -= rule_runs.skip_waiting(db, rule_id, rule_runs.TURNED_OFF, limit=room)
+    return room > 0
+
+
 def sync(db, project: str | None = None) -> None:
     """Reconcile all projects, or one after its designation or repository changed.
 
@@ -133,19 +150,18 @@ def sync(db, project: str | None = None) -> None:
                 _write_if_changed(folder / name, (PACKAGE / name).read_bytes())
             (folder / "config.json").unlink(missing_ok=True)
         with write_transaction(db, scope="sync_github_screen") as conn:
+            # A waiting script run is read through its rule, so the rules are deleted only once
+            # none of their runs waits.
+            if (not owner or folder is None) and not _settle_runs(conn, _rule_ids(key)):
+                projects.append(project_id)  # commit, then take this project again from the top
+                continue
             if previous and (previous != owner or not repos):
                 root = owner_root(previous, project_id, conn)
                 _retire_declaration(conn, project_id, previous, str(root / "github-screen" / key / "measures.yaml"))
                 refresh_registry = True
             if not owner or folder is None:
-                ids = [key + suffix for suffix in ("_opened", "_synchronize", "_start", "_triage_start")]
-                ids.extend(key + "_triage_" + event.replace(".", "_") for event in TRIAGE_EVENTS)
+                ids = _rule_ids(key)
                 placeholders = ",".join("?" for _ in ids)
-                # A waiting script run is read through its rule, so none may be left waiting without one.
-                for (rule_id,) in conn.execute(
-                        f"SELECT id FROM event_rules WHERE id IN ({placeholders}) AND origin LIKE ? "
-                        "AND action='run_script'", (*ids, ORIGIN_PREFIX + "%")).fetchall():
-                    rule_runs.skip_waiting(conn, rule_id, rule_runs.TURNED_OFF)
                 conn.execute(f"DELETE FROM event_rules WHERE id IN ({placeholders}) AND origin LIKE ?",
                              (*ids, ORIGIN_PREFIX + "%"))
                 conn.execute("DELETE FROM automation_schedules WHERE id IN (?,?)", (key + "_script", key + "_triage_script"))

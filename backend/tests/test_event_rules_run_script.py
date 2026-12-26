@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -849,3 +851,103 @@ def test_a_run_waiting_under_a_rules_earlier_writer_is_still_read(runs):
     [(_schedule, run)] = _claim()
     assert json.loads(run.stdin)["facts"]["code"] == "before"
     assert _outcomes(rule["id"]) == [("running", None), ("queued", None)]
+
+
+def _watch_claim_transactions(monkeypatch, between=None) -> list[int]:
+    """The runs each of the claim's write transactions settled skipped; ``between(n)`` is
+    called before the next one opens, once ``n`` have committed."""
+    from automation import script_rule_runs
+
+    real = script_rule_runs.write_transaction
+    sizes: list[int] = []
+    count = "SELECT COUNT(*) FROM event_route_decisions WHERE outcome='skipped'"
+
+    @contextmanager
+    def watched(db, *, scope):
+        if between and sizes:
+            between(len(sizes))
+        with real(db, scope=scope) as connection:
+            before = connection.execute(count).fetchone()[0]
+            yield connection
+            settled = connection.execute(count).fetchone()[0] - before
+        sizes.append(settled)
+
+    monkeypatch.setattr(script_rule_runs, "write_transaction", watched)
+    return sizes
+
+
+def _dead_backlog_and_one_behind(world, monkeypatch) -> tuple[dict, dict]:
+    """A turned-off rule with seven waiting runs, a batch of three, and another rule's run after."""
+    from events import rule_runs
+
+    monkeypatch.setattr(rule_runs, "SETTLE_LIMIT", 3)
+    dead = _rule(_script(world, "dead.sh"))
+    live = _rule(_script(world, "live.sh", owner=OTHER), "two", owner=OTHER)
+    for index in range(7):
+        _emit(code=f"d{index}")
+    _emit("qa.two", "behind")
+    _write("UPDATE event_rules SET enabled=0 WHERE id=?", dead["id"])
+    return dead, live
+
+
+# With one slot the run behind is reached only after the backlog; with two it is claimed by the
+# first transaction, and the later ones must not take it for a run the backend lost.
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_one_claim_settles_a_backlog_a_batch_to_a_transaction(runs, monkeypatch, capacity):
+    from events import rule_runs
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    sizes = _watch_claim_transactions(monkeypatch)
+
+    [(_schedule, run)] = _claim(capacity)
+
+    assert sizes == [3, 3, 1]
+    assert run.rule_id == live["id"]
+    assert _outcomes(live["id"]) == [("running", None)]
+    assert _outcomes(dead["id"]) == [("skipped", rule_runs.TURNED_OFF)] * 7
+
+
+def test_a_refusal_lifted_between_transactions_keeps_the_runs_still_waiting(runs, monkeypatch):
+    from events import rule_runs
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    sizes = _watch_claim_transactions(
+        monkeypatch, between=lambda _done: _write("UPDATE event_rules SET enabled=1 WHERE id=?", dead["id"]))
+
+    [(_schedule, run)] = _claim(capacity=1)
+
+    assert sizes == [3, 0]
+    assert json.loads(run.stdin)["facts"]["code"] == "d3"  # the oldest still waiting
+    assert _outcomes(dead["id"]) == (
+        [("skipped", rule_runs.TURNED_OFF)] * 3 + [("running", None)] + [("queued", None)] * 3)
+    assert _outcomes(live["id"]) == [("queued", None)]
+
+
+def test_a_failed_later_transaction_still_returns_the_runs_already_claimed(runs, monkeypatch):
+    def fail(_done):
+        raise sqlite3.OperationalError("database is locked")
+
+    dead, live = _dead_backlog_and_one_behind(runs, monkeypatch)
+    _watch_claim_transactions(monkeypatch, between=fail)
+
+    [(_schedule, run)] = _claim()
+
+    assert run.rule_id == live["id"]
+    assert [outcome for outcome, _reason in _outcomes(dead["id"])] == ["skipped"] * 3 + ["queued"] * 4
+
+
+@pytest.mark.parametrize("asked, settled", [(-1, 0), (0, 0), (2, 2), (10**9, 3)])
+def test_no_caller_settles_more_than_a_batch(runs, monkeypatch, asked, settled):
+    from events import rule_runs
+
+    monkeypatch.setattr(rule_runs, "SETTLE_LIMIT", 3)
+    rule = _rule(_script(runs, "many.sh"))
+    for index in range(5):
+        _emit(code=f"m{index}")
+    db = get_db()
+    try:
+        assert rule_runs.skip_waiting(db, rule["id"], "over", limit=asked) == settled
+        db.commit()
+    finally:
+        db.close()
+    assert _outcomes(rule["id"]) == [("skipped", "over")] * settled + [("queued", None)] * (5 - settled)

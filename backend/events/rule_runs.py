@@ -8,8 +8,8 @@ however many of its rule's runs already wait; the script runner claims it (``run
 ``list`` read that same row. A run the backend lost before it settled ends
 ``failed``, is never replayed, and its claim wakes the rule's owner with it. A run that can't start (a paused writer, a
 rule turned off, a script or owner gone) is ``skipped`` with the reason when it
-would start, together with every other waiting run of its rule and writer, and
-nothing replays on resume.
+would start, together with every other waiting run of its rule and writer
+(``SETTLE_LIMIT`` rows to a write transaction), and nothing replays on resume.
 
 The loop guard: an event a rule-started run sends, as a printed line or through
 ``corsia event emit`` (``events.trace_env``), carries the ids of every rule in its causal chain (``provenance['rule_trace']``, read into
@@ -122,15 +122,46 @@ def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
     ).fetchall()
 
 
-def skip_waiting(db: sqlite3.Connection, rule_id: str, reason: str, *, writer: str | None = None) -> int:
-    """Settle ``skipped`` one rule's waiting runs, those queued under ``writer`` or, with
-    none named, under every writer, and return how many."""
-    by_writer, args = (" AND thread_id=?", (writer,)) if writer is not None else ("", ())
-    return db.execute(
-        "UPDATE event_route_decisions SET outcome=?, reason=?, run_input=NULL "
-        f"WHERE rule_id=? AND outcome=?{by_writer}",
-        (SKIPPED, reason[:_REASON_LIMIT], rule_id, QUEUED, *args),
-    ).rowcount
+#: Waiting runs one write transaction settles ``skipped`` at most; the rest take the next.
+# Sized against the 1 s slow-hold line (``WRITE_TRANSACTION_SLOW_SECONDS``, ``infra.database``):
+# #5022 measured 0.47 to 1.18 s for a whole claim settling 5,000 (the slowest with 64 KB
+# inputs), so 1,000 is about a quarter of a second at the worst measured.
+SETTLE_LIMIT = 1000
+
+
+def skip_waiting(
+    db: sqlite3.Connection, rule_id: str, reason: str, *, limit: int, writer: str | None = None,
+) -> int:
+    """Settle ``skipped`` the oldest of one rule's waiting runs, at most ``limit`` and never
+    more than ``SETTLE_LIMIT``, and return how many. With a ``writer``, only the runs queued
+    under it; with none, each writer's in turn. A caller with more to settle commits and calls
+    again.
+
+    The work grows with the rows settled and the writers the rule's rows name, not with the
+    runs still waiting or already settled."""
+    room = max(0, min(limit, SETTLE_LIMIT))  # SQLite reads a negative LIMIT as no limit
+    settled = 0
+    for name in [writer] if writer is not None else _writers(db, rule_id):
+        settled += db.execute(
+            "UPDATE event_route_decisions SET outcome=?, reason=?, run_input=NULL WHERE id IN ("
+            "SELECT id FROM event_route_decisions WHERE rule_id=? AND thread_id=? AND outcome=? "
+            "ORDER BY at, id LIMIT ?)",
+            (SKIPPED, reason[:_REASON_LIMIT], rule_id, name, QUEUED, room - settled),
+        ).rowcount
+    return settled
+
+
+def _writers(db: sqlite3.Connection, rule_id: str) -> list[str]:
+    """The writers the rule's rows name, one index seek each."""
+    return [row[0] for row in db.execute(
+        "WITH RECURSIVE writers(thread_id) AS ("
+        "SELECT MIN(thread_id) FROM event_route_decisions WHERE rule_id=? "
+        "UNION ALL "
+        "SELECT (SELECT MIN(q.thread_id) FROM event_route_decisions q "
+        "WHERE q.rule_id=? AND q.thread_id>w.thread_id) "
+        "FROM writers w WHERE w.thread_id IS NOT NULL) "
+        "SELECT thread_id FROM writers WHERE thread_id IS NOT NULL", (rule_id, rule_id),
+    )]
 
 
 def start(db: sqlite3.Connection, decision_id: int) -> dict[str, Any] | None:
