@@ -16,6 +16,7 @@ from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from tools.base import Tool
 from tools.delegation_effort import EFFORT_FIELD, admit_effort, create_thread_effort
 from tools.delegation_completion import completion_refusal as _completion_refusal, resolve_child_turn_for_parent
+from tools.delegation_send_context import _queued_result
 
 
 def _clean(value: Any) -> str | None:
@@ -112,27 +113,6 @@ async def read_context(
 
 def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
-
-
-def _queued_result(thread_id: str, result: InboxQueuedInput) -> dict:
-    """Render one durable message-FIFO receipt and any admission hold."""
-    receipt = result.receipt
-    payload = {
-        "ok": True,
-        "status": "queued",
-        "queue_kind": "messages",
-        "thread_id": thread_id,
-        "duplicate": result.duplicate,
-        "queued": {
-            "message_id": receipt.message_id,
-            "queue_order": receipt.input_order,
-            "created_at": receipt.created_at,
-            "delivery_revision": receipt.delivery_revision,
-        },
-    }
-    if result.held_line is not None:
-        payload["held"] = result.held_line
-    return payload
 
 
 def _tool_schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:

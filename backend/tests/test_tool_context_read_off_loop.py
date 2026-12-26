@@ -7,7 +7,9 @@ import threading
 
 import pytest
 
-from tools import delegation, plans, workflow_task_fields
+import tools.delegation as delegation
+import tools.plans as plans
+import tools.workflow_task_fields as workflow_task_fields
 
 _PLAN_UPDATE = (
     plans.PlanUpdateTool,
