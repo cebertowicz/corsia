@@ -673,10 +673,8 @@ def fast_forward_repo(
         raise ValueError(f"missing configured upstream remote {remote!r}")
 
     _revalidate_policy()
-    # No automatic maintenance: its first steps run before it detaches and can use up the
-    # deadline after the download is done (#4611).
     fetched = _run(
-        ["fetch", "--no-auto-maintenance", "--", remote],
+        ["fetch", "--no-auto-maintenance", "--", remote],  # maintenance can outlast the deadline (#4611)
         operation=f"configured upstream fetch from {remote}",
     )
     if fetched.returncode != 0:
