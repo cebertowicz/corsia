@@ -43,6 +43,8 @@ def client(monkeypatch, omlx):  # noqa: F811
         lambda sid: _SERVERS.get(sid),
     )
     monkeypatch.setattr(network_endpoints, "get_active_endpoint", lambda _sid: {"host": "127.0.0.1"})
+    monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
+    monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
     monkeypatch.setattr(key_store_servers, "resolve_server", lambda _sid: KEY)
 
     from api.network_servers import router
@@ -171,7 +173,7 @@ async def test_the_agents_api_tool_says_why_and_the_attempt_is_logged(client, om
     assert answer["status"] == 403
     assert all(words in answer["remedy"] for words in told), answer
     assert omlx.requests == []
-    [line] = [line for line in service_log if "model server setting refused" in line]
+    [line] = [line for line in service_log if "local model change refused" in line]
     assert agent in line and "ns-test" in line and "\n" not in line
     assert repr(next(iter(body))) in line
 

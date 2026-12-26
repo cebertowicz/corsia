@@ -65,6 +65,8 @@ from llm.providers.omlx_lifecycle import (
     warm_cache,
 )
 from llm.providers.omlx_downloads import read_download_task, start_model_download
+from llm.providers.omlx_model_guard import person_only_model, pins
+from llm.providers.omlx_model_names import name_taken
 from llm.providers.omlx_settings import (
     get_model_config,
     get_model_runtime_info,
@@ -114,8 +116,10 @@ __all__ = [
     "update_model_settings",
     "start_model_download",
     "read_download_task",
+    "person_only_model",
     "person_only_model_setting",
     "person_only_setting",
+    "pins",
     "refused_setting",
     "save_global_settings",
     "make_inference_extra_body",

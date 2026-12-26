@@ -19,9 +19,8 @@ from api.network_server_lifecycle import router as network_server_lifecycle_rout
 from api.key_session_guard import audit_key_write, require_person_for_key
 from api.locality_policy_guard import require_person_for_locality
 from api.providers import mask_key
-from api.network_daemon_models import (
-    list_daemon_models, notify_cached_model_unloaded,
-)
+from api.local_model_guard import require_person_for_model
+from api.network_daemon_models import list_daemon_models, notify_cached_model_unloaded
 from llm.network_discovery import notify_cached_model_loaded
 from api.network_server_helpers import (
     _add_omlx_server,
@@ -242,12 +241,12 @@ def _refuse_external(server: dict) -> None:
 
 
 @router.post("/{server_id}/models/load")
-async def load_model(server_id: str, body: ModelBody):
+async def load_model(server_id: str, body: ModelBody, user: dict = Depends(require_user)):
     server = await run_in_db(nd.get_server, server_id)
     if not server:
         raise HTTPException(404, detail="Server not found")
     _refuse_external(server)
-
+    await require_person_for_model(server, body.model, user)
     forget_failure(server_id, body.model)
     cfg = {"server_id": server_id}
     pv = for_provider(server["provider"])

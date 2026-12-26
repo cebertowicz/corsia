@@ -85,7 +85,7 @@ async def _run_flight(model: LocalModel) -> dict:
 
 async def run(report: Callable[..., None], model: LocalModel) -> dict:
     """Complete a Settings download and preserve a separate terminal result."""
-    from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings
+    from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, require_own_name
     from llm.catalog_network_models import discover_network_models
 
     events: list[str] = []
@@ -98,6 +98,7 @@ async def run(report: Callable[..., None], model: LocalModel) -> dict:
     # From here the bytes are on disk: a failure is "downloaded, not listed", never "couldn't download".
     try:
         await note_reachable(server_id)
+        await require_own_name(server_id, model)
         # An applied benchmark owns the one settings PUT and carries CORSIA's
         # required fields first. A missing/offline benchmark falls back to the
         # ordinary per-model writer without treating that best-effort step as a
