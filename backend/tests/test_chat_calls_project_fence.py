@@ -211,10 +211,12 @@ async def test_every_field_of_a_listed_chat_is_a_fact_or_words(two_projects):  #
 async def test_a_chat_with_nothing_written_is_not_shown_as_withheld(two_projects):  # noqa: F811
     _say("beta-agent")
     _running("beta-agent")
+    _write("UPDATE threads SET agent_paths='[]', agent_domains='[]', bootloader_files='[]' WHERE id='beta-agent'")
 
     thread, _turn = await _listed("alpha-lead")
 
     assert [thread[key] for key in ("agent_responsibility", "agent_notes", "switch_error")] == [None] * 3
+    assert [thread[key] for key in ("agent_paths", "agent_domains", "bootloader_files")] == ["[]"] * 3
 
 
 @pytest.mark.asyncio

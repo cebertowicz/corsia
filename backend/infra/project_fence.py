@@ -95,7 +95,8 @@ def withhold(item: dict, line: str | None, *words: str) -> dict:
     """
     if line is None:
         return item
-    return {**item, **{key: [line] if isinstance(item[key], list) else line for key in words if item[key]}}
+    held = [key for key in words if item[key] and item[key] != "[]"]  # a list with nothing in it, stored as text
+    return {**item, **{key: [line] if isinstance(item[key], list) else line for key in held}}
 
 
 def refusal_copy(

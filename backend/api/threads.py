@@ -115,7 +115,7 @@ async def list_threads(token: str, archived: int = 0):
                 item = fence.without_words(project_thread(reader, row), "switch_error", "last_message")
                 for column in _LIST_INTERNAL_COLUMNS:
                     item.pop(column, None)
-                # A chat with a cut keeps its title and what its agent is for, as search_history shows them.
+                # A chat with a cut keeps its title, as search_history shows it, and what its agent is for.
                 item = withhold(item, fence.withheld_line(item["project_id"]), *item.keys() - _LIST_FACTS)
                 item['last_message'] = strip_answer_tags(item['last_message'])
                 item['archived'] = 1 if thread_is_explicitly_archived(row) else 0
