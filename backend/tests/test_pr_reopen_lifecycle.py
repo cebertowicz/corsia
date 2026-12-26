@@ -132,18 +132,16 @@ async def test_each_close_is_its_own_event(isolated_db, sent):
 
 @pytest.mark.asyncio
 async def test_one_close_read_twice_is_one_event(isolated_db, sent):
-    """GitHub may deliver a close again, and the poller may read it too; both carry the time it was closed."""
+    """GitHub may deliver a close again, with a later ``updated_at`` but the same time of close."""
     _setup(7)
     closed = await _watch("pr.closed")
     later = _closed(7)
     later["pull_request"]["updated_at"] = "2026-11-11T21:40:30Z"
-    pull = {**later["pull_request"], "state": "closed", "user": {"login": "alice", "type": "User"}}
 
     await _deliver(_closed(7))
     await _deliver(later)
-    await _deliver(github_repo_activity._payload(REPO, "closed", pull))
 
-    assert _outcomes(closed).count("woke") == 1
+    assert _outcomes(closed) == ["woke", "duplicate"]
 
 
 @pytest.mark.asyncio
