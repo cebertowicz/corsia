@@ -153,13 +153,10 @@ def stage(
 ) -> dict[str, Any]:
     """Check one ``select`` answer for ``entry`` and return what the mark stores.
 
-    It only reads. It judges links and can start Git, so it runs before the write that
-    stores its result opens; ``record_flags`` belongs to that write.
-
-    ``require`` names the one destination kind an in-turn ``place`` verdict
-    takes (``proposal`` or ``trial``) and refuses an answer that maps elsewhere.
-    A trial answer also stores ``hold``: why it will be captured rather than
-    offered, or None.
+    It only reads, but can start Git: call it before the write that stores its answer opens.
+    ``require`` names the one destination kind an in-turn ``place`` verdict takes (``proposal``
+    or ``trial``) and refuses an answer that maps elsewhere. A trial answer also stores
+    ``hold``: why it will be captured rather than offered, or None.
 
     Raises ``ContinuityError`` with the reason the fork must correct, including
     a proposal's text or rationale that the worker's name screen would refuse,
