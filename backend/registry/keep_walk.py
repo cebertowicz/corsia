@@ -11,6 +11,8 @@ from typing import NamedTuple
 
 _MARKER = ".corsia-keep"
 _REPOSITORY = ".git"
+#: What a repository's own folder holds; a bare clone is only that folder, under any name.
+_REPOSITORY_ITEMS = frozenset({"HEAD", "objects", "refs"})
 #: The file that marks a package cache: what is below its folder can be downloaded again.
 _CACHE_TAG = "CACHEDIR.TAG"
 
@@ -109,7 +111,9 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> Ent
     markers = [times[parts] for parts, info in found.items()
                if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
-    repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY]
+    repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY
+                    or (parts and parts[-1] == "HEAD"
+                        and all((*parts[:-1], item) in found for item in _REPOSITORY_ITEMS))]
     caches = {parts[:-1] for parts, info in found.items()
               if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)}
     return EntryFacts(max(times.values()), max(markers, default=None),
@@ -129,6 +133,8 @@ def entry_facts(entry: Path) -> EntryFacts:
     caches: set[tuple[str, ...]] = set()
     if stat.S_ISDIR(info.st_mode):
         for root, directories, files in os.walk(entry, followlinks=False, onerror=_raise):
+            if _REPOSITORY_ITEMS.issubset((*directories, *files)):
+                repositories.append(Path(root).relative_to(entry).parts)
             for name in (*directories, *files):
                 item = os.lstat(os.path.join(root, name))
                 changed = _entry_time(item)

@@ -11,8 +11,9 @@ from typing import NamedTuple
 
 from infra.passive_digest import NOTE_LINE_LIMIT
 
-#: Approved file keep and cleanup design, project owner's decision 2026-12-01: a note names at most 5 files and
-#: counts the rest. That design says nothing of project names; naming at most 5 of those too is this code's own choice.
+#: Approved file keep and cleanup design, project owner's decision 2026-12-01: the note on files about to leave names
+#: at most 5 and counts the rest. The CORSIA agent's report names as many as fit in one line of its digest.
+#: That design says nothing of project names; naming at most 5 of those is this code's own choice.
 NAMED_MAX = 5
 KEEP_ACTION = (
     "Keep only what you or a later step still needs, by calling keep_file with its path exactly as quoted here. "
@@ -167,8 +168,9 @@ def _summary(night, names, counted, unchecked, withheld, omitted) -> str | None:
     if count := withheld["wanted"].total():
         lines.append(_still_needed(count, _not_named(withheld["wanted"])))
     if count := counted["wanted"]:
-        lines.append(f"{_entries(count)} it moved aside on earlier nights and still needed, already named, "
-                     f"{_was(count)} still there.")
+        are, them = ("is", "it") if count == 1 else ("are", "them")
+        lines.append(f"{_entries(count)} it moved aside on earlier nights, already named, "
+                     f"{are} still there and still needed: don't delete {them}.")
     if stuck:
         lines.append(f"It could not remove {_entries(len(stuck))}: "
                      f"{', '.join(quoted(path) for path, _ in stuck)}.")

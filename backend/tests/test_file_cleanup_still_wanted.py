@@ -88,7 +88,8 @@ def test_the_two_kinds_stay_apart_in_the_night_its_names_and_its_health_record(
 
         run.run_once(db, NOW + DAY)
         note = notes(db)[-1]
-        assert "1 entry it moved aside on earlier nights and still needed, already named, was still there." in note
+        assert ("1 entry it moved aside on earlier nights, already named, is still there and still needed: "
+                "don't delete it.") in note
         assert "1 entry it could not remove on earlier nights, already named, was still there." in note
         assert str(wanted) not in note and str(left) not in note
     finally:
