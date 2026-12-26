@@ -199,7 +199,7 @@
     "backend/core/thread_lifecycle_trims.py::_trim_working_tmp": 15,
     "backend/core/thread_warm.py::_run_warm_with_progress": 15,
     "backend/core/thread_warm.py::await_thread_warm": 16,
-    "backend/core/tool_lineage.py::_resolve_tool_owner": 26,
+    "backend/core/tool_lineage.py::_resolve_tool_owner": 24,
     "backend/core/tool_result_binding.py::_ranked_echo_matches": 16,
     "backend/core/tool_result_projection.py::resolve_tool_result_page": 16,
     "backend/core/tool_result_projection.py::resolve_tool_result_reference": 19,
