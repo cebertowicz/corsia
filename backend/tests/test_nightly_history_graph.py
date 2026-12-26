@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 
 import pytest
@@ -73,7 +74,7 @@ async def test_history_off_skips_and_git_failure_is_logged(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_graph_timeout_is_a_warning_and_next_write_succeeds(tmp_path, monkeypatch):
-    """Stop real Git and recover; this does not prove Git held the lock when stopped."""
+    """The stopped child stands in for Git, which can miss a SIGTERM sent just as it starts; the next write is real Git."""
     from infra import config
     from jobs import history_graph
 
@@ -87,11 +88,15 @@ async def test_graph_timeout_is_a_warning_and_next_write_succeeds(tmp_path, monk
     waited = []
 
     class TimeoutGraph(popen):
+        def __init__(self, args, **kwargs):
+            self.is_graph = "commit-graph" in args
+            super().__init__(["sleep", "60"] if self.is_graph else args, **kwargs)
+
         def communicate(self, *args, **kwargs):
-            if "commit-graph" in self.args and kwargs.get("timeout") != 5:
+            if self.is_graph and kwargs.get("timeout") != 5:
                 raise subprocess.TimeoutExpired(self.args, kwargs["timeout"])
             result = super().communicate(*args, **kwargs)
-            if "commit-graph" in self.args:
+            if self.is_graph:
                 waited.append(self.returncode)
             return result
 
@@ -107,9 +112,9 @@ async def test_graph_timeout_is_a_warning_and_next_write_succeeds(tmp_path, monk
     finally:
         logger.remove(sink)
     assert any(r["level"].name == "WARNING" and "outcome=stopped at bound commits=1 filters=unknown elapsed_ms=" in r["message"] for r in records)
-    assert len(stopped) == 1 and len(waited) == 1 and waited[0] is not None
+    assert len(stopped) == 1 and waited == [-signal.SIGTERM]
     graph_dir = repo / ".git/objects/info/commit-graphs"
-    assert not (graph_dir / "commit-graph-chain.lock").exists()
+    assert not (graph_dir / "commit-graph-chain").exists()
     monkeypatch.setattr(history_graph.subprocess, "Popen", popen)
     await history_graph.update_history_graph()
     assert (graph_dir / "commit-graph-chain").exists()
