@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi import WebSocketDisconnect
 
-from host_access import browser_cdp, browser_pane, browser_pane_state, browser_session_commands
+from host_access import browser_cdp, browser_cdp_targets, browser_pane, browser_pane_state, browser_session_commands
 from tools import browser, browser_actions
 from ws import browser_pane_input, browser_stream
 
@@ -137,7 +137,7 @@ def _page(method, target):
 @pytest.mark.parametrize('replayed', [False, True])
 async def test_the_page_a_site_clear_reads_in_chromes_settings_is_no_tab(monkeypatch, replayed):
     opened = {'method': 'Target.targetCreated', 'params': {'targetInfo': {
-        'type': 'page', 'targetId': 'settings', 'url': 'chrome://settings/content'}}}
+        'type': 'page', 'targetId': 'settings', 'url': browser_cdp_targets.SETTINGS_PAGE}}}
     pages, answered = [{'first'}], {'id': 1, 'result': {}}
     assert await _watch(monkeypatch, [
         _page('Target.targetCreated', 'first'), *([opened, answered] if replayed else [answered, opened]),
