@@ -311,7 +311,7 @@
 				{notifications}
 				taskCount={todayCount}
 				today={placing.today}
-				still={hold.still}
+				readMotion={hold.motion}
 				onSetAside={(item, choice) => { hold.own(item.key); return placing.choose(item, choice); }}
 				onFinish={(item, action) => { hold.own(item.key); return finish(item, action); }}
 				notificationCount={store.queue?.notifications.count ?? 0}

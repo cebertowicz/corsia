@@ -43,7 +43,7 @@ export function createRowAside(options: {
 	 * An act on a row: once the list is read again, a row that left its section hands focus to the row that took its
 	 * place (the next, else the one before, else the Later toggle). After the last row, the list keeps it: the toggle is
 	 * still drawn while that row plays its exit, then goes with it. A row that stayed (a refusal, or a day already past)
-	 * keeps focus. The open row is the view's to move on from, as after answering it.
+	 * keeps focus. The open row is the view's to move on from, as after answering it, except back in Today, where it stays open.
 	 */
 	async function act(item: ActivityQueueItem, run: () => void | Promise<void>, stays: string, back = false) {
 		options.onMotion();
@@ -62,7 +62,7 @@ export function createRowAside(options: {
 			rowOf(key)?.querySelector<HTMLElement>(stays)?.focus();
 			return;
 		}
-		if (wasOpen) return;
+		if (wasOpen && !back) return;
 		if (options.tasks().length === 0) { options.focusList(); return; }
 		const target = (nextId ? document.getElementById(nextId)?.querySelector<HTMLElement>('[data-activity-row]') : null)
 			?? options.list()?.querySelector<HTMLElement>('.later-group button');

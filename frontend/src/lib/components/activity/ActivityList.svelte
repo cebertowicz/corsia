@@ -13,7 +13,7 @@
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
 	import { finishOf, type FinishAction } from './activityFinish';
-	import type { StillRows } from './listHold';
+	import type { ReadMotion } from './listHold';
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
@@ -37,7 +37,7 @@
 		failure = null,
 		stale = false,
 		today = () => '',
-		still,
+		readMotion,
 		onSetAside = () => {},
 		onFinish = () => {},
 		onTab,
@@ -67,8 +67,8 @@
 		stale?: boolean;
 		/** The person's day now, `YYYY-MM-DD` in their zone. */
 		today?: () => string;
-		/** Rows above the one the list holds in place: they come and go without motion. */
-		still?: StillRows;
+		/** How the rows a read changes come and go (`listHold`). */
+		readMotion?: ReadMotion;
 		/** Sends a move; settles once the list has been read again. */
 		onSetAside?: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
 		onFinish?: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
@@ -84,7 +84,7 @@
 	// Your tasks splits into Today and a folded Later group; the server's order holds inside each.
 	const laterRows = $derived(tab === 'tasks' ? tasks.filter(isLater) : []);
 	const todayRows = $derived(tab === 'tasks' ? tasks.filter((item) => !isLater(item)) : notifications);
-	/** Motion plays only for what the person does, never for the first draw. */
+	/** Motion plays for what the person does and for a read that changes the drawn list, never for the first draw. */
 	let motion = $state(false);
 	/** The day the rows' reasons are worded from, taken again with every read. */
 	const day = $derived.by(() => { void tasks; return today(); });
@@ -227,8 +227,8 @@
 		class:open
 		id={idOf(item.key)}
 		data-key={item.key}
-		in:blockSlot|global={{ off: !motion || tab !== 'tasks', still: (later && index >= LATER_MOVING) || still?.in.has(item.key) }}
-		out:blockSlot|global={{ off: !motion || tab !== 'tasks', still: (later && index >= LATER_MOVING) || still?.out.has(item.key) }}
+		in:blockSlot|global={{ off: !(motion || readMotion?.live) || tab !== 'tasks', still: (later && index >= LATER_MOVING) || readMotion?.hidden.has(item.key) }}
+		out:blockSlot|global={{ off: !(motion || readMotion?.live) || tab !== 'tasks', still: (later && index >= LATER_MOVING) || readMotion?.hidden.has(item.key) }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}

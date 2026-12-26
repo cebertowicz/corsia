@@ -43,6 +43,12 @@ describe('a row’s reason and due mark', () => {
 			.toBe('Set aside by CORSIA Conductor: Lower than the release items.');
 		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Waits on the logo', name: 'CORSIA Conductor', date: '2026-12-21' }), TODAY))
 			.toBe('Set aside by CORSIA Conductor until Monday: Waits on the logo');
+		// A long name gives up its middle words, never the day or the reason.
+		const name = 'Harbor Bakery Operations and Wholesale Coordination Lead';
+		expect(reasonLine(row({ by: 'lead', reason: 'lead_later', name, date: '2026-12-21', note: 'Waits on the logo' }), TODAY))
+			.toBe('Set aside by Harbor Bakery … Lead until Monday: Waits on the logo');
+		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: `${name}: waits on the release` }), TODAY))
+			.toBe('Set aside by Harbor Bakery … Lead: waits on the release');
 		expect(reasonLine(row(null), TODAY)).toBe('Set aside');
 	});
 	it('says on an open Today row who brought it forward, and otherwise why it is ranked there', () => {

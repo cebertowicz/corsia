@@ -1,4 +1,5 @@
 import type { ActivityPlace, ActivityQueueItem } from '$lib/api/activityQueue';
+import { shortenMiddle } from '$lib/browserSaveOfferText';
 
 /**
  * Where an item sits in Your tasks and what its row says about it, from the read's placement fields. Days are
@@ -63,6 +64,9 @@ export function dueMark(item: ActivityQueueItem): string | null {
 	return `Overdue ${days} ${days === 1 ? 'day' : 'days'}`;
 }
 
+/** An agent's name in a reason: a long one gives up its middle words, so the day and the reason still show in two lines. */
+const agentName = (name: string) => shortenMiddle(name, 28).replace(/\s\S*…\S*\s/, ' … ');
+
 /**
  * A Later row's reason, under its title: "Set aside by you", "Set aside by you until Monday", "Due Monday",
  * "Set aside by Ecosystem: waiting on the release", "Set aside by CORSIA Conductor: <the lead's reason>",
@@ -75,16 +79,16 @@ export function reasonLine(item: ActivityQueueItem, today: string): string {
 	if (!why) return 'Set aside';
 	if (why.by === 'person') return why.reason === 'until' && why.date ? `Set aside by you until ${dayWord(why.date, today)}` : 'Set aside by you';
 	if (why.by === 'asker') return why.date ? `Due ${dayWord(why.date, today)}` : 'Set aside';
-	if (why.by === 'agent') return why.note ? `Set aside by ${why.note}` : 'Set aside';
+	if (why.by === 'agent') return why.note ? `Set aside by ${why.note.replace(/^[^:]+/, agentName)}` : 'Set aside';
 	if (why.by !== 'lead' || !why.name) return 'Set aside';
 	const until = why.date ? ` until ${dayWord(why.date, today)}` : '';
-	return `Set aside by ${why.name}${until}${why.note ? `: ${why.note}` : ''}`;
+	return `Set aside by ${agentName(why.name)}${until}${why.note ? `: ${why.note}` : ''}`;
 }
 
 /** Why an open Today row is there: "Brought forward by <lead>: <its reason>" for an item its asker dated ahead, else its rank's reason. */
 export function whyHere(item: ActivityQueueItem): string {
 	const why = item.place_reason;
-	if (why?.reason === 'pulled_up' && why.name && why.note) return `Brought forward by ${why.name}: ${why.note}`;
+	if (why?.reason === 'pulled_up' && why.name && why.note) return `Brought forward by ${agentName(why.name)}: ${why.note}`;
 	return item.rank ? `Why it’s here: ${item.rank.reason}` : 'Not ranked yet';
 }
 

@@ -494,7 +494,13 @@ describe('The person’s place while the lead moves rows', () => {
 		const gone = served.filter((item) => keys.includes(item.key)).map((item) => later(item, { by: 'person', reason: 'set_aside' }));
 		served = [...served.filter((item) => !keys.includes(item.key)), ...gone];
 	};
-	const push = async () => { listeners.get('activity_places_changed')!(); await settle(); };
+	/** The place is held frame by frame while rows leave, so a push is over a few frames after the read. */
+	const push = async () => {
+		listeners.get('activity_places_changed')!();
+		await settle();
+		for (let n = 0; n < 6; n += 1) await new Promise((done) => requestAnimationFrame(done));
+		await settle();
+	};
 
 	/** jsdom lays nothing out: every row is 64 px tall, in a view that shows four. */
 	beforeEach(() => {
@@ -565,7 +571,102 @@ describe('The person’s place while the lead moves rows', () => {
 		expect(topOf('task:n9')).toBe(2 * ROW);
 	});
 
-	it('moves rows below the held one with motion, and rows above it without', async () => {
+	it('moves every row in sight with motion, the ones above the open row too, before the person has done anything', async () => {
+		render();
+		await settle();
+		rows()[8].click();
+		await settle();
+		const list = host.querySelector<HTMLElement>('.list-scroll')!;
+		list.scrollTop = 6 * ROW;
+		moved = [];
+		toLater('task:n1', 'task:n7');
+		await push();
+		expect([...new Set(moved)]).toEqual(['task:n7']);
+		await settle();
+		expect(topOf('task:n8')).toBe(2 * ROW);
+	});
+
+	it('keeps focus in the list when the focused row is set aside, on the row that takes its place', async () => {
+		render();
+		await settle();
+		rows()[2].click();
+		rows()[2].focus();
+		await settle();
+		toLater('task:n2');
+		await push();
+		await settle();
+		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n3');
+	});
+
+	it('keeps focus on the same item when Later is open and draws it there', async () => {
+		render();
+		await settle();
+		await useTheList();
+		laterToggle()!.click();
+		await settle();
+		rows()[2].focus();
+		toLater('task:n2');
+		await push();
+		await settle();
+		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n2');
+	});
+
+	it('keeps focus in the list when the row whose menu is open is set aside', async () => {
+		render();
+		await settle();
+		asideOf('Ask 2').click();
+		await settle();
+		expect(menuItem('tomorrow')).not.toBeNull();
+		menuItem('tomorrow')!.focus();
+		toLater('task:n2');
+		await push();
+		expect(menuItem('tomorrow')).toBeNull();
+		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n3');
+	});
+
+	it('keeps focus on the open item after Back to Today', async () => {
+		toLater('task:n2');
+		render();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		keyed('task:n2')!.querySelector<HTMLElement>('[data-activity-row]')!.click();
+		await settle();
+		asideOf('Ask 2').click();
+		await settle();
+		moveAnswer = () => { served = many(); return respond(200, { key: 'task:n2', replaced: { person_place: 'later', person_until: null, person_set_at: SERVER_NOW } }); };
+		menuItem('today')!.click();
+		await push();
+		expect(openRow()?.closest('li')?.dataset.key).toBe('task:n2');
+		expect(document.activeElement).toBe(openRow());
+	});
+
+	it('stops holding the place once the person scrolls', async () => {
+		render();
+		await settle();
+		const list = host.querySelector<HTMLElement>('.list-scroll')!;
+		list.scrollTop = 6 * ROW;
+		toLater('task:n7');
+		listeners.get('activity_places_changed')!();
+		await settle();
+		list.dispatchEvent(new Event('wheel'));
+		list.scrollTop = 2 * ROW;
+		for (let n = 0; n < 6; n += 1) await new Promise((done) => requestAnimationFrame(done));
+		expect(list.scrollTop).toBe(2 * ROW);
+	});
+
+	it('leaves focus alone when it is elsewhere', async () => {
+		render();
+		await settle();
+		const tab = host.querySelector<HTMLElement>('[role="tab"]')!;
+		tab.focus();
+		toLater('task:n0');
+		await push();
+		await settle();
+		expect(document.activeElement).toBe(tab);
+	});
+
+	it('moves rows below the held one with motion, and rows out of sight above it without', async () => {
 		render();
 		await settle();
 		await useTheList();
