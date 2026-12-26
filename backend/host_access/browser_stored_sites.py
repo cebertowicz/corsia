@@ -18,7 +18,10 @@ from urllib.parse import urlsplit
 from host_access.browser_domain import registrable_domain, url_domain
 
 # The cut to the site's own domain happens in the page, so the other sites' names stay there.
+# Chrome loads its record of saved databases (IndexedDB) when something first uses one after it starts, and until then its
+# list leaves them all out. The page asking for its own databases, of which it has none, is such a use.
 _LIST = """(async () => {
+  await indexedDB.databases();
   const cr = await import('chrome://resources/js/cr.js');
   const listed = new Promise(done => cr.addWebUiListener('onStorageListFetched', done));
   await cr.sendWithPromise('getAllSites');

@@ -32,6 +32,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     not (NATIVE_JOB or MAC_JOB), reason="native browser job, or the macOS integration job with Chrome installed",
 )]
 SAVE = "localStorage.setItem('mark', 'yes')"
+SAVE_DATABASE = """new Promise((done, failed) => { const asked = indexedDB.open('mark', 1); asked.onerror = failed;
+    asked.onsuccess = () => { asked.result.close(); done('yes') } })"""
+READ_DATABASE = "indexedDB.databases().then(all => all.length ? 'yes' : 'null')"
 
 
 @contextmanager
@@ -63,20 +66,31 @@ class Site:
                  if row["targetId"] in inside and row["url"].startswith(address)]
         return found[0] if found else None
 
-    async def show(self, address):
-        """Open the page around the frame at the address; what the site's frame then finds saved, and the other site's."""
+    async def _finds(self, frame, asking):
+        if asking is None:
+            return await evaluate(self.browser, frame, READ_MARK)
+        await evaluate(self.browser, frame, f"void ({asking}).then(found => {{ answer = found }}, () => {{ answer = 'failed' }})")
+
+        async def answered():
+            return await evaluate(self.browser, frame, "window.answer !== undefined")
+        await until(answered, True)
+        return await evaluate(self.browser, frame, "answer")
+
+    async def show(self, address, asking=None):
+        """Open the page around the frame at the address; what the site's frame then finds saved, and the other site's.
+        With ``asking``, what that script answers in each of the two frames instead."""
         page = await open_page(self.browser, f"{self.top}/around?elsewhere", 1)
         other = await self._frame(page, self.other)
         if address == self.signs_in:
             await evaluate(self.browser, other, SAVE)
-        others = await evaluate(self.browser, other, READ_MARK)
+        others = await self._finds(other, asking)
         await evaluate(self.browser, page, f"void (document.querySelector('iframe').src = '{address}')")
 
         async def loaded():
             frame = await self._frame(page, f"{self.site}/account")
             return frame is not None and await evaluate(self.browser, frame, "document.readyState") == "complete"
         await until(loaded, True)
-        mine = await evaluate(self.browser, await self._frame(page, f"{self.site}/account"), READ_MARK)
+        mine = await self._finds(await self._frame(page, f"{self.site}/account"), asking)
         await self.browser.call("Target.closeTarget", targetId=page)
 
         async def still_open():
@@ -135,6 +149,27 @@ async def test_a_restart_keeps_what_was_saved_and_the_clear_after_it_deletes_it(
                 await cleanup.clear_running(owner(item), str(profile), "127.0.0.1", "revoked")
             assert _said(reset_records) == (["cleared"], ["watched"])
             assert await site.show(site.only_reads) == ("null", "yes")
+
+
+@pytest.mark.parametrize("how", ["running", "at launch"])
+async def test_a_database_saved_before_a_restart_is_deleted_with_no_page_opened_since(tmp_path, reset_records, how):  # noqa: F811
+    """Chrome leaves databases out of its list until something in the browser has used one: here nothing has."""
+    profile = tmp_path / "chrome-profile"
+    with _pages() as port:
+        async with _chrome(tmp_path, profile, 1, site_profile=str(profile)) as (_, browser):
+            site = Site(browser, port, own_page=False)
+            assert await site.show(site.only_reads, SAVE_DATABASE) == ("yes", "yes")
+            assert await site.show(site.only_reads, READ_DATABASE) == ("yes", "yes")
+        if how == "at launch":
+            records.end(str(profile), site.site)
+        async with _chrome(tmp_path, profile, 2, site_profile=str(profile)) as (chrome, browser):
+            site, item = Site(browser, port, own_page=False), _session(profile, chrome)
+            await cleanup.recover_launch(item)
+            if how == "running":
+                records.end(str(profile), site.site)
+                await cleanup.clear_running(owner(item), str(profile), "127.0.0.1", "revoked")
+            assert _said(reset_records) == (["cleared"], ["watched"])
+            assert await site.show(site.only_reads, READ_DATABASE) == ("null", "yes")
 
 
 async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset_records, monkeypatch):  # noqa: F811
