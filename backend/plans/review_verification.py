@@ -8,6 +8,10 @@ import plans.service as service
 from plans import node_states, node_waits, open_descendants
 
 _ACCEPTED_SQL = ",".join(f"'{state}'" for state in sorted(service._ACCEPTED_STATES))
+_UNSETTLED_REFUSED = (
+    "acceptance requires all child work to be settled: mark done or close what is "
+    "open, archive what failed"
+)
 _RUN_COMPLETED = "The run completed: every required step was done."
 
 
@@ -97,7 +101,7 @@ def _require_children_settled(connection, node) -> None:
             return
     unsettled = _walk_unsettled(connection, node)
     if unsettled:
-        raise service.PlanError(archival._naming("acceptance requires all child work to be settled", unsettled))
+        raise service.PlanError(archival._naming(_UNSETTLED_REFUSED, unsettled))
 
 
 def _walk_unsettled(connection, node) -> list[str]:

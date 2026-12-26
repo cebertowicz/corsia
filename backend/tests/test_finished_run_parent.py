@@ -15,7 +15,7 @@ from tests.test_workflow_runs import Run, SHIP_BODY
 
 pytestmark = pytest.mark.asyncio
 
-REFUSED = "acceptance requires all child work to be settled: "
+REFUSED = "mark done or close what is open, archive what failed: "
 
 
 def _task(title, parent):
@@ -93,6 +93,10 @@ async def test_a_failed_run_still_blocks_and_the_refusal_names_the_failed_step(i
     refused = await _finish(run, parent)
 
     assert isinstance(refused, str) and f"{REFUSED}{draft}, {phase}" in refused, refused
+    for operation, node, extra in (("archive_node", draft, {}), ("close_node", phase, {"reason": "Not needed"})):
+        settled = await run.update(operation, _args(run, node, **extra))
+        assert not isinstance(settled, str), settled
+    assert not isinstance(await _finish(run, parent), str)
 
 
 async def test_a_run_that_failed_on_a_closed_step_still_blocks(isolated_db, tmp_path, monkeypatch):
