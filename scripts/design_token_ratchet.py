@@ -125,7 +125,7 @@ def main(argv: list[str]) -> int:
     if set(argv) - {"--update-baseline", "--report"}:
         raise SystemExit("usage: design_token_ratchet.py [--update-baseline] [--report]")
     if not _BASELINE.exists():
-        raise SystemExit(f"{_BASELINE} is missing; restore the committed file (git restore quality/design-token-ratchet.json)")
+        raise SystemExit(f"{_BASELINE} is missing; restore it from the last commit that has it")
     findings = scan(_ROOT)
     measured = counts(findings)
     baseline = load(_BASELINE)

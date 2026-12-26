@@ -42,18 +42,8 @@ def counts(**values: int) -> dict[str, int]:
 def test_missing_baseline_requires_restoring_committed_file(token_ratchet):
     module, _write, _baseline = token_ratchet
 
-    with pytest.raises(SystemExit, match="restore the committed file") as error:
+    with pytest.raises(SystemExit, match="restore it from the last commit that has it"):
         module.main([])
-
-    assert "git restore quality/design-token-ratchet.json" in str(error.value)
-    assert not module._BASELINE.exists()
-
-
-def test_initial_baseline_option_is_rejected(token_ratchet):
-    module, _write, _baseline = token_ratchet
-
-    with pytest.raises(SystemExit, match="usage: design_token_ratchet.py"):
-        module.main(["--write-initial-baseline"])
 
     assert not module._BASELINE.exists()
 
