@@ -18,7 +18,7 @@ from doceditor.comment_actions import SUGGESTION_REASON_MAX_CHARS, CommentAction
 from doceditor.comment_action_errors import decision_only_error, not_active_message
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError, validate_client_id
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import authenticate_async, may_access_artifact
+from infra.auth import RequestToken, authenticate_async, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -142,7 +142,7 @@ def _validate_create_shape(body: AgentCommentCreate) -> None:
 
 
 @router.post("/comments")
-async def create_agent_comment(token: str, body: AgentCommentCreate):
+async def create_agent_comment(token: RequestToken, body: AgentCommentCreate):
     """Author a doc comment as an agent thread (top / reply / review)."""
     user = await authenticate_async(token)
     if not user:
@@ -221,7 +221,7 @@ class AgentFeedbackAction(BaseModel):
 
 
 @router.post("/feedback/{action}")
-async def agent_feedback_action(action: str, token: str, body: AgentFeedbackAction):
+async def agent_feedback_action(action: str, token: RequestToken, body: AgentFeedbackAction):
     """Submit or retry one agent's feedback batches for a registered document."""
     if action not in {"submit", "retry"}:
         raise HTTPException(404, "Unknown feedback action")
@@ -294,7 +294,7 @@ class AgentCommentPatch(BaseModel):
 
 
 @router.patch("/comments/{comment_id}")
-async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPatch):
+async def patch_agent_comment(comment_id: str, token: RequestToken, body: AgentCommentPatch):
     """Resolve / ack / edit a comment as an agent thread (mirrors PATCH
     /api/comments/{id})."""
     user = await authenticate_async(token)

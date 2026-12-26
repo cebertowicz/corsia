@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
 from api.locality_refusal import agent_locality_refused_response
-from infra.auth import authenticate_async
+from infra.auth import RequestToken, authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.local_only import LocalityRefused
@@ -116,7 +116,7 @@ def _committed_response(thread_id: str, outcome: ModelSwitchOutcome) -> dict:
 
 
 @router.post("/threads/{thread_id}/set-model")
-async def set_thread_model(thread_id: str, token: str, body: dict):
+async def set_thread_model(thread_id: str, token: RequestToken, body: dict):
     """Switch one owned task to an explicit dispatchable model."""
     user = await authenticate_async(token)
     if not user:
