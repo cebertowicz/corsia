@@ -203,7 +203,6 @@ async def test_send_and_collect_preserves_failures_and_excludes_foreign_turns(ca
         assert frame_types(frames) == ["error"]
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp_path):
     """Exercise HTTP/WS, restart recovery, real registration, and the real tool registry."""
@@ -238,7 +237,6 @@ async def test_first_tools_in_existing_and_fresh_conversations_after_restart(tmp
         await asyncio.to_thread(backend.stop)
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_unmatched_tool_receipts_fail_visibly_after_restart(tmp_path, monkeypatch):
     """The real transport exit persists a failure and releases both conversations."""
@@ -262,7 +260,6 @@ async def test_unmatched_tool_receipts_fail_visibly_after_restart(tmp_path, monk
         await asyncio.to_thread(backend.stop)
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_post_failure_probe_receipt_is_not_held_to_the_stale_budget(tmp_path, monkeypatch):
     """A genuinely delayed-but-real probe receipt must not inherit the

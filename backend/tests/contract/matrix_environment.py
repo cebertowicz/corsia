@@ -1,8 +1,9 @@
 """Fail-closed, inference-free subprocess environment for the contract matrix.
 
-The supported integration runner is macOS. Seatbelt restrictions are inherited
-by subprocesses, unlike a Python socket mock. Only the exact synthetic fixture
-port is reachable; other loopback services are excluded too.
+Seatbelt (macOS) and Landlock (Linux) restrictions are inherited by subprocesses,
+unlike a Python socket mock. On macOS only the exact loopback fixture endpoint is
+reachable. On Linux TCP is limited to the fixture port number. Either way, other
+loopback TCP services are excluded too.
 """
 
 from __future__ import annotations
@@ -40,11 +41,14 @@ def isolated_environment(root: Path, workspace: Path, state: Path) -> dict[str, 
 
 def guarded_command(arguments: list[str], fixture_port: int) -> list[str]:
     """Deny network access before Python/app imports and in every descendant."""
-    sandbox = Path("/usr/bin/sandbox-exec")
-    if sys.platform != "darwin" or not sandbox.is_file():
-        raise RuntimeError("Contract matrix requires macOS sandbox-exec; refusing unguarded inference")
     if not 1 <= fixture_port <= 65535:
         raise ValueError("Contract matrix requires an allocated fixture port")
+    if sys.platform == "linux":
+        guard = Path(__file__).with_name("linux_network_guard.py")
+        return [sys.executable, str(guard), str(fixture_port), *arguments]
+    sandbox = Path("/usr/bin/sandbox-exec")
+    if sys.platform != "darwin" or not sandbox.is_file():
+        raise RuntimeError("Contract matrix requires macOS sandbox-exec or Linux Landlock; refusing unguarded inference")
     endpoint = f"localhost:{fixture_port}"
     profile = (
         "(version 1)(allow default)(deny network*)"

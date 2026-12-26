@@ -11,7 +11,7 @@ from tests.contract.matrix_input_recovery import (
 )
 from tests.contract.matrix_runner import TOKEN, TurnDriver, assistant_texts, frame_types
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+pytestmark = pytest.mark.asyncio
 
 
 async def test_selected_destination_delivers_retried_refused_input(journeys):
