@@ -137,8 +137,11 @@ class WarnedAgents:
         return self._homes[project]
 
     def _spelled_otherwise(self, name: str) -> bool:
-        """Whether an agent has this id in other capitals: on some volumes this is then that agent's folder."""
-        return self._db.execute("SELECT 1 FROM threads WHERE id=? COLLATE NOCASE", (name,)).fetchone() is not None
+        """Whether an agent has this id in other capitals: on some volumes this is then that agent's folder.
+
+        Agents' ids are made in lower case, so one read by id answers it.
+        """
+        return self._agent(name.lower()) is not None
 
 
 @dataclass(frozen=True)

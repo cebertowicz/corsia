@@ -51,8 +51,8 @@ async def test_a_night_warns_the_parent_which_keeps_the_clone_as_quoted(
 
     [note] = notes(db, AGENT, LEAVING)
     name = text.quoted('The "report" worker')
-    assert note.index("3 files or folders, yours and from 1 agent not active now, were due to leave unless kept") \
-        < note.index(f"From {name}, not active now:") < note.index(text.quoted(str(clone)) + HOLDS) \
+    assert note.index("3 files or folders, yours and from 1 agent not active there now, were due to leave unless kept") \
+        < note.index(f"From {name}, not active there now:") < note.index(text.quoted(str(clone)) + HOLDS) \
         < note.index(text.quoted(str(plain))) < note.index("Yours:") < note.index(text.quoted(str(own)))
     assert note.count(HOLDS) == 1 and note.endswith(KEEP)
     assert not notes(db, "worker", LEAVING) and not notes(db, OWNER, LEAVING)
@@ -62,6 +62,15 @@ async def test_a_night_warns_the_parent_which_keeps_the_clone_as_quoted(
     run.run_once(db, local(due + DAY))
     assert clone.exists() and not plain.exists() and not own.exists()
     assert str(plain) in removals(db) and str(clone) not in removals(db)
+
+
+def test_no_note_is_worded_while_the_database_is_held(db, agent, owner, monkeypatch):
+    thread(db)
+    path = make_file(agent / "working" / "own.txt")
+    held: list[bool] = []
+    just_before(monkeypatch, text, "leaving_note", lambda: held.append(db.in_transaction))
+    settle_night(db, local(newest(path) + 6 * DAY, time(18)))
+    assert held == [False] and text.quoted(str(path)) in notes(db, AGENT, LEAVING)[0]
 
 
 def change(db, thread_id, **columns):
@@ -105,7 +114,7 @@ async def test_a_finished_agent_in_a_local_only_project_is_named_only_to_one_tha
             assert (await _keep(str(path), one, workspace)).startswith("Error")
     if reader:
         [note] = told(db).values()
-        assert text.quoted(str(path)) in note and 'From "Merger model", not active now:' in note
+        assert text.quoted(str(path)) in note and 'From "Merger model", not active there now:' in note
         assert json.loads(await _keep(str(path), reader, workspace))["entry"] == str(path)
 
 
@@ -121,6 +130,8 @@ def test_files_an_agent_left_in_a_project_it_may_no_longer_open_go_to_that_proje
     path = make_file(projects / "secret" / ".threads" / AGENT / "working" / "payroll.txt")
     settle_night(db, local(newest(path) + 6 * DAY, time(18)))
     assert list(told(db)) == (["lead"] if conductor else [])
+    # It is still active, only not there, and its title stays with it.
+    assert all(f'From "{AGENT}", not active there now:' in note for note in told(db).values())
 
 
 def test_a_setting_nobody_can_read_warns_nobody_and_the_night_still_ends(db, workspace, agent, owner, monkeypatch):
@@ -225,14 +236,14 @@ def test_five_are_named_across_all_agents_repositories_first_and_grouped():
              item("w", agent="C", days=2)]
     note = text.leaving_note(NIGHT, items, timezone.utc)
     assert note == (
-        f"File cleanup, night of {NIGHT}: 7 files or folders, yours and from 3 agents not active now, were due to leave "
+        f"File cleanup, night of {NIGHT}: 7 files or folders, yours and from 3 agents not active there now, were due to leave "
         "unless kept (dates are this computer's local dates). "
-        f'From "B", not active now: "/ws/.threads/B/clone"{HOLDS} on or after 2026-12-28; '
+        f'From "B", not active there now: "/ws/.threads/B/clone"{HOLDS} on or after 2026-12-28; '
         '"/ws/.threads/B/y" on or after 2026-12-27. '
         'Yours: "/ws/.threads/me/early" on or after 2026-12-26. '
-        'From "A", not active now: "/ws/.threads/A/x" on or after 2026-12-27. '
-        'From "C", not active now: "/ws/.threads/C/w" on or after 2026-12-28. '
-        'Not named here: 1 more of yours and 1 more from 1 agent not active now, in "/ws/.threads". ' + KEEP)
+        'From "A", not active there now: "/ws/.threads/A/x" on or after 2026-12-27. '
+        'From "C", not active there now: "/ws/.threads/C/w" on or after 2026-12-28. '
+        'Not named here: 1 more of yours and 1 more from 1 agent not active there now, in "/ws/.threads". ' + KEEP)
 
 
 def test_a_long_name_is_cut_and_a_long_path_never_is():
@@ -272,6 +283,6 @@ def test_thousands_of_entries_from_hundreds_of_agents_fit_one_note_read_before_i
 
     note = text.leaving_note(NIGHT, warned.by_reader[AGENT], timezone.utc)
     assert len(note) <= NOTE_LINE_LIMIT and note.count(" on or after ") == 5
-    assert "5000 files or folders, from 300 agents not active now, were due to leave" in note
-    assert f"4995 more from 300 agents not active now, in {text.quoted(str(workspace / '.threads'))}." in note
+    assert "5000 files or folders, from 300 agents not active there now, were due to leave" in note
+    assert f"4995 more from 300 agents not active there now, in {text.quoted(str(workspace / '.threads'))}." in note
     assert note.index(HOLDS) < note.index("item-0000")

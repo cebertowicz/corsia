@@ -260,10 +260,10 @@ async def test_the_corsia_agent_is_not_warned_of_a_local_only_projects_files(
     assert _marks(db) == []
 
 
-async def test_nobody_new_may_keep_when_who_is_warned_cannot_be_read(
+async def test_when_who_is_warned_cannot_be_read_keep_is_refused_and_says_to_check_again(
         db, workspace, corsia, on_the_test_connection, monkeypatch):
     from tools import project_fence
-    from tools.keep_file import NOT_YOURS
+    from tools.keep_file import INVENTORY_UNAVAILABLE
 
     owner, parent, grand = chain(db, "owner", "parent", "grand")
     finish(db, owner, parent)
@@ -274,9 +274,10 @@ async def test_nobody_new_may_keep_when_who_is_warned_cannot_be_read(
 
     with monkeypatch.context() as patch:
         patch.setattr(project_fence, "fence_for_thread", unreadable)
-        assert await _keep(path, grand, workspace) == NOT_YOURS.format(path=str(path))
+        for name in (path, path.with_name("missing.md")):  # The same whether or not the file is there.
+            assert await _keep(name, grand, workspace) == INVENTORY_UNAVAILABLE.format(path=str(name))
     assert _marks(db) == []
-    assert await _keep(path, grand, workspace) != NOT_YOURS.format(path=str(path))  # It can be read again.
+    assert json.loads(await _keep(path, grand, workspace))["entry"] == str(path)  # It can be read again.
 
 
 @pytest.mark.parametrize("gone", ["archived", "paused", "deleted"])
@@ -312,3 +313,15 @@ def test_there_may_be_nobody_to_warn(db, workspace):
     agents = WarnedAgents(db)
     assert agents.agent_for(folder) is not None
     assert agents.agent_for(folder.with_name(owner.upper())) is None
+
+
+def test_a_folder_with_no_agent_is_answered_without_reading_every_thread(db, workspace, corsia):
+    from core.file_cleanup_warned import WarnedAgents
+
+    asked: list[str] = []
+    db.set_trace_callback(asked.append)
+    assert WarnedAgents(db).agent_for(folder_of(workspace, "Nobody")) == corsia
+    db.set_trace_callback(None)
+    plans = [" ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}"))
+             for sql in asked if "FROM threads" in sql]
+    assert plans and not any("SCAN" in plan for plan in plans), plans

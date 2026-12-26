@@ -6,11 +6,10 @@ from collections import Counter
 from collections.abc import Mapping
 import json
 from pathlib import Path
-
-from loguru import logger
+from typing import NamedTuple
 
 from core.file_cleanup_names import CountedOnly
-from core.file_cleanup_state import failure_category, load_state, save_state
+from core.file_cleanup_state import load_state, save_state
 from core.file_cleanup_warned import Warnings
 from infra.passive_changes import REOFFER_UNWRITTEN, append_thread_context_note
 from prompts import file_cleanup_text as text
@@ -23,23 +22,33 @@ _PROBLEMS = "problems"
 _KINDS = ("failures", "stuck", "undeclared")
 
 
-def write_night_notes(db, night: str, result: dict, zone, unnamed: CountedOnly, warned: Warnings) -> None:
+class LeavingNote(NamedTuple):
+    text: str
+    covers_others: bool
+
+
+def leaving_notes(night: str, warned: Warnings, zone) -> dict[str, LeavingNote]:
+    """Each warned agent's note. Thousands of entries take a while to word, so do it before the write opens."""
+    return {reader: LeavingNote(text.leaving_note(night, items, zone), any(item.agent is not None for item in items))
+            for reader, items in sorted(warned.by_reader.items())}
+
+
+def write_night_notes(
+        db, night: str, result: dict, leaving: Mapping[str, LeavingNote], unnamed: CountedOnly, unwarned: int) -> None:
     """Write every note inside the caller's transaction that marks this night noted."""
     from infra.corsia_agent import get_corsia_agent
 
     state = load_state(db)
     agent = get_corsia_agent(db=db)
-    for reader, items in sorted(warned.by_reader.items()):
+    for reader, note in leaving.items():
         append_thread_context_note(
-            db, thread_id=reader,
-            summary=text.leaving_note(night, items, zone),
-            details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True,
-                     _COVERS_OTHERS: any(item.agent is not None for item in items)},
+            db, thread_id=reader, summary=note.text,
+            details={"kind": LEAVING_KIND, "night": night, REOFFER_UNWRITTEN: True, _COVERS_OTHERS: note.covers_others},
         )
     problems = state.setdefault(_PROBLEMS, {kind: {} for kind in _KINDS})
     _observe(problems, night, result)
     if agent:
-        _offer_report(db, agent, problems, night, result, unnamed, warned.unwarned)
+        _offer_report(db, agent, problems, night, result, unnamed, unwarned)
     save_state(db, state)
 
 
