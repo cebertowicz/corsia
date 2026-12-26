@@ -28,7 +28,7 @@ def _mark(db, entry_id: int) -> tuple:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 235
+    assert SCHEMA_VERSION == 236
 
 
 def test_an_upgrade_keeps_an_entrys_placement_answer(tmp_path):

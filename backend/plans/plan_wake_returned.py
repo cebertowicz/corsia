@@ -19,7 +19,7 @@ def notify(
     ``omitted_count`` for the rest -- the child's plan is one read away.
 
     Returns the accepted input's id, or None when the parent could not take
-    it (no model, or nothing left to act on). The harvest is one unit with
+    it (no model, a paused plan, or nothing left to act on). The harvest is one unit with
     this wake: a return the parent cannot take is not harvested yet, and
     waits, whole, for a later sweep.
     """
@@ -29,7 +29,7 @@ def notify(
 
     node = plan_wake._node(db, node_id)
     plan = service._plan_row(db, node["plan_id"])
-    if plan["owner_kind"] != "thread":
+    if plan["owner_kind"] != "thread" or plan["state"] == "paused":
         return None
     leaves = delegation_harvest.return_rows(
         db, child_plan_id, delegation_harvest.attached_since(db, node_id),

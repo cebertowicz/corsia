@@ -464,11 +464,12 @@ pull-request artifact. Overlaps count once. The user's time is cut out,
 whoever armed the wait: user-owned holds, whole-plan pauses (from
 `plan_events`), and a decision on the node while its review step is in
 `review_requested`, up to the step's archiving (the step is found by source
-node through `idx_artifact_identities_decision_source`; its state transitions
-are the history, so a withdrawn or answered decision still counts for the time
-it was open); so is time after settling. Every read is a chunked `IN (...)`
-batch, a fixed count per call. The status read shows a
-node's own `waited_seconds` in the ages of running, review and waiting rows.
+node through `idx_artifact_identities_decision_source`, or, when a send-back
+moved the question to the revision, by the sent-back node's `decision_moved`
+event; its state transitions are the history, so a withdrawn, answered or moved
+decision still counts for the time it was open); so is time after settling.
+Every read is a chunked `IN (...)` batch, a fixed count per call. The status
+read shows a node's own `waited_seconds` in the ages of running, review and waiting rows.
 `plans.public.open_wait_intervals` returns the same intervals per thread,
 unioned over that thread's own plan nodes and clipped to a window, for a run's
 open time (the caller passes descendant threads; there is no delegation walk).

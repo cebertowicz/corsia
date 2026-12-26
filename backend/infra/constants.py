@@ -1,21 +1,9 @@
 """Centralized constants."""
 
-DEFAULT_MEMORY_WINDOW = 250
-
 #: Why a delegator archived its own worker (``delegate_stop``).
 STOPPED_BY_DELEGATOR_REASON = "stopped_by_delegator"
 #: Archive reasons that make a thread unavailable until someone deliberately brings it back.
 EXPLICIT_ARCHIVE_REASONS = ("user", STOPPED_BY_DELEGATOR_REASON)
-HISTORY_LOAD_FRACTION = 0.6
-AVG_TOKENS_QA = 150
-AVG_TOKENS_TOOL_HEAVY = 600
-TOOL_HEAVY_THRESHOLD = 0.4
-WINDOW_MIN = 50
-WINDOW_MAX = 600
-
-PRUNE_PROTECT_COUNT = 15
-PRUNE_MIN_SIZE = 200
-PRUNE_CAP_DEFAULT = 300
 
 GREP_OUTPUT_CHAR_CAP = 20_000
 READ_FILE_OUTPUT_CHAR_CAP = 30_000
