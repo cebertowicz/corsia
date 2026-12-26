@@ -504,6 +504,21 @@ def test_making_room_still_counts_a_named_file_the_agent_can_open(named):
     assert _make_room(named, "own_project", MARK)["room"]["operations"]
 
 
+def test_making_room_reads_the_same_file_it_checked(named, monkeypatch):
+    from infra.continuity_store import ContinuityError
+
+    checked = named.targets["own_project"]
+    monkeypatch.setenv("HOME", str(checked.parent))
+    other = named.workspace / "~" / checked.name
+    other.parent.mkdir()
+    other.write_text("Only the other file says these words.\n", encoding="utf-8")
+    named.targets["home"] = other  # named in the answer as ~/<file>
+
+    assert _make_room(named, "home", MARK)["room"]["operations"]
+    with pytest.raises(ContinuityError, match="cannot apply"):
+        _make_room(named, "home", "Only the other file says these words.")
+
+
 def _aimed(world, target: str, section: str) -> dict:  # noqa: F811
     return _stage(world, _answer(
         "skill_file", trial=TRIAL, target_file=_relative(world, target), target_section=section,
