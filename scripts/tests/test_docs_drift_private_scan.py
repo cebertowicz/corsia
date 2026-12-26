@@ -54,7 +54,8 @@ def _linux_home(rest: str = "") -> str:
 
 
 @pytest.mark.parametrize(
-    "before", ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://"]
+    "before",
+    ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://", r"a\n", r"a\t", r"a\r"],
 )
 def test_linux_home_is_found_where_it_starts_a_path(before):
     assert scan._home_dir_hits(f"{before}{_linux_home('/src/app')}") == [_linux_home()]
@@ -72,6 +73,25 @@ def test_linux_home_placeholders_are_exempt():
     text = "`/home/user/.codex`, `/home/runner/work`, `/home/...`"
 
     assert scan._home_dir_hits(text) == []
+
+
+@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\r"])
+def test_a_written_out_escape_is_not_part_of_the_name(escape):
+    """A placeholder stays exempt before an escape, and a real name still reports."""
+    assert scan._home_dir_hits(f"a{escape}" + "/home/user" + escape) == []
+    assert scan._home_dir_hits('"/Users/user' + escape + '"') == []
+    assert scan._home_dir_hits(f"a{escape}{_linux_home(escape)}") == [_linux_home()]
+    assert scan._home_dir_hits(_not_a_placeholder_home(escape)) == [_not_a_placeholder_home()]
+
+
+@pytest.mark.parametrize("name", [r"\u00e9quinn", r"quinn\u00e9morgan", r"\xe9quinn"])
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_written_out_character_code_is_part_of_the_name(prefix, name):
+    """JSON often writes a letter outside ASCII as a character code."""
+    path = prefix + "/" + name
+
+    assert scan._home_dir_hits(f'"{path}/src/app"') == [path]
+    assert scan._home_dir_hits(path + r"\n") == [path]
 
 
 def test_check_private_names_reads_svg_files(tmp_path):
@@ -230,6 +250,17 @@ def test_check_private_names_skips_internal_names_without_a_file(tmp_path):
 
     assert result.internal_names_skipped_reason is not None
     assert result.internal_name_hits == {}
+
+
+@pytest.mark.parametrize("content", ["", "\n  \n\t\n"])
+def test_check_private_names_says_when_the_internal_names_file_holds_no_names(tmp_path, content):
+    _git_add_all(tmp_path)
+    names_file = tmp_path / "internal-names.txt"
+    names_file.write_text(content, encoding="utf-8")
+
+    result = scan.check_private_names(tmp_path, internal_names_file=names_file, owner_tokens=[])
+
+    assert result.internal_names_skipped_reason == "the internal names file holds no names"
 
 
 def test_check_private_names_uses_a_supplied_internal_names_file(tmp_path):
