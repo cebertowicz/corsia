@@ -34,8 +34,9 @@ def inline_admission(monkeypatch):
 @asynccontextmanager
 async def _unread_pipe_session():
     # A ready, live app-server stand-in that leaves stdin unread until SIGUSR1, then
-    # reads one request and answers it. Use the actual asyncio subprocess transport
-    # so write backpressure is not mocked away.
+    # reads one request, answers it and stays up until it is killed or stdin closes: an exit
+    # makes the reader call the kill that a test asserts never came. Use the actual asyncio
+    # subprocess transport so write backpressure is not mocked away.
     # The signal is blocked before "ready", so one sent any time after it is kept for
     # sigwait. A handler with signal.pause() can lose one that lands just before the pause.
     proc = await asyncio.create_subprocess_exec(
@@ -43,7 +44,8 @@ async def _unread_pipe_session():
         "import json, signal, sys; "
         "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1}); "
         "print('ready', flush=True); signal.sigwait({signal.SIGUSR1}); "
-        "print(json.dumps({'id': json.loads(sys.stdin.readline())['id'], 'result': {}}), flush=True)",
+        "print(json.dumps({'id': json.loads(sys.stdin.readline())['id'], 'result': {}}), flush=True); "
+        "sys.stdin.read()",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
     session = CodexAppServerSession(binary="codex", task=None)
