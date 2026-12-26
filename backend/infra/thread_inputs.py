@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import nullcontext
 
 from core.checkpoint_types import IdleCheckpointReason
 from connections.account_receipts import ReceiptFence, subject_matches_thread
+from connections.fact_memo import fact_reads
 from infra.admission_fence import BEING_DELETED, is_fenced
 from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
@@ -269,7 +271,10 @@ def start_idle_turn(
     lift_account: bool = True,
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
-    with write_transaction(db, scope="start_idle_turn") as connection:
+    # A claim rewrites bindings and holds, not account, catalog or policy facts, except a probe's: claim_probe
+    # writes the usage row (harness_usage.write_release) that get_account and list_accounts return, so no memo.
+    facts = fact_reads() if connection_limit_probe is None else nullcontext()
+    with write_transaction(db, scope="start_idle_turn") as connection, facts:
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None
