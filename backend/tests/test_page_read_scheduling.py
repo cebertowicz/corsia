@@ -42,7 +42,7 @@ async def test_status_and_message_search_bypass_occupied_writer(isolated_db, mon
             assert status["schedule"] == {"automatic": False, "time": "03:00", "tonight_at": None}
             assert "operation" not in status
             result = await asyncio.wait_for(SearchHistoryTool().execute("missing"), 3)
-            assert result == "No messages found matching 'missing'"
+            assert result.splitlines()[0] == "No messages found matching 'missing'"
             from api.system_admin import system_update_outcome_seen
             write = asyncio.create_task(system_update_outcome_seen("missing", user={}))
             await asyncio.sleep(0)

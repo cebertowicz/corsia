@@ -96,7 +96,10 @@ class SearchHistoryTool(Tool):
     def description(self) -> str:
         return (
             "Search message history across threads or within a specific thread.\n\n"
-            "Uses FTS5 keyword matching — every query word must appear in the text.\n"
+            "Uses FTS5 keyword matching — every query word must appear in the text, in any order; "
+            "quotation marks don't make a phrase.\n"
+            "Searches messages and tool results, not tool calls: a call's tool name and arguments never "
+            "match. To find a past call, search for words its result would contain.\n"
             "Use 1-3 precise keywords that would actually appear in the target text.\n"
             "Think like the author, not the searcher. No filler words.\n\n"
             "USE THIS when you need to:\n"

@@ -325,7 +325,11 @@ def format_history_results(
     if not results:
         scope = f" in thread {thread_id}" if thread_id else ""
         source = f" from sender {sender}" if sender else ""
-        return f"No messages found matching '{query}'{scope}{source}"
+        return (
+            f"No messages found matching '{query}'{scope}{source}\n"
+            "Every word must be in one message. This searches messages and tool results, not tool calls "
+            "(a call's tool name and arguments)."
+        )
 
     header = f"Found {len(rows)} message(s)"
     header += f" matching '{query}'"
