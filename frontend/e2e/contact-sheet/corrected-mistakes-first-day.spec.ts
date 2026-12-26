@@ -856,7 +856,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], seeded.outside, true);
 			await openList(page, 'sorted');
 			const line = section(page).locator('.name').filter({ hasText: path.basename(seeded.outside) });
-			await expect(line).toHaveText(`${seeded.outside}, outside this agent’s project`);
+			await expect(line).toHaveText(`${seeded.outside}, which this agent’s chat can’t open`);
 			await expect(line.getByRole('button')).toHaveCount(0);
 			await settle(page);
 			await shot(page, 'file-outside');

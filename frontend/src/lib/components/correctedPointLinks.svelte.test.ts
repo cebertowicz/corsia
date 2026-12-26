@@ -101,7 +101,7 @@ describe('a name under a corrected point', () => {
 	it('is no link, and says why, for a file the agent’s chat may not show', async () => {
 		await listed([point({ about: [], instruction_file: { path: 'standards/letters.md', name: 'letters.md', private: false, outside_project: true } })]);
 		expect(links()).toEqual([]);
-		expect(host.querySelector('li.point')!.textContent).toContain('standards/letters.md, outside this agent’s project');
+		expect(host.querySelector('li.point')!.textContent).toContain('standards/letters.md, which this agent’s chat can’t open');
 	});
 	it('is no link for a file in Local only work', async () => {
 		await listed([point({ about: [], instruction_file: { path: null, name: null, private: true } })]);

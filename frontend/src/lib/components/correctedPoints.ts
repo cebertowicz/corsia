@@ -133,7 +133,7 @@ function aboutLines(about: About[]): Line[] {
 /** A file its agent's chat may not show is no link: the line says why. */
 function fileLine(file: NonNullable<Point['instruction_file']>): Line {
 	if (!file.path) return { text: 'a file in Local only work' };
-	return file.outside_project ? { text: `${named(file.path)}, outside this agent’s project` } : { text: named(file.path), opens: { kind: 'file', path: file.path } };
+	return file.outside_project ? { text: `${named(file.path)}, which this agent’s chat can’t open` } : { text: named(file.path), opens: { kind: 'file', path: file.path } };
 }
 
 /** The labelled lines under a sorted point. */
