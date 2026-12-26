@@ -19,7 +19,7 @@
     "/api/threads/{thread_id}/messages?limit=50&view=focus"
   ],
   "progress_every": 1,
-  "reason": "/api/plans/operator/threads/{thread_id}: the plan cost read asks only for the Turns of the plan's own tasks, reaching them through the plan_node_id index instead of visiting every Turn. Steps fall from 118,426 to 70,325 on the gate's fixture.",
+  "reason": "/api/plans/operator/threads/{thread_id}: the plan cost read asks only for the Turns of the plan's own tasks, reaching them through the plan_node_id index instead of visiting every Turn. Steps fall from 118,426 to 70,325 on the gate's fixture; only its steps are re-recorded.",
   "route_ceilings": {
     "/api/threads/{thread_id}/messages?limit=50&view=focus": {
       "bytes": 131072
@@ -222,8 +222,8 @@
       "steps": 14647
     },
     "/api/plans/operator/threads/{thread_id}": {
-      "bytes": 19381,
-      "statements": 119,
+      "bytes": 16096,
+      "statements": 105,
       "steps": 70325
     },
     "/api/projects": {

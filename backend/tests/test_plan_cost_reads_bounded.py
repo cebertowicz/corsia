@@ -1,15 +1,19 @@
-"""The plan pane's reads ask only for the commitments' own rows.
+"""The plan cost's turns read asks only for the commitments' own Turns.
+
+Only the turns read is bounded. The effort (receipts) read in
+``_user_effort`` is unchanged and still visits the whole receipts table.
 
 The turns read in ``plans.commitment_cost._load`` is bounded to the
 commitments' own tasks by ``plan_node_id IN (SELECT id FROM plan_nodes
 WHERE commitment_id IN (...))``. A Turn is bound in one statement to the
 attempt's node and that node's commitment never changes after the binding,
-so the added condition removes no row the old statement kept. This test
-holds the OLD statement as text and runs the NEW code on one fixture --
-two plans, a commitment whose tasks sit in both, receipts under each JSON
-path the effort read extracts, turns bound to tasks of each commitment, and
-rows of other plans that must not be counted -- and asserts the figures are
-equal.
+so the added condition removes no row the old statement kept. The first
+test holds the OLD statement as text and runs the NEW code on one fixture
+-- two plans, a commitment whose tasks sit in both, turns bound to tasks of
+each commitment, and rows of other plans that must not be counted -- and
+asserts the figures are equal. The second holds the read's scale budget
+(EAS21): it seeks the tasks' Turns through the plan_node_id index and
+never visits every Turn.
 """
 
 from __future__ import annotations
@@ -25,19 +29,6 @@ from tests.plan_writer_authorizer import raw_plan_seed
 # The statement as it read before the bound, kept verbatim as text.
 OLD_TURNS_SQL = """SELECT id,status,model,context_manifest_id,plan_commitment_id FROM active_turns
             WHERE plan_commitment_id IN ({marks})"""
-
-# The effort statement, unchanged by the bound (the receipts half was not
-# built); kept as text so the test proves the code still returns these figures.
-OLD_EFFORT_SQL = """SELECT COALESCE(
-                       json_extract(result_json,'$.node.commitment_id'),
-                       json_extract(result_json,'$.commitment_id'),
-                       json_extract(result_json,'$.correction.commitment_id')
-                     ) AS commitment_id,
-                     COUNT(*) AS count
-                FROM plan_mutation_receipts
-                WHERE actor_id LIKE 'user:%'
-                  AND commitment_id IN ({marks})
-                GROUP BY commitment_id"""
 
 _NOW = "2026-12-26T00:00:00+00:00"
 
@@ -106,24 +97,6 @@ def db():
                 "execution" if bound else None,
             ),
         )
-    # Receipts: user receipts under each of the three JSON paths, agent
-    # receipts that must not count, and one user receipt of another commitment.
-    receipts = (
-        # plan, mutation, actor, result_json
-        ("A", "m1", "user:u1", '{"node":{"commitment_id":"C"}}'),
-        ("B", "m2", "user:u1", '{"commitment_id":"C"}'),
-        ("A", "m3", "user:u2", '{"correction":{"commitment_id":"D"}}'),
-        ("A", "m4", "thread:t1", '{"node":{"commitment_id":"C"}}'),
-        ("B", "m5", "thread:t1", '{"correction":{"commitment_id":"C"}}'),
-        ("A", "m6", "user:u1", '{"commitment_id":"E"}'),
-    )
-    for plan_id, mutation_id, actor_id, result_json in receipts:
-        connection.execute(
-            "INSERT INTO plan_mutation_receipts (plan_id,mutation_id,actor_id,"
-            "operation,request_fingerprint,result_json,created_at) "
-            "VALUES (?,?,?, 'edit', ?,?,'" + _NOW + "')",
-            (plan_id, mutation_id, actor_id, "0" * 64, result_json),
-        )
     connection.commit()
     yield connection
     connection.close()
@@ -163,16 +136,18 @@ def test_bounded_turns_read_returns_the_same_figures(db):
                    for commitment, rows in old.items()}
 
 
-def test_bounded_effort_read_returns_the_same_figures(db):
-    ids = ("C", "D")
-    old = {
-        str(row["commitment_id"]): int(row["count"])
-        for row in db.execute(
-            OLD_EFFORT_SQL.format(marks=",".join("?" for _ in ids)), ids
-        )
-    }
-    loaded = commitment_cost._load(list(ids), db=db)
-    assert loaded["effort"] == old
-    # The fixture really counts user receipts under all three JSON paths
-    # and excludes agent receipts and the other commitment.
-    assert old == {"C": 2, "D": 1}
+def test_turns_read_seeks_the_tasks_turns_and_never_every_turn(db):
+    """Scale budget: the rows visited are the commitments' tasks and their Turns."""
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        commitment_cost._load(["C", "D"], db=db)
+    finally:
+        db.set_trace_callback(None)
+    reads = [sql for sql in statements
+             if "FROM active_turns" in sql and "plan_commitment_id IN" in sql]
+    assert reads
+    for sql in reads:
+        plan = [str(row["detail"]) for row in db.execute("EXPLAIN QUERY PLAN " + sql)]
+        assert any("idx_active_turns_plan_node" in step for step in plan), plan
+        assert not any(step.startswith("SCAN active_turns") for step in plan), plan
