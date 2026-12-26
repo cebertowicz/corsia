@@ -13,7 +13,7 @@ from .config import (
     rule_settings,
     test_path_globs,
 )
-from .findings import Finding
+from .findings import SEVERITY_ERROR, Finding
 from .rules import discover_rules
 from .rules._base import Rule, RuleContext
 
@@ -33,10 +33,10 @@ class Engine:
         repo_root: Path | str | None = None,
         rules: Sequence[Rule] | None = None,
     ) -> "Engine":
-        """Build an engine with merged config and the standard rule set.
+        """Build an engine with the loaded config and the standard rule set.
 
         Args:
-            config: Merged config dict (see `config.load_config`).
+            config: Config dict (see `config.load_config`).
             repo_root: Path to repo root for relativizing file paths.
             rules: Optional override of the rule list (used by tests).
         """
@@ -110,11 +110,11 @@ class Engine:
                                 extra=finding.extra,
                             )
                         findings.append(finding)
-                except Exception as exc:  # noqa: BLE001 — engine must not crash on rule errors
+                except Exception as exc:  # noqa: BLE001 — report it and run the other rules
                     findings.append(
                         Finding(
                             rule_id=rule.id,
-                            severity="warning",
+                            severity=SEVERITY_ERROR,
                             file=rel_str,
                             line=1,
                             col=None,
