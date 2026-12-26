@@ -56,7 +56,10 @@ _USAGE_BY_KIND = (
     "cover only a turn's own calls; in agent_day_levels the same kinds also include those threads' "
     "checkpoints, chat naming and reviews, so the two differ for one window. Local-model calls carry "
     "no dollars on purpose and are not counted as unpriced; External-endpoint calls with no list "
-    "price are. "
+    "price are. cache_write_1h is the part of cache_write that Claude reported keeping for 1 hour, which costs "
+    "more to write than the 5-minute kind; dollars already include that. A call that recorded no such split "
+    "adds nothing to it, so read it as at least that much. It is null when the window ends before this "
+    "install's first recorded split. "
 )
 
 _CACHE_GAPS = (

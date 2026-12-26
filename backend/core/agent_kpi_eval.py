@@ -4,7 +4,7 @@
 reads from those buckets instead of re-scanning the facts per call the way ``evaluate`` does.
 ``ActivityIndex`` answers the per-period activity check by lookup over sorted times. Each result
 equals the ``evaluate`` call it replaces, on the same selected rows, because both finish in
-``agent_kpi_formula.assemble``; ``evaluate`` stays the unfit-KPI fallback.
+``agent_kpi_formula.assemble``. Only tests call ``evaluate``, to check these reads against it.
 """
 from __future__ import annotations
 
