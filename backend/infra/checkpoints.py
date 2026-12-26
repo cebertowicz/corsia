@@ -374,10 +374,11 @@ def reconcile_startup(
     """Fail unpaid running rows and publish already-captured bytes once.
 
     A captured row whose install raises ends failed, so one bad row cannot stop
-    every start. A refused lock says nothing about the row: it is raised, and so
-    is an error that ended this whole transaction.
+    every start. A refused lock or a full disk says nothing about the row: it is
+    raised, and so is an error that ended this whole transaction.
     """
-    from core.checkpoint_capture import failure_text
+    from core.checkpoint_capture import failure_text  # that module imports this one
+
     with write_transaction(db, scope="checkpoint_reconcile") as connection:
         rows = connection.execute(
             "SELECT id,status FROM checkpoints WHERE status IN ('running','captured') "
@@ -391,7 +392,8 @@ def reconcile_startup(
                     reconciled.append(install(checkpoint_id, installed_at=reconciled_at, db=connection))
                     continue
                 except Exception as raised:
-                    if is_lock_refusal(raised) or not connection.in_transaction:
+                    disk_full = getattr(raised, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+                    if disk_full or is_lock_refusal(raised) or not connection.in_transaction:
                         raise
                     logger.exception("checkpoint install raised at startup: {}", checkpoint_id)
                     error = failure_text(raised)

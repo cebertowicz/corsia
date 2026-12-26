@@ -1141,12 +1141,20 @@ def _locked(_connection):
     raise sqlite3.OperationalError("database is locked")
 
 
+def _disk_full(connection):
+    # SQLite can undo only the statement that ran out of room and leave the transaction open.
+    assert connection.in_transaction
+    error = sqlite3.OperationalError("database or disk is full")
+    error.sqlite_errorcode = sqlite3.SQLITE_FULL
+    raise error
+
+
 def _transaction_ended(connection):
     connection.rollback()
     raise sqlite3.OperationalError("disk I/O error")
 
 
-@pytest.mark.parametrize("refuse", [_locked, _transaction_ended])
+@pytest.mark.parametrize("refuse", [_locked, _disk_full, _transaction_ended])
 def test_startup_keeps_every_captured_row_when_the_database_refused(monkeypatch, refuse) -> None:
     from infra.checkpoints import reconcile_startup
 
