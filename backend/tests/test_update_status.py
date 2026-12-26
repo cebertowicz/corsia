@@ -228,7 +228,7 @@ def _packaged_status(monkeypatch, tmp_path, *, current_version="1.0.0", manifest
     monkeypatch.setattr(mod, "_tauri_platform_key", lambda: "darwin-aarch64")
     monkeypatch.setattr(mod, "_git", lambda *_args, **_kwargs: pytest.fail("packaged check must not call git"))
     monkeypatch.setattr(mod, "_bundle_current_version", lambda: current_version)
-    monkeypatch.setattr(mod, "urlopen", lambda _endpoint, timeout: _ManifestResponse(body))
+    monkeypatch.setattr(mod, "urlopen", lambda _endpoint, **_kwargs: _ManifestResponse(body))
     return mod.update_status(force=True)
 
 

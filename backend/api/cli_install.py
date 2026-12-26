@@ -25,6 +25,7 @@ from host_access.credential_sanitizer import REDACTION_MARKER, sanitize_credenti
 from infra.auth import require_user
 from infra.background_tasks import track_background_task
 from infra.failure_reference import new_reference
+from infra.https_context import client_context
 from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
 from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
@@ -125,7 +126,9 @@ def _download_script(vendor: str) -> Path:
     """Download and minimally verify an official shell installer into a temp file."""
     request = _installer_request(vendor)
     try:
-        with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(
+            request, timeout=_DOWNLOAD_TIMEOUT_SECONDS, context=client_context(),
+        ) as response:
             script = response.read(_MAX_SCRIPT_BYTES + 1)
     except TimeoutError as exc:
         raise InstallerFailure(TIMED_OUT) from exc
