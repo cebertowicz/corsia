@@ -1,6 +1,6 @@
 import { test, expect } from './support/test';
-import type { Page } from '@playwright/test';
-import { openAppPastLanding } from './support/corsia';
+import type { Locator, Page } from '@playwright/test';
+import { createThread, openAppPastLanding } from './support/corsia';
 
 const source = { thread_id: 'child', thread_label: 'Reviewer', project_id: null, project_label: null, parent_reviewed: true };
 const detail = {
@@ -11,7 +11,7 @@ const detail = {
  order_key: 0, revision: 3, raised_at: '2026-11-24T10:00:00Z', source,
 };
 const item = { key: 'decision:footer', external_id: detail.id, renderer: 'decision', kind: 'decision', title: detail.title, raised_at: detail.raised_at, source, open: null, rank: null, detail };
-async function openDecision(page: Page, width: number, shown: object = item) {
+async function openItem(page: Page, width: number, shown: object) {
  await page.route('**/api/attention/queue**', async route => {
   if (!route.request().url().includes('view=activity')) return route.fallback();
   await route.fulfill({ json: { count: 1, items: [shown], ranker: null, notifications: { count: 0, items: [] } } });
@@ -20,6 +20,9 @@ async function openDecision(page: Page, width: number, shown: object = item) {
  if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
  await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
  if (width === 393) await page.locator('[data-activity-row]').filter({ hasText: detail.title }).click();
+}
+async function openDecision(page: Page, width: number, shown: object = item) {
+ await openItem(page, width, shown);
  await expect(page.getByRole('heading', { name: detail.title })).toBeVisible();
 }
 for (const [name, width, height, colorScheme] of [
@@ -65,9 +68,10 @@ for (const [name, keyboard] of [['keyboard-closed', 0], ['keyboard-open', 336]] 
 }
 // One unbroken string in every text an agent writes on the card, as a folder path is (#5087).
 const long = (name: string) => `/Volumes/Work/Documents/${name}${'ClientProjectsSpringLaunch'.repeat(4)}/Budget`;
+/** The pane an item's text is drawn in. */
+const pane = (page: Page) => page.locator('[data-notice-scroll]').filter({ has: page.getByRole('heading', { name: detail.title }) });
 /** Every text that runs past the card's edge, and every part of the card that scrolls sideways. */
-const cutOff = (page: Page) => page.getByRole('heading', { name: detail.title }).evaluate(heading => {
- const card = heading.closest('[data-notice-scroll]')!;
+const cutOff = (shown: Locator) => shown.evaluate(card => {
  const edge = card.getBoundingClientRect().right;
  const found: string[] = [];
  const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -92,11 +96,11 @@ for (const [width, height] of [[1440, 900], [393, 852]] as const) {
     options: [{ id: 'A', label: 'Proceed', detail: long('detail') }, { id: 'B', label: long('label'), detail: '' }],
    } });
    await page.screenshot({ path: info.outputPath(`decision-long-${width}.png`), animations: 'disabled' });
-   expect.soft(await cutOff(page)).toEqual([]);
+   expect.soft(await cutOff(pane(page))).toEqual([]);
    await page.getByRole('radio', { name: 'Something else' }).check();
    await page.getByRole('textbox', { name: 'Your answer' }).fill(long('answer'));
    await page.screenshot({ path: info.outputPath(`decision-long-${width}-typed.png`), animations: 'disabled' });
-   expect(await cutOff(page)).toEqual([]);
+   expect(await cutOff(pane(page))).toEqual([]);
   });
  }
  for (const [kind, renderer, own] of [
@@ -109,7 +113,21 @@ for (const [width, height] of [[1440, 900], [393, 852]] as const) {
    await page.emulateMedia({ reducedMotion: 'reduce' });
    await openDecision(page, width, { ...item, key: `${kind}:long`, kind, renderer, detail: own });
    await page.screenshot({ path: info.outputPath(`decision-long-${width}-${kind}.png`), animations: 'disabled' });
-   expect(await cutOff(page)).toEqual([]);
+   expect(await cutOff(pane(page))).toEqual([]);
   });
  }
+ test(`@surface:attention a long path wraps in a task's steps beside its browser (${width})`, async ({ page, request }, info) => {
+  test.skip(info.project.name !== 'chromium-desktop');
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const browser_thread_id = await createThread(request, 'Shared browser');
+  await openItem(page, width, { ...item, key: 'task:browser', kind: 'task', renderer: 'task',
+   detail: { plan_id: 'plan-1', node_id: 'node-task', revision: 3, browser_thread_id, description: `1. Open ${long('steps')}\n2. Save the receipt.` } });
+  // The steps are folded into the bar under the browser until its line is pressed.
+  await page.locator('button.rb-dock-ask.collapsible').click();
+  const steps = page.getByRole('region', { name: 'Task for you: steps' });
+  await expect(steps).toBeVisible();
+  await page.screenshot({ path: info.outputPath(`decision-long-${width}-browser-task.png`), animations: 'disabled' });
+  expect(await cutOff(steps)).toEqual([]);
+ });
 }
