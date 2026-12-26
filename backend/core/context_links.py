@@ -13,20 +13,29 @@ from pathlib import Path
 from core.effective_context import ContextSourceEntry
 
 LEFT_OUT = "links to a file this agent can't open"
+NOT_WRITABLE = "links to a file this agent can't change"
 
 
-def _closed(written: Path, target: Path, fence) -> bool:
+def _closed(written: Path, target: Path, fence, for_write: bool) -> bool:
     """Whether ``written`` leads into a place closed to the agent that it isn't already in."""
     from tools.host_path_policy import ordinary_host_path_denial
+    from tools.sandbox_config import check_repo_write_path
 
     if root := fence.matching_root(target):
         # A saved path the person attached straight from that folder is their choice.
         return not any(written.is_relative_to(form) for form in root.forms)
-    return ordinary_host_path_denial(target, for_write=False, fence=fence) is not None
+    if ordinary_host_path_denial(target, for_write=for_write, fence=fence) is not None:
+        return True
+    return for_write and check_repo_write_path(target) is not None
 
 
-def closed_links(paths: Iterable[Path], *, root: Path, thread_id: str | None, db) -> set[Path]:
+def closed_links(
+    paths: Iterable[Path], *, root: Path, thread_id: str | None, db, for_write: bool = False,
+) -> set[Path]:
     """The ``paths`` that are links, or sit behind one, to a file ``thread_id`` can't open.
+
+    ``for_write`` asks about a file CORSIA saves for the agent: one its own tools may read
+    but not change, a managed folder or a protected checkout, is then closed too.
 
     ``root`` is the scope folder holding them; its own location may be spelled through a
     link. The fence is computed only when some path is a link. No thread is the person.
@@ -50,7 +59,7 @@ def closed_links(paths: Iterable[Path], *, root: Path, thread_id: str | None, db
     from tools.project_fence import fence_for_thread
 
     fence = fence_for_thread(thread_id, db=db)
-    return closed | {path for path, pair in links.items() if _closed(*pair, fence)}
+    return closed | {path for path, pair in links.items() if _closed(*pair, fence, for_write)}
 
 
 def left_out_source(
