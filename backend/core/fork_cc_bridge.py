@@ -56,9 +56,13 @@ async def bind_bridge(request, kind, cancel_event):
     finally:
         handle.tool_token = ""
         handle.tool_executor = None
-        await run_off_db(_delete_configs, made)
-        if owns_handle and handles.get(request.fork_id) is handle:
-            handles.pop(request.fork_id, None)
+        try:
+            await run_off_db(_delete_configs, made)
+        finally:
+            # Runs whatever the delete does: a cancel that lands inside the delete must
+            # not strand the handle in the process-wide registry.
+            if owns_handle and handles.get(request.fork_id) is handle:
+                handles.pop(request.fork_id, None)
 
 
 def authenticate(request, thread_id, token):

@@ -141,6 +141,50 @@ async def test_a_raising_body_still_deletes_the_config_file():
     assert request.fork_id not in fork_cc_bridge.handles
 
 
+@pytest.mark.asyncio
+async def test_cancel_during_config_delete_still_removes_the_handle(monkeypatch):
+    from core import fork_cc_bridge
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    real_unlink = Path.unlink
+    request = _Request(
+        thread_id="thread-1", fork_id="fork-offloop-4",
+        working_dir="/work/project", tool_registry=object(),
+    )
+    seen: list = []
+
+    def held_unlink(self, missing_ok=False):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30), "hang guard: the test never released the delete"
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", held_unlink)
+
+    async def _bind():
+        async with fork_cc_bridge.bind_bridge(request, "kind", asyncio.Event()) as (configured, _handle):
+            seen.append((Path(configured.mcp_config), fork_cc_bridge.handles[request.fork_id]))
+
+    task = asyncio.create_task(_bind())
+    try:
+        # The body exits normally, so the finally's delete is what the cancel meets.
+        await asyncio.wait_for(entered.wait(), 30)
+        config, handle = seen[0]
+        assert config.is_file()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()  # the cancel waits for the held delete instead of losing it
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 30)
+
+    assert not config.exists()
+    assert handle.tool_token == ""
+    assert request.fork_id not in fork_cc_bridge.handles
+
+
 # --- place 2: a script run's private socket folder (automation/script_clients) ---
 
 
