@@ -582,22 +582,73 @@ def test_the_disk_block_says_in_one_line_that_nothing_moved_or_could_be_compared
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_disk_reader_that_raises_keeps_the_stacks_and_the_memory_block(tmp_path, monkeypatch):
+def _drive_watch(monkeypatch, path, ticks: list[tuple[float, float]]) -> str:
+    """Run ``_watch`` on this thread, one tick per (clock, loop's stamp) pair, and return what it wrote.
+
+    The clock stands still between ticks and the bars are the shipped ones, so the machine's load changes nothing.
+    """
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], strftime=time.strftime, gmtime=time.gmtime)
+    monkeypatch.setattr(stall, "time", clock)
+    beat = stall._Beat()
+    pending = list(ticks)
+
+    def wait(_timeout) -> bool:
+        if not pending:
+            return True
+        now[0], beat.at = pending.pop(0)
+        return False
+
+    with path.open("w") as log:
+        stall._watch(beat, SimpleNamespace(wait=wait, is_set=lambda: False), log.fileno(), threading.get_ident())
+    return path.read_text()
+
+
+def test_the_disk_window_starts_at_the_first_late_tick_and_ends_at_the_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
+    _disk_readings(monkeypatch, {1: (0, 0)}, {1: (3 * MB, 0)})
+    ticks = [(101.5, 100.0), (102.5, 100.0), (103.5, 100.0), (104.5, 100.0), (105.5, 100.0)]
+    text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", ticks)
+    block = "disk by program at this stall, over 3.00 s (1 read, 0 not readable):\n  read 3.0 MB  pid 1  'node'\n"
+    assert text.endswith(block)
+    assert text.index("memory by program at this stall") < text.index(block)
+
+
+@pytest.mark.parametrize(
+    "ticks",
+    [
+        [(105.5, 100.0)],  # The watcher first sees the stall past the dump's bar.
+        [(102.5, 100.0), (109.5, 104.0)],  # The only first reading belongs to an earlier stamp.
+    ],
+)
+def test_a_dump_without_a_first_disk_reading_for_its_stall_says_so(tmp_path, monkeypatch, ticks):
+    monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
+    _disk_readings(monkeypatch, {1: (0, 0)})
+    text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", ticks)
+    assert text.endswith("disk by program at this stall: no earlier reading to compare with\n")
+    assert text.count("disk by program") == 1
+
+
+def test_a_late_stamp_that_recovers_before_the_dump_writes_nothing(tmp_path, monkeypatch):
+    fake = _FakePsutil([_FakeProc(1, "node", MB)])
+    monkeypatch.setattr(stall, "psutil", fake)
+    _disk_readings(monkeypatch, {1: (0, 0)})
+    assert _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0), (103.5, 103.4)]) == ""
+    assert len(fake.iter_idents) == 1  # The late tick was read once; the recovered one not at all.
+
+
+def test_a_disk_reader_that_raises_keeps_the_stacks_and_the_memory_block(tmp_path, monkeypatch):
     def refuse(pid):
         raise RuntimeError("/a/private/path")
 
     monkeypatch.setattr(stall.proc_rusage, "disk_bytes", refuse)
     monkeypatch.setattr(stall, "psutil", _FakePsutil([_FakeProc(1, "node", MB)]))
-    path = tmp_path / "stderr.txt"
-    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
-    text = path.read_text()
-    assert text.count("event loop stuck") == 2
-    assert "_block_the_loop_marker" in text
-    assert text.count("memory by program at this stall (1 read, 0 not readable):") == 2
-    assert text.count("disk by program at this stall could not be read (RuntimeError)") == 2
+    text = _drive_watch(monkeypatch, tmp_path / "stderr.txt", [(102.5, 100.0), (105.5, 100.0)])
+    assert "event loop stuck 5.5 s" in text
+    assert "most recent call first" in text
+    assert "memory by program at this stall (1 read, 0 not readable):" in text
+    assert "disk by program at this stall could not be read (RuntimeError)" in text
     assert "/a/private/path" not in text
-    assert "dump 2 of 50 above" in [line for line in lines if "event loop stalled" in line][1]
 
 
 @pytest.mark.asyncio

@@ -27,13 +27,18 @@ one can cost a stall that begins during it its dump; that stall's line says so. 
 ``TOP_MEMORY_LINES`` lines plus one header, so ``MAX_DUMPS`` dumps add at most that much per launch and the
 service log rotates on top of it (infra.service_log_rotation). No database, no lock, no new process.
 A third block follows (macOS only, see infra.proc_rusage): the ``TOP_DISK_LINES`` programs that read the most
-from the disk and as many that wrote the most, between a reading of every process's counters just before the
-memory reading and another just after its block, named as there, under a header giving that window's length
-and how many processes could and could not be compared. A process that refuses either reading or appears in
-only one counts as not readable. The window is only as long as the memory reading and its write, not the
-stall. The first reading comes ahead of the memory reading, so it delays that block by its own length. A
-failure costs the disk block alone and is said in the record. To remove it: ``_disk_sample``, ``_disk_block``,
-their calls, ``disk_error``, ``TOP_DISK_LINES`` and ``proc_rusage.disk_bytes``.
+from the disk and as many that wrote the most, named as in the memory block, under a header giving the window's
+length and how many processes could and could not be compared. The first reading of every process's counters is
+taken on the first tick that finds the stamp ``DISK_BASELINE_SECONDS`` old, while a freeze is only suspected,
+and the second after the dump's memory block. So the window lies inside the freeze up to the dump, and can run
+past its end when the all-threads dump waits. A process that refuses either reading or appears in only one
+counts as not readable. Where the watcher first sees a stall already ``STALL_SECONDS`` old, one line says there
+is no earlier reading. Cost, all on the watcher thread: one walk of the process list each time the loop is two
+ticks late, whether or not a dump follows, plus one per dump; a first walk that lasts past ``STALL_SECONDS``
+delays that stall's dump, or loses it if the loop resumes first. The block is at most one header plus
+``2 * TOP_DISK_LINES`` lines per dump. A failure costs the disk block alone and is said in the record. To remove
+it: ``_disk_sample``, ``_disk_block``, the first reading and the block's write in ``_watch``, ``disk_error``,
+``DISK_BASELINE_SECONDS``, ``TOP_DISK_LINES`` and ``proc_rusage.disk_bytes``.
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
 shutdown-scope count bump once the stall cause is named; the memory block goes with the module, since it
@@ -66,6 +71,10 @@ STALL_SECONDS = 5.0
 # the loop one attribute write and the watcher one timed wait, so the value only trades detection
 # delay against wake-ups of an idle thread; 1 s keeps the delay small next to the 5 s bar.
 TICK_SECONDS = 1.0
+# Basis: the loop stamps once per TICK_SECONDS (the sleep in loop_stall_stacks_loop), so a stamp two ticks old
+# means at least one stamp was missed; lower would walk the process list on ordinary jitter. A walk costs about
+# 0.05 s (measured over 1,085 processes, nearly all refusing) on the watcher thread, never on the loop.
+DISK_BASELINE_SECONDS = 2 * TICK_SECONDS
 # Basis: faulthandler limits each dump to 100 threads x 100 frames, and this caps how many dumps
 # one process (one launch) can add; 50 is over five times the most freezes seen in the worst day
 # measured (9). The service log rotates at a size cap (infra.service_log_rotation), so this is a
@@ -278,10 +287,18 @@ def _disk_block(before: _DiskSample, after: _DiskSample) -> bytes:
 
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
+    first_disk: tuple[float, _DiskSample] | None = None  # A first disk reading and the stamp it was taken under.
     while not stop.wait(TICK_SECONDS):
         _write_own_stack(beat, fd)  # A late answer to an earlier dump.
         at = beat.at
         stuck = time.monotonic() - at
+        # Below STALL_SECONDS only: on the tick that writes a dump, no walk goes ahead of the stacks.
+        if (
+            DISK_BASELINE_SECONDS <= stuck < STALL_SECONDS
+            and beat.dumps < MAX_DUMPS
+            and (first_disk is None or first_disk[0] != at)
+        ):
+            first_disk = (at, _disk_sample())
         if stuck < STALL_SECONDS or at == beat.dumped_for or beat.dumps >= MAX_DUMPS or stop.is_set():
             continue
         beat.dumped_for = at
@@ -299,9 +316,8 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
         except OSError as exc:
             beat.error = f"{type(exc).__name__}: {exc}"
             return
-        # After the stacks and on this thread, so the memory and disk readings can never delay them.
+        # After the stacks and on this thread, so neither reading below can delay them.
         beat.memory_until = math.inf
-        disk_before = _disk_sample()
         try:
             os.write(fd, _memory_block())
             beat.memory_error = None
@@ -309,7 +325,10 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
             beat.memory_error = f"{type(exc).__name__}: {exc}"
         # The second reading follows the memory block's write, so it cannot delay that block.
         try:
-            os.write(fd, _disk_block(disk_before, _disk_sample()))
+            if first_disk is not None and first_disk[0] == at:
+                os.write(fd, _disk_block(first_disk[1], _disk_sample()))
+            else:
+                os.write(fd, b"disk by program at this stall: no earlier reading to compare with\n")
             beat.disk_error = None
         except OSError as exc:
             beat.disk_error = f"{type(exc).__name__}: {exc}"
