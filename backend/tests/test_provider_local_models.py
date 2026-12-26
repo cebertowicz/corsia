@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
 from api import provider_local_models
 from llm import local_downloads, local_setup_operation
 from llm.local_model import LocalModel
+from llm.providers.omlx_endpoints import OmlxAdminError
 
 
 pytestmark = pytest.mark.usefixtures("mac_local_model_host")
@@ -134,6 +136,11 @@ def _route_with_known_model(monkeypatch) -> None:
     monkeypatch.setattr("llm.local_model.set_up_model", lambda: None)
     monkeypatch.setattr(provider_local_models.local_setup_operation, "read", lambda: None)
 
+    async def already_online(_server_id):
+        return None
+
+    monkeypatch.setattr("llm.local_settings_download.note_reachable", already_online)
+
 
 @pytest.mark.asyncio
 async def test_delete_known_omlx_model_without_settings_record(monkeypatch, tmp_path) -> None:
@@ -235,6 +242,117 @@ async def test_delete_keeps_durable_row_until_catalog_confirms_absence(monkeypat
         await provider_local_models.delete_download(MODEL.repository, {})
 
     assert local_downloads.get(MODEL.model) is not None
+
+
+def _route_a_delete(monkeypatch, tmp_path, *, answer, listed, refreshed: dict) -> list[str]:
+    """One delete against an oMLX whose answer, later list and refresh are given; returns what was announced."""
+    from llm import server_observation
+
+    _route_with_known_model(monkeypatch)
+    monkeypatch.setattr(local_downloads, "_path", lambda: tmp_path / "local-downloads.json")
+    local_downloads.write(local_downloads.Download(MODEL))
+    monkeypatch.setattr(server_observation, "_UNLISTED", {})
+
+    async def admin_request(_config, method, _path, **_kwargs):
+        outcome = answer if method == "DELETE" else listed
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def discovered(_server_id):
+        return refreshed
+
+    announced: list[str] = []
+    monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
+    monkeypatch.setattr("llm.catalog_network_models.discover_network_models", discovered)
+    monkeypatch.setattr("llm.local_setup._emit", lambda action, **_properties: announced.append(action))
+    monkeypatch.setattr("infra.state.ws.notify_models_changed", lambda: announced.append("models_changed"))
+    return announced
+
+
+OFFLINE = {"ok": False, "error": "Server is offline"}
+UNREACHABLE = httpx.ConnectError("refused")
+GONE = _Response(200, {"models": []})
+STILL_LISTED = _Response(200, {"models": [{"id": MODEL.model}]})
+
+
+@pytest.mark.parametrize("listed", [GONE, UNREACHABLE, _Response(503, {})], ids=["gone", "unreachable", "refused"])
+@pytest.mark.asyncio
+async def test_a_confirmed_delete_succeeds_when_the_list_cannot_refresh(monkeypatch, tmp_path, listed) -> None:
+    """oMLX stops answering while it removes a large folder, so CORSIA can read it as offline just after."""
+    from llm import server_observation
+
+    announced = _route_a_delete(monkeypatch, tmp_path, answer=_Response(200, {}), listed=listed, refreshed=OFFLINE)
+
+    assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
+    assert local_downloads.get(MODEL.model) is None
+    assert announced == ["deleted", "models_changed"]
+    # The next check that reaches the server reads its list again.
+    assert server_observation._UNLISTED == {"server": "Server is offline"}
+
+
+@pytest.mark.asyncio
+async def test_a_server_marked_offline_during_the_delete_is_online_for_the_refresh(
+    isolated_db, monkeypatch, tmp_path,
+) -> None:
+    from infra.database import get_db
+    from llm import local_settings_download, network_discovery
+
+    note_reachable = local_settings_download.note_reachable
+    _route_a_delete(monkeypatch, tmp_path, answer=_Response(200, {}), listed=GONE, refreshed=OFFLINE)
+    monkeypatch.setattr(local_settings_download, "note_reachable", note_reachable)
+    now = "2026-01-01T00:00:00+00:00"
+    db = get_db()
+    db.execute(
+        "INSERT INTO network_servers (id,provider,kind,instance_id,instance_name,port,status,source,"
+        "metadata_json,last_seen_at,created_at,updated_at) "
+        "VALUES ('server','omlx','managed','inst','Mac',5100,'offline','corsia','{}',?,?,?)", (now, now, now))
+    db.commit()
+    seen: list[str] = []
+
+    async def discovered(server_id):
+        seen.append(network_discovery.get_server(server_id)["status"])
+        return {"ok": True}
+
+    monkeypatch.setattr("llm.catalog_network_models.discover_network_models", discovered)
+
+    assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
+    assert seen == ["online"]
+
+
+@pytest.mark.asyncio
+async def test_a_delete_with_no_answer_succeeds_once_the_model_is_gone(monkeypatch, tmp_path) -> None:
+    announced = _route_a_delete(
+        monkeypatch, tmp_path, answer=httpx.ReadTimeout("slow"), listed=GONE, refreshed={"ok": True})
+
+    assert await provider_local_models.delete_download(MODEL.repository, {}) == {"ok": True}
+    assert local_downloads.get(MODEL.model) is None
+    assert announced == ["deleted", "models_changed"]
+
+
+@pytest.mark.parametrize("listed", [STILL_LISTED, UNREACHABLE], ids=["still-listed", "unreachable"])
+@pytest.mark.asyncio
+async def test_a_delete_with_no_answer_is_unconfirmed_until_the_list_shows_it(monkeypatch, tmp_path, listed) -> None:
+    announced = _route_a_delete(
+        monkeypatch, tmp_path, answer=httpx.ReadTimeout("slow"), listed=listed, refreshed=OFFLINE)
+
+    with pytest.raises(HTTPException, match="Couldn't confirm the local model was deleted") as raised:
+        await provider_local_models.delete_download(MODEL.repository, {})
+    assert raised.value.status_code == 502
+    assert local_downloads.get(MODEL.model) is not None
+    assert announced == []
+
+
+@pytest.mark.parametrize("answer", [_Response(500, {}), OmlxAdminError("oMLX is unreachable")], ids=["refused", "no-sign-in"])
+@pytest.mark.asyncio
+async def test_a_delete_that_never_ran_says_so(monkeypatch, tmp_path, answer) -> None:
+    announced = _route_a_delete(monkeypatch, tmp_path, answer=answer, listed=GONE, refreshed={"ok": True})
+
+    with pytest.raises(HTTPException, match="Couldn't delete this local model download") as raised:
+        await provider_local_models.delete_download(MODEL.repository, {})
+    assert raised.value.status_code == 502
+    assert local_downloads.get(MODEL.model) is not None
+    assert announced == []
 
 
 @pytest.mark.asyncio

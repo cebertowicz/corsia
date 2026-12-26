@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from api.local_model_guard import require_local_model_host
@@ -23,6 +25,7 @@ from llm.local_setup_disk import download_disk_space
 from llm.local_sources import corsia_omlx_server
 
 router = APIRouter(prefix="/api/providers/local", tags=["providers"])
+log = logging.getLogger(__name__)
 UNREADABLE_DISK = "Couldn’t check which models are on this computer."
 
 
@@ -139,6 +142,20 @@ async def download_model(body: dict = Body(...), _user: dict = Depends(require_u
     return await begin_settings_download(model)
 
 
+async def _listed_models(server_id: str) -> set[str] | None:
+    """Every model id oMLX lists now, or None when its list can't be read."""
+    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+    try:
+        response = await admin_request({"server_id": server_id}, "GET", "/models", timeout=15.0)
+        payload = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, OmlxAdminError, ValueError):
+        return None
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None
+    return {str(row["id"]) for row in models if isinstance(row, dict) and row.get("id")}
+
+
 @router.delete("/downloads/{model_id:path}")
 async def delete_download(model_id: str, _user: dict = Depends(require_user_header_only)) -> dict[str, Any]:
     # oMLX identifies models by the final repository segment (LocalModel.model).
@@ -170,21 +187,30 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
             return {"ok": True}
         raise HTTPException(404, "Couldn't find this local model download. Refresh the list and try again.")
     downloaded = local_downloads.get(model_id)
-    from llm.providers.omlx_endpoints import admin_request
-    response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
-    if response.status_code != 200:
+    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+    try:
+        response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
+        answered = True
+    except OmlxAdminError as exc:  # raised before the delete is sent
+        raise HTTPException(502, "Couldn't delete this local model download. Try again.") from exc
+    except httpx.HTTPError as exc:
+        log.warning("oMLX gave no answer to deleting %s: %s", model_id, type(exc).__name__)
+        answered = False
+    if answered and response.status_code != 200:
         raise HTTPException(502, "Couldn't delete this local model download. Try again.")
-    from llm.catalog_network_models import discover_network_models
-    refreshed = await discover_network_models(str(server["id"]))
-    if not refreshed.get("ok"):
-        raise HTTPException(502, "Couldn't refresh local models after deletion. Try again.")
-    confirmed = await admin_request({"server_id": server["id"]}, "GET", "/models", timeout=15.0)
-    if confirmed.status_code != 200:
+    listed = await _listed_models(str(server["id"]))
+    if not answered and (listed is None or model_id in listed):
         raise HTTPException(502, "Couldn't confirm the local model was deleted. Refresh the list and try again.")
-    payload = confirmed.json()
-    models = payload.get("models") if isinstance(payload, dict) else None
-    if any(isinstance(row, dict) and row.get("id") == model_id for row in models or []):
+    if listed is not None and model_id in listed:
         raise HTTPException(502, "Couldn't delete this local model download. Try again.")
+    # The model is gone and oMLX has just answered, but a check can have marked it
+    # offline meanwhile: it answers nothing while it removes a large folder. If the
+    # refresh still fails, the next check that reaches it reads its list again.
+    from llm.catalog_network_models import discover_network_models
+    from llm.local_settings_download import note_reachable
+    from llm.server_observation import record_discovery
+    await note_reachable(str(server["id"]))
+    record_discovery(str(server["id"]), await discover_network_models(str(server["id"])))
     if downloaded is not None:
         local_downloads.forget(model_id)
     from llm.local_setup import _emit
