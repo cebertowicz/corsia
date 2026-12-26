@@ -170,11 +170,13 @@ async def test_the_settings_page_a_clear_opens_is_let_go_at_once_and_kept_nowher
         await _drained(socket)
         assert [(m["method"], m.get("sessionId"), m["params"]) for m in socket.sent[before:]] == [
             ("Target.detachFromTarget", None, {"sessionId": "chromes"})]
-        # The next ordinary page is filled as ever.
-        socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "next", "waitingForDebugger": False}})
-        await _drained(socket, lambda: "Target.setAutoAttach" in socket.to("next"))
+        # The next page is filled as ever, also when it is settings a person opened.
+        for url in ("https://next.test/", "chrome://settings/content", "chrome://settings/content/siteDetails?site=https%3A%2F%2Fnext.test"):
+            socket.push({"method": "Target.attachedToTarget", "params": {
+                "sessionId": url, "targetInfo": {"type": "page", "targetId": url, "url": url}, "waitingForDebugger": False}})
+            await _drained(socket, lambda url=url: "Target.setAutoAttach" in socket.to(url))
     await keeper.stop()
-    assert "chrome:" not in str(frames.told) and "chromes" not in str(frames.told) and "chrome:" not in caplog.text
+    assert SETTINGS_PAGE not in str(frames.told) and "chromes" not in str(frames.told) and "chrome:" not in caplog.text
 
 
 @pytest.mark.parametrize("kind", ["worker", "worklet", "service_worker"])

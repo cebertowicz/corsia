@@ -21,6 +21,11 @@ LISTING = [
      "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/settings"},  # the page a site clear reads is nobody's tab
     {"id": "tab-2", "type": "page", "url": "https://two.test/", "title": "Two",
      "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/tab-2"},
+    # Settings a person opened are a tab like any other.
+    {"id": "tab-3", "type": "page", "url": "chrome://settings/content", "title": "Settings",
+     "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/tab-3"},
+    {"id": "tab-4", "type": "page", "url": "chrome://settings/content/siteDetails?site=https%3A%2F%2Fone.test", "title": "Settings",
+     "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/tab-4"},
 ]
 
 
@@ -57,8 +62,8 @@ def bad_browser(request: pytest.FixtureRequest) -> Iterator[str]:
 
 def test_the_resolver_and_the_watch_see_the_same_pages(browser):
     pages = browser_cdp_targets.page_targets(browser)
-    assert [page["id"] for page in pages] == ["tab-1", "tab-2"]
-    assert page_watch._page_ids(browser, 3) == frozenset({"tab-1", "tab-2"})
+    assert [page["id"] for page in pages] == ["tab-1", "tab-2", "tab-3", "tab-4"]
+    assert page_watch._page_ids(browser, 3) == frozenset({"tab-1", "tab-2", "tab-3", "tab-4"})
     by_endpoint = {page["webSocketDebuggerUrl"]: page["id"] for page in pages}
     assert by_endpoint[browser_cdp._page_endpoint(browser)] in page_watch._page_ids(browser, 3)
     assert browser_cdp._page_endpoint(browser, "https://two.test/", "Two") == "ws://127.0.0.1/devtools/page/tab-2"
