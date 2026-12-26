@@ -18,8 +18,8 @@ from pydantic import BaseModel, Field
 
 from infra.auth import require_human_user
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
-from plans.public import PlanInputError, PlanRefusal, ask_place
+from infra.db_async import run_in_db, run_read
+from plans.public import PlanInputError, PlanRefusal, ask_for_node, ask_place
 
 router = APIRouter(tags=["activity"])
 
@@ -96,6 +96,20 @@ async def _person_write(user_id: str, key: str, work) -> Any:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     ask_place.notify(user_id)
     return result
+
+
+def _node_ask(user_id: str, node_id: str) -> dict[str, Any]:
+    db = get_db()
+    try:
+        return ask_for_node(db, user_id, node_id)
+    finally:
+        db.close()
+
+
+@router.get("/api/attention/places/nodes/{node_id}")
+async def read_node_ask(node_id: str, user: dict = Depends(require_human_user)):
+    """The Activity ask a plan row stands for and its place, read as the row's menu opens."""
+    return await run_read(lambda: _node_ask(user["id"], node_id))
 
 
 @router.post("/api/attention/places")

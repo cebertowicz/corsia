@@ -44,6 +44,8 @@ export interface ActivityTaskDetail {
 	description?: string | null;
 	/** The thread whose shared browser opened this step, when it is a browser step. */
 	browser_thread_id?: string;
+	/** The document whose waiting comments this task stands for: reading them or Dismiss all ends it, never Done. */
+	comment_artifact_id?: string;
 }
 
 /**
@@ -63,10 +65,9 @@ export interface ActivityDocumentDetail {
 export type ActivityPlace = 'today' | 'later';
 
 /**
- * Who put an item where it is and why, as the read gives it. `by`: the person, the ranking lead, the asking agent, or
- * the agent that set its own work aside. `reason`: `today`, `until` (a day ahead), `back_today` (his day is today),
- * `set_aside`, `due` (the asker's day), `overdue`, `agent_later` or `pulled_up`. `date` is a `YYYY-MM-DD` day in the
- * person's zone; `note` is the lead's reason, or the agent's name (and reason) for `agent_later`; `name` is the lead's.
+ * Who put an item where it is (`by`; `agent`: one that set its own work aside) and why. `reason`: `today`, `until`
+ * (a day ahead), `back_today` (his day is today), `set_aside`, `due` (the asker's day), `overdue`, `agent_later` or
+ * `pulled_up`. `date`: a `YYYY-MM-DD` day in the person's zone. `note`: the lead's reason, or the agent's. `name`: the lead's.
  */
 export interface ActivityPlaceReason {
 	by: 'person' | 'lead' | 'asker' | 'agent' | null;
@@ -188,7 +189,7 @@ export async function fetchActivityQueue(projectId: string | null, signal?: Abor
 	};
 }
 
-/** A move the server refused: its own message, for the line the person sees. */
+/** A move the server refused: its own message, for the line the person sees; empty when it gave none. */
 export class ActivityMoveError extends Error {
 	constructor(readonly status: number, message: string) {
 		super(message);
@@ -199,7 +200,7 @@ async function refusal(res: Response): Promise<ActivityMoveError> {
 	const body: unknown = await res.json().catch(() => null);
 	const detail = isObject(body) ? body.detail : null;
 	const message = isString(detail) ? detail : isObject(detail) && isString(detail.message) ? detail.message : null;
-	return new ActivityMoveError(res.status, message ?? 'Couldn’t move it. Try again.');
+	return new ActivityMoveError(res.status, message ?? '');
 }
 
 async function post(url: string, body: unknown): Promise<Response> {
@@ -209,12 +210,26 @@ async function post(url: string, body: unknown): Promise<Response> {
 /** What a move replaced; sending it back to `restoreAsk` is the Undo. */
 export type ReplacedSide = Record<string, unknown>;
 
+/** The latest read of each plan row's ask that hasn't answered, by node. `current`: no move was sent or saved since. */
+const askReads = new Map<string, { answer: Promise<NodeAsk>; revision?: number; current: boolean }>();
+
+/** Sends a change to where an ask sits. A read that began before it was saved may answer with the old place. */
+async function postPlace(url: string, body: unknown): Promise<Response> {
+	const outdate = () => askReads.forEach((read) => { read.current = false; });
+	outdate();
+	try {
+		return await post(url, body);
+	} finally {
+		outdate();
+	}
+}
+
 /**
  * The person moves one ask: `later` (with `until`, a `YYYY-MM-DD` day in their zone), `today`, or null to follow the
  * other sides again. Throws `ActivityMoveError` with the server's message on a refusal.
  */
 export async function moveAsk(key: string, place: ActivityPlace | null, until?: string): Promise<ReplacedSide> {
-	const res = await post('/api/attention/places', { key, place, ...(until ? { until } : {}) });
+	const res = await postPlace('/api/attention/places', { key, place, ...(until ? { until } : {}) });
 	if (!res.ok) throw await refusal(res);
 	const data: unknown = await res.json().catch(() => null);
 	return isObject(data) && isObject(data.replaced) ? data.replaced : {};
@@ -222,8 +237,45 @@ export async function moveAsk(key: string, place: ActivityPlace | null, until?: 
 
 /** Undo: writes back exactly the side a move replaced. */
 export async function restoreAsk(key: string, side: ReplacedSide): Promise<void> {
-	const res = await post('/api/attention/places/restore', { key, side });
+	const res = await postPlace('/api/attention/places/restore', { key, side });
 	if (!res.ok) throw await refusal(res);
+}
+
+/** The Activity ask a plan row stands for, and the plan row's revision; `ask` is null when the row is no ask. */
+export interface NodeAsk {
+	ask: { key: string; place: ActivityPlace } | null;
+	nodeRevision: number | null;
+	serverNow: string | null;
+	timeZone: string | null;
+}
+
+/**
+ * Reads a plan row's ask as its menu opens: only the server names the key, and a move changes no plan revision. One read
+ * per row runs at a time: asking again joins it, or reads once more after it when a move or a new `revision` of the row
+ * may have changed the answer. Nothing is kept once it answers.
+ */
+export function readNodeAsk(nodeId: string, revision?: number): Promise<NodeAsk> {
+	const running = askReads.get(nodeId);
+	if (running?.current && running.revision === revision) return running.answer;
+	const send = () => fetchNodeAsk(nodeId);
+	const answer = (running ? running.answer.then(send, send) : send()).finally(() => {
+		if (askReads.get(nodeId)?.answer === answer) askReads.delete(nodeId);
+	});
+	askReads.set(nodeId, { answer, revision, current: true });
+	return answer;
+}
+
+async function fetchNodeAsk(nodeId: string): Promise<NodeAsk> {
+	const res = await apiFetch(`/api/attention/places/nodes/${encodeURIComponent(nodeId)}`);
+	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
+	if (!isObject(data)) throw new ActivityQueueError(res.status);
+	const ask = data.ask;
+	return {
+		ask: isObject(ask) && isString(ask.key) ? { key: ask.key, place: ask.place === 'later' ? 'later' : 'today' } : null,
+		nodeRevision: typeof data.node_revision === 'number' ? data.node_revision : null,
+		serverNow: isString(data.server_now) ? data.server_now : null,
+		timeZone: isString(data.time_zone) ? data.time_zone : null,
+	};
 }
 
 /** The person's own browser zone, sent only from their own tap or key. */

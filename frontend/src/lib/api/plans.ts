@@ -107,7 +107,7 @@ export async function mutatePlanLifecycle(
 	}, 'Couldn’t update this plan.');
 }
 
-/** Apply the user's control on a task: Mark done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
+/** Apply the user's control on a task: Done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
 export async function mutateUserTask(
 	planId: string,
 	operation: OperatorNodeAction,

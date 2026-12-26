@@ -233,7 +233,7 @@ def with_next(db, plan_id: str, executor: str, line: str, **facts) -> str:
     from plans.withheld_projection import wake_next
 
     block = close_next.executor_next(db, plan_id, executor)
-    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db)
+    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db, sent=True)
     return f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
 
 

@@ -86,6 +86,9 @@ def test_a_lead_sets_aside_every_kind_of_ask_the_same_in_both_lists(db, rank, as
     assert rank("place", key=_shown(rank, key), place="later", reason=WHY) == f"Placed: {key} is in Later."
     reason = {"by": "lead", "reason": "set_aside", "note": WHY, "written_by": "lead", "name": "Project lead"}
     assert _views(rank, key) == [("later", reason)] * 2
+    # The plan row's own menu reads it on its own, and must offer Back to Today.
+    menu = rank.client.get(f"/api/attention/places/nodes/{ask['node']}").json()["ask"]
+    assert menu == {"key": key, "place": "later", "place_reason": reason}
     assert rank.sent == [("user", "project")]
     ask["answer"]()
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
