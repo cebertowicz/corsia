@@ -456,4 +456,41 @@ describe('desktop Pane attention-node focus', () => {
 		expect(host.textContent).not.toContain('That decision no longer needs you.');
 		resetQueue();
 	});
+
+	it.each([
+		['a row, its decision gone', '.decision-row', 200],
+		['the count, nothing left waiting', '.decision-indicator', 200],
+		['the count, the read failed', '.decision-indicator', 500],
+	])('leaves no note in another chat when a press ends there: %s', async (_what, control, status) => {
+		resetQueue();
+		serve();
+		const plans = fetch;
+		const decision = decisionItem({ id: 'decision-gone', title: 'Gone decision', source: { ...SOURCE, thread_id: 't1' } });
+		const answer = (code: number, body: unknown) => ({ ok: code === 200, status: code, json: async () => body, headers: { get: () => null } });
+		// The count shows alone when the plan counts a decision that the queue does not list.
+		const counted = control === '.decision-indicator';
+		let reads = 0;
+		let finishPress = (): void => { throw new Error('The press read nothing'); };
+		vi.stubGlobal('fetch', vi.fn((url: string) => {
+			if (counted && url.endsWith('/t1')) return Promise.resolve(ok({ ...envelope('t1'), attention: { awaiting_count: 1 } }, 't1'));
+			if (!url.includes('/api/attention/queue')) return plans(url);
+			reads += 1;
+			if (reads === 1) return Promise.resolve(answer(200, counted ? queueBody(null, 0) : queueBody(decision, 1, [decision])));
+			return new Promise((resolve) => { finishPress = () => resolve(answer(status, queueBody(null, 0))); });
+		}));
+		const props = $state({ threadId: 't1' });
+		await mountPane(props);
+		host.querySelector<HTMLButtonElement>(control)!.click();
+		await settle();
+		props.threadId = 't2';
+		await settle();
+		expect(host.textContent).toContain('Now for t2');
+
+		finishPress();
+		await settle();
+
+		expect(host.textContent).not.toContain('That decision no longer needs you.');
+		expect(host.textContent).not.toContain('The item couldn’t open.');
+		resetQueue();
+	});
 });

@@ -174,14 +174,14 @@
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
-		if (outcome === 'live') return;
+	function showDecisionOutcome(outcome: DecisionCheck, lane: string, slot: string, index: number): void {
+		if (outcome === 'live' || threadId !== lane) return;
 		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.', outcome === 'empty');
 		if (outcome === 'empty') query.retry();
 		void decisionNote.keepFocus(slot);
 	}
 
-	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision or note shows in another chat. */
 	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
 		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
@@ -195,7 +195,7 @@
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
 		if (outcome === 'live') openRow(item, lane, 'row');
-		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
+		showDecisionOutcome(outcome, lane, item.external_id, Math.max(0, index));
 	}
 
 	async function openDecisions(): Promise<void> {
@@ -214,7 +214,7 @@
 			if (first) openRow(first, lane, 'count');
 			else openActivity();
 		}
-		showDecisionOutcome(outcome, slot, 0);
+		showDecisionOutcome(outcome, lane, slot, 0);
 	}
 
 	/**
