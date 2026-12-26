@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 from core.checkpoint_types import IdleCheckpointReason
 from connections.account_receipts import ReceiptFence, subject_matches_thread
-from connections.fact_memo import fact_reads, in_scope
+from connections.fact_memo import fact_reads
 from infra.admission_fence import BEING_DELETED, is_fenced
 from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
@@ -268,11 +268,11 @@ def start_idle_turn(
     thread_id: str, *, turn_id: str, boot_epoch: str, started_at: str,
     db: sqlite3.Connection | None = None, connection_limit_probe=None,
     hold_expired_limit_at_startup: bool = False, connection_limit_subject=None,
-    lift_account: bool = True,
+    lift_account: bool = True, caller_fact_reads: bool = False,
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
-    # Keep a caller's open memo; none under a probe: claim_probe rewrites the row get_account and list_accounts return.
-    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None and not in_scope() else nullcontext()):
+    # No memo if the caller holds one on db, or under a probe: claim_probe rewrites the row get_account returns.
+    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None and not caller_fact_reads else nullcontext()):
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None

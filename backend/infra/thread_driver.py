@@ -85,7 +85,7 @@ def admit_input(
                 turn_id=turn_id,
                 boot_epoch=boot_epoch,
                 started_at=admitted_at,
-                db=connection,
+                db=connection, caller_fact_reads=True,
             )
         )
     return InputAdmission(accepted, batch, held_for_restart, passive)
