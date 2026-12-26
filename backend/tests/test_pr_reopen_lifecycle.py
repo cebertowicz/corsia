@@ -34,9 +34,9 @@ async def _deliver(payload: dict):
     return await route(event, payload)
 
 
-def _closed(number: int) -> dict:
+def _closed(number: int, at: str = CLOSED_AT) -> dict:
     payload = pr_payload(REPO, number, action="closed")
-    payload["pull_request"].update({"merged": False, "closed_at": CLOSED_AT})
+    payload["pull_request"].update({"merged": False, "closed_at": at})
     return payload
 
 
@@ -116,6 +116,34 @@ async def test_each_reopen_is_its_own_event(isolated_db, sent):
     await _deliver(_reopened(7, "2026-11-12T08:00:00Z"))
 
     assert _outcomes(reopened) == ["woke", "woke"]
+
+
+@pytest.mark.asyncio
+async def test_each_close_is_its_own_event(isolated_db, sent):
+    _setup(7)
+    closed = await _watch("pr.closed")
+
+    await _deliver(_closed(7))
+    await _deliver(_reopened(7))
+    await _deliver(_closed(7, "2026-11-12T08:00:00Z"))
+
+    assert _outcomes(closed) == ["woke", "woke"]
+
+
+@pytest.mark.asyncio
+async def test_one_close_read_twice_is_one_event(isolated_db, sent):
+    """GitHub may deliver a close again, and the poller may read it too; both carry the time it was closed."""
+    _setup(7)
+    closed = await _watch("pr.closed")
+    later = _closed(7)
+    later["pull_request"]["updated_at"] = "2026-11-11T21:40:30Z"
+    pull = {**later["pull_request"], "state": "closed", "user": {"login": "alice", "type": "User"}}
+
+    await _deliver(_closed(7))
+    await _deliver(later)
+    await _deliver(github_repo_activity._payload(REPO, "closed", pull))
+
+    assert _outcomes(closed).count("woke") == 1
 
 
 @pytest.mark.asyncio
