@@ -227,8 +227,8 @@
 		class:open
 		id={idOf(item.key)}
 		data-key={item.key}
-		in:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) || still?.in.has(item.key) }}
-		out:blockSlot|global={{ off: !motion || tab !== 'tasks' || (later && index >= LATER_MOVING) || still?.out.has(item.key) }}
+		in:blockSlot|global={{ off: !motion || tab !== 'tasks', still: (later && index >= LATER_MOVING) || still?.in.has(item.key) }}
+		out:blockSlot|global={{ off: !motion || tab !== 'tasks', still: (later && index >= LATER_MOVING) || still?.out.has(item.key) }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}

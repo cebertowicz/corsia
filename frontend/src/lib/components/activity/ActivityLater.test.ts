@@ -482,3 +482,113 @@ describe('Reading again and the time zone', () => {
 		expect(writes.filter((write) => write.url.endsWith('/api/me/time-zone'))).toEqual([]);
 	});
 });
+
+describe('The person’s place while the lead moves rows', () => {
+	const ROW = 64, VIEW = 256;
+	const keyed = (key: string) => [...host.querySelectorAll<HTMLElement>('li[data-key]')].find((el) => el.dataset.key === key);
+	const topOf = (key: string) => keyed(key)!.getBoundingClientRect().top;
+	/** The keys of the rows that played a motion since the last look. */
+	let moved: string[] = [];
+	const many = () => Array.from({ length: 14 }, (_, n) => today({ ...activityFrameItems()[0], key: `task:n${n}`, title: `Ask ${n}` }));
+	const toLater = (...keys: string[]) => {
+		const gone = served.filter((item) => keys.includes(item.key)).map((item) => later(item, { by: 'person', reason: 'set_aside' }));
+		served = [...served.filter((item) => !keys.includes(item.key)), ...gone];
+	};
+	const push = async () => { listeners.get('activity_places_changed')!(); await settle(); };
+
+	/** jsdom lays nothing out: every row is 64 px tall, in a view that shows four. */
+	beforeEach(() => {
+		served = many();
+		moved = [];
+		const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 300, width: 300, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			if (this.classList.contains('list-scroll')) return box(0, VIEW);
+			const row = this.closest('li[data-key]');
+			const at = [...host.querySelectorAll('li[data-key]')].indexOf(row!);
+			return row ? box(at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
+		});
+		vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+		document.documentElement.style.setProperty('--dur-tight', '1ms');
+		document.documentElement.style.setProperty('--dur-standard', '1ms');
+		HTMLElement.prototype.animate = function (this: HTMLElement, frames) {
+			// Svelte times a leaving row with empty animations of its own; only one with frames is motion.
+			if (this.dataset.key && (frames as Keyframe[]).length) moved.push(this.dataset.key);
+			const done = { cancel() {}, finished: Promise.resolve(), currentTime: 1, onfinish: null as null | (() => void) };
+			queueMicrotask(() => done.onfinish?.());
+			return done as unknown as Animation;
+		};
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+		document.documentElement.removeAttribute('style');
+	});
+
+	/** Opening and folding Later is what turns motion on. */
+	async function useTheList() {
+		toLater('task:n13');
+		await push();
+		laterToggle()!.click();
+		await settle();
+		laterToggle()!.click();
+		await settle();
+		moved = [];
+	}
+
+	it('holds the first row in view that stays when nothing in view is open', async () => {
+		render();
+		await settle();
+		const list = host.querySelector<HTMLElement>('.list-scroll')!;
+		list.scrollTop = 6 * ROW;
+		toLater('task:n0', 'task:n2', 'task:n6');
+		await push();
+		expect(list.scrollTop).toBe(3 * ROW);
+		expect(topOf('task:n7')).toBe(ROW);
+	});
+
+	it('holds the open row while it is in view, and never follows it into Later', async () => {
+		render();
+		await settle();
+		rows()[8].click();
+		await settle();
+		const list = host.querySelector<HTMLElement>('.list-scroll')!;
+		list.scrollTop = 6 * ROW;
+		toLater('task:n1', 'task:n7');
+		await push();
+		expect(topOf('task:n8')).toBe(2 * ROW);
+		expect(topOf('task:n5')).toBe(0);
+		toLater('task:n8', 'task:n2');
+		await push();
+		expect(host.querySelector('.pane-col')?.getAttribute('aria-label')).toBe('Ask 8');
+		// The first row in view stays; the row after the one that left closes the gap.
+		expect(topOf('task:n5')).toBe(0);
+		expect(topOf('task:n9')).toBe(2 * ROW);
+	});
+
+	it('moves rows below the held one with motion, and rows above it without', async () => {
+		render();
+		await settle();
+		await useTheList();
+		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 6 * ROW;
+		toLater('task:n1', 'task:n8');
+		await push();
+		expect([...new Set(moved)]).toEqual(['task:n8']);
+		// Both have left: a still row and a moving one that go together never strand each other in the list.
+		await settle();
+		expect(keyed('task:n1')).toBeUndefined();
+		expect(keyed('task:n8')).toBeUndefined();
+	});
+
+	it('plays the person’s own move in full, wherever the row is', async () => {
+		render();
+		await settle();
+		await useTheList();
+		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 6 * ROW;
+		asideOf('Ask 6').click();
+		await settle();
+		moveAnswer = () => { toLater('task:n6'); return respond(200, { key: 'task:n6', replaced: { person_place: null, person_until: null, person_set_at: null } }); };
+		menuItem('tomorrow')!.click();
+		await settle();
+		expect(moved).toContain('task:n6');
+	});
+});
