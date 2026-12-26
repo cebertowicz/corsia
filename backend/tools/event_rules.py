@@ -13,6 +13,7 @@ from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+from tools.delegation import read_context
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ class EventRulesTool(Tool):
         }
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _context(kwargs)
+        context = await read_context(kwargs, _context)
         if isinstance(context, str):
             return context
         thread_id, actor_row = context

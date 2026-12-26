@@ -26,6 +26,7 @@ from infra.db_async import run_in_db, run_off_db, run_read
 import tools.continuity_learning as continuity_learning
 import tools.continuity_runtime as continuity_runtime
 from tools.base import Tool
+from tools.delegation import read_context
 from tools.continuity_place import _place, _place_error, _queued, _trial_text
 from tools.continuity_schema import (
     _FIELD_SCHEMAS,
@@ -301,7 +302,7 @@ class ContinuityEditTool(Tool):
         if error is not None:
             return error
         assert isinstance(operation, str)
-        context = continuity_runtime.require_context(kwargs)
+        context = await read_context(kwargs, continuity_runtime.require_context)
         if isinstance(context, str):
             return context
         thread_id, _ = context

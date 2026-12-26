@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.delegation_status import model_switch_status, read_delegate_status, refused_status_text
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.queries import get_thread_for_user
@@ -98,6 +98,16 @@ def _require_context(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]] | str
     if not ctx:
         return f"Error: current conversation '{thread_id}' was not found."
     return thread_id, ctx
+
+
+async def read_context(
+    kwargs: dict[str, Any], resolve: Callable[[dict[str, Any]], Any] | None = None,
+) -> tuple[str, dict[str, Any]] | str:
+    """``_require_context``'s answer, read off the event loop so a slow read delays only this call.
+
+    ``resolve`` is the caller's own name for that lookup, when it has one.
+    """
+    return await run_read(resolve or _require_context, kwargs)
 
 
 def _json(data: dict[str, Any]) -> str:
@@ -244,7 +254,7 @@ class DelegateCreateThreadTool(Tool):
         )
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         current_id, current = context
@@ -348,7 +358,7 @@ class DelegateStatusTool(Tool):
         operation_id: str | None = None,
         **kwargs: Any,
     ) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         _current_id, current = context

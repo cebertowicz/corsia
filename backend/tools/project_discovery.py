@@ -68,9 +68,9 @@ class ProjectDiscoveryListTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         from onboarding import project_discovery
         from onboarding.consent import ConsentRefused
-        from tools.delegation import _require_context
+        from tools.delegation import read_context
 
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         thread_id, thread = context
