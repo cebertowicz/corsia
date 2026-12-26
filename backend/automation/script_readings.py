@@ -42,7 +42,7 @@ _WAKE_NEXT = (
     "new file with automation_schedule."
 )
 _RULES_NEXT = (
-    " These event rules start this script by its id: {}. The new registration has a "
+    " Event rules that start this script by its id: {}. The new registration has a "
     "new id, so they won't start it. Right after you register, create each rule again "
     "with event_rules, giving the new id as script_id (its list shows each rule's "
     "fields), then disable the old one."
