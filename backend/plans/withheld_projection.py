@@ -120,8 +120,8 @@ def fences_thread(
 def _owning_chat(plan_id: str | None, *, db) -> str | None:
     """The chat whose plan this is, archived or not, or None for a project's or the workspace's own plan.
 
-    ``fences_thread`` reads None as not withheld. That is right for a plan with no chat: ``boundary`` refuses
-    every edit of one, a person's included, and an agent's plan read names a chat.
+    ``fences_thread`` reads None as not withheld. That is right for a plan with no chat: every edit
+    of one is refused, a person's included, and an agent's plan read names a chat.
     """
     row = db.execute("SELECT owner_kind,owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     return str(row["owner_id"]) if row is not None and row["owner_kind"] == "thread" else None
