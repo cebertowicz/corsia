@@ -22,11 +22,12 @@ from jobs import file_cleanup_run as run
 from prompts.file_cleanup_text import quoted
 from registry.keep_store import write_keep
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, DAY, agent, db, just_before, make_file, make_folder, newest, real_listings, register, removals,
-    workspace,
+    AGENT, DAY, agent, db, holding_folders, just_before, make_file, make_folder, newest, real_listings, register,
+    removals, workspace,
 )
+from tests.file_cleanup_process import STOPPED
 from tests.test_file_cleanup_names import break_notes
-from tests.test_file_cleanup_night import state, thread
+from tests.test_file_cleanup_night import child, joined, state, thread
 from tests.test_file_cleanup_notes import OWNER, SUCCESSOR, consume, notes, owner  # noqa: F401  (fixture)
 from tests.test_file_cleanup_start import fresh  # noqa: F401  (fixture)
 
@@ -107,6 +108,33 @@ def test_a_night_whose_notes_failed_twice_warned_nobody(db, agent, started, monk
     assert night(db, started, 6) == [] and night(db, started, 7) == []
     assert on_or_after(entry, started, 8) in notes(db, AGENT, LEAVING)[-1]
     assert night(db, started, 8) == [str(entry)]
+
+
+def test_a_night_stopped_twice_carries_on_the_next_with_its_notes_still_true(
+        db, workspace, agent, owner, started):  # noqa: F811
+    thread(db)
+    entries = [make_folder(agent / "working" / name) for name in ("first", "second", "third")]
+    assert night(db, started, 5) == [] and night(db, started, 6) == []
+    warned = notes(db, AGENT, LEAVING)
+    assert all(on_or_after(entry, started, 7) in warned[-1] for entry in entries)
+
+    seventh = started + 7 * DAY + timedelta(hours=1)
+    for point in ("recorded", "moved"):  # One stops with an entry already gone, the other with one only moved aside.
+        joined(child(db, workspace, "night", now=seventh.isoformat(), stop=point), STOPPED)
+    [gone] = removals(db)
+    [moved] = [entry for entry in entries if not entry.exists() and str(entry) != gone]
+    [untouched] = [entry for entry in entries if entry.exists()]
+    run.run_once(db, seventh)  # The day's two attempts are used: this only settles what was held.
+    assert state(db, seventh)[0] == "ended" and removals(db) == [gone] and not holding_folders(workspace)
+    assert not Path(gone).exists() and any(moved.iterdir()) and any(untouched.iterdir())
+    assert "It failed and its one retry did not finish. It runs again the next night." in notes(db)[-1]
+
+    # The one put back was moved, which counts as a change: it is warned of again before it can leave.
+    assert night(db, started, 8) == [str(untouched)] and any(moved.iterdir())
+    [again] = notes(db, AGENT, LEAVING)[len(warned):]
+    assert on_or_after(moved, started, 10) in again and quoted(str(untouched)) not in again
+    assert night(db, started, 9) == [] and night(db, started, 10) == [str(moved)]
+    assert not holding_folders(workspace) and not any(entry.exists() for entry in entries)
 
 
 def test_an_item_changed_after_it_was_listed_is_listed_again_for_its_new_date(
