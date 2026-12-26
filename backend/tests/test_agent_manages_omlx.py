@@ -115,6 +115,7 @@ _PERSONS_SETTINGS = [
     {"mcp_config": "/tmp/mcp.json"},
     {"model_dir": "/tmp/models"},
     {"model_dirs": ["/tmp/models"]},
+    {"ssd_cache_dir": "/tmp/cache"},
     {"hf_endpoint": "https://models.example.com"},
     {"ms_endpoint": "https://models.example.com"},
     {"network_http_proxy": "http://127.0.0.1:9"},
@@ -155,7 +156,7 @@ def test_the_signed_in_person_keeps_those_settings(client, omlx, body):  # noqa:
 
 
 @pytest.mark.parametrize("body", [
-    {"cache_enabled": True, "ssd_cache_dir": "/Volumes/cache", "ssd_cache_max_size": "500GB"},
+    {"cache_enabled": True, "ssd_cache_max_size": "500GB"},
     {"hot_cache_max_size": "48GB"},
     {"max_concurrent_requests": 6, "prefill_priority": "speed"},
     {"memory_guard_tier": "balanced", "idle_timeout_seconds": None},
@@ -239,7 +240,7 @@ def test_token_counts_are_not_mistaken_for_credentials(client, omlx):  # noqa: F
 
 
 def test_a_cache_change_says_it_unloaded_the_models(client, omlx):  # noqa: F811
-    saved = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+    saved = client.put(f"{BASE}/settings?token={_TOKEN}", json={"hot_cache_max_size": "48GB"})
 
     assert saved.status_code == 200
     assert saved.json() == {
@@ -251,7 +252,7 @@ def test_a_cache_change_says_it_unloaded_the_models(client, omlx):  # noqa: F811
 def test_a_change_oMLX_took_but_did_not_answer_is_not_called_unreachable(client, omlx):  # noqa: F811
     omlx.settings_unanswered = True
 
-    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"hot_cache_max_size": "48GB"})
 
     assert response.status_code == 504
     assert response.json()["detail"] == (
@@ -259,5 +260,5 @@ def test_a_change_oMLX_took_but_did_not_answer_is_not_called_unreachable(client,
         "Read the settings back before sending it again."
     )
     read = client.get(f"{BASE}/settings?token={_TOKEN}")
-    assert read.json()["settings"]["ssd_cache_dir"] == "/Volumes/cache"
+    assert read.json()["settings"]["hot_cache_max_size"] == "48GB"
 

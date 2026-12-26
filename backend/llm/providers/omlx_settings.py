@@ -144,10 +144,11 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
 # Not changed through this route by anyone: where oMLX listens, and its sign-in switches.
 _LISTENER_FIELDS = {"host", "port", "tls_enabled", "tls_port"}
 _SIGN_IN_FIELDS = {SKIP_AUTH_SETTING, "allow_unauthenticated_inference"}
-# What an agent may change: how the server uses its cache, takes requests, uses memory and
-# samples by default. Any other name, one a later oMLX adds included, takes the signed-in person.
+# What an agent may change: how much the server caches, how it takes requests, uses memory and
+# samples by default. Any other name takes the signed-in person: the folder the cache is written
+# to, and any setting a later oMLX adds.
 _AGENT_FIELDS = {
-    "cache_enabled", "ssd_cache_dir", "ssd_cache_max_size", "hot_cache_only", "hot_cache_write_through",
+    "cache_enabled", "ssd_cache_max_size", "hot_cache_only", "hot_cache_write_through",
     "hot_cache_max_size", "initial_cache_blocks",
     "max_concurrent_requests", "embedding_batch_size", "chunked_prefill", "prefill_priority",
     "concurrent_priority", "decode_fairness", "burst_decode_mode",

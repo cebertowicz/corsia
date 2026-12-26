@@ -153,8 +153,9 @@ async def update_daemon_settings(server_id: str, body: dict, user: dict = Depend
     (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
     request. A 504 means oMLX got the change but did not answer: read the settings back
     before sending it again. Keys, tokens, passwords, host, port, TLS and oMLX's sign-in
-    switches are refused. An agent can change the cache, request, memory and sampling
-    settings, which a refusal lists by name; every other setting is the person's to change.
+    switches are refused. An agent can turn the cache on or off and size it, and change request,
+    memory and sampling settings; a refusal lists the names. Every other setting is the
+    person's to change, the cache folder included.
     """
     server = await _managed_server(server_id)
     if not body:
