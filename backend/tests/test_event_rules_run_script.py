@@ -823,6 +823,8 @@ def test_a_busy_scripts_backlog_neither_holds_back_another_rule_nor_grows_the_qu
 
     # 10 and then 2000 waiting rows: a read that visits each one costs many times more at
     # the second depth, a read that seeks each rule's oldest costs about the same.
+    # Measured, SQLite instructions (shallow, deep): the read that walked the queue 264 and
+    # 40064, the read that seeks 324 and 324.
     assert deep < 2 * shallow, (shallow, deep)
     [(_schedule, run)] = _claim(live={first.key})
     assert run.rule_id == other["id"]
