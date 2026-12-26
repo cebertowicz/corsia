@@ -10,7 +10,6 @@ from __future__ import annotations
 import builtins
 import json
 import logging
-import time
 from pathlib import Path
 
 import pytest
@@ -23,16 +22,6 @@ from tests.test_reply_not_visible_wake import _end, _take_in, _take_nudge, _THRE
 # The Focus fallback's own drivers write to this thread, so the cases that drive a
 # real flip share it with ``tests/test_reply_not_visible_wake.py``.
 THREAD = _THREAD
-
-# The bound the project owner set for the hook's cost inside the write lock: a
-# message naming 20 files must stay this far under ``WRITE_TRANSACTION_SLOW_SECONDS``.
-SLOW_HOLD_STOP_SECONDS = 0.2
-
-# A busy machine can stretch any one reading, so the bound is held against the best of a
-# few saves: a slower save is slow in all of them.
-HOLD_SAMPLES = 3
-
-log = logging.getLogger("infra.message_link_keep")
 
 
 @pytest.fixture
@@ -65,14 +54,15 @@ def _post(db, text: str, **metadata) -> str:
     return insert_message(THREAD, "assistant", text, {"turn_id": "turn-1", **metadata}, db=db)
 
 
-def _best_hold(db, texts: list[str]) -> float:
-    """Save each text as its own message; the shortest save, in seconds."""
-    held = []
-    for text in texts:
-        started = time.perf_counter()
+def _statements_in_the_write(db, text: str) -> list[str]:
+    """The first two words of each statement one save runs, up to the commit that ends its write."""
+    seen: list[str] = []
+    db.set_trace_callback(seen.append)
+    try:
         _post(db, text, for_user=True)
-        held.append(time.perf_counter() - started)
-    return min(held)
+    finally:
+        db.set_trace_callback(None)
+    return [" ".join(statement.split()[:2]) for statement in seen[:seen.index("COMMIT")]]
 
 
 def _keeps(db) -> list[tuple[str, str, str]]:
@@ -189,49 +179,33 @@ def test_no_disk_work_runs_while_the_write_is_open(db, workspace, monkeypatch):
     assert _keeps(db) == [(str(plan.resolve()), "shown", "message")]
 
 
-def test_a_message_dense_with_dotted_words_holds_the_write_no_longer(db, workspace, monkeypatch, caplog):
-    """Hundreds of '0.013'-like words: the write's hold stays small; the step after it is timed."""
-    import infra.message_link_keep as hook
+@pytest.mark.parametrize("names", ["dotted-words", "linked-files"])
+def test_the_write_does_the_same_work_however_many_names_the_text_holds(db, workspace, monkeypatch, names):
+    """Hundreds of '0.013'-like words, or 20 files, add no statement and no file lookup to the write."""
+    docs = [workspace / f"doc-{index:02d}.md" for index in range(20 if names == "linked-files" else 1)]
+    for doc in (workspace / "one.md", *docs):
+        doc.write_text("A document.", encoding="utf-8")
+    words = [str(doc) for doc in docs]
+    if names == "dotted-words":
+        words += [f"0.{index:03d}" for index in range(100)] + [f"2.1.{index}" for index in range(100)]
+        words += ["e.g."] * 50 + [f"v{index}.x" for index in range(50)]
+        assert len(path_cards.targets(" ".join(words))) >= 250
+    open_during_lookup: list[bool] = []
+    real = path_cards.lookup_file
 
-    (workspace / "plan.md").write_text("The plan.", encoding="utf-8")
-    words = [f"0.{index:03d}" for index in range(100)]
-    words += [f"2.1.{index}" for index in range(100)]
-    words += ["e.g."] * 50 + [f"v{index}.x" for index in range(50)]
-    text = "Timings " + " ".join(words) + " and plan.md."
-    assert len(path_cards.targets(text)) >= 250
-    effects: list = []
-    monkeypatch.setattr(hook, "after_commit", lambda _db, effect: effects.append(effect))
+    def record(raw_path, *args, **kwargs):
+        open_during_lookup.append(db.in_transaction)
+        return real(raw_path, *args, **kwargs)
 
-    with caplog.at_level(logging.INFO, logger="infra.message_link_keep"):
-        held = _best_hold(db, [text] * HOLD_SAMPLES)
-        assert len(effects) == HOLD_SAMPLES and _keeps(db) == []
-        started = time.perf_counter()
-        effects[0]()
-        after = time.perf_counter() - started
+    monkeypatch.setattr(path_cards, "lookup_file", record)
 
-    log.info(
-        "message-link keep: %d dotted targets held the write %.4fs; the after-commit step took %.4fs",
-        len(path_cards.targets(text)), held, after,
-    )
-    assert held < SLOW_HOLD_STOP_SECONDS
-    assert _keeps(db) == [(str((workspace / "plan.md").resolve()), "shown", "message")]
+    one_name = _statements_in_the_write(db, "Read one.md.")
+    many_names = _statements_in_the_write(db, "Read " + ", ".join(words) + ".")
 
-
-def test_twenty_linked_files_hold_the_write_well_under_the_slow_bound(db, workspace, caplog):
-    """What writing a message naming 20 files costs, the keep step after it included."""
-    texts = []
-    for sample in range(HOLD_SAMPLES):  # its own files each time, so every save keeps 20 new ones
-        docs = [workspace / f"doc-{sample}-{index:02d}.md" for index in range(20)]
-        for doc in docs:
-            doc.write_text(f"Document {doc.stem}.", encoding="utf-8")
-        texts.append("Read " + ", ".join(str(doc) for doc in docs) + ".")
-
-    with caplog.at_level(logging.INFO, logger="infra.message_link_keep"):
-        held = _best_hold(db, texts)
-
-    log.info("message-link keep: 20 linked files held the write %.4fs", held)
-    assert held < SLOW_HOLD_STOP_SECONDS
-    assert len(_keeps(db)) == 20 * HOLD_SAMPLES
+    assert "INSERT INTO" in one_name
+    assert many_names == one_name
+    assert len(open_during_lookup) > len(docs) and not any(open_during_lookup)
+    assert [path for path, _kind, _source in _keeps(db)] == [str(doc) for doc in (*docs, workspace / "one.md")]
 
 
 @pytest.mark.focus_nudge
