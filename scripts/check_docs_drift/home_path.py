@@ -9,7 +9,8 @@ owner reviewing the anti-pattern config can see and revoke it.
 
 Covers the macOS (``/Users/``) and Linux (``/home/``) forms. ``/home/`` is also
 an ordinary folder or URL segment, so it counts only where it starts a path:
-not after a letter, digit, dot, dash or slash, except right after ``file://``.
+not after a letter, digit, dot, dash or slash, except right after ``file://``
+or a written-out newline, tab or carriage-return escape.
 
 The one capture group isolates the segment after the prefix so callers can
 classify it (e.g. an ellipsis placeholder) without re-deriving the prefix
@@ -21,5 +22,5 @@ from __future__ import annotations
 import re
 
 HOME_PATH_RE = re.compile(
-    r"(?:/Users/|(?:(?<![A-Za-z0-9.\-/])|(?<=file://))/home/)([^/\s`)\"']+)"
+    r"(?:/Users/|(?:(?<![A-Za-z0-9.\-/])|(?<=file://)|(?<=\\[ntr]))/home/)([^/\s`)\"']+)"
 )

@@ -54,7 +54,8 @@ def _linux_home(rest: str = "") -> str:
 
 
 @pytest.mark.parametrize(
-    "before", ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://"]
+    "before",
+    ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://", r"a\n", r"a\t", r"a\r"],
 )
 def test_linux_home_is_found_where_it_starts_a_path(before):
     assert scan._home_dir_hits(f"{before}{_linux_home('/src/app')}") == [_linux_home()]
@@ -230,6 +231,17 @@ def test_check_private_names_skips_internal_names_without_a_file(tmp_path):
 
     assert result.internal_names_skipped_reason is not None
     assert result.internal_name_hits == {}
+
+
+@pytest.mark.parametrize("content", ["", "\n  \n\t\n"])
+def test_check_private_names_says_when_the_internal_names_file_holds_no_names(tmp_path, content):
+    _git_add_all(tmp_path)
+    names_file = tmp_path / "internal-names.txt"
+    names_file.write_text(content, encoding="utf-8")
+
+    result = scan.check_private_names(tmp_path, internal_names_file=names_file, owner_tokens=[])
+
+    assert result.internal_names_skipped_reason == "the internal names file holds no names"
 
 
 def test_check_private_names_uses_a_supplied_internal_names_file(tmp_path):
