@@ -16,6 +16,7 @@ from tests.test_checkpoint_placement import (  # noqa: F401 -- worker_env is a f
     _drain,
     _lesson,
     _mark,
+    _place_queued,
     _raw,
     worker_env,
 )
@@ -275,7 +276,6 @@ def test_a_proposal_naming_someone_is_refused_while_it_can_be_rephrased(
 
 async def test_an_in_turn_proposal_is_filed_by_the_worker(worker_env) -> None:
     from core.placement_proposal import ProposalResult
-    from tools.continuity import _live_operation
 
     worker, db, workspace, _, _, monkeypatch = worker_env
     source = workspace / "note.md"
@@ -285,7 +285,7 @@ async def test_an_in_turn_proposal_is_filed_by_the_worker(worker_env) -> None:
         "rationale": "r",
     })
     rule = "Keep every commit small and reviewable."
-    _live_operation(db, "thread-1", "place", {
+    _place_queued(db, {
         "entry_id": entry, **GATE_FIELDS, "verdict": "proposed",
         "placement": _raw(q1="project", text=rule),
     })

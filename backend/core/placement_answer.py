@@ -153,6 +153,9 @@ def stage(
 ) -> dict[str, Any]:
     """Check one ``select`` answer for ``entry`` and return what the mark stores.
 
+    It only reads. It judges links and can start Git, so it runs before the write that
+    stores its result opens; ``record_flags`` belongs to that write.
+
     ``require`` names the one destination kind an in-turn ``place`` verdict
     takes (``proposal`` or ``trial``) and refuses an answer that maps elsewhere.
     A trial answer also stores ``hold``: why it will be captured rather than
@@ -278,18 +281,12 @@ def _stage_trial(
 
     if room is not None:
         raise InvalidDecision("room does not go with a trial; call again without room")
-    from core.lesson_corrections import incident_detail_flags, record_placement_check
+    from core.lesson_corrections import incident_detail_flags
     from core.placement_outcomes import entry_text
     from core.placement_proposal import thread_user_names
 
     admission = admit(db, thread_id, entry, place, decision, destination)
     flags = incident_detail_flags(decision.text, entry_text(entry), thread_user_names(db, thread_id))
-    if flags:
-        record_placement_check(
-            db, thread_id=thread_id, history_epoch=int(entry["history_epoch"]),
-            entry_id=int(entry["entry_id"]), revision=int(entry.get("revision") or 0), flags=flags,
-            override_reason=decision.trial.incident_detail_reason if decision.trial else None,
-        )
     return {
         "placement": _stored(decision), "room": None, "hold": admission.hold,
         "placement_check": {
@@ -297,6 +294,20 @@ def _stage_trial(
             "override_reason": decision.trial.incident_detail_reason if decision.trial else None,
         },
     }
+
+
+def record_flags(
+    db: sqlite3.Connection, thread_id: str, entry: dict[str, Any], stored: dict[str, Any],
+) -> None:
+    """Count the wording flags ``stage`` found, in the write that stores its answer."""
+    from core.lesson_corrections import record_placement_check
+
+    if check := stored.get("placement_check"):
+        record_placement_check(
+            db, thread_id=thread_id, history_epoch=int(entry["history_epoch"]),
+            entry_id=int(entry["entry_id"]), revision=int(entry.get("revision") or 0),
+            flags=check["flags"], override_reason=check["override_reason"],
+        )
 
 
 def _check_publishable(
