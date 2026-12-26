@@ -52,16 +52,14 @@ class CCStartupContext:
     manifest_rebind: _ManifestRebind | None = None
 
 
-def _install_prepared_transcript(destination: Any) -> Any | None:
+def _prepared_reconstruction(destination: Any) -> Any | None:
     if destination.transcript is None:
         if destination.history:
             raise ValueError(
                 "Claude Code prepared history has no reconstructed transcript"
             )
         return None
-    from subagents.cc_context_reconstruction import install_cc_prepared_transcript
-
-    return install_cc_prepared_transcript(destination.transcript)
+    return destination.transcript.reconstruction
 
 
 def _launch_confinement(confinement: LaunchConfinement, working_dir: str, thread_id: str) -> str:
@@ -87,7 +85,10 @@ def build_cc_startup_context(
     db: Any,
     manifest_turn_id: str | None = None,
 ) -> CCStartupContext:
-    """Bind one cold launch to the exact CORSIA replay prepared for it."""
+    """Bind one cold launch to the exact CORSIA replay prepared for it.
+
+    Writes nothing: the launch installs ``reconstructed_transcript`` itself.
+    """
     authority = require_cc_replay_authority(
         thread_id,
         current_user_text,
@@ -105,7 +106,7 @@ def build_cc_startup_context(
     transcript = (
         None
         if authority.source == "provider_resume"
-        else _install_prepared_transcript(destination)
+        else _prepared_reconstruction(destination)
     )
     resume_session_id = (
         destination.cc_session_id
