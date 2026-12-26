@@ -85,10 +85,7 @@ def build_cc_startup_context(
     db: Any,
     manifest_turn_id: str | None = None,
 ) -> CCStartupContext:
-    """Bind one cold launch to the exact CORSIA replay prepared for it.
-
-    Writes nothing: the launch installs ``reconstructed_transcript`` itself.
-    """
+    """Bind one cold launch to its prepared CORSIA replay; the caller installs the transcript."""
     authority = require_cc_replay_authority(
         thread_id,
         current_user_text,
