@@ -126,7 +126,7 @@ def _waits_elsewhere(connection, plan) -> bool:
     _actionable, projected = projections.actionable_leaves(connection, plan)
     later = projections.later_leaves(connection, str(plan["owner_id"]))
     projected = projected | admission.project_many([(row, plan) for row in later], db=connection)
-    return pause_authority.waits_on_resume(connection, plan) or any(
+    return pause_authority.waits_on_resume(connection, plan, projected) or any(
         cause["kind"] == "waiting" or (cause.get("placed") and cause["kind"] == "blocked")
         for projection in projected.values()
         for cause in projection["causes"]

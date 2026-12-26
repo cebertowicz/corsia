@@ -74,15 +74,16 @@ def reaches_paused_agent(row) -> bool:
     )
 
 
-def waits_on_resume(db, plan) -> bool:
-    """Whether a paused worker's stop is kept from its parent until someone resumes it.
+def waits_on_resume(db, plan, projected) -> bool:
+    """Whether a paused worker's stop is not news for its parent; ``projected`` holds its open steps.
 
     Paused together, a worker left with only work it set aside has stopped, and
     its parent reads that in its next digest (#5025). One that still has work it
     can do has not stopped: the resume restarts it, unless it was idle when the
-    pause arrived (#5104). A pause on the worker alone is not lifted by its
-    parent, and the news would start a Turn of a parent still running, so that
-    parent is not told, then or at the resume (#5105).
+    pause arrived (#5104). Nor has one whose step is with a helper this pause
+    stopped too. A pause on the worker alone is not lifted by its parent, and the
+    news would start a Turn of a parent still running, so that parent is not
+    told, then or at the resume (#5105).
     """
     from plans import projections
 
@@ -94,7 +95,27 @@ def waits_on_resume(db, plan) -> bool:
     if parent is None:
         return True
     actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
-    return bool(actionable)
+    return bool(actionable) or _helper_resumes(db, projected)
+
+
+def _helper_resumes(db, projected) -> bool:
+    """Whether a step is with a helper that a pause above it stopped, not one of its own."""
+    from plans.lifecycle import cascade_paused
+    from plans.wait_causes import DELEGATED_CHILD_PAUSED
+
+    helpers = sorted({
+        cause["child_thread_id"]
+        for projection in projected.values()
+        for cause in projection["causes"]
+        if cause["reason_key"] == DELEGATED_CHILD_PAUSED
+    })
+    if not helpers:
+        return False
+    marks = ",".join("?" for _ in helpers)
+    rows = db.execute(
+        f"SELECT id FROM plans WHERE owner_kind='thread' AND owner_id IN ({marks})", helpers,
+    ).fetchall()
+    return bool(cascade_paused(db, [str(row["id"]) for row in rows]))
 
 
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:
