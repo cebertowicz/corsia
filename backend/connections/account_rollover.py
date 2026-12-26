@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 
 from connections.account_policy import account_reason, chosen_account_id, thread_scope
 from connections.account_receipts import account_receipt
@@ -253,22 +254,37 @@ def commit_rollover(plan: dict | None, *, db) -> dict | None:
 def offer_destination(provider: str, account_id: str, *, db) -> None:
     """After an account may have become usable, offer every head it could now take over.
 
-    Each project that permits ``account_id`` offers its limit-held heads;
+    Called inside the save that changed the account; the look-up runs once that save
+    commits, so no other writer waits on it. A look-up that raises is logged by the
+    after-commit runner and the save stands: the heads stay held until a later offer.
+    """
+    from infra.write_effects import after_commit_merged
+
+    after_commit_merged(db, ('offer_destination', provider), [account_id],
+                        partial(_offer_committed, provider))
+
+
+def _offer_committed(provider: str, account_ids: list[str]) -> None:
+    """Schedule the limit-held heads of each project that permits one of ``account_ids``.
+
     ``plan_rollover`` alone decides a move.
     """
     from infra.connection_limit_release import limited_project_threads, limited_workspace_threads
     from infra.connection_limit_drive import schedule_limited_heads
-    from infra.write_effects import after_commit_merged
+    from infra.database import get_db
 
+    db = get_db()
+    heads: dict[str, None] = {}
     projects = [None, *[str(row['id']) for row in db.execute("SELECT id FROM projects").fetchall()]]
     for project_id in projects:
         policy = effective_policy(project_id, provider, db=db)
         permitted = rollover_accounts(provider, project_id, policy, db=db)
-        if account_id not in (permitted or []):
+        if set(account_ids).isdisjoint(permitted or []):
             continue
         if project_id is None:
             limited = limited_workspace_threads(provider, db=db)
         else:
             limited = limited_project_threads(project_id, provider, db=db)
-        if limited:
-            after_commit_merged(db, ('limited_heads', provider), limited, schedule_limited_heads)
+        heads.update(dict.fromkeys(limited))
+    if heads:
+        schedule_limited_heads(list(heads))
