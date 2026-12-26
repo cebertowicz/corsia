@@ -384,6 +384,17 @@ describe('BrowserLeaf clipboard shortcuts', () => {
   canvas.dispatchEvent(pointer('pointerup', 90, 65, pointerType));
   expect(document.activeElement).toBe(canvas);
  });
+ it.each([['touch', 'canvas'], ['pen', 'canvas'], ['mouse', 'typing field']])('with no page open, a %s press leaves the focus on the %s', (pointerType, focused) => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  component = mount(BrowserLeaf, { target: host, props: { threadId: 'thread' } });
+  flushSync();
+  const canvas = host.querySelector<HTMLCanvasElement>('canvas')!;
+  canvas.dispatchEvent(pointer('pointerdown', 50, 50, pointerType));
+  // A real browser focuses the pressed canvas by itself; this DOM doesn't.
+  canvas.focus();
+  expect(document.activeElement).toBe(focused === 'canvas' ? canvas : host.querySelector('.pane-keys'));
+ });
 });
 
 describe('BrowserLeaf navigation metadata', () => {

@@ -8,3 +8,5 @@ bba20e27f5e33ec46fce37cdbcc09eb7f36978da:backend/tests/test_doc_feedback_migrati
 66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:148
 66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:149
 66f4aad62e50c02d04ed489adbb9e98154abd259:backend/tests/test_item_comments.py:generic-api-key:150
+# Two folder names in a test, not a key: the word "credentials" followed by the name of a made-up folder.
+371c56993dcab9ac43ee494bfd7d42c036da5303:backend/tests/test_host_path_system_names.py:generic-api-key:279

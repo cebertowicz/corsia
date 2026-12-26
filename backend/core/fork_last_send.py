@@ -41,6 +41,14 @@ from loguru import logger
 NEWEST_CUTS = 8
 _PASS_OVER = ("boundary_not_found:", "boundary_outside_tail:", "receipt_missing:", "results_unwritten:",
               "message_unsaved:", "tool_output_missing")
+
+
+def file_behind(case: str) -> bool:
+    """Whether ``case`` says only that the provider's file and the history don't yet agree on the newest step,
+    so a copy looked for after a later step can be found. Every other case would be the same then."""
+    return case.startswith(_PASS_OVER)
+
+
 #: A copy of another account's send: every fork kind starts cold, as it did when the account was checked first.
 ANOTHER_ACCOUNT = "warm_fork_home_mismatch"
 

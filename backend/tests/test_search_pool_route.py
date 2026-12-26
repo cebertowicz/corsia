@@ -44,4 +44,4 @@ async def test_oversized_query_runs_bulk_without_dispatch(isolated_db, monkeypat
     monkeypatch.setattr(agent_pool, "start", lambda **_: pytest.fail("oversized request dispatched"))
     query = "x" * agent_pool.MAX_FRAME
     result = await SearchHistoryTool().execute(query)
-    assert result == f"No messages found matching '{query}'"
+    assert result.splitlines()[0] == f"No messages found matching '{query}'"

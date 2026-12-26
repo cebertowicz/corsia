@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
 from check_docs_drift import private_scan_check as scan
 
 
@@ -45,6 +46,44 @@ def test_ellipsis_placeholder_and_a_real_hit_both_present_only_the_real_one_repo
     text = f"See `/Users/...` for the pattern, but ours is `{_not_a_placeholder_home('/CORSIA')}`."
 
     assert scan._home_dir_hits(text) == [_not_a_placeholder_home()]
+
+
+def _linux_home(rest: str = "") -> str:
+    """The Linux counterpart of `_not_a_placeholder_home`, built the same way."""
+    return "/home" + "/" + "quinn" + "morgan" + rest
+
+
+@pytest.mark.parametrize(
+    "before", ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://"]
+)
+def test_linux_home_is_found_where_it_starts_a_path(before):
+    assert scan._home_dir_hits(f"{before}{_linux_home('/src/app')}") == [_linux_home()]
+
+
+@pytest.mark.parametrize(
+    "before", ["/calendars", "projects", "..", "my-", "https" + "://example.com", "/"]
+)
+def test_home_as_a_later_segment_is_not_a_linux_home(before):
+    """`/home/` is also an ordinary folder or URL segment."""
+    assert scan._home_dir_hits(f"{before}{_linux_home('/src/app')}") == []
+
+
+def test_linux_home_placeholders_are_exempt():
+    text = "`/home/user/.codex`, `/home/runner/work`, `/home/...`"
+
+    assert scan._home_dir_hits(text) == []
+
+
+def test_check_private_names_reads_svg_files(tmp_path):
+    """An SVG is text, and an editor can write the export path into it."""
+    (tmp_path / "logo.svg").write_text(
+        f'<svg export-filename="{_linux_home("/logo.png")}"/>', encoding="utf-8"
+    )
+    _git_add_all(tmp_path)
+
+    result = scan.check_private_names(tmp_path, internal_names_file=None, owner_tokens=[])
+
+    assert result.home_dir_hits == {"logo.svg": [_linux_home()]}
 
 
 def test_check_private_names_finds_home_dir_hits_in_docs(tmp_path):

@@ -7,7 +7,8 @@ A run that has already ended by the time its start note is written leaves none. 
 notes the main run reads just before its next input; neither wakes anyone. One key per page task (a
 review copy: per page) keeps the newest note replacing an unread older one. The end note follows one
 rule: it is written only when this run's start note is in the journal and main did not hear the end
-live, so a run that never started leaves nothing and a run restarted after a crash is still ended.
+live, so a run that never started leaves nothing and a run restarted after a crash is still ended. A comment
+run refused at its launch after its start note is said not to have started, while someone still waits there.
 
 The journal writer is the platform's one passive-note writer, ``infra.passive_changes.
 append_thread_context_note``; there is no second writer, note kind, table or delivery path here. Notes
@@ -134,19 +135,20 @@ def write_start_note(db, *, thread_id: str, fork_id: str, path: str, page: str, 
 
 
 def write_end_note(db, *, thread_id: str, fork_id: str, path: str, page: str, node_id: str | None = None,
-                   told: bool = False, since: str) -> None:
+                   told: bool = False, since: str, still_waiting: str | None = None) -> None:
     """The end note, under the one rule: only when this run's start note is in the journal and main did
     not hear the end live (``told``). Called inside the write that lets the page go, so it is one insert
     in a write that already happens. A run that never started has no start note, so it leaves no end
-    note either."""
+    note either; one refused at its launch has, and with ``still_waiting``, who waits there, says so."""
     if told or not start_note_exists(db, thread_id, fork_id, since):
         return
     from infra.passive_changes import append_thread_context_note
-    from prompts.comment_side_run import SIDE_RUN_ENDED
+    from prompts.comment_side_run import SIDE_RUN_ENDED, SIDE_RUN_NOT_STARTED
 
     append_thread_context_note(
         db, thread_id=thread_id,
-        summary=SIDE_RUN_ENDED.format(page=page),
+        summary=(SIDE_RUN_ENDED.format(page=page) if still_waiting is None else
+                 SIDE_RUN_NOT_STARTED.format(page=page, who=still_waiting)),
         details=_details(fork_id, path, node_id),
     )
 
@@ -163,9 +165,10 @@ def write_review_end_note(db, request, *, told: bool) -> None:
                    since=str(request["state_changed_at"]))
 
 
-def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, page: str, told: bool, since: str) -> None:
+def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, page: str, told: bool, since: str,
+                           not_started: bool = False) -> None:
     """A comment run's end note in the write that lets the page go, keyed by the page exactly as its
-    start note was: the same page key, the page task, and the run's id."""
+    start note was: the same page key, the page task, and the run's id. ``not_started``: its launch was refused."""
     from doceditor.side_run_scope import page_key, page_of, working_dir_of
 
     page_row = page_of(db, fork_id)
@@ -173,7 +176,21 @@ def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, pa
         return  # the claim is gone between the release's read and here: nothing to key the note by
     write_end_note(db, thread_id=thread_id, fork_id=fork_id,
                    path=page_key(page_row, working_dir_of(db, thread_id))[1],
-                   page=page, node_id=node_id, told=told, since=since)
+                   page=page, node_id=node_id, told=told, since=since,
+                   still_waiting=still_waiting(db, node_id) if not_started else None)
+
+
+def still_waiting(db, node_id: str) -> str | None:
+    """Who the page task still owes, the one waiting longest; None when it is settled or owes nothing. Read from
+    what is owed, not what the run was given: its unchecked edits are no longer its own when it ends."""
+    from doceditor import feedback_answered, page_breaks
+
+    owed = [] if page_breaks.settled(db, node_id) else feedback_answered.owed_batches(db, node_id)
+    if not owed:
+        return None
+    return _author(db, db.execute(
+        "SELECT author_kind, author_id FROM doc_feedback_batches WHERE id IN ({}) "
+        "ORDER BY created_at, id LIMIT 1".format(",".join("?" for _ in owed)), owed).fetchone())
 
 
 def _details(fork_id: str, path: str, node_id: str | None) -> dict:
@@ -184,15 +201,19 @@ def _details(fork_id: str, path: str, node_id: str | None) -> dict:
 
 
 def batch_author(db, node_id: str, fork_id: str) -> str:
-    """Who started a comment run: the author of the oldest batch it was given — the reserved person
-    principal reads as its owner label, an agent as its thread's title — "someone" otherwise. Read
-    through the page task: a run starts once the delivery that linked its batches to it has committed."""
-    from registry import shared_principals
-
-    row = db.execute(
+    """Who started a comment run: the author of the oldest batch it was given. Read through the page task:
+    a run starts once the delivery that linked its batches to it has committed."""
+    return _author(db, db.execute(
         "SELECT author_kind, author_id FROM doc_feedback_batches WHERE delivered_node_id=? AND given_run=? "
         "ORDER BY created_at, id LIMIT 1", (node_id, fork_id),
-    ).fetchone()
+    ).fetchone())
+
+
+def _author(db, row) -> str:
+    """A batch's author by name: the reserved person principal reads as its owner label, an agent as its
+    thread's title, "someone" otherwise."""
+    from registry import shared_principals
+
     if row is None:
         return "someone"
     if row["author_kind"] == "agent":

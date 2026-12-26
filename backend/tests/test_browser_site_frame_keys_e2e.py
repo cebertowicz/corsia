@@ -28,6 +28,9 @@ def outcomes(monkeypatch):
         rows.clear()
 
 
+CLEARED = [{"outcome": "cleared", "cause": "revoked", "frames": "partly_watched"}]
+
+
 class Watched:
     def __init__(self, profile, host, port, endpoint, browser, attached):
         self.profile, self.domain, self.site, self.around = profile, host, f"http://{host}:{port}", f"http://localhost:{port}"
@@ -49,11 +52,15 @@ class Watched:
 
     async def clear(self):
         runtime = SimpleNamespace(
-            record=SimpleNamespace(profile=self.profile, site_profile=self.profile, copy_of=None, thread_id="thread", binding=None),
+            # show_window: these tests are about the keys the watch recorded, so the clear goes by those and not by Chrome's
+            # list. Its event then always says partly watched; saw_all is the watch's own word.
+            record=SimpleNamespace(profile=self.profile, site_profile=self.profile, copy_of=None, thread_id="thread", binding=None,
+                                   show_window=True),
             action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
             chrome=SimpleNamespace(endpoint=self.endpoint, closed=False, frames=self.watch))
         owner = SimpleNamespace(_owner_lock=asyncio.Lock(), _grant_cleanup_lock=asyncio.Lock(), _sessions={"thread": runtime})
         await self.attached()
+        self.saw_all = await self.watch.written(self.domain) and records.frames(self.profile, self.domain)[1]
         records.end(self.profile, self.site)
         await cleanup.clear_running(owner, self.profile, self.domain, "revoked")
 
@@ -117,7 +124,7 @@ async def test_what_a_closed_frame_saved_is_deleted(how, tmp_path, outcomes):
 
         await world.clear()
 
-        assert outcomes == [{"outcome": "cleared", "cause": "revoked", "frames": "watched"}]
+        assert world.saw_all and outcomes == CLEARED
         assert await world.saved("/later") == "null"
 
 
@@ -137,7 +144,7 @@ async def test_what_a_frame_on_another_host_of_the_site_saved_is_deleted(around,
 
         await world.clear()
 
-        assert outcomes == [{"outcome": "cleared", "cause": "revoked", "frames": "watched"}]
+        assert world.saw_all and outcomes == CLEARED
         if around == "localhost":
             assert await world.saved("/second") == "null"
         else:  # inside the site's own page the host uses the same saved data as in a page of its own
@@ -186,7 +193,7 @@ async def test_a_frame_opened_while_the_connection_was_down_is_read_once_it_is_b
 
         await world.clear()
 
-        assert outcomes == [{"outcome": "cleared", "cause": "revoked", "frames": "partly_watched"}]
+        assert not world.saw_all and outcomes == CLEARED
         assert await world.saved("/later") == "null"
 
 
@@ -209,5 +216,5 @@ async def test_a_frame_with_a_very_long_address_does_not_end_the_watch(tmp_path,
 
         await world.clear()
 
-        assert outcomes == [{"outcome": "cleared", "cause": "revoked", "frames": "watched"}]
+        assert world.saw_all and outcomes == CLEARED
         assert await world.saved("/later") == "null"
