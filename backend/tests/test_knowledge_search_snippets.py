@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from memory import knowledge_base
+from memory import knowledge_base, knowledge_snippets
 from tools.knowledge import SearchKnowledgeTool
 from tools.result_sanitizer import sanitize_result
 
@@ -84,7 +84,7 @@ async def test_an_entry_whose_text_cannot_be_hidden_is_listed_without_any(kb, mo
     def fails(_text):
         raise RuntimeError(f"near {SHORT}")
 
-    monkeypatch.setattr(knowledge_base, "sanitize_credential_text", fails)
+    monkeypatch.setattr(knowledge_snippets, "sanitize_credential_text", fails)
     from loguru import logger
 
     logged: list[str] = []

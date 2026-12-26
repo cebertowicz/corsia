@@ -12,8 +12,8 @@ from typing import Any
 
 from loguru import logger
 
-from host_access.credential_sanitizer import sanitize_credential_text
 from infra.config import WORKSPACE
+from memory.knowledge_snippets import line_snippet, matching_lines, shown_lines, window_snippet
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
@@ -264,7 +264,7 @@ def _search_ripgrep(
             filepath, _, numbered = line.partition("\0")
             if not Path(filepath).is_relative_to(target):
                 continue
-            if _shown_lines(numbered.partition(":")[2]):
+            if shown_lines(numbered.partition(":")[2]):
                 matched[filepath] = None
 
         results = []
@@ -274,11 +274,10 @@ def _search_ripgrep(
         for path, file in _opened(found, thread_id).items():
             content = _read_entry(path, file)
             # ripgrep may have read through a link put there since, so the judged file must match too.
-            if content is None or not _matching_lines(content, pattern):
+            if content is None or not matching_lines(content, pattern):
                 continue
             entry = _entry_meta(path, content)
-            lines = _matching_lines(_hidden(content), pattern)
-            entry["snippet"] = " … ".join([line for line in lines if not line.startswith("#")][:2])
+            entry["snippet"] = line_snippet(content, pattern)
             results.append(entry)
             if len(results) >= limit:
                 break
@@ -302,38 +301,12 @@ def _search_python(
             continue
 
         entry = _entry_meta(md_file, content)
-        shown = _hidden(content)
-        m = pattern.search(shown)
-        entry["snippet"] = "…" + shown[max(0, m.start() - 60):m.end() + 60].strip() + "…" if m else ""
+        entry["snippet"] = window_snippet(content, pattern)
         results.append(entry)
         if len(results) >= limit:
             break
 
     return results
-
-
-def _hidden(content: str) -> str:
-    """An entry's whole text with saved passwords and keys hidden, or nothing when that fails."""
-    try:
-        return sanitize_credential_text(content)
-    except Exception as e:
-        logger.warning(f"KB entry shown without a snippet: {type(e).__name__}")  # its text can hold the entry's
-        return ""
-
-
-def _shown_lines(text: str) -> list[str]:
-    """The lines of ``text`` a search may show: not blank, and not an entry's own header."""
-    lines = (line.strip() for line in text.splitlines())
-    return [
-        line for line in lines
-        if line and line != "---" and not re.match(r"(id|category|created_at|updated_at):", line)
-    ]
-
-
-def _matching_lines(text: str, pattern: re.Pattern[str]) -> list[str]:
-    """What a search may show of the lines that match. As in ripgrep, only a newline ends a line."""
-    matching = (line for line in text.removeprefix("\ufeff").split("\n") if pattern.search(line))
-    return [shown for line in matching for shown in _shown_lines(line)]
 
 
 def _entry_files(root: tuple[Path, Path], thread_id: str | None) -> dict[Path, Path]:
