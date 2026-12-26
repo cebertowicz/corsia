@@ -76,6 +76,9 @@ class WriteKnowledgeTool(Tool):
             )
         except ValueError as e:
             return f"Error: {e}"
+        except OSError as e:  # its text can name the place a linked folder leads to
+            reason = e.strerror or "its file or folder isn't an ordinary one, or was changed just now"
+            return f"Error writing knowledge entry: {reason}. Try again, or save under another title."
         except Exception as e:
             return f"Error writing knowledge entry: {e}"
 

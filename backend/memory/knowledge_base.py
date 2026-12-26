@@ -236,18 +236,20 @@ def _search_ripgrep(
     as_written = ["--fixed-strings"] if query.startswith("-") else []
     try:
         proc = subprocess.run(
-            ["rg", "--ignore-case", "--with-filename", "--line-number",
+            ["rg", "--ignore-case", "--with-filename", "--line-number", "--null",
              "--max-count=5", "--glob=*.md", *as_written, "-e", query, "--", str(target)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, timeout=10,
         )
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
             return None
 
         file_matches: dict[str, list[str]] = {}
-        for line in proc.stdout.splitlines():
-            parts = line.split(":", 2)
-            if len(parts) >= 3:
-                filepath, _lineno, text = parts[0], parts[1], parts[2]
+        # A name or a line can hold any character, so only the NUL after a name and the newline after a line count.
+        for line in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
+            filepath, _, numbered = line.partition("\0")
+            if not Path(filepath).is_relative_to(target):
+                continue
+            for text in numbered.partition(":")[2].splitlines():
                 stripped = text.strip()
                 if stripped in ("---",) or re.match(r"^(id|category|tags|created_at|updated_at):", stripped):
                     continue
@@ -261,7 +263,7 @@ def _search_ripgrep(
             if content is None:
                 continue
             # ripgrep follows a link put there since, so only lines the judged file holds are shown.
-            held = {line.strip() for line in content.splitlines()}
+            held = {line.strip() for line in content.removeprefix("\ufeff").splitlines()}
             lines = [line for line in found[path] if line in held]
             if not lines:
                 continue
@@ -314,7 +316,7 @@ def _read_entry(file_path: Path, target: Path) -> str | None:
     try:
         return _read(target)
     except (OSError, UnicodeDecodeError) as e:
-        logger.warning(f"KB entry load failed for {file_path}: {e}")
+        logger.warning(f"KB entry load failed for {file_path}: {type(e).__name__}")  # its text can name the target
         return None
 
 

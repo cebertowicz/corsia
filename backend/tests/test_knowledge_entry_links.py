@@ -270,7 +270,8 @@ def test_only_text_the_entry_itself_holds_is_shown(folders, kb, monkeypatch, tex
         entry.symlink_to(away / "linked.md")
         try:
             done = run([*command, str(entry.resolve())], **kwargs)
-            done.stdout = done.stdout.replace(str(entry.resolve()), str(kb.resolve() / "facts" / "linked.md"))
+            shown_as = os.fsencode(kb.resolve() / "facts" / "linked.md")
+            done.stdout = done.stdout.replace(os.fsencode(entry.resolve()), shown_as)
             return done
         finally:
             entry.unlink()
@@ -287,6 +288,62 @@ async def test_an_entry_left_out_does_not_use_up_the_limit(folders, kb, searcher
     assert [hit["title"] for hit in knowledge_base.search_entries(WORD, limit=1, thread_id=ALPHA_AGENT)] == ["Own entry"]
 
 
+@pytest.mark.parametrize("text", [
+    f"# Odd\n\npage\x0cat 10:30:00 {WORD}\n".encode(),
+    f"# Odd\n\nMeet at\u2028noon 10:30:00 {WORD}\n".encode(),
+    f"# Odd\n\npage\rat 10:30:00 {WORD}\n".encode(),
+    f"\ufeff# Odd {WORD}\n\nbody\n".encode(),
+], ids=["form_feed", "line_separator", "carriage_return", "byte_order_mark"])
+async def test_an_entry_with_unusual_characters_is_found(folders, kb, searcher, text):  # noqa: F811
+    (kb / "facts" / "odd.md").write_bytes(text)
+
+    reply = await _search()
+    assert "Found 2 knowledge" in reply and "Own entry" in reply
+    if b"10:30" in text:
+        assert f"10:30:00 {WORD}" in reply
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("bad-bytes.md", f"# Bad\n\n{WORD} caf".encode() + b"\xe9\n"),
+    ("two\nx:1:lines.md", f"# Odd\n\n{WORD}\n".encode()),
+], ids=["not_utf8", "newline_in_name"])
+async def test_one_odd_entry_does_not_stop_a_search(folders, kb, searcher, name, text):  # noqa: F811
+    (kb / "facts" / name).write_bytes(text)
+
+    assert "Own entry" in await _search()
+
+
+async def test_a_workspace_with_a_colon_in_its_name_is_searched(folders, kb, searcher, monkeypatch):  # noqa: F811
+    moved = folders.workspace / "a:1:b" / "memory" / "kb"
+    moved.parent.mkdir(parents=True)
+    kb.rename(moved)
+    monkeypatch.setattr(knowledge_base, "KB_ROOT", moved)
+
+    assert "Own entry" in await _search()
+
+
+async def test_no_log_or_failed_save_names_where_a_link_leads(folders, kb, searcher):  # noqa: F811
+    from loguru import logger
+
+    away = _away(folders, "own_project")
+    (kb / "facts" / "folder.md").symlink_to(away)
+    (kb / "facts" / "gone.md").symlink_to(away / "missing.md")
+    _move(kb / "facts", kb / "moved-facts")
+    (kb / "moved-facts" / "a-title.md").mkdir()
+    logged = []
+    sink = logger.add(logged.append, level="DEBUG")
+    try:
+        await _list("facts")
+        reply = await _save("A title")
+    finally:
+        logger.remove(sink)
+
+    assert is_error_result(reply) and "save under another title." in reply and "/" not in reply
+    assert "load failed" in "".join(logged)
+    for told in ("moved-facts", str(away), "missing.md"):
+        assert told not in "".join(logged)
+
+
 async def test_an_entry_with_a_second_name_is_not_saved_over(folders, kb):  # noqa: F811
     away = _away(folders, "other_project")
     os.link(away / "linked.md", kb / "facts" / "linked.md")
@@ -298,7 +355,7 @@ async def test_an_entry_with_a_second_name_is_not_saved_over(folders, kb):  # no
     assert (away / "linked.md").read_text(encoding="utf-8") == ENTRY
 
 
-async def test_comments_are_kept_for_the_file_that_is_saved(folders, kb, monkeypatch):  # noqa: F811
+async def test_comment_adoption_is_given_the_file_that_is_saved(folders, kb, monkeypatch):  # noqa: F811
     from doceditor import comment_snapshots
 
     kept = []
