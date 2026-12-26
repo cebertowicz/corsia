@@ -8,6 +8,7 @@ import plans.service as service
 from plans import node_states, node_waits, open_descendants
 
 _ACCEPTED_SQL = ",".join(f"'{state}'" for state in sorted(service._ACCEPTED_STATES))
+_RUN_COMPLETED = "The run completed: every required step was done."
 
 
 def _require_current_evidence(connection, node) -> None:
@@ -37,6 +38,45 @@ def _require_current_evidence(connection, node) -> None:
             )
 
 
+def _settle_completed_runs(
+    connection, node, *, actor_id: str | None, provenance: str, verified_by: str,
+) -> None:
+    """Accept the workflow runs beneath the node that completed, as part of this verdict (#3329).
+
+    A run's phase stays pending when the run ends; its recorded end is what work
+    waiting on it reads (``node_waits.prerequisite_state_sql``, #3145), and nothing
+    else is left to do on it. Accepting it here leaves what marking it done by hand
+    leaves: finished work holds nothing pending, so it still takes no new child. A
+    run that failed, or that has open work beneath it again, is not accepted, and
+    the verdict is refused over it.
+    """
+    if open_descendants.counted(connection, node["id"]) is None:
+        return
+    from plans import archival, review_evidence
+
+    state = node_waits.prerequisite_state_sql(connection, "n")
+    for run_id in open_descendants.named(connection, node["id"], None, open_below=False):
+        # Read again each time: accepting an outer run accepts the runs nested in it.
+        completed = connection.execute(
+            f"SELECT 1 FROM plan_nodes n WHERE n.id=? AND n.state='pending' AND {state}='accepted'", (run_id,),
+        ).fetchone()
+        if completed is None:
+            continue
+        archival.settle_watches(connection, run_id)
+        service._transition(
+            connection, run_id, "active", actor_id=actor_id, provenance=provenance,
+            verification_result=None, verified_by=None,
+        )
+        review_evidence.submit(
+            run_id, evidence=_RUN_COMPLETED, expected_revision=None,
+            actor_id=actor_id, provenance=provenance, db=connection,
+        )
+        service._transition(
+            connection, run_id, "accepted", actor_id=actor_id, provenance=provenance,
+            verification_result="passed", verified_by=verified_by,
+        )
+
+
 def _require_children_settled(connection, node) -> None:
     """Refuse a verdict over unsettled child work.
 
@@ -44,37 +84,41 @@ def _require_children_settled(connection, node) -> None:
     say (``plans.open_descendants``), so a verdict over settled history reads
     one row. The walk stops at a node out of the work, so a closed child's whole
     subtree -- a failed task under it included -- is out, as ``work_ids`` rules
-    for the rest of the plan.
+    for the rest of the plan. Only a refusal walks, to name what is in the way.
     """
+    from plans import archival
+
     counts = open_descendants.counted(connection, node["id"])
-    if counts is None:
-        unsettled = _walk_unsettled(connection, node)
-    else:
+    if counts is not None:
         open_below, failed_below = counts
-        unsettled = bool(failed_below) or bool(
-            open_descendants.named(connection, node["id"], 1, open_below=bool(open_below))
-        )
+        if not failed_below and not open_descendants.named(
+            connection, node["id"], 1, open_below=bool(open_below),
+        ):
+            return
+    unsettled = _walk_unsettled(connection, node)
     if unsettled:
-        raise service.PlanError("acceptance requires all child work to be settled")
+        raise service.PlanError(archival._naming("acceptance requires all child work to be settled", unsettled))
 
 
-def _walk_unsettled(connection, node) -> bool:
-    """Whether a descendant in the work is not accepted, by walking the subtree."""
-    descendant = connection.execute(
-        f"""WITH RECURSIVE descendants(id,state) AS (
-               SELECT n.id,n.state FROM plan_nodes n
+def _walk_unsettled(connection, node) -> list[str]:
+    """The descendants in the work that are not accepted, deepest first, by walking the subtree."""
+    from plans import archival
+
+    return [str(row["id"]) for row in connection.execute(
+        f"""WITH RECURSIVE descendants(id,depth) AS (
+               SELECT n.id,1 FROM plan_nodes n
                WHERE n.parent_id=? AND {node_states.in_work_sql('n')}
                UNION ALL
-               SELECT n.id,n.state
+               SELECT n.id,d.depth+1
                FROM plan_nodes n JOIN descendants d ON n.parent_id=d.id
                WHERE {node_states.in_work_sql('n')}
            )
-           SELECT 1 FROM descendants
-           WHERE state NOT IN ({_ACCEPTED_SQL})
-           LIMIT 1""",
-        (node["id"],),
-    ).fetchone()
-    return descendant is not None
+           SELECT n.id FROM descendants d CROSS JOIN plan_nodes n ON n.id=d.id
+           WHERE n.state NOT IN ({_ACCEPTED_SQL})
+           ORDER BY d.depth DESC,n.order_key,n.created_at
+           LIMIT ?""",
+        (node["id"], archival._NAMED_BLOCKERS + 1),
+    )]
 
 
 def _settle_delegated_work(
@@ -190,8 +234,9 @@ def require_acceptance_verification(
 ) -> None:
     """Require current evidence and every structural obligation to be settled.
 
-    One obligation this verdict settles itself: the steps a worker returned
-    for it. ``actor_id`` and ``provenance`` are what those acceptances record.
+    Two obligations this verdict settles itself: the workflow runs beneath it
+    that completed, and the steps a worker returned for it. ``actor_id`` and
+    ``provenance`` are what those acceptances record.
     """
 
     if verification_result != "passed" or not service._required_text(
@@ -199,6 +244,9 @@ def require_acceptance_verification(
     ):
         raise service.PlanError("acceptance requires a passed verification result")
     _require_current_evidence(connection, node)
+    _settle_completed_runs(
+        connection, node, actor_id=actor_id, provenance=provenance, verified_by=str(verified_by),
+    )
     _require_children_settled(connection, node)
     _settle_delegated_work(
         connection, node, actor_id=actor_id, provenance=provenance,
