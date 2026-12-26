@@ -1,9 +1,12 @@
 """Files a person picked in the pane go at startup once their backend has died, and when their copy fails."""
+import asyncio
 import errno
 import io
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 
 import app_lifecycle
 from api import browser as browser_api
-from host_access import browser_executables, browser_file_chooser, browser_launch
+from host_access import browser_copy_sweep, browser_executables, browser_file_chooser, browser_launch
 from test_app_lifecycle_shutdown import _isolate_lifespan
 from tests.test_browser_file_chooser_real import _FakeCdp, _upload, route, uploads  # noqa: F401 - fixtures, by name
 
@@ -80,6 +83,33 @@ async def test_backend_startup_removes_abandoned_picks(picks, monkeypatch):
     (picks / "old").mkdir()
     async with app_lifecycle.lifespan(FastAPI()):
         assert not (picks / "old").exists()
+
+
+async def test_a_file_picked_while_the_sweep_runs_waits_for_it_and_stays(picks, monkeypatch):
+    sweeping, finish, remove = threading.Event(), threading.Event(), shutil.rmtree
+
+    def held(folder, **options):
+        sweeping.set()
+        finish.wait(10)
+        remove(folder, **options)
+
+    held.avoids_symlink_attacks = True
+    monkeypatch.setattr(browser_copy_sweep.shutil, "rmtree", held)
+    monkeypatch.setattr(browser_file_chooser, "CdpClient", _FakeCdp)
+    waiting = {"thread-s": {"pane": browser_file_chooser.Chooser("c1", "ws://page", 7, False)}}
+    monkeypatch.setattr(browser_file_chooser, "_waiting", waiting)
+    (picks / "old").mkdir()
+    sweep = asyncio.create_task(asyncio.to_thread(browser_file_chooser.sweep_abandoned))
+    try:
+        assert await asyncio.to_thread(sweeping.wait, 10)
+        attach = asyncio.create_task(browser_file_chooser.attach("thread-s", "c1", [("id.pdf", io.BytesIO(b"1"))]))
+        done, _ = await asyncio.wait({attach}, timeout=0.3)
+        assert not done and not list(picks.rglob("id.pdf"))
+    finally:
+        finish.set()
+    assert await sweep == 1 and await attach == ["id.pdf"]
+    assert browser_file_chooser.sweep_abandoned() == 0
+    assert [found.read_bytes() for found in picks.rglob("id.pdf")] == [b"1"] and not (picks / "old").exists()
 
 
 class _FullDisk(io.BytesIO):
