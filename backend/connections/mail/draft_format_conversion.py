@@ -124,7 +124,10 @@ async def convert_open_drafts() -> None:
             await save_document_text(
                 DocumentSave(path=str(path), text=text, thread_id=row["thread_id"], project_id=row["project_id"]),
                 row["user_id"], by_agent=True, reason="Convert email draft header", expected_sha256=revision(before))
-            await run_in_db(record_draft, row["id"], text.encode("utf-8"), target)
+            # A file the person had changed is not the agent's last save, converted or not: its row keeps naming
+            # that save, so the agent reads the change before it can write over it.
+            if revision(before) == row["recorded_revision"]:
+                await run_in_db(record_draft, row["id"], text.encode("utf-8"), target)
         except Exception:
             log.exception("Open email draft %s could not be converted", row["id"])
             failed = True

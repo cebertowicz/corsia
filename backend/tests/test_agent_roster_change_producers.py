@@ -372,7 +372,8 @@ def test_thread_delete_journals_removed_visible_owner(isolated_db):
 async def test_conversation_set_project_journals_both_owner_scopes(
     isolated_db, monkeypatch,
 ):
-    from tools.query_projects import SetConversationProjectTool
+    from tests.corsia_agent_helpers import seed_corsia_agent
+    from tools.conversation_project import SetConversationProjectTool
 
     _insert_project("old")
     _insert_project("new")
@@ -384,7 +385,7 @@ async def test_conversation_set_project_journals_both_owner_scopes(
     monkeypatch.setattr(
         "thread.runtime_boundary.post_context_boundary_effects", _no_boundary
     )
-    result = await SetConversationProjectTool().execute("owner", "new")
+    result = await SetConversationProjectTool().execute("owner", "new", **seed_corsia_agent())
 
     assert "attached to project 'new'" in result
     assert [change["object_id"] for change in _roster_changes()] == [

@@ -113,11 +113,11 @@ def test_archive_removes_the_users_task(db):
     ("node", "review", "actions"),
     [
         ({"kind": "task", "assignee": "user", "state": "pending"}, None,
-         ["reorder", "mark_done", "pause_node", "close_node"]),
+         ["reorder", "mark_done", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "review_requested"}, {"kind": "human_review"},
-         ["reorder", "mark_done", "pause_node", "close_node"]),
+         ["reorder", "mark_done", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "review_requested"}, {"kind": "human_decision"},
-         ["reorder", "pause_node", "close_node"]),
+         ["reorder", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "accepted"}, None, []),
         ({"kind": "task", "assignee": None, "state": "pending"}, None,
          ["reorder", "mark_done", "pause_node", "close_node"]),
@@ -126,8 +126,15 @@ def test_archive_removes_the_users_task(db):
 )
 def test_the_plan_pane_offers_mark_done_and_won_t_do_on_any_open_row(node, review, actions):
     assert user_steering.offered(
-        node, review, (), plan_state="active", worker_plan_state=None,
+        node, review, (), plan_state="active", worker_plan_state=None, waits_on_person=node["assignee"] == "user",
     ) == actions
+
+
+def test_a_question_not_waiting_on_the_person_keeps_pause():
+    assert user_steering.offered(
+        {"kind": "task", "assignee": "user", "state": "pending"},
+        {"kind": "human_decision"}, (), plan_state="active", worker_plan_state=None,
+    ) == ["reorder", "pause_node", "close_node"]
 
 
 def test_a_paused_question_offers_resume_and_never_mark_done():

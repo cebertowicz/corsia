@@ -18,6 +18,7 @@ from events.connectors.library import (
     LIBRARY_INTEGRATION,
 )
 from infra.db_async import run_off_db
+from library.index import LibraryIndex
 from library.installed import local_edits, read_origin, follow_conductor
 from library.items import corsia_authored, item_manifest, source_ref
 
@@ -48,15 +49,13 @@ def _installed_rows(db=None, *, artifact_type: str = INSTALLED_SKILL_TYPE) -> li
             connection.close()
 
 
-def produce_once() -> int:
-    """Compare one cached/raw index read with active installed artifacts and deliver notices."""
+def produce_once(index: LibraryIndex) -> int:
+    """Compare one index read with active installed artifacts and deliver notices."""
     from events.platform import DUPLICATE, deliver_platform_event_sync
     from infra.config import WORKSPACE
     from infra.user_profile import uses_community_improvements
-    from library import load_index
 
     use_community_improvements = uses_community_improvements(Path(WORKSPACE))
-    index = load_index()  # Exactly one cache-backed raw-main read per producer refresh.
     items = {item["name"]: item for item in index.items}
     delivered = 0
     rows = _installed_rows()
@@ -184,11 +183,26 @@ def _notice_payload(
     return None
 
 
+async def _refresh_once() -> None:
+    """Read the index once, then deliver its notices.
+
+    Only the second step holds up a stop. It uses the database, so a cancelled refresh waits for it
+    before the pool closes. The fetch waits on the network, for as long as a stalled connection
+    likes, and writes nothing but its own cache file (replaced whole), so a stop by SIGTERM (quit,
+    restart, update) leaves it behind. Ctrl+C still waits for it: Python joins its worker threads
+    when it exits normally.
+    """
+    from library import load_index
+
+    index = await asyncio.to_thread(load_index)  # Exactly one cache-backed raw-main read per refresh.
+    await run_off_db(produce_once, index)
+
+
 async def library_refresh_loop() -> None:
     """Run an initial check then one read-only producer pass per day."""
     while True:
         try:
-            await run_off_db(produce_once)
+            await _refresh_once()
         except Exception:
             log.exception("library notice refresh failed")
         await asyncio.sleep(REFRESH_SECONDS)
@@ -200,7 +214,7 @@ def request_refresh() -> None:
 
     async def refresh() -> None:
         try:
-            await run_off_db(produce_once)
+            await _refresh_once()
         except Exception:
             log.exception("library notice refresh failed")
 

@@ -128,7 +128,7 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     return {
         **dict(durable),
         **intent_creation.detail(db, durable),
-        **node,
+        **{key: value for key, value in node.items() if key != "ask_open"},  # the pane's menu alone reads it
         "ages": _ages(node, clock),
         "execution_time": node["node_cost"]["own"]["execution"],
         "events": node_history.events(db, node_id),

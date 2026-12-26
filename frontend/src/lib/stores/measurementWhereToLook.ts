@@ -2,6 +2,7 @@ import { get, writable } from 'svelte/store';
 import { measurementScope, panelSeriesIds, type MeasurementScope } from './measurement';
 import { grainScopeParams, measurementGrain } from './measurementGrain';
 import { decodePeriod, type MeasurementPeriod } from './measurementPeriod';
+import { decodeNotCompared, type CostMark } from './measurementCost';
 import { apiFetch } from '$lib/api/request';
 
 export type WhereToLookFormat = 'percent' | 'hours' | 'minutes' | 'ratio' | 'tokens' | 'dollars';
@@ -27,6 +28,8 @@ export interface WhereToLookState {
 	improved: WhereToLookRow[];
 	period: MeasurementPeriod | null;
 	minimumN: number;
+	/** Cost's own mark, set while the server leaves the cost measures out of both lists. */
+	notCompared: CostMark | null;
 	scopeKey: string | null;
 }
 
@@ -52,17 +55,18 @@ function decodeRow(raw: unknown): WhereToLookRow {
 	};
 }
 
-export function decodeWhereToLook(data: unknown): Pick<WhereToLookState, 'worse' | 'improved' | 'period' | 'minimumN'> {
+export function decodeWhereToLook(data: unknown): Pick<WhereToLookState, 'worse' | 'improved' | 'period' | 'minimumN' | 'notCompared'> {
 	const payload = data as Record<string, unknown>;
 	if (!Array.isArray(payload.worse) || !Array.isArray(payload.improved)) throw new Error('where-to-look response carried no lists');
 	return {
 		worse: payload.worse.map(decodeRow), improved: payload.improved.map(decodeRow),
 		period: decodePeriod(payload.period),
 		minimumN: finite(payload.minimum_n),
+		notCompared: decodeNotCompared(payload.not_compared),
 	};
 }
 
-const EMPTY = { worse: [], improved: [], period: null, minimumN: 20 } satisfies Pick<WhereToLookState, 'worse' | 'improved' | 'period' | 'minimumN'>;
+const EMPTY = { worse: [], improved: [], period: null, minimumN: 20, notCompared: null } satisfies Pick<WhereToLookState, 'worse' | 'improved' | 'period' | 'minimumN' | 'notCompared'>;
 
 export const measurementWhereToLook = writable<WhereToLookState>({ loading: true, error: null, ...EMPTY, scopeKey: null });
 let controller: AbortController | null = null;
