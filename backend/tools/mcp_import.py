@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 from pathlib import Path
 import tomllib
 from typing import Any
+
+from loguru import logger
 
 from connections.app_source_folder import clean_folder_label
 from tools import mcp_secrets
@@ -28,7 +29,6 @@ _SOURCE_LABELS = {
     "openclaw": "OpenClaw",
     "hermes": "Hermes Agent",
 }
-log = logging.getLogger("corsia.key_audit")
 
 # The import conversation is assembled from these canonical person-facing lines.
 IMPORT_NONE_FOUND = "I didn't find any apps to bring over from Claude Code, Claude Desktop, Cursor, Codex, OpenClaw or Hermes Agent."
@@ -310,8 +310,8 @@ def _sign_in_config(app_id: str, source: str, config: dict[str, Any]) -> dict[st
 
 
 def audit_import_key_write(actor: str, source: str, name: str) -> None:
-    """Audit import key writes without emitting the value or generated key name."""
-    log.info("key import: actor=%s source=%s app=%s", actor, source, name)
+    """Audit import key writes without the value or generated key name; the app's name is escaped onto one line."""
+    logger.info("key import: actor={} source={} app={!r}", actor, source, name)
 
 
 def import_selected(
@@ -370,7 +370,8 @@ def import_selected(
                 )
                 for entry_name, value in lifted.items():
                     key_store.set_managed_value(entry_name, value, db=db)
-                    audit_import_key_write(actor, _SOURCE_LABELS[source], name)
+            for _ in lifted:  # one line per key, only once the import is saved
+                audit_import_key_write(actor, _SOURCE_LABELS[source], name)
             row = {"id": str(result["id"]), "name": name, "state": "awaiting_approval"}
             if outside_folder is not None:
                 row["folder"] = clean_folder_label(outside_folder) or ""

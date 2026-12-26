@@ -81,7 +81,7 @@ async def test_the_apps_searches_run_its_own_copy(
     found = await GrepTool(workspace=workspace).execute(pattern="needle")
 
     assert found == "note.txt"
-    assert [e["title"] for e in knowledge_base._search_ripgrep("cost", tmp_path / "kb", 10)] == ["Budget"]
+    assert [e["title"] for e in knowledge_base._search_ripgrep("cost", knowledge_base._search_root(None, None), 10, None)] == ["Budget"]
     assert not path_rg_calls.exists()
 
 
@@ -97,10 +97,29 @@ async def test_an_app_without_its_copy_never_starts_the_one_on_the_path(app, pat
     assert not path_rg_calls.exists()
 
 
-@needs_ripgrep
-@pytest.mark.parametrize("query", ["cost (2026)", "$5 per seat", "now? Ask", "[legal]", "COST"])
-def test_knowledge_search_finds_the_same_with_and_without_ripgrep(entries, tmp_path, query):
-    root = tmp_path / "kb"
+@pytest.fixture(params=["_search_ripgrep", "_search_python"])
+def titles(request, entries):
+    """The titles each of the two knowledge searches finds."""
+    if request.param == "_search_ripgrep" and shutil.which("rg") is None:
+        pytest.skip("runs the real ripgrep")
+    search = getattr(knowledge_base, request.param)
+    return lambda query: [e["title"] for e in search(query, knowledge_base._search_root(None, None), 10, None)]
 
-    for search in (knowledge_base._search_ripgrep, knowledge_base._search_python):
-        assert [e["title"] for e in search(query, root, 10)] == ["Budget"], search.__name__
+
+@pytest.mark.parametrize("query", ["cost (2026)", "$5 per seat", "now? Ask", "[legal]", "COST"])
+def test_knowledge_search_reads_its_query_as_text(titles, query):
+    assert titles(query) == ["Budget"]
+
+
+def test_knowledge_search_finds_an_entry_by_its_tag(titles):
+    knowledge_base.write_entry("Clock", "Give times in Pacific.", "preferences", tags=["timezone"])
+
+    assert titles("timezone") == ["Clock"]
+
+
+@pytest.mark.parametrize("ignored", ["facts/", "kb/**"])
+def test_knowledge_search_finds_an_entry_git_ignores(titles, tmp_path, ignored):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text(f"{ignored}\n", encoding="utf-8")
+
+    assert titles("cost") == ["Budget"]

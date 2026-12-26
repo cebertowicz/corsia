@@ -25,6 +25,6 @@ found = asyncio.run(GrepTool(workspace=workspace).execute(pattern="needle", path
 assert found == "kept.txt", f"file search returned: {found}"
 
 knowledge_base.write_entry("Smoke", "The cost (2026) is known.", "facts")
-hits = knowledge_base._search_ripgrep("cost (2026)", knowledge_base.KB_ROOT, 5)
+hits = knowledge_base._search_ripgrep("cost (2026)", knowledge_base._search_root(None, None), 5, None)
 assert hits and [hit["title"] for hit in hits] == ["Smoke"], f"knowledge search returned: {hits}"
 print(f"bundled-ripgrep={program}")

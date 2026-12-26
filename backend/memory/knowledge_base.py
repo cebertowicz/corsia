@@ -15,13 +15,60 @@ from infra.config import WORKSPACE
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
+FOLDER_CLOSED = (
+    "The knowledge folder is behind a link to a place these tools can't use, so no entry was read or saved. "
+    "Move the folder itself back into the workspace, at memory/kb, and they will work again."
+)
 
 
-def _kb_dir(category: str) -> Path:
-    """Return the directory for a category, creating it if needed."""
-    d = KB_ROOT / category
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+def _opened(paths: list[Path], thread_id: str | None, *, for_write: bool = False) -> dict[Path, Path]:
+    """The ``paths`` this thread's own file tools could open, each with the file it leads to.
+
+    Judged from the workspace down, so a knowledge folder that is itself a link is judged too.
+    """
+    from core.context_links import judged_targets
+    from infra.project_repo_policy import list_registered_repo_policies
+    from tools.sandbox_config import is_path_allowed
+
+    workspace = KB_ROOT.parents[1]
+    judged = judged_targets(paths, root=workspace, thread_id=thread_id, db=None, for_write=for_write)
+    opened = {path: target for path, target in judged.items() if target is not None}
+    real_workspace = workspace.resolve(strict=False)
+    outside = {
+        path: target if target.is_dir() else target.parent
+        for path, target in opened.items() if not target.is_relative_to(real_workspace)
+    }
+    policies = list_registered_repo_policies() if outside else []  # read once, however many folders there are
+    refused = {
+        folder for folder in set(outside.values())
+        if not is_path_allowed(folder, for_write=for_write, policies=policies)
+    }
+    return {path: target for path, target in opened.items() if outside.get(path) not in refused}
+
+
+def _require_folder(opened: dict[Path, Path]) -> Path:
+    """Where the knowledge folder is, or a ValueError when it is closed or a link takes it out of the workspace."""
+    target = opened.get(KB_ROOT)
+    if target is None or not target.is_relative_to(KB_ROOT.parents[1].resolve(strict=False)):
+        raise ValueError(FOLDER_CLOSED)
+    return target
+
+
+def _search_root(category: str | None, thread_id: str | None) -> tuple[Path, Path] | None:
+    """The folder to read and where it leads, or None when it is missing or closed to this thread."""
+    folder = KB_ROOT / category if category else KB_ROOT
+    opened = _opened([KB_ROOT, folder], thread_id)
+    _require_folder(opened)
+    target = opened.get(folder)
+    return (folder, target) if target is not None and target.exists() else None
+
+
+def _read(target: Path) -> str:
+    """The text of a judged file. A link put there since is refused, not followed."""
+    from tools.filesystem_effects import open_bound_text
+
+    with open_bound_text(target) as (handle, _):
+        return handle.read()
 
 
 def _slugify(text: str) -> str:
@@ -85,32 +132,63 @@ def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         return {}, content
 
 
+def entry_target(title: str, category: str, thread_id: str | None) -> Path:
+    """The file this entry is saved in, or a ValueError that says how else to save it. Creates nothing."""
+    if category not in VALID_CATEGORIES:
+        raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
+    folder = KB_ROOT / category
+    file_path = folder / f"{_slugify(title)}.md"
+    opened = _opened([KB_ROOT, folder, file_path], thread_id, for_write=True)
+    root = _require_folder(opened)
+    if folder not in opened or not opened[folder].is_relative_to(root):
+        raise ValueError(
+            f"The '{category}' folder is a link that leads out of the knowledge folder, so nothing was saved. "
+            "Save under another category, or write the file where the link leads with the file tools."
+        )
+    target = opened.get(file_path)
+    if target is None or not target.is_relative_to(root):
+        raise ValueError(
+            "This entry is a link that leads out of the knowledge folder, so nothing was saved. "
+            "Edit the file it leads to with the file tools, or save under another title."
+        )
+    if target.is_file() and target.stat().st_nlink > 1:
+        raise ValueError(
+            "This entry's file has a second name elsewhere (a hard link), and saving would change it there too, "
+            "so nothing was saved. Save under another title."
+        )
+    return target
+
+
 def write_entry(
     title: str,
     body: str,
     category: str,
     tags: list[str] | None = None,
+    target: Path | None = None,
 ) -> dict[str, str]:
-    """Write a knowledge entry to the filesystem."""
-    if category not in VALID_CATEGORIES:
-        raise ValueError(f"Invalid category '{category}'. Must be one of: {', '.join(sorted(VALID_CATEGORIES))}")
+    """Write a knowledge entry to ``target``, from ``entry_target``. Without one, no link is followed."""
+    from tools.filesystem_effects import write_bound_bytes
+
+    # Read and written where it was judged; a link put there since is refused, not followed.
+    target = target or entry_target(title, category, None)
 
     tags = [str(tag) for tag in (tags or [])]
     now = utc_now_iso()
     entry_id = str(uuid.uuid4())[:8]
     slug = _slugify(title)
-    category_dir = _kb_dir(category)
-    file_path = category_dir / f"{slug}.md"
+    file_path = KB_ROOT / category / f"{slug}.md"
 
     action = "created"
-    if file_path.exists():
-        existing_content = file_path.read_text(encoding="utf-8")
+    created_at = now
+    try:
+        existing_content = _read(target)
+    except FileNotFoundError:
+        pass
+    else:
         existing_meta, _ = _parse_frontmatter(existing_content)
         entry_id = existing_meta.get("id", entry_id)
         created_at = existing_meta.get("created_at", now)
         action = "updated"
-    else:
-        created_at = now
 
     tag_str = ", ".join(tags) if tags else ""
     frontmatter = (
@@ -125,8 +203,8 @@ def write_entry(
 
     if action == "updated":
         from doceditor.comment_snapshots import adopt_before_write
-        adopt_before_write(file_path, before=existing_content)
-    file_path.write_text(frontmatter + f"# {title}\n\n{body}\n", encoding="utf-8")
+        adopt_before_write(target, before=existing_content)
+    write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
@@ -141,52 +219,70 @@ def search_entries(
     query: str,
     category: str | None = None,
     limit: int = 10,
+    thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Search knowledge entries by keyword."""
-    search_root = KB_ROOT / category if category else KB_ROOT
-    if not search_root.exists():
+    """Search by keyword the knowledge entries ``thread_id`` could open itself."""
+    root = _search_root(category, thread_id)
+    if root is None:
         return []
 
-    results = _search_ripgrep(query, search_root, limit)
+    results = _search_ripgrep(query, root, limit, thread_id)
     if results is None:
-        results = _search_python(query, search_root, limit)
+        results = _search_python(query, root, limit, thread_id)
 
     return results
 
 
-def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] | None:
+def _search_ripgrep(
+    query: str, root: tuple[Path, Path], limit: int, thread_id: str | None,
+) -> list[dict[str, Any]] | None:
     """Search using ripgrep. Returns None if rg not available."""
     from tools.ripgrep_program import ripgrep_program
 
     if (program := ripgrep_program()) is None:
         return None
+    folder, target = root
     try:
         proc = subprocess.run(
-            [program, "--ignore-case", "--with-filename", "--line-number",
-             # The query is text, not a pattern, and README.md is no entry: the same as _search_python.
-             "--max-count=5", "--glob=*.md", "--glob=!README.md", "--fixed-strings", "-e", query, "--", str(root)],
-            capture_output=True, text=True, timeout=10,
+            [program, "--ignore-case", "--with-filename", "--line-number", "--null",
+             # As _search_python: the query is text, README.md is no entry, and what Git ignores is still searched.
+             "--max-count=5", "--glob=*.md", "--glob=!README.md", "--no-ignore",
+             "--fixed-strings", "-e", query, "--", str(target)],
+            capture_output=True, timeout=10,
         )
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
             return None
 
         file_matches: dict[str, list[str]] = {}
-        for line in proc.stdout.splitlines():
-            parts = line.split(":", 2)
-            if len(parts) >= 3:
-                filepath, _lineno, text = parts[0], parts[1], parts[2]
+        # A name or a line can hold any character, so only the NUL after a name and the newline after a line count.
+        for line in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
+            filepath, _, numbered = line.partition("\0")
+            if not Path(filepath).is_relative_to(target):
+                continue
+            for text in numbered.partition(":")[2].splitlines():
                 stripped = text.strip()
-                if stripped in ("---",) or re.match(r"^(id|category|tags|created_at|updated_at):", stripped):
+                if stripped in ("---",) or re.match(r"^(id|category|created_at|updated_at):", stripped):
                     continue
                 file_matches.setdefault(filepath, []).append(stripped)
 
         results = []
-        for filepath, snippets in list(file_matches.items())[:limit]:
-            entry = _load_entry_meta(Path(filepath))
-            if entry:
-                clean = [s for s in snippets if s and not s.startswith("#")]
-                entry["snippet"] = " … ".join(clean[:2]) if clean else ""
-                results.append(entry)
+        # Judged by the path in the knowledge folder, which is the one that shows a linked folder.
+        found = {folder / Path(filepath).relative_to(target): lines for filepath, lines in file_matches.items()}
+        for path, file in _opened(list(found), thread_id).items():
+            content = _read_entry(path, file)
+            if content is None:
+                continue
+            # ripgrep follows a link put there since, so only lines the judged file holds are shown.
+            held = {line.strip() for line in content.removeprefix("\ufeff").splitlines()}
+            lines = [line for line in found[path] if line in held]
+            if not lines:
+                continue
+            entry = _entry_meta(path, content)
+            clean = [s for s in lines if s and not s.startswith("#")]
+            entry["snippet"] = " … ".join(clean[:2]) if clean else ""
+            results.append(entry)
+            if len(results) >= limit:
+                break
 
         return results
 
@@ -194,78 +290,80 @@ def _search_ripgrep(query: str, root: Path, limit: int) -> list[dict[str, Any]] 
         return None
 
 
-def _search_python(query: str, root: Path, limit: int) -> list[dict[str, Any]]:
+def _search_python(
+    query: str, root: tuple[Path, Path], limit: int, thread_id: str | None,
+) -> list[dict[str, Any]]:
     """Pure-Python fallback search."""
     pattern = re.compile(re.escape(query), re.IGNORECASE)
     results = []
 
-    for md_file in sorted(root.rglob("*.md")):
-        if md_file.name == "README.md":
-            continue
-        try:
-            content = md_file.read_text(encoding="utf-8")
-        except OSError:
+    for md_file, file in _entry_files(root, thread_id).items():
+        content = _read_entry(md_file, file)
+        m = pattern.search(content) if content is not None else None
+        if content is None or m is None:
             continue
 
-        if not pattern.search(content):
-            continue
-
-        entry = _load_entry_meta(md_file)
-        if entry:
-            m = pattern.search(content)
-            if m:
-                start = max(0, m.start() - 60)
-                end = min(len(content), m.end() + 60)
-                entry["snippet"] = "…" + content[start:end].strip() + "…"
-            results.append(entry)
-            if len(results) >= limit:
-                break
+        entry = _entry_meta(md_file, content)
+        start = max(0, m.start() - 60)
+        end = min(len(content), m.end() + 60)
+        entry["snippet"] = "…" + content[start:end].strip() + "…"
+        results.append(entry)
+        if len(results) >= limit:
+            break
 
     return results
 
 
-def _load_entry_meta(file_path: Path) -> dict[str, Any] | None:
-    """Load metadata from a knowledge entry file."""
+def _entry_files(root: tuple[Path, Path], thread_id: str | None) -> dict[Path, Path]:
+    """Every entry under ``root`` this thread could open, each with the file it leads to."""
+    folder, target = root
+    names = [path.relative_to(target) for path in target.rglob("*.md") if path.name != "README.md"]
+    return _opened([folder / name for name in sorted(names)], thread_id)
+
+
+def _read_entry(file_path: Path, target: Path) -> str | None:
+    """The text of the entry at ``file_path``, read where it was judged to lead; None when it can't be read."""
     try:
-        content = file_path.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(content)
-
-        title_match = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
-        title = title_match.group(1).strip() if title_match else file_path.stem
-
-        category = file_path.parent.name
-        if category not in VALID_CATEGORIES:
-            category = meta.get("category", "facts")
-
-        return {
-            "id": meta.get("id", ""),
-            "title": title,
-            "category": category,
-            "tags": meta.get("tags", []),
-            "path": str(file_path),
-            "created_at": meta.get("created_at", ""),
-            "updated_at": meta.get("updated_at", ""),
-            "snippet": "",
-        }
+        return _read(target)
     except (OSError, UnicodeDecodeError) as e:
-        from loguru import logger
-        logger.warning(f"KB entry load failed for {file_path}: {e}")
+        logger.warning(f"KB entry load failed for {file_path}: {type(e).__name__}")  # its text can name the target
         return None
 
 
-def list_entries(category: str | None = None) -> list[dict[str, Any]]:
-    """List all knowledge entries, optionally filtered by category."""
-    search_root = KB_ROOT / category if category else KB_ROOT
-    if not search_root.exists():
+def _entry_meta(file_path: Path, content: str) -> dict[str, Any]:
+    """What a search or list shows of the entry at ``file_path``, from its text."""
+    meta, body = _parse_frontmatter(content)
+
+    title_match = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
+    title = title_match.group(1).strip() if title_match else file_path.stem
+
+    category = file_path.parent.name
+    if category not in VALID_CATEGORIES:
+        category = meta.get("category", "facts")
+
+    return {
+        "id": meta.get("id", ""),
+        "title": title,
+        "category": category,
+        "tags": meta.get("tags", []),
+        "path": str(file_path),
+        "created_at": meta.get("created_at", ""),
+        "updated_at": meta.get("updated_at", ""),
+        "snippet": "",
+    }
+
+
+def list_entries(category: str | None = None, thread_id: str | None = None) -> list[dict[str, Any]]:
+    """List the knowledge entries ``thread_id`` could open itself, optionally filtered by category."""
+    root = _search_root(category, thread_id)
+    if root is None:
         return []
 
     results = []
-    for md_file in sorted(search_root.rglob("*.md")):
-        if md_file.name == "README.md":
-            continue
-        entry = _load_entry_meta(md_file)
-        if entry:
-            results.append(entry)
+    for md_file, file in _entry_files(root, thread_id).items():
+        content = _read_entry(md_file, file)
+        if content is not None:
+            results.append(_entry_meta(md_file, content))
 
     return results
 

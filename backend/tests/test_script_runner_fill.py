@@ -25,11 +25,26 @@ from tests.test_event_rules_run_script import (  # noqa: F401 - the fixtures and
 
 
 def _drive_once() -> int:
-    """One sweep's script phase, with the runs it started settled; how many it started."""
+    """One sweep's script phase, with the runs it started settled; how many it started.
+
+    The runs are held until the pass returns: one that ended between two of the pass's claims
+    would free its slot, and the later claim would rightly fill it.
+    """
+    process = script_runner.run_script  # the fake sandbox
 
     async def go():
-        started = await script_runner.drive(datetime.now(timezone.utc).isoformat())
-        await asyncio.gather(*script_runner._in_flight.values())
+        passed = asyncio.Event()
+
+        async def held(*args, **kwargs):
+            result = await process(*args, **kwargs)
+            await passed.wait()
+            return result
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(script_runner, "run_script", held)
+            started = await script_runner.drive(datetime.now(timezone.utc).isoformat())
+            passed.set()
+            await asyncio.gather(*script_runner._in_flight.values())
         return started
 
     return asyncio.run(go())
@@ -184,7 +199,7 @@ def test_a_step_run_queued_while_both_slots_are_busy_takes_the_next_one_that_fre
     process = script_runner.run_script  # the fake sandbox, held open here until released
 
     async def go():
-        gates = {name: asyncio.Event() for name in ("a.sh", "b.sh")}
+        gates = {name: asyncio.Event() for name in ("a.sh", "b.sh", "check.py")}
         reached = asyncio.Queue()
 
         async def held(thread_id, project_id, path, **kwargs):
@@ -214,6 +229,7 @@ def test_a_step_run_queued_while_both_slots_are_busy_takes_the_next_one_that_fre
             assert _started(runs)[2:] == ["check.py"]  # not a2, which was queued first
 
             gates["b.sh"].set()
+            gates["check.py"].set()  # held until here: ending inside the pass above would free a slot for a2
             while True:
                 await asyncio.gather(*script_runner._in_flight.values())
                 if not await drive():

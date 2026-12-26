@@ -146,7 +146,7 @@ def placing_reply(db, plan_row, node_id: str, *, actor, inserted: bool,
     through ``tell_owner_added``), and a live worker's plan: a worker has one job
     and its parent orders it.
     """
-    from plans import status
+    from plans import status, withheld_projection
 
     node = service._node_row(db, node_id)
     owner = str(plan_row["owner_id"])
@@ -161,6 +161,7 @@ def placing_reply(db, plan_row, node_id: str, *, actor, inserted: bool,
     if where is None:
         return None
     facts = status._facts(db, plan_row, actor, service._now(), costs=False)
+    withheld_projection.dependencies(facts, recipient=owner, plan_owner=owner, db=db)
     top = compose(db, str(plan_row["id"]), facts, include=node_id)
     place, total = where
     from plans.plan_cap import CAP
