@@ -19,7 +19,7 @@ from host_access import browser_login_capture as capture, browser_pane, browser_
 from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
-from host_access.browser_shown import SHOWN
+from host_access.browser_shown import _ON_NODE, SHOWN
 from host_access.browser_control import PageAccess
 from infra import saved_login_offers
 from tests.test_browser_pane import FakePane, screencast  # noqa: F401 - autouse fixture: no real page screencast
@@ -30,6 +30,8 @@ KEY = f"{THREAD}:session-1"
 SITE = "https://accounts.example.com"
 # A unique value the person types; it must reach offer_login and nowhere else.
 MARKER = "zq-marker-7c41e0b9-only-in-the-offer"
+# The element of a frame in the top document, in the fake page.
+FRAME_ELEMENT = 900
 
 
 class Holder:
@@ -135,7 +137,9 @@ class FakeCdp:
                 "frame": {"id": top, "loaderId": page.loader, "securityOrigin": origin, "url": "https://reported.example/"},
                 "childFrames": [{"frame": {"id": frame, "securityOrigin": child_origin}} for frame, child_origin in children]}}
         if method == "Page.createIsolatedWorld":
-            assert params["worldName"] == "corsia-login-capture" and params["grantUniveralAccess"] is False
+            # A world per frame: one for the read, one for the shown test.
+            assert params["worldName"] in {f"corsia-{use}-{params['frameId']}" for use in ("login-capture", "shown")}
+            assert params["grantUniveralAccess"] is False
             context = 100 + len(self.contexts)
             self.contexts[context] = params["frameId"]
             return {"executionContextId": context}
@@ -143,10 +147,15 @@ class FakeCdp:
             node = params["backendNodeId"]
             width = 0 if node in page.hidden or node not in page.fields else 40
             return {"model": {"border": [0, 0, width, 0, width, 10, 0, 10]}}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": FRAME_ELEMENT}  # in the top document, and shown
         if method == "DOM.resolveNode":
             return {"object": {"objectId": f"{params['backendNodeId']}:{params['executionContextId']}"}}
         if method == "Runtime.callFunctionOn":
             node, context = (int(part) for part in params["objectId"].split(":"))
+            if params["functionDeclaration"] == _ON_NODE:
+                frame = "top" if node == FRAME_ELEMENT else page.fields[node][0]
+                return {"result": {"value": True if frame == self.contexts[context] else None}}
             if node in page.hidden or node not in page.fields:
                 # The read's own shown test (browser_shown) answers for a field the person can't see.
                 assert SHOWN in params["functionDeclaration"]

@@ -13,8 +13,8 @@ overflow is ignored, and an ancestor with no box at all (`display: contents`, su
 SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls, and it reads every
 element through the prototypes' own methods and getters, so a form's control named like one (`parentElement`,
 `getRootNode`, `clientHeight`) can't stand in for the form's own as the walk passes it. `shown` runs
-it on a node from Python through the session that reaches the node's document; the fill's and the capture's own
-isolated-world scripts call SHOWN directly.
+it on a node from Python through the session that reaches the node's document, and then on each frame element above
+that document in the same session; the fill's and the capture's own isolated-world scripts call SHOWN directly.
 """
 from __future__ import annotations
 
@@ -90,40 +90,51 @@ class Shown:
 
     def __init__(self) -> None:
         self._worlds: dict[tuple[int, str], int | None] = {}
-        self._frames: dict[int, list[str]] = {}
+        self._frames: dict[int, dict[str, str | None]] = {}
 
     async def __call__(self, session: browser_cdp_frames.Session, node: int) -> bool:
-        """Whether the node (a backendNodeId in the session's documents) is shown; False when it can't be checked."""
+        """Whether the node (a backendNodeId in the session's documents) and every frame element above it in the session
+        are shown; False when it can't be checked. What is above the session's own first frame is the caller's to check."""
         try:
-            for frame in await self._frame_ids(session):
-                context = await self._world(session, frame)
-                if context is None:
+            parents = await self._frame_parents(session)
+            for frame in parents:
+                answer = await self._in_frame(session, frame, node)
+                if answer is None:
                     continue
-                answer = await _run(session, node, context)
-                if answer is not None:
-                    return answer
+                while answer and (parent := parents[frame]) is not None:
+                    owner = (await session.call("DOM.getFrameOwner", frameId=frame)).get("backendNodeId")
+                    answer = isinstance(owner, int) and await self._in_frame(session, parent, owner)
+                    frame = parent
+                return bool(answer)
         except BrowserSessionError:
             pass
         return False
 
-    async def _frame_ids(self, session: browser_cdp_frames.Session) -> list[str]:
+    async def _in_frame(self, session: browser_cdp_frames.Session, frame: str, node: int) -> bool | None:
+        """The node's own answer; None when it isn't in this frame's document."""
+        context = await self._world(session, frame)
+        return None if context is None else await _run(session, node, context)
+
+    async def _frame_parents(self, session: browser_cdp_frames.Session) -> dict[str, str | None]:
+        """The session's frames, its own first, each with the frame it is in (None for the first)."""
         if id(session) not in self._frames:
             tree = (await session.call("Page.getFrameTree")).get("frameTree") or {}
-            found: list[str] = []
-            pending = [tree]
+            found: dict[str, str | None] = {}
+            pending: list[tuple[dict, str | None]] = [(tree, None)]
             while pending and len(found) <= browser_cdp_frames.FRAME_LIMIT:
-                entry = pending.pop(0)
-                if isinstance(frame := (entry.get("frame") or {}).get("id"), str):
-                    found.append(frame)
-                pending.extend(child for child in entry.get("childFrames") or [] if isinstance(child, dict))
+                entry, parent = pending.pop(0)
+                if not isinstance(frame := (entry.get("frame") or {}).get("id"), str):
+                    continue
+                found[frame] = parent
+                pending.extend((child, frame) for child in entry.get("childFrames") or [] if isinstance(child, dict))
             self._frames[id(session)] = found
         return self._frames[id(session)]
 
     async def _world(self, session: browser_cdp_frames.Session, frame: str) -> int | None:
         if (id(session), frame) not in self._worlds:
             try:
-                made = await session.call("Page.createIsolatedWorld", frameId=frame, worldName=_WORLD,
-                                          grantUniveralAccess=False)
+                made = await session.call("Page.createIsolatedWorld", frameId=frame,
+                                          worldName=browser_cdp_frames.world_name(_WORLD, frame), grantUniveralAccess=False)
                 context = made.get("executionContextId")
                 self._worlds[id(session), frame] = context if isinstance(context, int) else None
             except BrowserSessionError:  # another process renders this frame; its own session reaches it
