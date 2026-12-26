@@ -58,7 +58,11 @@ async def _refuse_reserved_port(request: httpx.Request) -> None:
     """
     port = request.url.port
     if port is not None and port % 65536 in browser_ports.RESERVED_PORTS:
-        raise ValueError(f"Port {port} is reserved for CORSIA's shared browser. Use an address on another port.")
+        # The address is named because after a redirect it isn't the one the agent asked for.
+        raise ValueError(
+            f"{request.url.netloc.decode()} was not fetched. Port {port} is reserved for CORSIA's shared browser. "
+            "Use an address on another port."
+        )
 
 
 class WebSearchTool(Tool):

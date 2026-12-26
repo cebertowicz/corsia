@@ -53,17 +53,20 @@ async def test_the_refusal_is_by_port_whatever_the_host(monkeypatch, address):
 
     result = await WebFetchTool().execute(address)
 
-    assert result.failed is True and "Port 6000" in json.loads(result)["error"]
+    error = json.loads(result)["error"]
+    assert result.failed is True and "Port 6000" in error
+    assert "@" not in error  # the address is named without a user or password
     assert sent == []
 
 
 @pytest.mark.asyncio
-async def test_a_number_a_socket_would_cut_to_a_reserved_port_is_refused(monkeypatch):
+@pytest.mark.parametrize("port", [6000 + 65536, 6000 - 65536])
+async def test_a_number_a_socket_would_cut_to_a_reserved_port_is_refused(monkeypatch, port):
     sent = _serve(monkeypatch, _page)
 
-    result = await WebFetchTool().execute(f"http://example.com:{6000 + 65536}/")
+    result = await WebFetchTool().execute(f"http://example.com:{port}/")
 
-    assert result.failed is True and "Port 71536" in json.loads(result)["error"]
+    assert result.failed is True and f"Port {port}" in json.loads(result)["error"]
     assert sent == []
 
 
@@ -79,7 +82,9 @@ async def test_a_redirect_to_a_reserved_port_is_refused(monkeypatch, hops):
 
     result = await WebFetchTool().execute("https://example.com/")
 
-    assert result.failed is True and "Port 6000" in json.loads(result)["error"]
+    body = json.loads(result)
+    assert result.failed is True and body["url"] == "https://example.com/"
+    assert body["error"].startswith("127.0.0.1:6000 was not fetched. Port 6000")
     assert len(sent) == hops and not any(":6000" in address for address in sent)
 
 
