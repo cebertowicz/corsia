@@ -12,8 +12,8 @@ overflow is ignored, and an ancestor with no box at all (`display: contents`, su
 
 SHOWN is JavaScript run only in an isolated world, so no page script can change the getters it calls, and it reads every
 element through the prototypes' own methods and getters, so a form's control named like one (`parentElement`,
-`getRootNode`, `clientHeight`) can't stand in for the form's own as the walk passes it. `shown` runs
-it on a node from Python through the session that reaches the node's document, and then on each frame element above
+`getRootNode`, `clientHeight`) can't stand in for the form's own as the walk passes it. `Shown` runs
+it on a node from Python through the session that reaches the node's document, and on each frame element above
 that document in the same session; the fill's and the capture's own isolated-world scripts call SHOWN directly.
 """
 from __future__ import annotations
@@ -91,24 +91,39 @@ class Shown:
     def __init__(self) -> None:
         self._worlds: dict[tuple[int, str], int | None] = {}
         self._frames: dict[int, dict[str, str | None]] = {}
+        self._around: dict[tuple[int, str], bool] = {}
 
     async def __call__(self, session: browser_cdp_frames.Session, node: int) -> bool:
         """Whether the node (a backendNodeId in the session's documents) and every frame element above it in the session
         are shown; False when it can't be checked. What is above the session's own first frame is the caller's to check."""
         try:
-            parents = await self._frame_parents(session)
-            for frame in parents:
-                answer = await self._in_frame(session, frame, node)
-                if answer is None:
-                    continue
-                while answer and (parent := parents[frame]) is not None:
-                    owner = (await session.call("DOM.getFrameOwner", frameId=frame)).get("backendNodeId")
-                    answer = isinstance(owner, int) and await self._in_frame(session, parent, owner)
-                    frame = parent
-                return bool(answer)
+            for frame in await self._frame_parents(session):
+                if (answer := await self._in_frame(session, frame, node)) is not None:
+                    return answer and await self.around(session, frame)
         except BrowserSessionError:
             pass
         return False
+
+    async def around(self, session: browser_cdp_frames.Session, frame: str) -> bool:
+        """Whether every frame element above the frame in the session is shown, asked once a frame; False when it can't be
+        checked."""
+        if (id(session), frame) not in self._around:
+            try:
+                self._around[id(session), frame] = await self._elements_show(session, frame)
+            except BrowserSessionError:
+                self._around[id(session), frame] = False
+        return self._around[id(session), frame]
+
+    async def _elements_show(self, session: browser_cdp_frames.Session, frame: str) -> bool:
+        parents = await self._frame_parents(session)
+        if frame not in parents:
+            return False
+        if (parent := parents[frame]) is None:
+            return True
+        if not await self.around(session, parent):
+            return False
+        owner = (await session.call("DOM.getFrameOwner", frameId=frame)).get("backendNodeId")
+        return isinstance(owner, int) and await self._in_frame(session, parent, owner) is True
 
     async def _in_frame(self, session: browser_cdp_frames.Session, frame: str, node: int) -> bool | None:
         """The node's own answer; None when it isn't in this frame's document."""
@@ -154,8 +169,3 @@ async def _run(session: browser_cdp_frames.Session, node: int, context: int) -> 
                                  returnByValue=True, silent=True)
     value = (outcome.get("result") or {}).get("value") if "exceptionDetails" not in outcome else None
     return value if isinstance(value, bool) else None
-
-
-async def shown(session: browser_cdp_frames.Session, node: int) -> bool:
-    """One node's shown test, with worlds made for this call only."""
-    return await Shown()(session, node)
