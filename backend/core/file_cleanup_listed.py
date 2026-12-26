@@ -1,7 +1,8 @@
 """What earlier nights warned of: nothing leaves an agent's folder before its warning had time to be read.
 
-Each night's record keeps the entries it told an agent are leaving, and when. A listing counts when
-that night's notes were written, one of them told an agent of the entry, that agent is still the one
+Each night's record keeps the entries it told an agent are leaving, and when. A listing counts from the
+day that night's notes were written, which can be days after the night began, when the computer slept in
+between. It counts only if one of those notes told an agent of the entry, that agent is still the one
 to warn, none of the night's warnings was withdrawn unread, and the entry is still to leave at the
 very same instant: any change or Keep since moves that instant. An entry nobody could be told of
 stays, and is listed again each night.
@@ -53,7 +54,7 @@ def told_only(result: dict) -> dict[str, dict[str, tuple]]:
 
 
 def first_listings(db, leaving: Mapping[Path, datetime], today: date) -> dict[Path, date]:
-    """The first night before ``today`` whose listing of each entry counts; an entry without one is left out.
+    """The first day before ``today`` that a listing of each entry counts from; an entry without one is left out.
 
     An agent that was told and has finished since may never have read it. Whoever is to be warned now
     then gets the two nights too.
@@ -76,16 +77,19 @@ def first_listings(db, leaving: Mapping[Path, datetime], today: date) -> dict[Pa
     # No night lists an entry sooner than this. The extra day covers any difference between time zones.
     since = min(leaving.values()).date() - LEAVING_WINDOW - timedelta(days=1)
     with closing(db.execute(
-            "SELECT run_date,result_json FROM fact_extraction_runs WHERE run_date>=? AND run_date<? ORDER BY run_date",
-            (night_key(since), night_key(today)))) as nights:
-        for key, stored in nights:
-            night, result = key.removeprefix(NIGHT_PREFIX), json.loads(stored or "{}")
-            if night in withdrawn or not result.get("notes_written"):
+            "SELECT run_date,result_json,ran_at FROM fact_extraction_runs WHERE run_date>=? AND run_date<? "
+            "ORDER BY run_date", (night_key(since), night_key(today)))) as nights:
+        for key, stored, ran_at in nights:
+            result = json.loads(stored or "{}")
+            if key.removeprefix(NIGHT_PREFIX) in withdrawn or not result.get("notes_written"):
+                continue
+            # Nothing saves a night after the write that marks its notes written.
+            if (told_on := datetime.fromisoformat(ran_at).date()) >= today:
                 continue
             for path, (leaves, *_), folder in _told(result):
                 if (path in waiting and waiting[path] == datetime.fromisoformat(leaves)
                         and warned_now(folder) == result["readers"][folder]):
-                    first[Path(path)] = date.fromisoformat(night)
+                    first[Path(path)] = told_on
                     del waiting[path]
             if not waiting:
                 break

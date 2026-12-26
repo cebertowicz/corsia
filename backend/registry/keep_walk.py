@@ -15,6 +15,8 @@ _REPOSITORY = ".git"
 _REPOSITORY_ITEMS = frozenset({"HEAD", "objects", "refs"})
 #: The file that marks a package cache: what is below its folder can be downloaded again.
 _CACHE_TAG = "CACHEDIR.TAG"
+#: What a Python environment's folder holds. Some tools tag that folder too, and it can hold a clone someone works in.
+_ENVIRONMENT = "pyvenv.cfg"
 
 
 def _raise(error: OSError) -> None:
@@ -115,7 +117,8 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> Ent
                     or (parts and parts[-1] == "HEAD"
                         and all((*parts[:-1], item) in found for item in _REPOSITORY_ITEMS))]
     caches = {parts[:-1] for parts, info in found.items()
-              if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)}
+              if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)
+              and (*parts[:-1], _ENVIRONMENT) not in found}
     return EntryFacts(max(times.values()), max(markers, default=None),
                       _repository_outside_caches(repositories, caches))
 
@@ -143,7 +146,7 @@ def entry_facts(entry: Path) -> EntryFacts:
                     marker = max(marker or changed, changed)
                 if name.casefold() == _REPOSITORY:
                     repositories.append(Path(root).relative_to(entry).parts)
-                elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode):
+                elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode) and _ENVIRONMENT not in (*directories, *files):
                     caches.add(Path(root).relative_to(entry).parts)
     return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches))
 

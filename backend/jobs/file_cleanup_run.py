@@ -68,8 +68,7 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False,
     On an install where the cleanup has not started, start it and do nothing else. A start for
     everything after the one for finished helpers' files holds up no night, made or put off.
     """
-    current = now or datetime.now().astimezone()
-    zone = now.tzinfo if now is not None else None
+    current = _clock(now)
     if not needs_worker(db, current, recovery_only=recovery_only, everything=everything):
         return
     with _run_lock(db) as owns_attempt:
@@ -83,14 +82,19 @@ def run_once(db, now: datetime | None = None, *, recovery_only: bool = False,
         if not running:
             return
         _recover(db, current)
-        _finish_notes(db, current, zone)  # Notes still owed go before a new night.
+        _finish_notes(db, now)  # Notes still owed go before a new night.
         if recovery_only:
             return
-        current = now or datetime.now().astimezone()
+        current = _clock(now)
         result = day.claim(db, current)
         if result is not None:
             _attempt(db, current, result)
-            _finish_notes(db, current, zone)
+            _finish_notes(db, now)
+
+
+def _clock(now: datetime | None) -> datetime:
+    """The time a caller fixed, or the time it is now: a computer can sleep for days between two of these."""
+    return now or datetime.now().astimezone()
 
 
 def _recover(db, now: datetime) -> None:
@@ -217,16 +221,20 @@ def _needs_notes(latest) -> bool:
     return status in _TERMINAL and not result.get("notes_written") and not result.get("notes_failed")
 
 
-def _finish_notes(db, now: datetime, zone) -> None:
-    """Write the last night's notes. A night whose notes can't be written has failed, like any other failure."""
+def _finish_notes(db, now: datetime | None) -> None:
+    """Write the last night's notes. A night whose notes can't be written has failed, like any other failure.
+
+    The write that marks them written also saves when that was. Their warnings count from then.
+    """
     latest = day.latest(db)
     if latest is None or not _needs_notes(latest):
         return
     key, status, result = latest
     night = day.night_label(key)
-    if key != day.record_key(now.date()):
-        # Owed since an earlier day. A warning given now would count from that night, so the next one gives it.
+    if key != day.record_key(_clock(now).date()):
+        # Owed since an earlier day, so the dates listed then are too soon. The next night gives the warning.
         result["leaving"] = {}
+    zone = now.tzinfo if now is not None else None
     try:
         written = False
         while not written:  # Sort again when what the paths were sorted by has changed since.
@@ -239,8 +247,9 @@ def _finish_notes(db, now: datetime, zone) -> None:
             with write_transaction(db, scope="file_cleanup_night_notes") as connection:
                 if written := still_sorted(connection, rules, warned.projects):
                     write_night_notes(connection, night, result, leaving, unnamed, warned.unwarned)
-                    day.save(connection, key, status, noted, now)
-                    _record_attempt(connection, key, result, now)
+                    written_at = _clock(now)
+                    day.save(connection, key, status, noted, written_at)
+                    _record_attempt(connection, key, result, written_at)
     except Exception as error:
         logger.warning("file cleanup notes: {}", failure_category(error))
         status = _outcome(result, f"its notes could not be written: {failure_category(error)}")
@@ -248,5 +257,6 @@ def _finish_notes(db, now: datetime, zone) -> None:
         with write_transaction(db, scope="file_cleanup_note_failure") as connection:
             if result["notes_failed"]:
                 remember_failure(connection, night, result["failure"])
-            day.save(connection, key, status, result, now)
-            _record_attempt(connection, key, result, now)
+            failed_at = _clock(now)
+            day.save(connection, key, status, result, failed_at)
+            _record_attempt(connection, key, result, failed_at)

@@ -24,6 +24,10 @@ CASES = {
     "a tag inside the entry that is the clone": (["CACHEDIR.TAG", ".git/HEAD"], True),
     "a tag inside .git": (["clone/.git/CACHEDIR.TAG"], True),
     "a tag that is a folder": (["cache/CACHEDIR.TAG/x", "cache/x/.git/HEAD"], True),
+    "a clone in a tagged Python environment": (
+        [".venv/CACHEDIR.TAG", ".venv/pyvenv.cfg", ".venv/src/lib/.git/HEAD"], True),
+    "a tagged Python environment in a cache": (
+        ["CACHEDIR.TAG", "env/CACHEDIR.TAG", "env/pyvenv.cfg", "env/src/lib/.git/HEAD"], False),
     "only a cache": (["CACHEDIR.TAG", "a.txt"], False),
 }
 

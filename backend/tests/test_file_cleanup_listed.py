@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -225,6 +226,40 @@ def test_a_night_stopped_before_its_notes_warned_nobody(
     assert night(db, started, 7) == [] and entry.exists()
     [first] = notes(db, AGENT, LEAVING)
     assert on_or_after(entry, started, 9) in first
+    assert night(db, started, 8) == [] and night(db, started, 9) == [str(entry)]
+
+
+class _Clock(datetime):
+    """This computer's clock, whose own zone is the test's."""
+
+    def astimezone(self, tz=None):
+        return self if tz is None else super().astimezone(tz)
+
+
+@pytest.mark.parametrize("asleep_after", ["run_cleanup", "leaving_notes", "write_night_notes"])
+def test_a_warning_counts_from_when_it_was_written_when_the_computer_slept_in_between(
+        db, agent, started, monkeypatch, asleep_after):  # noqa: F811
+    """The night begins on day 5. The computer sleeps two days part way, and the same run carries on."""
+    thread(db)
+    entry = make_file(agent / "working" / "draft.md")
+    fifth = started + 5 * DAY + timedelta(hours=1)
+    clock = [_Clock.fromisoformat(fifth.isoformat())]
+    real = getattr(run, asleep_after)
+
+    def then_sleeps(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        clock[0] = _Clock.fromisoformat((fifth + 2 * DAY).isoformat())
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run, "datetime", SimpleNamespace(now=lambda _zone=None: clock[0]))
+        patch.setattr(run, asleep_after, then_sleeps)
+        run.run_once(db)
+    status, result = state(db, fifth)
+    assert status == "ok" and result["notes_written"] and clock[0].date() == (fifth + 2 * DAY).date()
+
+    assert night(db, started, 7) == [] and entry.exists()
+    assert on_or_after(entry, started, 9) in notes(db, AGENT, LEAVING)[-1]
     assert night(db, started, 8) == [] and night(db, started, 9) == [str(entry)]
 
 
