@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import sqlite3
 import subprocess
@@ -9,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 import yaml
@@ -307,23 +308,27 @@ async def test_a_stalled_index_fetch_does_not_hold_up_a_stop(monkeypatch, entryp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entrypoint", ("daily", "requested"))
-@pytest.mark.parametrize(("fetched", "level", "traceback"), [
-    (URLError("no route to host"), "WARNING", False),
-    ({"skills": "not a list"}, "ERROR", True),
-], ids=("offline", "malformed"))
+@pytest.mark.parametrize(("answer", "level", "cause"), [
+    (URLError("no route to host"), "WARNING", "no route to host"),
+    (TimeoutError(), "WARNING", "TimeoutError"),
+    (HTTPError("https://library.invalid", 404, "Not Found", None, None), "ERROR", "HTTP Error 404"),
+    (b'{"skills": [THE-BODY', "ERROR", "JSONDecodeError"),
+    (b'{"skills": ["THE-BODY\xff"]}', "ERROR", "UnicodeDecodeError"),
+    (b'{"skills": "THE-BODY"}', "ERROR", "top-level skills list"),
+], ids=("offline", "no-answer-in-time", "missing", "broken-json", "not-utf8", "wrong-shape"))
 async def test_only_a_failure_someone_must_act_on_logs_an_error(
-    monkeypatch, caplog, tmp_path, entrypoint, fetched, level, traceback,
+    monkeypatch, caplog, tmp_path, entrypoint, answer, level, cause,
 ):
-    """An offline start with no saved index is one warning naming the cause; a broken index stays an error."""
+    """With no saved index, no answer is one warning naming the cause; an answer that can't be used stays an error."""
     from infra import app_loop
     from library import index, producer
 
-    def fetch():
-        if isinstance(fetched, Exception):
-            raise fetched
-        return fetched
+    def urlopen(*_args, **_kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
 
-    monkeypatch.setattr(index, "_fetch_index", fetch)
+    monkeypatch.setattr(index, "urlopen", urlopen)
     monkeypatch.setattr(index, "_cache_path", lambda: tmp_path / "library-index.json")
     logged = threading.Event()
     monkeypatch.setattr(producer.log, "handle", lambda record, handle=producer.log.handle: (handle(record), logged.set()))
@@ -336,8 +341,8 @@ async def test_only_a_failure_someone_must_act_on_logs_an_error(
         if clear_loop:
             app_loop.clear()
     [record] = [r for r in caplog.records if r.name == producer.__name__]
-    assert (record.levelname, bool(record.exc_info)) == (level, traceback)
-    assert traceback or "no route to host" in record.getMessage()
+    assert (record.levelname, bool(record.exc_info)) == (level, level == "ERROR")
+    assert cause in caplog.text and "THE-BODY" not in caplog.text
 
 
 @pytest.mark.parametrize("entrypoint", ("daily", "requested"))

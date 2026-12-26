@@ -6,6 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 from events.connectors.library import (
     INSTALLED_SKILL_TYPE,
@@ -198,14 +199,22 @@ async def _refresh_once() -> None:
     await run_off_db(produce_once, index)
 
 
+def _is_offline(error: Exception) -> bool:
+    """Whether the index's source never answered. An HTTP error or an unreadable index is an answer someone must fix."""
+    cause = error.__cause__
+    return isinstance(error, LibraryUnreachableError) and isinstance(cause, OSError) and not isinstance(cause, HTTPError)
+
+
 async def _refresh_and_log() -> None:
     """Run one refresh and log its failure. Being offline is ordinary, so it is a warning with no traceback."""
     try:
         await _refresh_once()
-    except LibraryUnreachableError as error:
-        log.warning("library notice refresh skipped: %s (%r)", error, error.__cause__)
-    except Exception:
-        log.exception("library notice refresh failed")
+    except Exception as error:
+        if _is_offline(error):
+            cause = error.__cause__
+            log.warning("library notice refresh skipped: %s (%s: %s)", error, type(cause).__name__, cause)
+        else:
+            log.exception("library notice refresh failed")
 
 
 async def library_refresh_loop() -> None:
