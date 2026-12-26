@@ -236,9 +236,9 @@ export async function seed(page: Page, request: APIRequestContext) {
 			const back = target.getByRole('button', { name: 'Chat', exact: true });
 			if (long && (await back.isVisible())) await back.click();
 			if (await subject.isVisible()) return;
-			const chip = target.getByRole('button', { name: /^Open plan —/ });
-			if (await chip.isVisible()) {
-				await chip.click();
+			if (narrow) {
+				// A phone's plan button appears once the plan has loaded, so this waits for it.
+				await target.getByRole('button', { name: /^Open plan —/ }).click({ timeout: 20_000 });
 				return;
 			}
 			const toggle = target.getByRole('button', { name: 'Toggle panel', exact: true });
