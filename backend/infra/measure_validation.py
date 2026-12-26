@@ -108,12 +108,12 @@ def validate(data: dict[str, Any], lines: Lines) -> tuple[str, list[Item]]:
 
 
 def _event_items(data: dict[str, Any], namespace: str, lines: Lines) -> list[Item]:
-    events = data.get("events", {})
-    if isinstance(events, dict) and not events:
+    events = data.get("events")
+    if events is None or events == {}:
         # A lane's health file may be KPIs over the events CORSIA records for every agent, and nothing else.
         check_kpi_only(data, namespace, _event_names, _platform_event, partial(fail, lines))
         return []
-    if not isinstance(events, dict) or not events:
+    if not isinstance(events, dict):
         raise fail(lines, ("events",), EVENTS_REFUSAL)
     items: list[Item] = []
     for name, spec in events.items():

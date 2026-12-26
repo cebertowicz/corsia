@@ -1,4 +1,4 @@
-"""Token estimation and history budget trimming."""
+"""Token estimation."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from loguru import logger
-
-from infra import database as _database
 
 
 _LONG_UNBROKEN_RUN_CHARS = 80
@@ -129,11 +127,6 @@ def _text_tokens(text: str, model: str | None) -> int:
     if not text:
         return 0
     return measure_text(text, model=model).tokens if model else _estimate_tokens(text)
-
-
-def get_db():
-    """Resolve the active database seam at call time."""
-    return _database.get_db()
 
 
 def _long_unbroken_token_floor(text: str) -> int:
@@ -264,98 +257,3 @@ def _estimate_message_tokens(msg: dict, *, model: str | None = None) -> int:
 def _estimate_messages_tokens(messages: list[dict], *, model: str | None = None) -> int:
     """Estimate total tokens for a list of LLM-format messages."""
     return sum(_estimate_message_tokens(m, model=model) for m in messages)
-
-
-from infra.constants import (
-    DEFAULT_MEMORY_WINDOW,
-    HISTORY_LOAD_FRACTION as _HISTORY_LOAD_FRACTION,
-    AVG_TOKENS_QA as _AVG_TOKENS_QA,
-    AVG_TOKENS_TOOL_HEAVY as _AVG_TOKENS_TOOL_HEAVY,
-    TOOL_HEAVY_THRESHOLD as _TOOL_HEAVY_THRESHOLD,
-    WINDOW_MIN as _WINDOW_MIN,
-    WINDOW_MAX as _WINDOW_MAX,
-)
-
-
-_CONTEXT_UNSET = object()
-
-
-def compute_memory_window(
-    model: str,
-    thread_id: str,
-    fallback: int = DEFAULT_MEMORY_WINDOW,
-    *,
-    context_window: int | None | object = _CONTEXT_UNSET,
-) -> int:
-    """Compute a context-aware memory window (message count) for a thread.
-
-    Derives the window from:
-    1. The model's context window size (larger context → more messages)
-    2. Thread tool-heaviness (tool-heavy → fewer messages, each costs more tokens)
-
-    Falls back to `fallback` (default 250) if model context is unknown.
-
-    Args:
-        model: LiteLLM model identifier for the current turn.
-        thread_id: DB thread ID — used to sample recent messages for tool ratio.
-        fallback: Safe default if model context is unknown.
-
-    Returns:
-        Recommended message count limit for rebuild_messages_from_db().
-    """
-    if context_window is _CONTEXT_UNSET:
-        try:
-            from llm.capabilities import get_model_context_window
-            ctx_window = get_model_context_window(model)
-        except Exception:
-            ctx_window = 0
-    else:
-        ctx_window = int(context_window or 0)
-
-    if not ctx_window:
-        logger.debug(f"compute_memory_window: unknown context for {model}, using fallback={fallback}")
-        return fallback
-
-    tool_ratio = _sample_tool_ratio(thread_id, sample_size=50)
-
-    if tool_ratio >= _TOOL_HEAVY_THRESHOLD:
-        avg_tokens = _AVG_TOKENS_TOOL_HEAVY
-        history_kind = "tool-heavy"
-    else:
-        blend = tool_ratio / _TOOL_HEAVY_THRESHOLD
-        avg_tokens = int(_AVG_TOKENS_QA + blend * (_AVG_TOKENS_TOOL_HEAVY - _AVG_TOKENS_QA))
-        history_kind = "qa" if tool_ratio < 0.1 else "mixed"
-
-    history_token_budget = int(ctx_window * _HISTORY_LOAD_FRACTION)
-    window = max(_WINDOW_MIN, min(_WINDOW_MAX, history_token_budget // avg_tokens))
-
-    logger.debug(
-        f"compute_memory_window: model={model}, ctx={ctx_window}, "
-        f"tool_ratio={tool_ratio:.2f} ({history_kind}), "
-        f"avg_tokens/msg={avg_tokens}, window={window}"
-    )
-    return window
-
-
-def _sample_tool_ratio(thread_id: str, sample_size: int = 50) -> float:
-    """Return the fraction of recent messages that are tool messages.
-
-    Samples the most recent `sample_size` messages from the DB.
-    Returns 0.0 on any error (safe default → Q&A mode).
-    """
-    try:
-        db = get_db()
-        rows = db.execute(
-            "SELECT role FROM messages WHERE thread_id = ? "
-            "AND delivery_state = 'delivered' ORDER BY created_at DESC LIMIT ?",
-            (thread_id, sample_size),
-        ).fetchall()
-        db.close()
-        if not rows:
-            return 0.0
-        tool_count = sum(1 for r in rows if r["role"] == "tool")
-        return tool_count / len(rows)
-    except Exception as e:
-        from loguru import logger
-        logger.warning(f"tool-ratio DB lookup failed for {thread_id}; defaulting to 0.0: {e}")
-        return 0.0

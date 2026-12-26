@@ -41,6 +41,7 @@ def initialize_startup(logger) -> None:
     convert_legacy_project_paths(WORKSPACE_SELECTION)
     _convert_short_form_pins(logger)
     _convert_stored_errors(logger)
+    _tell_owners_of_disconnected_rules(logger)
     _open_analytics_store(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
@@ -124,6 +125,16 @@ def _convert_stored_errors(logger) -> None:
         convert_stored_errors()
     except Exception:
         logger.exception("stored error conversion failed; it runs again at the next start")
+
+
+def _tell_owners_of_disconnected_rules(logger) -> None:
+    """Tell agents of event rules disconnected before #3125 was fixed; on error, retry at the next start."""
+    from automation.disconnected_rule_notice import tell_owners_of_disconnected_rules
+
+    try:
+        tell_owners_of_disconnected_rules()
+    except Exception:
+        logger.exception("disconnected event rule notice failed; it runs again at the next start")
 
 
 def _open_analytics_store(logger) -> None:
