@@ -140,6 +140,12 @@ def sync(db, project: str | None = None) -> None:
                 ids = [key + suffix for suffix in ("_opened", "_synchronize", "_start", "_triage_start")]
                 ids.extend(key + "_triage_" + event.replace(".", "_") for event in TRIAGE_EVENTS)
                 placeholders = ",".join("?" for _ in ids)
+                # A waiting script run is read through its rule, so its record leaves with the rule.
+                # Worker starts keep theirs: a worker in flight settles from its row.
+                conn.execute(
+                    "DELETE FROM event_route_decisions WHERE rule_id IN (SELECT id FROM event_rules "
+                    f"WHERE id IN ({placeholders}) AND origin LIKE ? AND action='run_script')",
+                    (*ids, ORIGIN_PREFIX + "%"))
                 conn.execute(f"DELETE FROM event_rules WHERE id IN ({placeholders}) AND origin LIKE ?",
                              (*ids, ORIGIN_PREFIX + "%"))
                 conn.execute("DELETE FROM automation_schedules WHERE id IN (?,?)", (key + "_script", key + "_triage_script"))

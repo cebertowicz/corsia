@@ -8,7 +8,8 @@ however many of its rule's runs already wait; the script runner claims it (``run
 ``list`` read that same row. A run the backend lost before it settled ends
 ``failed``, is never replayed, and its claim wakes the rule's owner with it. A run that can't start (a paused writer, a
 rule turned off, a script or owner gone) is ``skipped`` with the reason when it
-would start, and nothing replays on resume.
+would start, together with every other waiting run of its rule and writer, and
+nothing replays on resume.
 
 The loop guard: an event a rule-started run sends, as a printed line or through
 ``corsia event emit`` (``events.trace_env``), carries the ids of every rule in its causal chain (``provenance['rule_trace']``, read into
@@ -36,7 +37,7 @@ LOOP = "loop"
 QUEUE_FULL = "queue full"
 #: Worker starts one rule may have waiting; a match past it is skipped, so a burst of
 #: requests stays bounded (``events.worker_starts``). Script runs have no bound.
-# No reading yet: needs the peak number of waiting runs per rule.
+# No reading yet: needs the peak number of waiting worker starts per rule.
 QUEUE_CAP = 50
 INTERRUPTED = "the run stopped before it settled; it is not replayed"
 TURNED_OFF = "the rule was turned off before its run started"
@@ -87,18 +88,46 @@ def queue(
 
 
 def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
-    """Up to ``limit`` queued runs, oldest first, whose script has no run in flight, with
-    their rule's script and whether it is still on. No run's input is read here."""
+    """Up to ``limit`` queued runs, oldest first: the oldest one of each rule and writer
+    whose script has no run in flight, with the rule's script and whether it is still on.
+    No run's input is read here.
+
+    The work does not grow with the number of waiting rows. It seeks
+    ``idx_event_route_decisions_rule`` a few times for each ``run_script`` rule and each
+    writer that rule's rows name. A shipped rule's writer changes with its project's
+    conductor, and runs queued for the earlier one still wait under it, so the writers
+    are read from the rows rather than taken from the rule. A rule's runs are read
+    through the rule, so whatever deletes a rule deletes its records too."""
     if limit <= 0:
         return []
     return db.execute(
+        # ``writers`` steps from each thread_id to the next: one seek each, not one per row.
+        "WITH RECURSIVE writers(rule_id, thread_id) AS ("
+        "SELECT r.id, (SELECT MIN(q.thread_id) FROM event_route_decisions q WHERE q.rule_id=r.id) "
+        "FROM event_rules r WHERE r.action=? "
+        "UNION ALL "
+        "SELECT w.rule_id, (SELECT MIN(q.thread_id) FROM event_route_decisions q "
+        "WHERE q.rule_id=w.rule_id AND q.thread_id>w.thread_id) "
+        "FROM writers w WHERE w.thread_id IS NOT NULL) "
         "SELECT d.id, d.rule_id, d.thread_id, r.script_id, r.enabled "
-        "FROM event_route_decisions d LEFT JOIN event_rules r ON r.id=d.rule_id "
+        "FROM writers w CROSS JOIN event_rules r ON r.id=w.rule_id "
         "LEFT JOIN automation_schedules s ON s.id=r.script_id "
-        # A worker start's queued row carries its request identity; a script run's never does.
-        "WHERE d.outcome=? AND d.request_identity IS NULL AND s.running_since IS NULL "
-        "ORDER BY d.id LIMIT ?", (QUEUED, limit),
+        "JOIN event_route_decisions d ON d.id=("
+        "SELECT q.id FROM event_route_decisions q "
+        "WHERE q.rule_id=w.rule_id AND q.thread_id=w.thread_id AND q.outcome=? "
+        # By (at, id), the index's own order: ordering by id alone would sort the backlog.
+        "ORDER BY q.at, q.id LIMIT 1) "
+        "WHERE s.running_since IS NULL ORDER BY d.id LIMIT ?", (RUN_SCRIPT, QUEUED, limit),
     ).fetchall()
+
+
+def skip_waiting(db: sqlite3.Connection, rule_id: str, writer: str, reason: str) -> int:
+    """Settle every waiting run of one rule and writer ``skipped``, and return how many."""
+    return db.execute(
+        "UPDATE event_route_decisions SET outcome=?, reason=?, run_input=NULL "
+        "WHERE rule_id=? AND thread_id=? AND outcome=?",
+        (SKIPPED, reason[:_REASON_LIMIT], rule_id, writer, QUEUED),
+    ).rowcount
 
 
 def start(db: sqlite3.Connection, decision_id: int) -> dict[str, Any] | None:

@@ -2,8 +2,9 @@
 
 A queued run is checked when it would start, the time of its effect: a run whose
 owner is paused, whose rule was turned off, or whose script schedule or owner is
-gone is skipped with the reason, since it never started. None of these wakes
-anyone; ``explain`` and ``list`` show them. A rule run takes its script's own
+gone is skipped with the reason, since it never started, and so is every other run
+waiting for that rule and owner. None of these wakes anyone; ``explain`` and
+``list`` show them. A rule run takes its script's own
 in-flight claim, the one a scheduled run takes, so at most one run of a script
 is in flight; a run whose script is busy stays queued for a later sweep, and the
 slot it could not take goes to the next queued run of another script. The
@@ -163,32 +164,33 @@ def claim(now: str, capacity: int, live_keys: set[str], db) -> list[tuple[Schedu
     claimed: list[tuple[Schedule, RuleRun]] = []
     with write_transaction(db, scope="script_rule_runs_claim") as connection:
         _report_interrupted(connection, rule_runs.interrupt(connection, live_decisions(live_keys)))
-        # A row passed over leaves its slot empty: read again for the slots still free, and the
-        # queue now leaves that row's script out. Each further read follows a claim, so a pass
-        # reads once per slot at most.
-        for _read in range(capacity):
+        # A read returns one run per rule, so read again while a slot is free and the last read
+        # changed something. It ends: each such read claims a run (one per slot at most) or
+        # settles all the waiting runs of a rule and owner, and none can be queued under this
+        # write lock. A claimed script is left out of the next read.
+        changed = True
+        while changed and len(claimed) < capacity:
             rows = rule_runs.queued(connection, capacity - len(claimed))
-            if not _claim_rows(connection, rows, now, claimed):
-                break
+            changed = _claim_rows(connection, rows, now, claimed)
     return claimed
 
 
 def _claim_rows(connection, rows, now: str, claimed: list[tuple[Schedule, RuleRun]]) -> bool:
-    """Claim each row that can start now into ``claimed``; True if one was passed over
-    because its script's claim was taken."""
+    """Claim each row that can start now into ``claimed``, and settle the waiting runs of
+    each that is refused; True if either happened."""
     from plans.public import thread_paused_since
 
-    passed_over = False
+    changed = False
     for row in rows:
         schedule, refused = _refusal(connection, row)
         if refused is None and thread_paused_since(connection, row["thread_id"]) is not None:
             refused = rule_runs.OWNER_PAUSED
         if schedule is None or refused is not None:
-            rule_runs.finish(connection, row["id"], skipped=refused)
+            if rule_runs.skip_waiting(connection, row["rule_id"], row["thread_id"], refused):
+                changed = True
             continue
         if not store.claim_for_rule(schedule.id, now, db=connection):
-            passed_over = True  # an earlier row of this sweep took the script: this one waits its turn
-            continue
+            continue  # an earlier row of this read took the script: this one waits its turn
         # Still queued under this write lock; were it not, the next sweep frees the claim.
         run_input = rule_runs.start(connection, row["id"])
         if run_input is not None:
@@ -199,4 +201,5 @@ def _claim_rows(connection, rows, now: str, claimed: list[tuple[Schedule, RuleRu
                 tuple(run_input.get("trace", ())),
                 bound_repository(event),
             )))
-    return passed_over
+            changed = True
+    return changed

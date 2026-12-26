@@ -109,3 +109,23 @@ def test_screen_reconciles_full_set_and_conductor_changes(isolated_db, tmp_path,
     assert not _rows(db, "event_rules", "origin=? AND scope=?", (install.origin(), scope))
     assert not _rows(db, "automation_schedules", "id=?", (install._key("screen-project") + "_script",))
     assert rule_declarations.declared_event(db, namespace, "pr_staged") is None
+
+
+def test_retiring_the_screen_drops_its_script_rules_records(isolated_db, tmp_path, monkeypatch):
+    mk_thread("screen-owner", project_id="screen-project")
+    db = get_db()
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('screen-project','Screen','t','t')")
+    db.commit()
+    monkeypatch.setattr(install, "tracked_github_repositories", lambda project: ["example/repo"])
+    monkeypatch.setattr(install, "owner_root", lambda owner, project, conn: tmp_path / owner)
+    assert set_project_conductor("screen-project", "screen-owner", db=db)
+    key = install._key("screen-project")
+    for rule_id, outcome in ((key + "_opened", "queued"), (key + "_triage_issue_opened", "ran"),
+                             (key + "_start", "queued")):
+        db.execute("INSERT INTO event_route_decisions (at,event_id,connector,event_type,watch_event,"
+                   "rule_id,thread_id,outcome,via) VALUES ('t','e','github','pr.opened','pr.opened',"
+                   "?,'screen-owner',?,'rule')", (rule_id, outcome))
+    db.commit()
+    assert set_project_conductor("screen-project", None, db=db)
+    # A worker start's record stays: a worker in flight settles from it.
+    assert [row[0] for row in db.execute("SELECT rule_id FROM event_route_decisions")] == [key + "_start"]
