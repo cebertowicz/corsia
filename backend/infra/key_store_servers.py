@@ -8,6 +8,7 @@ here, removing a server drops it, and a reader resolves it with
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 from collections.abc import Iterable
 
@@ -56,6 +57,15 @@ def clean_key(value: object) -> str:
 def set_server_key(server_id: str, value: object, *, db: sqlite3.Connection | None = None) -> None:
     """Store a server's key, replacing any earlier one. Server code only: no route calls it."""
     key_store.set_managed_value(entry_name(server_id), value, db=db)
+
+
+def ensure_server_key(server_id: str) -> str:
+    """The key for CORSIA's own oMLX, saving a generated one when none is set."""
+    key = resolve_server(server_id)
+    if key is None:
+        key = secrets.token_urlsafe(32)
+        set_server_key(server_id, key)
+    return key
 
 
 def remove_server_key(server_id: str, *, db: sqlite3.Connection | None = None) -> None:

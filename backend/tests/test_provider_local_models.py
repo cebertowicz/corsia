@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from api import provider_local_models
 from llm import local_downloads, local_setup_operation
 from llm.local_model import LocalModel
-from llm.providers.omlx_endpoints import OmlxAdminError
+from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError
 
 
 pytestmark = pytest.mark.usefixtures("mac_local_model_host")
@@ -357,7 +357,7 @@ async def test_an_unread_list_after_a_delete_logs_why(monkeypatch, tmp_path, cap
     assert [cause in record.getMessage() for record in caplog.records if "after a delete" in record.getMessage()] == [True]
 
 
-@pytest.mark.parametrize("answer", [_Response(500, {}), OmlxAdminError("oMLX is unreachable")], ids=["refused", "no-sign-in"])
+@pytest.mark.parametrize("answer", [_Response(500, {}), OmlxAdminError("oMLX is unreachable")], ids=["refused", "unreachable"])
 @pytest.mark.asyncio
 async def test_a_delete_that_never_ran_says_so(monkeypatch, tmp_path, answer) -> None:
     announced = _route_a_delete(monkeypatch, tmp_path, answer=answer, listed=GONE, refreshed={"ok": True})
@@ -367,6 +367,18 @@ async def test_a_delete_that_never_ran_says_so(monkeypatch, tmp_path, answer) ->
     assert raised.value.status_code == 502
     assert local_downloads.get(MODEL.model) is not None
     assert announced == []
+
+
+@pytest.mark.asyncio
+async def test_a_delete_refused_at_sign_in_says_what_fixes_it(monkeypatch, tmp_path) -> None:
+    _route_a_delete(
+        monkeypatch, tmp_path, answer=OmlxSignInError("oMLX needs its admin key"), listed=GONE, refreshed={"ok": True})
+
+    with pytest.raises(HTTPException) as raised:
+        await provider_local_models.delete_download(MODEL.repository, {})
+    assert (raised.value.status_code, raised.value.detail) == (502, provider_local_models.SIGNED_OUT)
+    assert "select Stop and then Start" in raised.value.detail
+    assert local_downloads.get(MODEL.model) is not None
 
 
 @pytest.mark.asyncio

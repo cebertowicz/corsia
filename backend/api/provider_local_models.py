@@ -26,6 +26,10 @@ from llm.local_sources import corsia_omlx_server
 
 router = APIRouter(prefix="/api/providers/local", tags=["providers"])
 log = logging.getLogger(__name__)
+SIGNED_OUT = (
+    "Couldn’t delete this model because CORSIA can’t sign in to its local model server. "
+    "Open its settings, select Stop and then Start, and try again."
+)
 UNREADABLE_DISK = "Couldn’t check which models are on this computer."
 
 
@@ -189,13 +193,14 @@ async def delete_download(model_id: str, _user: dict = Depends(require_user_head
             return {"ok": True}
         raise HTTPException(404, "Couldn't find this local model download. Refresh the list and try again.")
     downloaded = local_downloads.get(model_id)
-    from llm.providers.omlx_endpoints import OmlxAdminError, admin_request
+    from llm.providers.omlx_endpoints import OmlxAdminError, OmlxSignInError, admin_request
     try:
         response = await admin_request({"server_id": server["id"]}, "DELETE", f"/hf/models/{model_id}", timeout=30.0)
         answered = True
     except OmlxAdminError as exc:  # raised before the delete is sent
         log.warning("couldn't ask oMLX to delete %s: %s", model_id, exc)
-        raise HTTPException(502, "Couldn't delete this local model download. Try again.") from exc
+        generic = "Couldn't delete this local model download. Try again."
+        raise HTTPException(502, SIGNED_OUT if isinstance(exc, OmlxSignInError) else generic) from exc
     except httpx.HTTPError as exc:
         log.warning("oMLX gave no answer to deleting %s: %s", model_id, type(exc).__name__)
         answered = False
