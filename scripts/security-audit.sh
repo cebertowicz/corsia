@@ -83,6 +83,21 @@ fi
 echo '```' >> "$REPORT"
 echo "" >> "$REPORT"
 
+# Adds one tool's JSON report to ours. Output that isn't that tool's report means the audit could not run.
+record_audit() {
+    local tool="$1"
+    local output="$2"
+    local result
+    if result=$(printf '%s' "$output" | "$PYTHON" "$SCRIPT_DIR/security_audit_report.py" "$tool" 2>> "$REPORT"); then
+        TOTAL_VULNS=$((TOTAL_VULNS + ${result%%$'\n'*}))
+        echo "${result#*$'\n'}" >> "$REPORT"
+    else
+        [ -z "$output" ] || echo "$output" >> "$REPORT"
+        echo "❌ ERROR: the $tool audit could not run" >> "$REPORT"
+        ERRORS=$((ERRORS + 1))
+    fi
+}
+
 audit_python_env() {
     local name="$1"
     local path="$2"
@@ -95,15 +110,8 @@ audit_python_env() {
         ERRORS=$((ERRORS + 1))
     else
         local output
-        output=$("$PIP_AUDIT" --path "$path" --cache-dir "$CACHE_DIR" 2>&1) || true
-        echo "$output" >> "$REPORT"
-        if [ -z "$output" ]; then
-            echo "❌ ERROR: pip-audit produced no output for $path" >> "$REPORT"
-            ERRORS=$((ERRORS + 1))
-        fi
-        local env_vulns
-        env_vulns=$(echo "$output" | grep -c "CVE-\|GHSA-\|PYSEC-" || true)
-        TOTAL_VULNS=$((TOTAL_VULNS + env_vulns))
+        output=$("$PIP_AUDIT" --path "$path" --cache-dir "$CACHE_DIR" --format json 2>> "$REPORT") || true
+        record_audit pip "$output"
     fi
 
     echo '```' >> "$REPORT"
@@ -150,12 +158,11 @@ done
 echo "## npm (frontend)" >> "$REPORT"
 echo '```' >> "$REPORT"
 if [ -d "$CORSIA_DIR/frontend" ] && command -v npm > /dev/null 2>&1; then
-    NPM_OUTPUT=$(cd "$CORSIA_DIR/frontend" && npm audit --omit=dev 2>&1) || true
-    echo "$NPM_OUTPUT" >> "$REPORT"
-    NPM_VULNS=$(echo "$NPM_OUTPUT" | grep -c "vulnerability\|Severity:" || true)
-    TOTAL_VULNS=$((TOTAL_VULNS + NPM_VULNS))
+    NPM_OUTPUT=$(cd "$CORSIA_DIR/frontend" && npm audit --omit=dev --json --no-offline 2>> "$REPORT") || true
+    record_audit npm "$NPM_OUTPUT"
 else
-    echo "(skipped — frontend dir or npm not available)" >> "$REPORT"
+    echo "❌ ERROR: the web app folder or npm wasn't found" >> "$REPORT"
+    ERRORS=$((ERRORS + 1))
 fi
 echo '```' >> "$REPORT"
 echo "" >> "$REPORT"
@@ -171,7 +178,7 @@ echo '```' >> "$REPORT"
 echo "" >> "$REPORT"
 
 echo "## Summary" >> "$REPORT"
-echo "- **Total vulnerability mentions:** $TOTAL_VULNS" >> "$REPORT"
+echo "- **Known vulnerabilities:** $TOTAL_VULNS" >> "$REPORT"
 echo "- **Audit errors:** $ERRORS" >> "$REPORT"
 echo "- **Report:** $REPORT" >> "$REPORT"
 
