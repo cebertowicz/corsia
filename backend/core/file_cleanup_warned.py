@@ -30,6 +30,7 @@ class _Agent(NamedTuple):
     id: str
     project: str | None
     title: str | None
+    local_only: bool
     above: str | None  # the agent that started it
     active: bool
 
@@ -82,10 +83,11 @@ class WarnedAgents:
             yield last
 
     def name_of(self, folder: Path) -> str:
-        """What to call the agent whose folder this is: its title, or only its id when it has none
-        or keeps its files somewhere else now."""
+        """What to call the agent whose folder this is: its title, or only its id when it has none, keeps
+        its files somewhere else now or is set to Local only. The model the reader is on doesn't matter: a
+        note is read later than it is written."""
         agent = self._agent(folder.name)
-        if agent is None or not self._is_home(agent, folder):
+        if agent is None or agent.local_only or not self._is_home(agent, folder):
             return folder.name
         return (agent.title or "").strip() or agent.id
 
@@ -123,10 +125,11 @@ class WarnedAgents:
     def _agent(self, agent: str | None) -> _Agent | None:
         if agent not in self._agents:
             row = self._db.execute(
-                "SELECT id, project_id, title, COALESCE(parent_thread_id, spawned_by), "
+                "SELECT id, project_id, title, local_only, COALESCE(parent_thread_id, spawned_by), "
                 "COALESCE(lifecycle_state,'active')='active' AND COALESCE(agent_status,'active')='active' "
                 "FROM threads WHERE id=?", (agent,)).fetchone()
-            self._agents[agent] = _Agent(row[0], row[1], row[2], row[3], bool(row[4])) if row else None
+            self._agents[agent] = _Agent(
+                row[0], row[1], row[2], bool(row[3]), row[4], bool(row[5])) if row else None
         return self._agents[agent]
 
     def _is_home(self, agent: _Agent, folder: Path) -> bool:

@@ -118,6 +118,20 @@ async def test_a_finished_agent_in_a_local_only_project_is_named_only_to_one_tha
         assert json.loads(await _keep(str(path), reader, workspace))["entry"] == str(path)
 
 
+def test_a_finished_agent_set_to_local_only_is_given_by_its_id_and_another_by_its_title(db, workspace):
+    thread(db)
+    finished(db, "quiet", title="Merger model")
+    finished(db, "worker", title="Report writer")
+    change(db, "quiet", local_only=1)
+    paths = [make_file(workspace / ".threads" / name / "working" / "notes.txt") for name in ("quiet", "worker")]
+    settle_night(db, local(max(newest(path) for path in paths) + 6 * DAY, time(18)))
+
+    assert list(told(db)) == [AGENT]
+    [note] = told(db).values()
+    assert 'From "quiet", not active' in note and 'From "Report writer", not active' in note
+    assert "Merger" not in note and all(text.quoted(str(path)) in note for path in paths)
+
+
 @pytest.mark.parametrize("conductor", [True, False])
 def test_files_an_agent_left_in_a_project_it_may_no_longer_open_go_to_that_projects_conductor(
         db, projects, owner, conductor):
