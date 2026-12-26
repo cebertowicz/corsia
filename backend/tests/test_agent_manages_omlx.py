@@ -97,8 +97,17 @@ def test_a_server_wide_setting_is_saved_and_reads_back(client, omlx):  # noqa: F
     {"max_concurrent_requests": 3, "host": "0.0.0.0"},
     {"port": 9000},
     {"server": {"port": 9000}},
+    {"max_concurrent_requests": 3, "skip_api_key_verification": True},
+    {"auth": {"skip_api_key_verification": False}},
+    {"allow_unauthenticated_inference": True},
+    {"tls_enabled": True},
+    {"tls_port": 8443},
+    {"splash_path": "/tmp/tool"},
+    {"mcp_config": "/tmp/mcp.json"},
+    {"model_dir": "/tmp/models"},
+    {"model_dirs": ["/tmp/models"]},
 ])
-def test_credentials_and_the_listener_are_refused_before_oMLX(client, omlx, body):  # noqa: F811
+def test_settings_an_agent_may_not_write_are_refused_before_oMLX(client, omlx, body):  # noqa: F811
     response = client.put(f"{BASE}/settings?token={_TOKEN}", json=body)
 
     assert response.status_code == 400

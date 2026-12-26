@@ -151,7 +151,8 @@ async def update_daemon_settings(server_id: str, body: dict):
     requests (read it first). A cache change unloads every loaded model before oMLX answers
     (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
     request. A 504 means oMLX got the change but did not answer: read the settings back
-    before sending it again. Keys, tokens, passwords, host and port are refused.
+    before sending it again. Keys, tokens, passwords, host, port, TLS, oMLX's sign-in
+    switches, and the programs, tool servers and model folders it uses are refused.
     """
     server = await _managed_server(server_id)
     if not body:

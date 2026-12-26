@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from host_access.credential_sanitizer import is_credential_name
+from llm.local_setup_auth import SKIP_AUTH_SETTING
 from llm.model_metadata import extract_context_length
 from llm.providers.omlx_public_auth import public_headers
 from llm.providers.omlx_endpoints import (
@@ -140,19 +141,27 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
-# The two refusals for an agent's server-wide settings write: a credential, and where oMLX listens.
-_LISTENER_FIELDS = {"host", "port"}
+# What an agent's server-wide settings write can't carry, besides a credential: where oMLX listens.
+_LISTENER_FIELDS = {"host", "port", "tls_enabled", "tls_port"}
+# oMLX's sign-in switches.
+_SIGN_IN_FIELDS = {SKIP_AUTH_SETTING, "allow_unauthenticated_inference"}
+# Programs, tool servers and model folders.
+_RUN_OR_LOAD_FIELDS = {"splash_path", "mcp_config", "model_dir", "model_dirs"}
 
 
 def refused_setting(value: Any) -> str | None:
-    """A short reason when a settings body names a credential or the listener, else None; checks nested fields."""
+    """A short reason when a settings body names one of the refused fields, else None; checks nested fields."""
     if not isinstance(value, dict):
         return None
     for name, item in value.items():
         if _holds_key(name, item):
             return "Settings can't carry keys, tokens or passwords."
         if str(name).casefold() in _LISTENER_FIELDS:
-            return "Where oMLX listens (host and port) can't be changed here."
+            return "Where oMLX listens (host, port and TLS) can't be changed here."
+        if str(name).casefold() in _SIGN_IN_FIELDS:
+            return "oMLX's sign-in check can't be changed here."
+        if str(name).casefold() in _RUN_OR_LOAD_FIELDS:
+            return "The programs, tool servers and model folders oMLX uses can't be changed here."
         if (reason := refused_setting(item)) is not None:
             return reason
     return None
