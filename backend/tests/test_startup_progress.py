@@ -11,6 +11,7 @@ import threading
 
 import pytest
 
+import infra.database as database
 import infra.startup_progress as startup_progress
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 
@@ -372,3 +373,13 @@ def test_a_migration_publishes_backup_steps_and_heartbeats(tmp_path, monkeypatch
     assert ("migrating", 0, 2) in phases and ("migrating", 2, 2) in phases
     assert named[-1] == "validating"
     assert beats[0] > 1
+
+
+def test_database_init_says_each_steps_seconds():
+    steps = database.init_db().split(", ")
+
+    assert [step.split(" ")[0] for step in steps] == [
+        "upgrade", "usage_groups", "close", "connections", "observe_rules",
+        "github_screen", "subagent_caps", "role_files", "progress",
+    ]
+    assert all(re.fullmatch(r"[a-z_]+ [0-9]+\.[0-9]s", step) for step in steps), steps
