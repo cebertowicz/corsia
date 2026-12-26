@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.test_browser_profile_sandbox_macos import _run_in, _skip_without_nested_sandbox
+from tools import grep as grep_mod
 from tools import host_access_gate as gate
 from tools.filesystem_edit import EditFileTool
 from tools.filesystem_rw import ReadFileTool, WriteFileTool
@@ -314,6 +315,8 @@ def _endless_link(folder: Path, kind: str = "renamed") -> Path:
 @pytest.mark.parametrize("ripgrep", [True, False], ids=["ripgrep", "no ripgrep"])
 @pytest.mark.parametrize("kind", ["renamed", "loop"])
 async def test_a_link_with_no_end_costs_a_search_only_that_link(places, tmp_path, monkeypatch, tool_type, ripgrep, kind):
+    if ripgrep and not grep_mod._RG_AVAILABLE:
+        pytest.skip("ripgrep not available")
     folder = tmp_path / "work"
     (folder / "sub").mkdir(parents=True)
     for file in (folder / "a.txt", folder / "sub" / "b.txt"):
