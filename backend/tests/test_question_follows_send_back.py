@@ -152,6 +152,12 @@ def test_a_workers_question_goes_to_its_own_revise_step(db, monkeypatch):
     revise = rejection._revision_worker_step_id(db, revision)
     assert _node_state(db, worker_step) == "closed"
     assert (_state(db, decision["id"]), _source(db, decision)) == ("raised", revise)
+    # The returned step keeps the move, so its waiting still leaves out the person's time.
+    moves = db.execute(
+        "SELECT json_extract(payload_json,'$.to_node_id') FROM plan_node_events "
+        "WHERE node_id=? AND event='decision_moved'", (worker_step,),
+    ).fetchall()
+    assert [row[0] for row in moves] == [revise]
     client = _client(db, monkeypatch)
     assert _queue(client)["count"] == 1
     assert _answer(client, decision).status_code == 200

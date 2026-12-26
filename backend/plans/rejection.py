@@ -108,7 +108,7 @@ def reject_submission(
         dependencies.move_dependents(
             connection, node_id, revision.id, actor_id=actor_id, provenance=provenance,
         )
-        decision_lifecycle.move_open_to_revision(connection, node_id, revision.id)
+        decision_lifecycle.move_open_to_revision(connection, node_id, revision.id, actor_id=actor_id, provenance=provenance)
         # The step's worker is not settled: the revision is attached to it below.
         rejected, rejection_event_id = _send_back(
             connection, node_id, feedback, actor_id, provenance, settles_worker=False,
@@ -193,7 +193,9 @@ def _attach_revision_and_seed_worker(
         actor_id=actor_id, provenance=provenance,
     )
     for leaf in returned:
-        decision_lifecycle.move_open_to_revision(connection, leaf["id"], worker_step)
+        decision_lifecycle.move_open_to_revision(
+            connection, leaf["id"], worker_step, actor_id=actor_id, provenance=provenance,
+        )
         _send_back(connection, leaf["id"], feedback, actor_id, provenance, settles_worker=True)
     delegation.attach_spawned_thread(
         revision.id, worker, actor_id=actor_id, provenance=provenance, db=connection,

@@ -197,13 +197,17 @@ def withdraw_for_review_node(db, node_id: str, *, actor_id: str, provenance: str
     )
 
 
-def move_open_to_revision(db, from_node_id: str, to_node_id: str) -> None:
+def move_open_to_revision(
+    db, from_node_id: str, to_node_id: str, *, actor_id: str | None, provenance: str,
+) -> None:
     """Point the open questions drafted from a sent-back task at its revision.
 
     Runs before the close that would withdraw them, in the send-back's own
     write, as ``dependencies.move_dependents`` does for the tasks that waited.
     The question itself does not change, so its revision stays: a card the
-    person already has open can still be answered.
+    person already has open can still be answered. The sent-back task keeps
+    the move as its own event: the time the person owed an answer while the
+    question was on it is still cut out of its waiting (``plans.node_waiting``).
     """
     plan_id = service._node_row(db, from_node_id)["plan_id"]
     for row in db.execute(
@@ -214,6 +218,10 @@ def move_open_to_revision(db, from_node_id: str, to_node_id: str) -> None:
             models.update_metadata(
                 "local", decision_projection.DECISION_TYPE, row["external_id"],
                 {"plan_decision": {**body, "source_node_id": to_node_id}}, db=db,
+            )
+            service._event(
+                db, from_node_id, "decision_moved", actor_id=actor_id, provenance=provenance,
+                payload={"review_node_id": body["node_id"], "to_node_id": to_node_id},
             )
 
 
