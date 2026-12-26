@@ -208,6 +208,7 @@ async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset
                             raw.setdefault(row["id"], set()).add(row["url"])
                             seen.set()
                 given.update(row["id"] for row in page_targets(chrome.endpoint))
+                stop.wait(0.05 if seen.is_set() else 0)  # each reading uses up two of the machine's local ports for a while
         watching = asyncio.create_task(asyncio.to_thread(reading))
         records.end(str(profile), "http://127.0.0.1")
         try:
