@@ -239,13 +239,22 @@ def _latest(rows: Any) -> Latest:
     return latest
 
 
-def _has_moved(stored: str, path: str) -> bool:
-    """True when ``path`` takes over from a stored file that is gone, as when its folder is renamed.
-    A file still at the stored path is a second copy declaring the same names, not a move."""
-    return stored != path and not os.path.exists(stored)
+def _has_moved(stored: str, path: str, owner: str, workflows: Mapping[str, WorkflowOwner]) -> bool:
+    """True when ``path`` takes over from a stored file that ``owner`` can no longer sync: it is gone, as when
+    its folder is renamed, or its workflow is no longer the owner's. While the owner can still sync the stored
+    file, ``path`` is a second copy declaring the same names, not a move."""
+    if stored == path:
+        return False
+    if not os.path.exists(stored):
+        return True
+    try:
+        _check_agent_file(stored, owner)
+        return False
+    except ValueError:
+        return workflow_for_file(stored, owner, workflows) is None
 
 
-def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str]], sha: str, now: str) -> tuple[list[tuple[Any, ...]], list[dict[str, str]]]:
+def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str]], sha: str, now: str, workflows: Mapping[str, WorkflowOwner]) -> tuple[list[tuple[Any, ...]], list[dict[str, str]]]:
     """The rows to insert and every item's status, from one read of the owner's latest versions."""
     inserts: list[tuple[Any, ...]] = []
     changes: list[dict[str, str]] = []
@@ -253,7 +262,7 @@ def _plan(latest: Latest, owner: str, path: str, items: list[tuple[str, str, str
         row = latest.get((kind, name))
         verb = "changed"
         if row and row[1] == normalized and not row[2]:
-            if not _has_moved(row[3], path):
+            if not _has_moved(row[3], path, owner, workflows):
                 changes.append({"name": name, "status": "unchanged"})
                 continue
             verb = "moved"  # a new version of the same definition, naming the new path
@@ -300,11 +309,11 @@ def _claim_namespace(connection: sqlite3.Connection, namespace: str, owner: str,
     return retire, taken
 
 
-def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None = None) -> dict[str, Any]:
+def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace: str, items: list[tuple[str, str, str]], sha: str, version_attr: str | None, workflows: Mapping[str, WorkflowOwner]) -> dict[str, Any]:
     """Plan from one read outside the transaction, then write the finished rows in one short transaction."""
     now = datetime.now(timezone.utc).isoformat()
     latest = _latest(db.execute(_OWNER_ROWS, (owner,)))
-    inserts, changes = _plan(latest, owner, path, items, sha, now)
+    inserts, changes = _plan(latest, owner, path, items, sha, now, workflows)
     held = sorted({name.split(".", 1)[0] for (kind, name), row in latest.items() if kind == "event" and not row[2]} - {namespace})
     # Holding a namespace comes from live event rows, so a file that declares no event (KPIs over the events
     # CORSIA records) holds none: it neither claims its namespace nor takes it over from a departed holder.
@@ -348,7 +357,7 @@ def sync(
     normalized = [(kind, name, json.dumps(spec, sort_keys=True, separators=(",", ":"))) for kind, name, spec in items]
     for attempt in (1, 2):
         try:
-            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"))
+            result = persist_declaration(db, owner_thread_id, path, namespace, normalized, sha, data.get("version_attr"), workflows or {})
             break
         except sqlite3.IntegrityError:
             if attempt == 2:

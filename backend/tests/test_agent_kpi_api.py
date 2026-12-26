@@ -442,6 +442,7 @@ def test_a_kpi_whose_workflow_is_gone_reads_as_not_tracked_while_the_other_kpi_s
     result = read(http)
     row = period(result, "per_run")
     assert row["status"] == "not tracked"
-    assert row["reason"] == ("the workflow whose runs it counts was moved, removed or is no longer yours; "
-                             "if it moved, check workflow: in the measures file, then run measure_sync")
+    assert row["reason"] == ("the workflow whose runs it counts was moved, removed or is no longer yours. "
+                             "To keep it, sync it from the folder of a workflow you own. To drop it, do that once, "
+                             "then delete it in the measures file, then run measure_sync")
     assert period(result, "items")["value"] == 3

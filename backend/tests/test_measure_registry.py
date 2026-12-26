@@ -338,7 +338,8 @@ def moved_skill(tmp_path: Path, name: str, text: str) -> str:
     return str(folder / "measures.yaml")
 
 
-MOVED_TEXT = small("rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1")
+MOVED_KPI = "rate:\n  title: Rate\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1"
+MOVED_TEXT = small(MOVED_KPI)
 
 
 def test_a_moved_file_syncs_a_new_version_from_its_new_path(tmp_path: Path) -> None:
@@ -360,12 +361,19 @@ def test_a_moved_file_syncs_a_new_version_from_its_new_path(tmp_path: Path) -> N
     assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 2
 
 
-def test_the_same_content_from_a_second_path_is_unchanged_while_the_first_file_still_exists(tmp_path: Path) -> None:
+@pytest.mark.parametrize("agent_level", [False, True])
+def test_the_same_content_from_a_second_path_is_unchanged_while_the_first_file_is_still_the_agents(tmp_path: Path, agent_level: bool) -> None:
     connection = db()
-    first = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
-    sync_skill(connection, first, MOVED_TEXT)
+    if agent_level:
+        (tmp_path / ".threads").mkdir()
+        first = moved_skill(tmp_path / ".threads", OWNER, small(MOVED_KPI, workflow=False))
+        sync(connection, owner_thread_id=OWNER, path=first, text=small(MOVED_KPI, workflow=False))
+    else:
+        first = moved_skill(tmp_path, "llm-pr-review", MOVED_TEXT)
+        sync_skill(connection, first, MOVED_TEXT)
     copy = moved_skill(tmp_path, "llm-pr-review-copy", MOVED_TEXT)
-    result = sync(connection, owner_thread_id=OWNER, path=copy, text=MOVED_TEXT, workflows=owned(copy))
+    both = {**owned(copy), "the-first": WorkflowOwner(Path(first).parent, OWNER)}
+    result = sync(connection, owner_thread_id=OWNER, path=copy, text=MOVED_TEXT, workflows=owned(copy) if agent_level else both)
     assert {item["status"] for item in result["items"]} == {"unchanged"}
     assert connection.execute("SELECT count(*) FROM measure_definitions WHERE name='rate'").fetchone()[0] == 1
 

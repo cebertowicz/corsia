@@ -69,8 +69,8 @@ def _problem(item: dict[str, Any]) -> str | None:
     if (problem := unfit(item["spec"])) is not None:
         return problem
     if item["workflow"] is None and _builtins(item["spec"]):
-        return ("the workflow whose runs it counts was moved, removed or is no longer yours; "
-                "if it moved, check workflow:")
+        return ("the workflow whose runs it counts was moved, removed or is no longer yours. To keep it, sync it "
+                "from the folder of a workflow you own. To drop it, do that once, then delete it")
     return None
 
 
