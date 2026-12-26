@@ -16,10 +16,11 @@ const ROW_MIN = 44;
 const TAKES_OVER = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
 
 /**
- * Keeps the person's place in the list when a read changes it under them. In Your tasks the row held is the open one
- * when they can see it, else the first row in view that stays in its group. It sits at the same height while the rows
- * around it grow and close, and rises with them only once the list has no scroll left to give. Focus goes with a row
- * that moves while it stays in view, else to its neighbour. A change the person made themselves holds only the open row, as Notifications does.
+ * Keeps the person's place in the list when a read changes it under them. In Your tasks the row held is the first of
+ * these that is in view and stays in its group: the one the keyboard is on (or whose menu is open), the open one, the
+ * top one. It sits at the same height while the rows around it grow and close, and rises with them only once the list
+ * has no scroll left to give. Focus goes with a row that moves while it stays in view, else to its neighbour. A change
+ * the person made themselves holds only the open row, as Notifications does.
  */
 export function createListHold(scroller: () => HTMLElement | undefined) {
 	const motion: ReadMotion = { live: false, unseenLeaving: new Set(), unseenArriving: new Set() };
@@ -33,15 +34,22 @@ export function createListHold(scroller: () => HTMLElement | undefined) {
 	const openRow = () => scroller()?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]') ?? null;
 	const topOf = (el: HTMLElement) => el.getBoundingClientRect().top;
 
-	/** The row holding focus, or whose menu does. */
-	function focusedKey(list: HTMLElement): string | null {
-		const at = list.contains(document.activeElement) ? document.activeElement : list.querySelector('li[data-key] :is([data-menu-open], [aria-expanded="true"])');
+	/** What the person can read of the list: its box below the tabs, which stay on top of its rows. */
+	function view(list: HTMLElement): { top: number; bottom: number } {
+		const { top, bottom } = list.getBoundingClientRect();
+		return { top: Math.max(top, list.querySelector('[role="tablist"]')?.getBoundingClientRect().bottom ?? top), bottom };
+	}
+
+	/** The row holding focus, or whose menu does; `shown`: only focus that shows, as the keyboard's does and a click's doesn't. */
+	function focusedKey(list: HTMLElement, shown = false): string | null {
+		const active = document.activeElement;
+		const at = list.contains(active) && (!shown || active!.matches(':focus-visible')) ? active : list.querySelector('li[data-key] :is([data-menu-open], [aria-expanded="true"])');
 		return at?.closest<HTMLElement>('li[data-key]')?.dataset.key ?? null;
 	}
 
 	/** Whole in the list's view, at its full height if it is still growing. */
 	function inView(row: HTMLElement): boolean {
-		const { top, bottom } = scroller()!.getBoundingClientRect();
+		const { top, bottom } = view(scroller()!);
 		return topOf(row) >= top && topOf(row) + row.scrollHeight <= bottom;
 	}
 
@@ -101,11 +109,11 @@ export function createListHold(scroller: () => HTMLElement | undefined) {
 			let row = openRow();
 			let focused: string | null = null;
 			if (showing && !theirs) {
-				const { top, bottom } = list.getBoundingClientRect();
+				const { top, bottom } = view(list);
 				const all = rows();
 				const seen = all.filter((el) => topOf(el) >= top && topOf(el) < bottom);
-				const open = seen.find((el) => row && el.contains(row));
-				const held = [...(open ? [open] : []), ...seen].find((el) => stays(el.dataset.key!));
+				const on = focusedKey(list, true);
+				const held = [seen.find((el) => el.dataset.key === on), seen.find((el) => row && el.contains(row)), ...seen].find((el) => el && stays(el.dataset.key!));
 				if (held) {
 					const key = held.dataset.key!;
 					row = held;

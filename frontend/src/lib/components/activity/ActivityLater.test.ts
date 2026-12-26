@@ -487,6 +487,10 @@ describe('The person’s place while the lead moves rows', () => {
 	const ROW = 64, VIEW = 256;
 	const keyed = (key: string) => [...host.querySelectorAll<HTMLElement>('li[data-key]')].find((el) => el.dataset.key === key);
 	const topOf = (key: string) => keyed(key)!.getBoundingClientRect().top;
+	/** How much of the view's top the tabs cover; the rows start below them. */
+	let tabs = 0;
+	/** Whether focus shows, as after a key; a click's doesn't. jsdom can't tell them apart. */
+	let focusShows = true;
 	/** The keys of the rows that played a motion since the last look. */
 	let moved: string[] = [];
 	const many = () => Array.from({ length: 14 }, (_, n) => today({ ...activityFrameItems()[0], key: `task:n${n}`, title: `Ask ${n}` }));
@@ -506,12 +510,19 @@ describe('The person’s place while the lead moves rows', () => {
 	beforeEach(() => {
 		served = many();
 		moved = [];
+		tabs = 0;
+		focusShows = true;
+		const matches = Element.prototype.matches;
+		vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, query: string) {
+			return query === ':focus-visible' ? focusShows && this === document.activeElement : matches.call(this, query);
+		});
 		const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 300, width: 300, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
 			if (this.classList.contains('list-scroll')) return box(0, VIEW);
+			if (this.matches('[role="tablist"]')) return box(0, tabs);
 			const row = this.closest('li[data-key]');
 			const at = [...host.querySelectorAll('li[data-key]')].indexOf(row!);
-			return row ? box(at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
+			return row ? box(tabs + at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
 		});
 		vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(ROW);
 		vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
@@ -687,6 +698,71 @@ describe('The person’s place while the lead moves rows', () => {
 		await push();
 		expect(openRow()?.closest('li')?.dataset.key).toBe('task:n2');
 		expect(document.activeElement).toBe(openRow());
+	});
+
+	/**
+	 * Every way a row is held against every change around it. Rows 0 to 6 are in Today and 7 to 13 in Later, which is open;
+	 * the view shows three rows below the tabs, the held one last, so any drift down takes it out of view.
+	 */
+	describe.each([
+		{ group: 'Today', first: 0, on: 4 },
+		{ group: 'Later', first: 7, on: 11 },
+	])('in $group', ({ first, on }) => {
+		const isIn = (item: ActivityQueueItem) => (item.place === 'later') === (first > 0);
+		const moveTo = (item: ActivityQueueItem, there: boolean) => (there === first > 0 ? later({ ...item }, { by: 'person', reason: 'set_aside' }) : today({ ...item }));
+		/** Rows join this group before its row at this place, or leave it for the other. */
+		const join = (at: number, count: number) => {
+			const mine = served.filter(isIn), others = served.filter((item) => !isIn(item));
+			const come = others.slice(0, count).map((item) => moveTo(item, true));
+			served = [...others.slice(count), ...mine.slice(0, at), ...come, ...mine.slice(at)];
+		};
+		const leave = (...numbers: number[]) => {
+			served = served.map((item) => (numbers.some((n) => item.key === `task:n${n}`) ? moveTo(item, false) : item));
+		};
+		const changes = [
+			{ change: 'two rows join above, out of sight', act: (_: number) => join(0, 2) },
+			{ change: 'two rows join just above it', act: (key: number) => join(key - first, 2) },
+			{ change: 'one joins just below it', act: (key: number) => join(key - first + 1, 1) },
+			{ change: 'one leaves above, out of sight', act: (_: number) => leave(first) },
+			{ change: 'the one just above leaves', act: (key: number) => leave(key - 1) },
+			{ change: 'the one just below leaves', act: (key: number) => leave(key + 1) },
+		];
+		const holders = [
+			{ held: 'the keyboard’s row, with another open', key: on, hold: () => { rows()[on - 2].click(); }, then: () => rows()[on].focus() },
+			{ held: 'the row whose menu is open', key: on, hold: () => { rows()[on - 2].click(); }, then: () => asideOf(`Ask ${on}`).click() },
+			{ held: 'the open row', key: on, hold: () => { rows()[on].click(); }, then: () => {} },
+			{ held: 'the top row below the tabs, with none open in view', key: on - 2, hold: () => { rows()[first === 0 ? 13 : 0].click(); }, then: () => {} },
+		];
+		it.each(holders.flatMap((holder) => changes.map((change) => ({ ...holder, ...change }))))('holds $held when $change', async ({ key, hold, then, act }) => {
+			tabs = ROW;
+			toLater(...Array.from({ length: 7 }, (_, n) => `task:n${n + 7}`));
+			render();
+			await settle();
+			laterToggle()!.click();
+			await settle();
+			hold();
+			await settle();
+			host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = (on - 2) * ROW;
+			then();
+			await settle();
+			const before = topOf(`task:n${key}`);
+			expect(before).toBe((key - on + 3) * ROW);
+			act(key);
+			await push();
+			expect(topOf(`task:n${key}`)).toBe(before);
+		});
+	});
+
+	it('holds the open row, not the one a click left focus on', async () => {
+		render();
+		await settle();
+		rows()[1].click();
+		rows()[3].focus();
+		focusShows = false;
+		toLater('task:n2');
+		await push();
+		expect(topOf('task:n1')).toBe(ROW);
+		expect(topOf('task:n3')).toBe(2 * ROW);
 	});
 
 	it('stops holding the place once the person scrolls', async () => {
