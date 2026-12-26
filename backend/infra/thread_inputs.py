@@ -271,10 +271,8 @@ def start_idle_turn(
     lift_account: bool = True,
 ) -> TurnAdmission | None:
     """Atomically claim one FIFO prefix as a Turn or a visible Plans failure."""
-    # A claim rewrites bindings and holds, not account, catalog or policy facts, except a probe's: claim_probe
-    # writes the usage row (harness_usage.write_release) that get_account and list_accounts return, so no memo.
-    facts = fact_reads() if connection_limit_probe is None else nullcontext()
-    with write_transaction(db, scope="start_idle_turn") as connection, facts:
+    # No fact memo under a probe: claim_probe rewrites the usage row that get_account and list_accounts return.
+    with write_transaction(db, scope="start_idle_turn") as connection, (fact_reads() if connection_limit_probe is None else nullcontext()):
         if connection_limit_subject is not None:
             if not subject_matches_thread(connection_limit_subject, thread_id, db=connection):
                 return None
