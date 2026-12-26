@@ -123,9 +123,9 @@ def queued(db: sqlite3.Connection, limit: int) -> list[Mapping[str, Any]]:
 
 
 #: Waiting runs one write transaction settles ``skipped`` at most; the rest take the next.
-# Sized against the 1 s slow-hold line (``WRITE_TRANSACTION_SLOW_SECONDS``, ``infra.database``):
-# #5022 measured 0.47 to 1.18 s for a whole claim settling 5,000 (the slowest with 64 KB
-# inputs), so 1,000 is about a quarter of a second at the worst measured.
+# Sized against the 1 s slow-hold line (``WRITE_TRANSACTION_SLOW_SECONDS``, ``infra.database``).
+# Measured for #5022 at 1,000 rows: a hold under 0.05 s with 64 KB inputs, and at most 0.47 s a
+# transaction through 100,000 waiting runs of 1 KB (load average 16 to 22).
 SETTLE_LIMIT = 1000
 
 
