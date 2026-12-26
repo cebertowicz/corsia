@@ -13,7 +13,6 @@
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
 	import { finishOf, type FinishAction } from './activityFinish';
-	import type { ReadMotion } from './listHold';
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
@@ -37,7 +36,6 @@
 		failure = null,
 		stale = false,
 		today = () => '',
-		readMotion,
 		onSetAside = () => {},
 		onFinish = () => {},
 		onTab,
@@ -67,8 +65,6 @@
 		stale?: boolean;
 		/** The person's day now, `YYYY-MM-DD` in their zone. */
 		today?: () => string;
-		/** How the rows a read changes come and go (`listHold`). */
-		readMotion?: ReadMotion;
 		/** Sends a move; settles once the list has been read again. */
 		onSetAside?: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
 		onFinish?: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
@@ -84,13 +80,8 @@
 	// Your tasks splits into Today and a folded Later group; the server's order holds inside each.
 	const laterRows = $derived(tab === 'tasks' ? tasks.filter(isLater) : []);
 	const todayRows = $derived(tab === 'tasks' ? tasks.filter((item) => !isLater(item)) : notifications);
-	/** Motion plays for what the person does and for a read that changes the drawn list, never for the first draw. */
+	/** Motion plays only for what the person does, never for the first draw. */
 	let motion = $state(false);
-	$effect.pre(() => { void tab; void loading; motion = false; });
-	/** Read as a row comes or goes: `readMotion` is a plain object, so nothing here may be cached. */
-	const moves = () => (motion || !!readMotion?.live) && tab === 'tasks' && !loading;
-	/** Opening and closing Later moves only its first rows; a read moves whichever rows can be seen. */
-	const still = (key: string, pastFold: boolean, unseen: Set<string> | undefined) => (readMotion?.live ? !!unseen?.has(key) : pastFold);
 	/** The day the rows' reasons are worded from, taken again with every read. */
 	const day = $derived.by(() => { void tasks; return today(); });
 	const idOf = (key: string) => `activity-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -231,9 +222,8 @@
 		class="row"
 		class:open
 		id={idOf(item.key)}
-		data-key={item.key}
-		in:blockSlot|global={{ off: !moves(), still: still(item.key, later && index >= LATER_MOVING, readMotion?.unseenArriving) }}
-		out:blockSlot|global={{ off: !moves(), still: still(item.key, later && index >= LATER_MOVING, readMotion?.unseenLeaving) }}
+		in:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
+		out:blockSlot|global={{ off: !motion || tab !== 'tasks', still: later && index >= LATER_MOVING }}
 		onintroend={grown}
 		onpointerdown={doc ? (event) => swipe.start(event, item.key) : undefined}
 		onpointermove={doc ? swipe.move : undefined}

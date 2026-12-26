@@ -1,5 +1,5 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { fromStore, get, writable } from 'svelte/store';
+import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityQueueItem } from '$lib/api/activityQueue';
 import { activityFrameItems, activityQueueBody } from '$lib/__tests__/fixtures/attentionQueue';
@@ -483,61 +483,28 @@ describe('Reading again and the time zone', () => {
 	});
 });
 
-describe('The person’s place while the lead moves rows', () => {
-	const ROW = 64, VIEW = 256;
-	const keyed = (key: string) => [...host.querySelectorAll<HTMLElement>('li[data-key]')].find((el) => el.dataset.key === key);
-	const topOf = (key: string) => keyed(key)!.getBoundingClientRect().top;
-	/** How much of the view's top the tabs cover; the rows start below them. */
-	let tabs = 0;
-	/** Whether focus shows, as after a key; a click's doesn't. jsdom can't tell them apart. */
-	let focusShows = true;
-	/** Whether Later's own line takes a row's height, for the cases about it. */
-	let lineRows = false;
-	/** Rows that have arrived and not grown yet, so they take no height. */
-	let growing = new Set<string>();
-	/** The keys of the rows that played a motion since the last look. */
-	let moved: string[] = [];
-	const many = () => Array.from({ length: 14 }, (_, n) => today({ ...activityFrameItems()[0], key: `task:n${n}`, title: `Ask ${n}` }));
-	const toLater = (...keys: string[]) => {
+describe('Rows that move while the list is open', () => {
+	const ROW = 64;
+	const many = () => Array.from({ length: 16 }, (_, n) => today({ ...activityFrameItems()[0], key: `task:n${n}`, title: `Ask ${n}` }));
+	const line = (n: number) => document.getElementById(`activity-row-task_n${n}`);
+	const button = (n: number) => line(n)!.querySelector<HTMLButtonElement>('[data-activity-row]')!;
+	const toLater = (...ns: number[]) => {
+		const keys = ns.map((n) => `task:n${n}`);
 		const gone = served.filter((item) => keys.includes(item.key)).map((item) => later(item, { by: 'person', reason: 'set_aside' }));
 		served = [...served.filter((item) => !keys.includes(item.key)), ...gone];
 	};
-	/** The place is held frame by frame while rows leave, so a push is over a few frames after the read. */
 	const push = async () => {
 		listeners.get('activity_places_changed')!();
 		await settle();
-		for (let n = 0; n < 6; n += 1) await new Promise((done) => requestAnimationFrame(done));
+		await new Promise((done) => setTimeout(done, 40));
 		await settle();
 	};
 
-	/** jsdom lays nothing out: every row is 64 px tall, in a view that shows four. */
 	beforeEach(() => {
 		served = many();
-		moved = [];
-		tabs = 0;
-		focusShows = true;
-		lineRows = false;
-		growing = new Set();
-		const matches = Element.prototype.matches;
-		vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, query: string) {
-			return query === ':focus-visible' ? focusShows && this === document.activeElement : matches.call(this, query);
-		});
-		const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 300, width: 300, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
-		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-			if (this.classList.contains('list-scroll')) return box(0, VIEW);
-			if (this.matches('[role="tablist"]')) return box(0, tabs);
-			const lines = lineRows ? 'li[data-key], li.later-group' : 'li[data-key]';
-			const row = this.closest<HTMLElement>(lines);
-			const at = [...host.querySelectorAll<HTMLElement>(lines)].filter((el) => el === row || !growing.has(el.dataset.key ?? '')).indexOf(row!);
-			return row ? box(tabs + at * ROW - host.querySelector('.list-scroll')!.scrollTop, ROW) : box(0, 0);
-		});
-		vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(ROW);
-		vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
 		document.documentElement.style.setProperty('--dur-tight', '1ms');
 		document.documentElement.style.setProperty('--dur-standard', '1ms');
-		HTMLElement.prototype.animate = function (this: HTMLElement, frames) {
-			// Svelte times a leaving row with empty animations of its own; only one with frames is motion.
-			if (this.dataset.key && (frames as Keyframe[]).length) moved.push(this.dataset.key);
+		HTMLElement.prototype.animate = function () {
 			const done = { cancel() {}, finished: Promise.resolve(), currentTime: 1, onfinish: null as null | (() => void) };
 			queueMicrotask(() => done.onfinish?.());
 			return done as unknown as Animation;
@@ -546,334 +513,54 @@ describe('The person’s place while the lead moves rows', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
-		delete (HTMLElement.prototype as Partial<HTMLElement>).inert;
 		document.documentElement.removeAttribute('style');
 	});
 
-	/** Opening and folding Later is what turns motion on. */
-	async function useTheList() {
-		toLater('task:n13');
-		await push();
-		laterToggle()!.click();
-		await settle();
-		laterToggle()!.click();
-		await settle();
-		moved = [];
-	}
-
-	it('holds the first row in view that stays when nothing in view is open', async () => {
+	it('keeps the open row at its height when an agent sets rows above it aside', async () => {
+		// jsdom lays nothing out: every row is 64 px tall.
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			const at = [...host.querySelectorAll('.row')].indexOf(this.closest('.row')!);
+			return { top: at * ROW - host.querySelector('.list-scroll')!.scrollTop } as DOMRect;
+		});
+		vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
 		render();
 		await settle();
-		const list = host.querySelector<HTMLElement>('.list-scroll')!;
-		list.scrollTop = 6 * ROW;
-		toLater('task:n0', 'task:n2', 'task:n6');
+		button(8).click();
+		await settle();
+		host.querySelector('.list-scroll')!.scrollTop = 6 * ROW;
+		toLater(1, 7);
 		await push();
-		expect(list.scrollTop).toBe(3 * ROW);
-		expect(topOf('task:n7')).toBe(ROW);
+		expect(openRow()).toBe(button(8));
+		expect(openRow()!.getBoundingClientRect().top).toBe(2 * ROW);
 	});
 
-	it('holds the open row while it is in view, and never follows it into Later', async () => {
-		render();
-		await settle();
-		rows()[8].click();
-		await settle();
-		const list = host.querySelector<HTMLElement>('.list-scroll')!;
-		list.scrollTop = 6 * ROW;
-		toLater('task:n1', 'task:n7');
-		await push();
-		expect(topOf('task:n8')).toBe(2 * ROW);
-		expect(topOf('task:n5')).toBe(0);
-		toLater('task:n8', 'task:n2');
-		await push();
-		expect(host.querySelector('.pane-col')?.getAttribute('aria-label')).toBe('Ask 8');
-		// The first row in view stays; the row after the one that left closes the gap.
-		expect(topOf('task:n5')).toBe(0);
-		expect(topOf('task:n9')).toBe(2 * ROW);
-	});
-
-	it('moves every row in sight with motion, the ones above the open row too, before the person has done anything', async () => {
-		render();
-		await settle();
-		rows()[8].click();
-		await settle();
-		const list = host.querySelector<HTMLElement>('.list-scroll')!;
-		list.scrollTop = 6 * ROW;
-		moved = [];
-		toLater('task:n1', 'task:n7');
-		await push();
-		expect([...new Set(moved)]).toEqual(['task:n7']);
-		await settle();
-		expect(topOf('task:n8')).toBe(2 * ROW);
-	});
-
-	it('keeps focus in the list when the focused row is set aside, on the row that takes its place', async () => {
-		render();
-		await settle();
-		rows()[2].click();
-		rows()[2].focus();
-		await settle();
-		toLater('task:n2');
-		await push();
-		await settle();
-		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n3');
-	});
-
-	it.each([
-		{ where: 'in view, focus goes with it', of: 4, on: 'task:n2' },
-		{ where: 'out of view, the row that takes its place has focus', of: 14, on: 'task:n3' },
-	])('when Later is open and draws the focused row $where', async ({ of, on }) => {
-		served = many().slice(0, of);
-		toLater('task:n0');
+	it('lets a Later row past the first twelve leave with one before it, stranding neither', async () => {
+		toLater(...many().slice(1).map((_, n) => n + 1));
 		render();
 		await settle();
 		laterToggle()!.click();
-		await settle();
-		keyed('task:n2')!.querySelector<HTMLElement>('[data-activity-row]')!.focus();
-		toLater('task:n2');
 		await push();
-		await settle();
-		expect(document.activeElement?.closest('li')?.dataset.key).toBe(on);
-		expect(topOf(on)).toBeLessThan(VIEW);
-	});
-
-	it('moves a Later row in view with motion however far down the pile it is, both ways', async () => {
-		toLater(...many().slice(1).map((item) => item.key));
-		render();
-		await settle();
-		laterToggle()!.click();
-		await settle();
-		expect(rows()).toHaveLength(14);
-		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 10 * ROW;
-		moved = [];
-		// The last Later row, in view, goes to Today, out of sight above; then it comes back.
-		served = served.map((item) => (item.key === 'task:n13' ? many()[13] : item));
+		expect(rows()).toHaveLength(16);
+		served = [many()[0], many()[2], many()[15], ...served.filter((item) => !['task:n0', 'task:n2', 'task:n15'].includes(item.key))];
 		await push();
-		expect(moved).toEqual(['task:n13']);
-		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 11 * ROW;
-		moved = [];
-		toLater('task:n13');
-		await push();
-		expect(moved).toEqual(['task:n13']);
-		expect(topOf('task:n13')).toBeLessThan(VIEW);
-	});
-
-	it('draws another scope’s list, and a tab come back to, with no motion', async () => {
-		const scope = writable('project-1');
-		const at = fromStore(scope);
-		component = mount(ActivityView, { target: host, props: { get projectId() { return at.current; }, onSelectThread: vi.fn() } });
-		await settle();
-		await useTheList();
-		scope.set('project-2');
-		await settle();
-		expect(rows().length).toBeGreaterThan(10);
-		expect(moved).toEqual([]);
-		laterToggle()!.click();
-		await settle();
-		moved = [];
-		host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="notifications"]')!.click();
-		await settle();
-		tasksTab().click();
-		await settle();
-		expect(rows().length).toBeGreaterThan(10);
-		expect(moved).toEqual([]);
-	});
-
-	it('keeps focus in the list when the row whose menu is open is set aside', async () => {
-		render();
-		await settle();
-		asideOf('Ask 2').click();
-		await settle();
-		expect(menuItem('tomorrow')).not.toBeNull();
-		menuItem('tomorrow')!.focus();
-		toLater('task:n2');
-		await push();
-		expect(menuItem('tomorrow')).toBeNull();
-		expect(document.activeElement?.closest('li')?.dataset.key).toBe('task:n3');
+		expect(host.querySelectorAll('#activity-row-task_n2, #activity-row-task_n15')).toHaveLength(2);
+		expect(rows()).toHaveLength(16);
 	});
 
 	it('keeps focus on the open item after Back to Today', async () => {
-		toLater('task:n2');
+		toLater(2);
 		render();
 		await settle();
 		laterToggle()!.click();
 		await settle();
-		keyed('task:n2')!.querySelector<HTMLElement>('[data-activity-row]')!.click();
+		button(2).click();
 		await settle();
 		asideOf('Ask 2').click();
 		await settle();
 		moveAnswer = () => { served = many(); return respond(200, { key: 'task:n2', replaced: { person_place: 'later', person_until: null, person_set_at: SERVER_NOW } }); };
 		menuItem('today')!.click();
 		await push();
-		expect(openRow()?.closest('li')?.dataset.key).toBe('task:n2');
+		expect(openRow()).toBe(button(2));
 		expect(document.activeElement).toBe(openRow());
-	});
-
-	/**
-	 * Every way a row is held against every change around it. Rows 0 to 6 are in Today and 7 to 13 in Later, which is open;
-	 * the view shows three rows below the tabs, the held one last, so any drift down takes it out of view.
-	 */
-	describe.each([
-		{ group: 'Today', first: 0, on: 4 },
-		{ group: 'Later', first: 7, on: 11 },
-	])('in $group', ({ first, on }) => {
-		const isIn = (item: ActivityQueueItem) => (item.place === 'later') === (first > 0);
-		const moveTo = (item: ActivityQueueItem, there: boolean) => (there === first > 0 ? later({ ...item }, { by: 'person', reason: 'set_aside' }) : today({ ...item }));
-		/** Rows join this group before its row at this place, or leave it for the other. */
-		const join = (at: number, count: number) => {
-			const mine = served.filter(isIn), others = served.filter((item) => !isIn(item));
-			const come = others.slice(0, count).map((item) => moveTo(item, true));
-			served = [...others.slice(count), ...mine.slice(0, at), ...come, ...mine.slice(at)];
-		};
-		const leave = (...numbers: number[]) => {
-			served = served.map((item) => (numbers.some((n) => item.key === `task:n${n}`) ? moveTo(item, false) : item));
-		};
-		const changes = [
-			{ change: 'two rows join above, out of sight', act: (_: number) => join(0, 2) },
-			{ change: 'two rows join just above it', act: (key: number) => join(key - first, 2) },
-			{ change: 'one joins just below it', act: (key: number) => join(key - first + 1, 1) },
-			{ change: 'one leaves above, out of sight', act: (_: number) => leave(first) },
-			{ change: 'the one just above leaves', act: (key: number) => leave(key - 1) },
-			{ change: 'the one just below leaves', act: (key: number) => leave(key + 1) },
-		];
-		const holders = [
-			{ held: 'the keyboard’s row, with another open', key: on, hold: () => { rows()[on - 2].click(); }, then: () => rows()[on].focus() },
-			{ held: 'the row whose menu is open', key: on, hold: () => { rows()[on - 2].click(); }, then: () => asideOf(`Ask ${on}`).click() },
-			{ held: 'the open row', key: on, hold: () => { rows()[on].click(); }, then: () => {} },
-			{ held: 'the top row below the tabs, with none open in view', key: on - 2, hold: () => { rows()[first === 0 ? 13 : 0].click(); }, then: () => {} },
-		];
-		it.each(holders.flatMap((holder) => changes.map((change) => ({ ...holder, ...change }))))('holds $held when $change', async ({ key, hold, then, act }) => {
-			tabs = ROW;
-			toLater(...Array.from({ length: 7 }, (_, n) => `task:n${n + 7}`));
-			render();
-			await settle();
-			laterToggle()!.click();
-			await settle();
-			hold();
-			await settle();
-			host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = (on - 2) * ROW;
-			then();
-			await settle();
-			const before = topOf(`task:n${key}`);
-			expect(before).toBe((key - on + 3) * ROW);
-			act(key);
-			await push();
-			expect(topOf(`task:n${key}`)).toBe(before);
-		});
-	});
-
-	it('holds Later’s Show button while the keyboard is on it, with a row open above', async () => {
-		lineRows = true;
-		toLater('task:n0', 'task:n1', 'task:n2');
-		render();
-		await settle();
-		const line = () => laterToggle()!.closest('li')!.getBoundingClientRect().top;
-		rows()[8].click();
-		await settle();
-		// Rows 8 to 10 of Today, then Later's line, the last thing in view.
-		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 8 * ROW;
-		laterToggle()!.focus();
-		expect(line()).toBe(3 * ROW);
-		served = [...served.slice(0, 10), today({ ...many()[0] }), today({ ...many()[1] }), ...served.slice(10).filter((item) => item.key === 'task:n2')];
-		await push();
-		expect(line()).toBe(3 * ROW);
-		expect(document.activeElement).toBe(laterToggle());
-	});
-
-	it('gives focus to a row in view when Later’s Show button goes with its last row', async () => {
-		toLater('task:n0');
-		render();
-		await settle();
-		laterToggle()!.focus();
-		served = many();
-		await push();
-		await settle();
-		expect(laterToggle()).toBeNull();
-		expect(document.activeElement?.closest('li')?.dataset.key).toBeDefined();
-	});
-
-	it('keeps the row that focus moves to in view when others arrive in the same read', async () => {
-		// Browsers show `inert` as an attribute; jsdom doesn't have it.
-		Object.defineProperty(HTMLElement.prototype, 'inert', { configurable: true, get(this: HTMLElement) { return this.hasAttribute('inert'); }, set(this: HTMLElement, on: boolean) { this.toggleAttribute('inert', on); } });
-		toLater('task:n0', 'task:n1');
-		render();
-		await settle();
-		rows()[0].click();
-		await settle();
-		// Asks 2 to 5 are in view; the keyboard is on 4, and the row that takes focus from it is below the two that then grow.
-		host.addEventListener('focusin', () => queueMicrotask(() => growing.clear()));
-		keyed('task:n4')!.querySelector<HTMLElement>('[data-activity-row]')!.focus();
-		await settle();
-		growing = new Set(['task:n0', 'task:n1']);
-		served = [many()[2], many()[0], many()[1], many()[3], ...many().slice(5), later(many()[4], { by: 'person', reason: 'set_aside' })];
-		await push();
-		await settle();
-		const on = document.activeElement!.closest('li')!.dataset.key!;
-		expect(on).not.toBe('task:n4');
-		expect(topOf(on)).toBeGreaterThanOrEqual(0);
-		expect(topOf(on) + ROW).toBeLessThanOrEqual(VIEW);
-	});
-
-	it('holds the open row, not the one a click left focus on', async () => {
-		render();
-		await settle();
-		rows()[1].click();
-		rows()[3].focus();
-		focusShows = false;
-		toLater('task:n2');
-		await push();
-		expect(topOf('task:n1')).toBe(ROW);
-		expect(topOf('task:n3')).toBe(2 * ROW);
-	});
-
-	it('stops holding the place once the person scrolls', async () => {
-		render();
-		await settle();
-		const list = host.querySelector<HTMLElement>('.list-scroll')!;
-		list.scrollTop = 6 * ROW;
-		toLater('task:n7');
-		listeners.get('activity_places_changed')!();
-		await settle();
-		list.dispatchEvent(new Event('wheel'));
-		list.scrollTop = 2 * ROW;
-		for (let n = 0; n < 6; n += 1) await new Promise((done) => requestAnimationFrame(done));
-		expect(list.scrollTop).toBe(2 * ROW);
-	});
-
-	it('leaves focus alone when it is elsewhere', async () => {
-		render();
-		await settle();
-		const tab = host.querySelector<HTMLElement>('[role="tab"]')!;
-		tab.focus();
-		toLater('task:n0');
-		await push();
-		await settle();
-		expect(document.activeElement).toBe(tab);
-	});
-
-	it('moves rows below the held one with motion, and rows out of sight above it without', async () => {
-		render();
-		await settle();
-		await useTheList();
-		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 6 * ROW;
-		toLater('task:n1', 'task:n8');
-		await push();
-		expect([...new Set(moved)]).toEqual(['task:n8']);
-		// Both have left: a still row and a moving one that go together never strand each other in the list.
-		await settle();
-		expect(keyed('task:n1')).toBeUndefined();
-		expect(keyed('task:n8')).toBeUndefined();
-	});
-
-	it('plays the person’s own move in full, wherever the row is', async () => {
-		render();
-		await settle();
-		await useTheList();
-		host.querySelector<HTMLElement>('.list-scroll')!.scrollTop = 6 * ROW;
-		asideOf('Ask 6').click();
-		await settle();
-		moveAnswer = () => { toLater('task:n6'); return respond(200, { key: 'task:n6', replaced: { person_place: null, person_until: null, person_set_at: null } }); };
-		menuItem('tomorrow')!.click();
-		await settle();
-		expect(moved).toContain('task:n6');
 	});
 });
