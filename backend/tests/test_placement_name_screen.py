@@ -14,6 +14,7 @@ from tests.test_checkpoint_placement import (  # noqa: F401 -- worker_env is a f
     _drain,
     _lesson,
     _mark,
+    _place_queued,
     _raw,
     worker_env,
 )
@@ -46,7 +47,6 @@ async def test_staging_and_the_worker_agree_for_a_falsy_user_id(
     worker_env, user_id,
 ) -> None:
     from core.placement_proposal import ProposalResult
-    from tools.continuity import _live_operation
 
     worker, db, _, _, _, monkeypatch = worker_env
     db.execute("UPDATE threads SET user_id=? WHERE id='thread-1'", (user_id,))
@@ -66,7 +66,7 @@ async def test_staging_and_the_worker_agree_for_a_falsy_user_id(
     monkeypatch.setattr("core.placement_proposal.resolvable_ref", lambda *a, **k: True)
 
     # Staging accepts the rule ...
-    _live_operation(db, "thread-1", "place", {
+    _place_queued(db, {
         "entry_id": entry, "verdict": "proposed",
         "placement": _raw(q1="project", text=_RULE),
     })
@@ -83,7 +83,6 @@ async def test_a_widened_identity_is_refused_at_staging_and_by_the_worker(
 ) -> None:
     """Change the one lookup and both sides follow it."""
     from infra.continuity_store import ContinuityError
-    from tools.continuity import _live_operation
 
     worker, db, _, _, _, monkeypatch = worker_env
     entry = _add(db, "decisions", {**_lesson("prefer small commits"), "rationale": "r"})
@@ -93,7 +92,7 @@ async def test_a_widened_identity_is_refused_at_staging_and_by_the_worker(
     )
 
     with pytest.raises(ContinuityError, match="it names whitfield"):
-        _live_operation(db, "thread-1", "place", {
+        _place_queued(db, {
             "entry_id": entry, "verdict": "proposed",
             "placement": _raw(q1="project", text=rule),
         })

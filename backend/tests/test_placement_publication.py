@@ -19,6 +19,7 @@ from tests.test_checkpoint_placement import (  # noqa: F401 -- worker_env is a f
     _drain,
     _lesson,
     _mark,
+    _place_queued,
     _raw,
     worker_env,
 )
@@ -138,14 +139,13 @@ async def test_the_worker_sends_nothing_from_a_local_only_owner(worker_env, gith
 @LOCAL_ONLY
 def test_a_local_only_owner_is_told_when_it_proposes(worker_env, make_local) -> None:
     from infra.continuity_store import ContinuityError
-    from tools.continuity import _live_operation
 
     _, db, _, _, _, _ = worker_env
     make_local(db)
     entry = _add(db, "decisions", {**_lesson("prefer small commits"), "rationale": "r"})
 
     with pytest.raises(ContinuityError, match="Local only.*q1 agent"):
-        _live_operation(db, "thread-1", "place", {
+        _place_queued(db, {
             "entry_id": entry, "verdict": "proposed",
             "placement": _raw(q1="project", text=_RULE),
         })

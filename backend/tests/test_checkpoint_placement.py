@@ -37,6 +37,14 @@ def _add(db, field: str, body: dict, thread_id: str = "thread-1") -> int:
     return entry_id
 
 
+def _place_queued(db, params: dict):
+    """Place an entry in-turn through the worker's queue: checked, then written, as the tool does."""
+    from tools.continuity import _live_operation
+    from tools.continuity_place import check_queued
+
+    return _live_operation(db, "thread-1", "place", params, check_queued(db, "thread-1", 0, params))
+
+
 def _mark(db, entry_id: int, thread_id: str = "thread-1"):
     return db.execute(
         "SELECT state,revision,placement_state,placement_revision,placement_detail "
