@@ -145,25 +145,6 @@ async def _end_owned_turn(
     return terminal
 
 
-async def _finish_rejected_input(
-    thread_id: str,
-    live: _LiveCodex,
-    identity: TurnIdentity | None,
-    error: str,
-    bcast,
-) -> TurnTerminalResult:
-    """Terminalize and publish one definitively rejected provider input."""
-    return await _end_owned_turn(
-        thread_id,
-        live,
-        identity,
-        "error",
-        error=error,
-        bcast=bcast,
-        source="codex-app-server:input-rejected",
-    )
-
-
 async def _finish_unverified_input_delivery(
     thread_id: str,
     live: _LiveCodex,

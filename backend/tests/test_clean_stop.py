@@ -2570,7 +2570,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         codex_runtime, "_release_delivery_event_barrier", lambda *_args: asyncio.sleep(0),
     )
     monkeypatch.setattr(codex_runtime, "_spawn_turn", spawn_replacement)
-    monkeypatch.setattr(codex_turn_settlement, "_finish_rejected_input", reject_input)
+    monkeypatch.setattr(codex_turn_settlement, "_end_owned_turn", reject_input)
     codex_runtime._LIVE.reset()
     codex_runtime._LIVE.put(thread_id, old_live)
     try:
