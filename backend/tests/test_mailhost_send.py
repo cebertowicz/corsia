@@ -288,3 +288,21 @@ async def test_a_password_the_poller_finds_refused_flips_the_row_and_polling_for
     await poller.run_cycle()
     assert [verb for _, verb in host.built.imap.commands].count("LOGIN") == logins
     assert host.account_id not in poller._accounts
+
+
+async def test_a_refused_save_leaves_the_hosts_drafts_copy(host) -> None:
+    """The draft save guard's refusal (test_draft_save_guard) happens before any write, so the
+    host's Drafts-folder copy is not touched."""
+    from tests.test_draft_save_guard import REFUSAL
+
+    saved = await _draft(host)
+    assert len(host.built.imap.appended) == 1
+    [(folder, first_copy)] = host.built.imap.appended
+    path = host.workspace / saved["path"]
+    path.write_text(path.read_text().replace("Noon works?", "Noon works? Changed by the person."))
+    out = await EmailDraftTool().execute(
+        _thread_id=host.thread, account_id=host.account_id, to=["pat@example.com"],
+        subject="Lunch", body="The agent's stale text.", draft_id=saved["draft_id"])
+    assert out == f"Error: {REFUSAL}"
+    assert host.built.imap.appended == [(folder, first_copy)]
+    assert "Changed by the person." in path.read_text()

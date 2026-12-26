@@ -5,13 +5,26 @@ from __future__ import annotations
 import errno
 import os
 import stat
+from collections.abc import Iterable, Set
 from pathlib import Path
+from typing import NamedTuple
 
 _MARKER = ".corsia-keep"
+_REPOSITORY = ".git"
+#: The file that marks a package cache: what is below its folder can be downloaded again.
+_CACHE_TAG = "CACHEDIR.TAG"
 
 
 def _raise(error: OSError) -> None:
     raise error
+
+
+class EntryFacts(NamedTuple):
+    """What one entry's items say about when it leaves."""
+
+    newest: float  # the newest addition or change anywhere in it
+    marker: float | None  # its newest keep marker's time
+    repository: bool | None = None  # whether it holds a Git repository outside any package cache; None when not walked
 
 
 def _entry_time(entry: os.stat_result) -> float:
@@ -77,7 +90,16 @@ def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     return found
 
 
-def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> tuple[float, float | None]:
+def _repository_outside_caches(repositories: Iterable[tuple[str, ...]], caches: Set[tuple[str, ...]]) -> bool:
+    """Whether a folder in ``repositories`` has no folder of ``caches`` above it; both are parts below the entry.
+
+    A tag in the repository's own folder says nothing about it. Only names are read, and nothing in a
+    repository is run or opened: its own configuration can name programs to run.
+    """
+    return any(all(place[:depth] not in caches for depth in range(len(place))) for place in repositories)
+
+
+def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> EntryFacts:
     """``entry_facts`` read from ``walk_at``'s answer for entry ``name``.
 
     A keep marker counts in any capitals: a volume that ignores case takes
@@ -87,11 +109,15 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> tup
     markers = [times[parts] for parts, info in found.items()
                if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
-    return max(times.values()), max(markers, default=None)
+    repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY]
+    caches = {parts[:-1] for parts, info in found.items()
+              if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)}
+    return EntryFacts(max(times.values()), max(markers, default=None),
+                      _repository_outside_caches(repositories, caches))
 
 
-def entry_facts(entry: Path) -> tuple[float, float | None]:
-    """Return newest addition/change and the newest keep marker's time.
+def entry_facts(entry: Path) -> EntryFacts:
+    """Return newest addition/change, the newest keep marker's time and whether it holds a Git repository.
 
     An I/O error propagates; a failed walk cannot establish that an entry is safe
     to remove. Directory symlinks are measured as links and never traversed.
@@ -99,17 +125,24 @@ def entry_facts(entry: Path) -> tuple[float, float | None]:
     info = entry.lstat()
     newest = _entry_time(info)
     marker = newest if entry.name == _MARKER else None
+    repositories: list[tuple[str, ...]] = [()] if entry.name.casefold() == _REPOSITORY else []
+    caches: set[tuple[str, ...]] = set()
     if stat.S_ISDIR(info.st_mode):
         for root, directories, files in os.walk(entry, followlinks=False, onerror=_raise):
             for name in (*directories, *files):
-                changed = _entry_time(os.lstat(os.path.join(root, name)))
+                item = os.lstat(os.path.join(root, name))
+                changed = _entry_time(item)
                 newest = max(newest, changed)
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
-    return newest, marker
+                if name.casefold() == _REPOSITORY:
+                    repositories.append(Path(root).relative_to(entry).parts)
+                elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode):
+                    caches.add(Path(root).relative_to(entry).parts)
+    return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches))
 
 
-def entry_estimate(entry: Path) -> tuple[float, float | None]:
+def entry_estimate(entry: Path) -> EntryFacts:
     """Return the entry's own times and its top keep marker, without walking it.
 
     The Files list shows a date per row and never lists a folder's contents, so it
@@ -123,11 +156,11 @@ def entry_estimate(entry: Path) -> tuple[float, float | None]:
         try:
             found = (entry / _MARKER).lstat()
         except FileNotFoundError:
-            return newest, marker
+            return EntryFacts(newest, marker)
         if not stat.S_ISDIR(found.st_mode):
             marker = _entry_time(found)
             newest = max(newest, marker)
-    return newest, marker
+    return EntryFacts(newest, marker)
 
 
 def folder_may_hide_marker(entry: Path) -> bool:

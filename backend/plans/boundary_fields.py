@@ -7,7 +7,7 @@ from typing import Any
 import plans.bulk_fields as bulk_fields
 import plans.service as service
 from plans import later_fields
-from plans.intent_creation import MAX_INTENT_BYTES
+from plans.intent_creation import MAX_INTENT_CHARS
 from plans.size_fields import require_task_size, validate_size
 
 #: Re-exported so this module's raise sites read against one taxonomy. The class
@@ -49,7 +49,7 @@ _CREATE = {
     "deliverable",
 }
 
-#: Creation fields kept only on the node_created event, with intent's byte bound.
+#: Creation fields kept only on the node_created event, with intent's length bound.
 STATED_FIELDS = ("no_workflow_reason", "deliverable")
 
 #: Operations that end their executor's work on a task.
@@ -88,7 +88,7 @@ OPERATION_FIELDS = {
     },
     "reorder": {"node_id", "order_key", "expected_revision"},
     # Positioning in the dependency graph, not settlement — same shape as
-    # reorder, and deliberately absent from node_settlement.SETTLING_OPERATIONS.
+    # reorder, and allowed beside it in node_settlement.STRUCTURE_OPERATIONS.
     "add_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     "remove_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     # A non-blocking sidetrack from a live node, and the retirement of one.
@@ -333,8 +333,8 @@ def stated_fields(params: dict[str, Any]) -> dict[str, str]:
         value = params[name]
         if not isinstance(value, str) or not value.strip():
             raise PlanInputError(f"{name} must be non-blank text")
-        if len(value.strip().encode()) > MAX_INTENT_BYTES:
-            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_BYTES}-byte limit")
+        if len(value.strip()) > MAX_INTENT_CHARS:
+            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_CHARS}-character limit")
         stated[name] = value.strip()
     return stated
 

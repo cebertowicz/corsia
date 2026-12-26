@@ -82,7 +82,8 @@ async def test_project_move_preserves_history_and_loads_destination_bootloader(
     from infra.checkpoint_queries import current_installed
     from infra.continuity_store import active_entries
     from infra.database import get_db
-    from tools.query_projects import SetConversationProjectTool
+    from tests.corsia_agent_helpers import seed_corsia_agent
+    from tools.conversation_project import SetConversationProjectTool
 
     select_workspace(monkeypatch, tmp_path)
     old_root = tmp_path / "projects" / "old"
@@ -97,7 +98,7 @@ async def test_project_move_preserves_history_and_loads_destination_bootloader(
     monkeypatch.setattr(
         "thread.runtime_boundary.post_context_boundary_effects", no_runtime_effects,
     )
-    await SetConversationProjectTool().execute("thread", "new")
+    await SetConversationProjectTool().execute("thread", "new", **seed_corsia_agent())
 
     db = get_db()
     try:
@@ -132,7 +133,8 @@ async def test_project_move_ignores_retained_old_project_sources(
     from infra.checkpoint_queries import current_installed
     from infra.continuity_store import active_entries
     from infra.database import get_db
-    from tools.query_projects import SetConversationProjectTool
+    from tests.corsia_agent_helpers import seed_corsia_agent
+    from tools.conversation_project import SetConversationProjectTool
 
     select_workspace(monkeypatch, tmp_path)
     old_root = tmp_path / "projects" / "old"
@@ -169,7 +171,7 @@ async def test_project_move_ignores_retained_old_project_sources(
     monkeypatch.setattr(
         "thread.runtime_boundary.post_context_boundary_effects", no_runtime_effects,
     )
-    await SetConversationProjectTool().execute("thread", "new")
+    await SetConversationProjectTool().execute("thread", "new", **seed_corsia_agent())
 
     db = get_db()
     try:

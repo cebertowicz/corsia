@@ -1,5 +1,5 @@
 {
- "as_of": "2026-12-22T18:02:02.643164+00:00",
+ "as_of": "2026-12-25T13:01:17.299266+00:00",
  "attention": {
   "awaiting_count": 0
  },
@@ -7,19 +7,19 @@
  "plans": [
   {
    "current_node_ids": [
-    "e2e14c9822bc40918283d84964df4f56",
-    "335ece0a9526409ea555d1780ed1b7cb",
-    "ea4e64a116ab41dea30d337b47962c1b",
-    "4b68d07769054e729286ac41ab9d6c8e"
+    "88d46ea7efb5434e9cc3c2edcd33044f",
+    "c816942d04374630bd4fb30180c269a6",
+    "cf72edcbe1844d33b085b24ca8dc6ffe",
+    "90904527ac9840e7b2f597efcc3d497d"
    ],
    "display": {
     "label_key": "working",
     "tone_key": "active",
     "wait": {
-     "artifact_id": "7a35cb75-d56",
+     "artifact_id": "3095acad-f35",
      "label": "the linked item",
      "more": 0,
-     "until": "2026-12-23T18:02:02.593320+00:00"
+     "until": "2026-12-26T13:01:16.953750+00:00"
     }
    },
    "folds": [],
@@ -28,6 +28,7 @@
     {
      "acceptance_criteria": "Delivered",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": {
@@ -42,10 +43,10 @@
        "failed": 0,
        "total": 2
       },
-      "commitment_id": "7fe6326ee7694b28a349b93987567930",
+      "commitment_id": "4cff98040ed5498294e93a8068c14c09",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-12-22T18:02:02.498841+00:00"
+        "2026-12-25T13:01:16.295723+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -65,7 +66,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "7fe6326ee7694b28a349b93987567930",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": true,
      "depth": 0,
@@ -93,7 +94,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "7fe6326ee7694b28a349b93987567930",
+     "id": "4cff98040ed5498294e93a8068c14c09",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -101,7 +102,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "phase",
-     "last_transition_at": "2026-12-22T18:02:02.598122+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.960132+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -158,7 +159,7 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-12-22T18:02:02.593556+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
@@ -174,7 +175,7 @@
      "status_reason": null,
      "title": "Delivery",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.498841+00:00",
+     "updated_at": "2026-12-25T13:01:16.295723+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -187,12 +188,13 @@
     {
      "acceptance_criteria": "Running is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": null,
      "commitment_cost": null,
-     "commitment_id": "7fe6326ee7694b28a349b93987567930",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": false,
      "depth": 1,
@@ -211,12 +213,12 @@
          "label": "Plan owner",
          "thread_id": "owner"
         },
-        "id": "bbbbeddcc8e741eda162eb144a87bfb3",
+        "id": "5067fcd3de6d4ee4bf52121907946afc",
         "ordinal": 1,
         "release_reason": null,
         "released_at": null,
         "requirements_revision": 1,
-        "selected_at": "2026-12-22T18:02:02.598697+00:00"
+        "selected_at": "2026-12-25T13:01:16.961425+00:00"
        }
       ],
       "causes": [],
@@ -226,7 +228,7 @@
       "primary_reason": null,
       "revision_round": 0,
       "selection": {
-       "attempt_id": "bbbbeddcc8e741eda162eb144a87bfb3",
+       "attempt_id": "5067fcd3de6d4ee4bf52121907946afc",
        "attempt_ordinal": 1,
        "executor_thread_id": "owner",
        "in_flight_dispatch_count": 0,
@@ -240,7 +242,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "e2e14c9822bc40918283d84964df4f56",
+     "id": "88d46ea7efb5434e9cc3c2edcd33044f",
      "initiative": null,
      "intent": "Finish the task",
      "intent_is_person_comment": false,
@@ -248,7 +250,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.598122+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.960132+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -309,7 +311,7 @@
        }
       }
      },
-     "parent_id": "7fe6326ee7694b28a349b93987567930",
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
      "requirements_revision": 1,
      "requires_user_action": false,
      "review": null,
@@ -319,7 +321,7 @@
      "status_reason": null,
      "title": "Running",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.597987+00:00",
+     "updated_at": "2026-12-25T13:01:16.959977+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -333,12 +335,13 @@
     {
      "acceptance_criteria": "Waiting is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": null,
      "commitment_cost": null,
-     "commitment_id": "7fe6326ee7694b28a349b93987567930",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": false,
      "depth": 1,
@@ -357,35 +360,35 @@
          "label": "Plan owner",
          "thread_id": "owner"
         },
-        "id": "f1be977ff9434a2a999687373be895c0",
+        "id": "a45f6f133a00469babedfe0e2eec9175",
         "ordinal": 1,
         "release_reason": "watch_armed",
-        "released_at": "2026-12-22T18:02:02.594335+00:00",
+        "released_at": "2026-12-25T13:01:16.954794+00:00",
         "requirements_revision": 1,
-        "selected_at": "2026-12-22T18:02:02.590354+00:00"
+        "selected_at": "2026-12-25T13:01:16.620702+00:00"
        }
       ],
       "causes": [
        {
-        "artifact_id": "7a35cb75-d56",
+        "artifact_id": "3095acad-f35",
         "artifact_title": null,
         "blocked_reason": null,
         "blocked_wait": false,
-        "created_at": "2026-12-22T18:02:02.593556+00:00",
-        "ends_at": "2026-12-23T18:02:02.593320+00:00",
+        "created_at": "2026-12-25T13:01:16.954016+00:00",
+        "ends_at": "2026-12-26T13:01:16.953750+00:00",
         "kind": "waiting",
         "owner_id": null,
         "owner_kind": "external",
-        "reason": "Waiting for ci.complete until 2026-12-23T18:02:02.593320+00:00",
+        "reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
         "reason_key": "deadline",
         "scheduled_reason": null,
-        "watch_id": "5ac42f77-073"
+        "watch_id": "2515f928-9c5"
        }
       ],
       "condition": "waiting",
       "conflict": null,
       "friction_count": 0,
-      "primary_reason": "Waiting for ci.complete until 2026-12-23T18:02:02.593320+00:00",
+      "primary_reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
       "revision_round": 0,
       "selection": null
      },
@@ -395,7 +398,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "335ece0a9526409ea555d1780ed1b7cb",
+     "id": "c816942d04374630bd4fb30180c269a6",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -403,7 +406,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.594393+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.954858+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -432,7 +435,7 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-12-22T18:02:02.593556+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
@@ -462,23 +465,23 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-12-22T18:02:02.593556+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
       }
      },
-     "parent_id": "7fe6326ee7694b28a349b93987567930",
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
      "requirements_revision": 1,
      "requires_user_action": false,
      "review": null,
      "revision": 2,
      "scheduled_until": null,
      "state": "active",
-     "status_reason": "Waiting for ci.complete until 2026-12-23T18:02:02.593320+00:00",
+     "status_reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
      "title": "Waiting",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.585918+00:00",
+     "updated_at": "2026-12-25T13:01:16.614833+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -486,10 +489,10 @@
       "close_node"
      ],
      "wait": {
-      "artifact_id": "7a35cb75-d56",
+      "artifact_id": "3095acad-f35",
       "label": "the linked item",
       "more": 0,
-      "until": "2026-12-23T18:02:02.593320+00:00"
+      "until": "2026-12-26T13:01:16.953750+00:00"
      },
      "waiting_on": [],
      "workflow_run": false,
@@ -498,15 +501,16 @@
     {
      "acceptance_criteria": "Person action is proven",
      "artifacts": [],
+     "ask_open": true,
      "assignee": "user",
      "attention_path": [
-      "7fe6326ee7694b28a349b93987567930",
-      "74666cca8c574fcd8e7ada736328585b"
+      "4cff98040ed5498294e93a8068c14c09",
+      "92645fdfa4634eacad2a323eb76e8a18"
      ],
      "branch_progress": null,
      "child": null,
      "commitment_cost": null,
-     "commitment_id": "7fe6326ee7694b28a349b93987567930",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": false,
      "depth": 1,
@@ -534,7 +538,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "74666cca8c574fcd8e7ada736328585b",
+     "id": "92645fdfa4634eacad2a323eb76e8a18",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -542,7 +546,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.516903+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.568914+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -603,7 +607,7 @@
        }
       }
      },
-     "parent_id": "7fe6326ee7694b28a349b93987567930",
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
      "requirements_revision": 1,
      "requires_user_action": true,
      "review": null,
@@ -613,11 +617,10 @@
      "status_reason": null,
      "title": "Person action",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.516690+00:00",
+     "updated_at": "2026-12-25T13:01:16.568360+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
-      "pause_node",
       "close_node"
      ],
      "waiting_on": [],
@@ -627,6 +630,7 @@
     {
      "acceptance_criteria": "Review is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
@@ -638,10 +642,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "ea4e64a116ab41dea30d337b47962c1b",
+      "commitment_id": "cf72edcbe1844d33b085b24ca8dc6ffe",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-12-22T18:02:02.520176+00:00"
+        "2026-12-25T13:01:16.576786+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -661,7 +665,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "ea4e64a116ab41dea30d337b47962c1b",
+     "commitment_id": "cf72edcbe1844d33b085b24ca8dc6ffe",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -693,7 +697,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "ea4e64a116ab41dea30d337b47962c1b",
+     "id": "cf72edcbe1844d33b085b24ca8dc6ffe",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -701,7 +705,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.599718+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.963282+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -780,7 +784,7 @@
      "status_reason": null,
      "title": "Review",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.599648+00:00",
+     "updated_at": "2026-12-25T13:01:16.963211+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -794,12 +798,13 @@
     {
      "acceptance_criteria": "Delegated is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": {
       "available": true,
-      "plan_id": "38e02d3f9c584ebb8bb453ef3f945154",
+      "plan_id": "d2653c6dc962438d9948bd477eefc7bd",
       "progress": {
        "done": 0,
        "liveness": "idle",
@@ -816,10 +821,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "4b68d07769054e729286ac41ab9d6c8e",
+      "commitment_id": "90904527ac9840e7b2f597efcc3d497d",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-12-22T18:02:02.545117+00:00"
+        "2026-12-25T13:01:16.581900+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -839,7 +844,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "4b68d07769054e729286ac41ab9d6c8e",
+     "commitment_id": "90904527ac9840e7b2f597efcc3d497d",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -857,7 +862,7 @@
        {
         "child_active": false,
         "child_thread_id": "worker",
-        "created_at": "2026-12-22T18:02:02.617889+00:00",
+        "created_at": "2026-12-25T13:01:16.987184+00:00",
         "kind": "waiting",
         "owner_id": "worker",
         "owner_kind": "thread",
@@ -878,7 +883,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "4b68d07769054e729286ac41ab9d6c8e",
+     "id": "90904527ac9840e7b2f597efcc3d497d",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -886,7 +891,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.617889+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.987184+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -957,7 +962,7 @@
      "status_reason": "Waiting for the delegated child to take up its open steps",
      "title": "Delegated",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.616650+00:00",
+     "updated_at": "2026-12-25T13:01:16.985440+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -971,6 +976,7 @@
     {
      "acceptance_criteria": "Set aside is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
@@ -982,10 +988,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "b10d2234c1c94a5db6c5461494bb9d0f",
+      "commitment_id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-12-22T18:02:02.567913+00:00"
+        "2026-12-25T13:01:16.586798+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -1005,7 +1011,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "b10d2234c1c94a5db6c5461494bb9d0f",
+     "commitment_id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -1023,7 +1029,7 @@
       "condition": "ready",
       "conflict": {
        "condition": "executor_selected",
-       "selected_node_id": "e2e14c9822bc40918283d84964df4f56",
+       "selected_node_id": "88d46ea7efb5434e9cc3c2edcd33044f",
        "selected_node_state": "active",
        "selected_node_title": "Running"
       },
@@ -1038,7 +1044,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "b10d2234c1c94a5db6c5461494bb9d0f",
+     "id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -1046,7 +1052,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.585109+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.614319+00:00",
      "later": true,
      "later_reason": "After launch",
      "node_cost": {
@@ -1117,7 +1123,7 @@
      "status_reason": "Not started",
      "title": "Set aside",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.585033+00:00",
+     "updated_at": "2026-12-25T13:01:16.614229+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
@@ -1131,9 +1137,10 @@
     {
      "acceptance_criteria": "Enter your password",
      "artifacts": [],
+     "ask_open": true,
      "assignee": "user",
      "attention_path": [
-      "6c88265dea03491084c93ab49669f8e6"
+      "4f35bd0e5b24437f96e484a174c694d2"
      ],
      "branch_progress": null,
      "browser_thread_id": "owner",
@@ -1145,10 +1152,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "6c88265dea03491084c93ab49669f8e6",
+      "commitment_id": "4f35bd0e5b24437f96e484a174c694d2",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-12-22T18:02:02.579074+00:00"
+        "2026-12-25T13:01:16.606742+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -1168,7 +1175,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "6c88265dea03491084c93ab49669f8e6",
+     "commitment_id": "4f35bd0e5b24437f96e484a174c694d2",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -1196,7 +1203,7 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "6c88265dea03491084c93ab49669f8e6",
+     "id": "4f35bd0e5b24437f96e484a174c694d2",
      "initiative": null,
      "intent": null,
      "intent_is_person_comment": false,
@@ -1204,7 +1211,7 @@
      "intent_parent_title": null,
      "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-12-22T18:02:02.579236+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.606889+00:00",
      "later": false,
      "later_reason": null,
      "node_cost": {
@@ -1275,11 +1282,10 @@
      "status_reason": null,
      "title": "Enter your password",
      "unmet_dependencies": [],
-     "updated_at": "2026-12-22T18:02:02.579074+00:00",
+     "updated_at": "2026-12-25T13:01:16.606742+00:00",
      "user_actions": [
       "reorder",
       "mark_done",
-      "pause_node",
       "close_node"
      ],
      "waiting_on": [],
@@ -1294,13 +1300,13 @@
     "thread_id": "owner"
    },
    "plan": {
-    "id": "3546413d9e544481b0664b0d9b76e095",
+    "id": "1429ada9b4b44e289c1291f9e83c8779",
     "owner_id": "owner",
     "owner_kind": "thread",
-    "parent_plan_id": "178b25df920f4416b80c9bc6f3316225",
+    "parent_plan_id": "d21bd81f84a14985b5a5a7a8077c0ed5",
     "revision": 16,
     "state": "active",
-    "updated_at": "2026-12-22T18:02:02.616650+00:00"
+    "updated_at": "2026-12-25T13:01:16.985440+00:00"
    },
    "progress": {
     "distribution": {

@@ -48,7 +48,7 @@ def test_an_unkept_entry_leaves_seven_days_after_its_newest_change(db, agent, of
 
     assert entry.exists() is not leaves
     assert report.removed == ([entry] if leaves else []) and removals(db) == [str(path) for path in report.removed]
-    assert [path for path, _when in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
+    assert [path for path, *_ in report.leaving.get(AGENT, [])] == ([] if leaves else [entry])
 
 
 @pytest.mark.parametrize("offset, leaves", [(-SECOND, False), (SECOND, True)])
@@ -116,7 +116,7 @@ def test_every_work_area_is_covered_and_nothing_else(db, workspace):  # noqa: F8
                (folders["busy"].name, datetime.now(timezone.utc).isoformat()))
     db.commit()
     leaving = [
-        make_folder(folders["active"] / "working" / "draft"), make_folder(folders["active"] / "scratch"),
+        make_folder(folders["active"] / "working" / "draft"), make_folder(folders["active"] / "scratch" / "draft"),
         make_file(folders["active"] / "notes.md"), make_folder(folders["busy"] / "working" / "mid-turn"),
         make_folder(folders["done"] / "working" / "snapshot"), make_folder(folders["gone"] / "working" / "left"),
         make_folder(workspace / ".threads" / "no-row" / "working" / "left"),
@@ -256,8 +256,8 @@ def test_what_cannot_be_read_is_reported_as_unread_and_the_rest_still_goes(db, w
 
     assert (entry / "sub" / "result.txt").exists()
     assert report.removed == [other] and report.refused == [] and report.held == []
-    if folder is agent:  # Nobody could look: its own folder and the working folder in it.
-        assert set(report.unread) <= {agent, agent / "working"} and agent in report.unread
+    if folder is agent:  # Nobody could look: its own folder and the work folders in it.
+        assert set(report.unread) <= {agent, agent / "working", agent / "scratch"} and agent in report.unread
     else:
         assert report.unread == [entry]
     ours = [line for line in lines if "file cleanup" in line]

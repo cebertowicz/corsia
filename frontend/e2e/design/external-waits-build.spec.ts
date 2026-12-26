@@ -477,7 +477,7 @@ test('plan copy: oversize count and resolved decision', async ({ page, request }
 		if (width === 393) await page.getByRole('button', { name: /^Open plan —/ }).click();
 		if (width === 1920) {
 			const count = page.locator('.plan-head-controls .progress.oversize');
-			await expect(count).toHaveAttribute('title', 'This plan has more than 40 open tasks. Use Mark done or Won’t do on any that don’t need doing.');
+			await expect(count).toHaveAttribute('title', 'This plan has more than 40 open tasks. Use Done or Won’t do on any that don’t need doing.');
 			await count.hover();
 			await shot(page, 'copy-4-1920');
 		}

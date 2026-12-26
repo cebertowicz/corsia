@@ -24,9 +24,8 @@ def _sign_in_step(token: str | None) -> tuple[dict | None, str | None]:
     Returns ``(user, None)`` when the request already carries an in-process
     internal identity, ``(None, None)`` when there is no token to look up, and
     ``(None, token)`` when the caller must still resolve the token. The
-    internal identity is a context variable, and a worker thread does not
-    inherit context variables: the lookup that moves off the loop must never
-    take this step with it.
+    internal identity is a context variable of the request, so this step stays
+    on the loop with it: only the lookup moves off.
     """
     from infra.internal_principal import current_internal_user
 
