@@ -57,9 +57,9 @@ _CLOSED_SHAPES = frozenset(
     {"split", "add_follow_up", "accept_with_follow_up", "add_correction"}
 )
 
-#: Keys whose own text says when ``add`` requires them. Without their names here,
-#: that text wins over "only" and the refused call is made anyway.
-_READ_AS_REQUIRED = ("no_workflow_reason", "deliverable")
+#: Keys whose own text says when ``add`` requires them. An operation that refuses
+#: one names it: otherwise that text wins over "only" and the refused call is made anyway.
+_READ_AS_REQUIRED = ("no_workflow_reason", "deliverable", "size")
 
 #: Keys most operations need. Stated once, so each line lists only its extras.
 _COMMON_KEYS = frozenset({"node_id", "expected_revision"})
@@ -68,7 +68,11 @@ PARAMS_DESCRIPTION = "Operation arguments go here."
 
 
 def _shape(operation: str, required: set[str], accepted: set[str]) -> str:
-    """Return one operation's required keys, relative to the common pair."""
+    """Return one operation's required keys, relative to the common pair.
+
+    One in ``_CLOSED_SHAPES`` gets every key it takes, the common pair spelled
+    out, then the ones it refuses that read as required.
+    """
     alternate = _ALTERNATE_SHAPES.get(operation)
     note = _OPERATION_NOTES.get(operation)
     if alternate:
@@ -79,7 +83,7 @@ def _shape(operation: str, required: set[str], accepted: set[str]) -> str:
         pair, extras = sorted(_COMMON_KEYS, reverse=True), sorted(required - _COMMON_KEYS)
         text = f"only {', '.join(pair + extras)}"
         text += f"; optional: {', '.join(sorted(accepted - required))}"
-        text += f"; never {' or '.join(_READ_AS_REQUIRED)}"
+        text += f"; never {' or '.join(key for key in _READ_AS_REQUIRED if key not in accepted)}"
     elif _COMMON_KEYS <= required:
         extras = sorted(required - _COMMON_KEYS)
         # "+" is defined by the header line, so a verb that adds nothing says so

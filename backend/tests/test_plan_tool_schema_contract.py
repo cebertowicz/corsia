@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
+#: A field's text that says a task needs it, whatever the operation.
+_REQUIRED_ON = re.compile(r"Required\b.*? on (?:every task|a task|work)")
 
 _MUTATION_REQUIRED = {
     "add": {"title", "acceptance_criteria"},
@@ -425,8 +429,8 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
 # measured Dec 18): `due` and `clear_due` publish the Later pile's approved text at the field,
 # because an agent never told of them can't date an ask it puts on the person. The approved design
 # listed this cost; trimming would remove the text the asker cases ran on.
-# plan_update 11,245 -> 11,743 (schema 11,237 -> 11,735 bytes, measured Dec 25, #3929): split, the two
-# follow-up operations and add_correction spell out every key they take and name the two that read as
+# plan_update 11,245 -> 11,743 (schema 11,237 -> 11,743 bytes, measured Dec 25, #3929): split, the two
+# follow-up operations and add_correction spell out every key they take and name those that read as
 # required but are refused, and `intent` says its length limit; an agent learned all three only from
 # refused calls. Shorter wordings were tried first, and agents still sent calls that were refused.
 _PUBLISHED_BYTES = {"plan_update": 11_743, "plan_decision": 4_505}
@@ -479,8 +483,12 @@ def test_an_operation_that_creates_a_task_from_another_says_every_key_it_takes(o
     assert set(required.removeprefix("only ").split(", ")) == boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
     named = set(optional.removeprefix("optional: ").split(", "))
     assert named == boundary_fields.OPERATION_FIELDS[operation] - boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
-    assert closing.startswith("never no_workflow_reason or deliverable")
-    assert not {"no_workflow_reason", "deliverable"} & boundary_fields.OPERATION_FIELDS[operation]
+    # Each key whose own text says "Required on" a task, unless this operation takes it.
+    fields = PlanUpdateTool().parameters["properties"]["params"]["properties"]
+    read_as_required = {key for key, field in fields.items() if _REQUIRED_ON.search(field.get("description", ""))}
+    assert {"no_workflow_reason", "deliverable", "size"} <= read_as_required
+    refused = re.match(r"never ([a-z_]+(?: or [a-z_]+)*)", closing).group(1).split(" or ")
+    assert set(refused) == read_as_required - boundary_fields.OPERATION_FIELDS[operation]
 
 
 def test_intent_publishes_the_limit_the_runtime_enforces():
