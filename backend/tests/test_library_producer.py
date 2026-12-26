@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import URLError
 
 import pytest
 import yaml
@@ -302,6 +303,41 @@ async def test_a_stalled_index_fetch_does_not_hold_up_a_stop(monkeypatch, entryp
         await asyncio.gather(task, return_exceptions=True)
         if clear_loop:
             app_loop.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ("daily", "requested"))
+@pytest.mark.parametrize(("fetched", "level", "traceback"), [
+    (URLError("no route to host"), "WARNING", False),
+    ({"skills": "not a list"}, "ERROR", True),
+], ids=("offline", "malformed"))
+async def test_only_a_failure_someone_must_act_on_logs_an_error(
+    monkeypatch, caplog, tmp_path, entrypoint, fetched, level, traceback,
+):
+    """An offline start with no saved index is one warning naming the cause; a broken index stays an error."""
+    from infra import app_loop
+    from library import index, producer
+
+    def fetch():
+        if isinstance(fetched, Exception):
+            raise fetched
+        return fetched
+
+    monkeypatch.setattr(index, "_fetch_index", fetch)
+    monkeypatch.setattr(index, "_cache_path", lambda: tmp_path / "library-index.json")
+    logged = threading.Event()
+    monkeypatch.setattr(producer.log, "handle", lambda record, handle=producer.log.handle: (handle(record), logged.set()))
+    task, clear_loop = await _producer_task(entrypoint)
+    try:
+        await _wait_for(logged)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if clear_loop:
+            app_loop.clear()
+    [record] = [r for r in caplog.records if r.name == producer.__name__]
+    assert (record.levelname, bool(record.exc_info)) == (level, traceback)
+    assert traceback or "no route to host" in record.getMessage()
 
 
 @pytest.mark.parametrize("entrypoint", ("daily", "requested"))
