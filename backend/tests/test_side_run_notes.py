@@ -205,15 +205,15 @@ def test_a_run_that_could_not_start_leaves_no_note(db, digest):
 
 def test_a_run_refused_after_its_warm_launch_leaves_no_unread_start_note(db, digest):
     """Warm signalled the launch point — the start note was written — then the copy was refused at
-    launch and the run ended as no_copy. The same one rule ends the note here: the end note replaces
-    the start note, so main never reads a stale "is working on" for a run that could not start."""
+    launch and the run ended as no_copy. The same one rule ends the note here: the couldn't-start note
+    replaces the start note, so main never reads a stale "is working on" for a run that could not start."""
     artifact_id, _root, page, fork_id = side_run_page(db)
     digest(db)  # flush the fixture's plan status row so the notes stand alone
     side_run_notes.start_comment_note(fork_id)  # the launch point's own write
     _fail(db, fork_id, no_copy=True)  # the launch is then refused: a side run has no cold source
     content, _, _ = digest(db)
-    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(
-        page=public.artifact_name(db, artifact_id))
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_NOT_STARTED.format(
+        page=public.artifact_name(db, artifact_id), who="the user")
 
 
 def test_a_review_refused_after_its_warm_launch_leaves_no_unread_start_note(db, digest):

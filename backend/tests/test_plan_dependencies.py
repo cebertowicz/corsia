@@ -437,7 +437,7 @@ def test_dependency_operations_are_not_settlement_operations(db):
     """They position a node in the graph; they never drive or end its state."""
     from plans import node_settlement
 
-    assert {"add_dependency", "remove_dependency"} <= node_settlement.STRUCTURE_OPERATIONS
+    assert {"add_dependency", "remove_dependency"} <= node_settlement.PLACEMENT_OPERATIONS
 
 
 def test_a_lane_owned_review_node_still_accepts_positioning(db):

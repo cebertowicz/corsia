@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.host_path_policy import ordinary_host_path_denial
+from tools.host_path_resolution import canonical
 
 
 def forbidden_path(value: Any, *, for_write: bool) -> bool:
@@ -14,7 +15,7 @@ def forbidden_path(value: Any, *, for_write: bool) -> bool:
         return False
     for key, item in value.items():
         if isinstance(item, str) and (key == "path" or key.endswith("_path") or key == "directory"):
-            path = Path(item).expanduser().resolve()
+            path = canonical(Path(item))
             if ordinary_host_path_denial(path, for_write=for_write):
                 return True
             if path.name.startswith(".env") or path.suffix in {".pem", ".key", ".p12"}:
