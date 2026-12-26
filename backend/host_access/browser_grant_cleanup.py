@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Sequence
+from functools import partial
+from typing import TYPE_CHECKING, Any, Sequence
 
 from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records
 from host_access import browser_launch, browser_site_clear
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra.product_events import emit_product_event
+
+if TYPE_CHECKING:
+    from host_access.browser_tab_history import Tabs
 
 log = logging.getLogger(__name__)
 LAUNCH = "launch"  # the end cause of a clear owed at launch: a restart, or an earlier clear that did not finish
@@ -42,14 +46,14 @@ async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> Non
 
 
 async def _clear_site(runtime: Any, endpoint: str, sites: list[str], origins: tuple[str, ...],
-                      keys: tuple[str, ...]) -> bool:
+                      keys: tuple[str, ...], tabs: Tabs | None = None) -> bool:
     """One clear for all the recorded addresses of one domain, so each recorded key is deleted by once.
 
     A hidden browser CORSIA started is also asked what it holds for the site; the result says whether it was asked and
     answered in full. In a shown window the person would see the page that takes.
     """
     ask = runtime.chrome is not None and not runtime.record.show_window
-    options: dict[str, Any] = {"recorded_origins": (*sites[1:], *origins), "recorded_keys": keys, "ask_chrome": ask}
+    options: dict[str, Any] = {"recorded_origins": (*sites[1:], *origins), "recorded_keys": keys, "ask_chrome": ask, "tabs": tabs}
     listed = await browser_site_clear.clear(endpoint, sites[0], **{name: value for name, value in options.items() if value})
     if runtime.chrome is not None:  # CORSIA started it, with the store of this file off
         folder = runtime.record.profile or runtime.chrome.temporary_profile
@@ -116,7 +120,7 @@ async def _endpoint(owner: Any, runtime: Any) -> str | None:
 
 
 async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tuple[str, ...],
-                         keys: tuple[str, ...] = ()) -> tuple[bool, bool]:
+                         keys: tuple[str, ...] = (), tabs: Tabs | None = None) -> tuple[bool, bool]:
     """Whether a running browser was cleared, and what _clear_site says of Chrome's list."""
     from host_access.browser_session_commands import require_settled
     await _acquire(runtime.action_lock)
@@ -129,7 +133,7 @@ async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tu
                 from host_access.browser_session_launch import drop_copy
                 drop_copy(runtime.record)
                 return False, False
-            return True, await _clear_site(runtime, endpoint, sites, origins, keys)
+            return True, await _clear_site(runtime, endpoint, sites, origins, keys, tabs)
         finally:
             runtime.command_lock.release()
     finally:
@@ -228,6 +232,14 @@ async def _frames_written(runtime: Any, domain: str) -> bool:
     return bool(frames and await frames.written(domain))
 
 
+async def _tabs_shown(runtime: Any, profile: str, domain: str) -> frozenset[str] | None:
+    """The open tabs a watched browser showed the site in, or None if the watch may have missed one."""
+    if not await _frames_written(runtime, domain) or not (await asyncio.to_thread(records.frames, profile, domain))[1]:
+        return None
+    shown: frozenset[str] | None = runtime.chrome.frames.tabs.of(domain)
+    return shown
+
+
 async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> bool:
     """Clear every running holder; keep the record unless all were cleared. False keeps the fence."""
     for runtime in await _holders(owner, profile):
@@ -243,8 +255,9 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
     confirmed = True
     holder_cleared = False
     for runtime in await _holders(owner, profile):
+        tabs = partial(_tabs_shown, runtime, profile, domain) if runtime.chrome and runtime.chrome.frames else None
         try:
-            cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys)
+            cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys, tabs)
             holder_cleared |= cleared and runtime.record.profile == profile
             if cleared:  # A frame seen while it was cleared is recorded before complete, which then keeps the record.
                 known.append(await _frames_written(runtime, domain) and listed)

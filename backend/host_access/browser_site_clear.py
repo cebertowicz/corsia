@@ -9,12 +9,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_stored_sites
 from host_access.browser_cdp_targets import SETTINGS_PAGE
 from host_access.browser_domain import registrable_domain, url_domain
 from host_access.browser_session_state import CdpCallError
+
+if TYPE_CHECKING:
+    from host_access.browser_tab_history import Tabs
 
 log = logging.getLogger(__name__)
 
@@ -321,8 +325,10 @@ async def _delete_listed(cdp, session: str, keys: list[str]) -> bool:
 
 
 async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = (),
-                recorded_keys: tuple[str, ...] = (), ask_chrome: bool = False) -> bool:
+                recorded_keys: tuple[str, ...] = (), ask_chrome: bool = False, tabs: Tabs | None = None) -> bool:
     """Close the pages that show the site, delete its cookies and saved data, then look again.
+
+    The tabs that stay open and showed the site before forget their history: those ``tabs`` names, or without it every one.
 
     ``ask_chrome`` also deletes what Chrome's settings page lists for the site, which opens that page for a moment. The
     result says whether that list was read and all of it deleted; a list that can't be read doesn't fail the clear.
@@ -331,6 +337,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
     service worker of it was running and no cookie of it was there. Anything else raises. An unrelated response can
     still set a cookie after that last read.
     """
+    from host_access import browser_tab_history  # it uses this module
     domain = url_domain(site)
     if not domain:
         raise ValueError("site has no registrable domain")
@@ -355,6 +362,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         await _end_shared_workers(cdp, domain)
         for page, frames in found.pages.items():
             await asyncio.wait_for(_close(cdp, page, frames), browser_cdp.BROWSER_CALL_TIMEOUT)
+        await browser_tab_history.forget(cdp, domain, tabs)
         # After the pages, whose requests could start one again.
         await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
         stored = await _stored(cdp, domain) if ask_chrome else None  # now that nothing of the site can save any more
