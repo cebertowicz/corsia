@@ -75,7 +75,7 @@ def test_linux_home_placeholders_are_exempt():
     assert scan._home_dir_hits(text) == []
 
 
-@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\r"])
+@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\r", r"\\n"])
 def test_a_written_out_escape_is_not_part_of_the_name(escape):
     """A placeholder stays exempt before an escape, and a real name still reports."""
     assert scan._home_dir_hits(f"a{escape}" + "/home/user" + escape) == []
@@ -84,14 +84,30 @@ def test_a_written_out_escape_is_not_part_of_the_name(escape):
     assert scan._home_dir_hits(_not_a_placeholder_home(escape)) == [_not_a_placeholder_home()]
 
 
-@pytest.mark.parametrize("name", [r"\u00e9quinn", r"quinn\u00e9morgan", r"\xe9quinn"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"\u00e9quinn",
+        r"quinn\u00e9morgan",
+        r"\xe9quinn",
+        r"\\u00e9quinn",
+        r"\303\251quinn",
+        r"\U000000e9quinn",
+        r"user\303\251quinn",
+    ],
+)
 @pytest.mark.parametrize("prefix", ["/Users", "/home"])
 def test_a_written_out_character_code_is_part_of_the_name(prefix, name):
-    """JSON often writes a letter outside ASCII as a character code."""
+    """JSON, Python, Git and shells can write a letter outside ASCII as a code."""
     path = prefix + "/" + name
 
     assert scan._home_dir_hits(f'"{path}/src/app"') == [path]
     assert scan._home_dir_hits(path + r"\n") == [path]
+
+
+def test_a_placeholder_word_before_an_escaped_space_is_not_the_whole_name():
+    """A shell writes a folder name with a space as `First\\ Last`."""
+    assert scan._home_dir_hits("/Users/" + r"test\ quinn/src") == ["/Users/" + "test\\"]
 
 
 def test_check_private_names_reads_svg_files(tmp_path):
