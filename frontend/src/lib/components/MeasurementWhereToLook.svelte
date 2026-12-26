@@ -8,6 +8,7 @@
 		type WhereToLookState,
 	} from '$lib/stores/measurementWhereToLook';
 	import { periodName } from '$lib/stores/measurementPeriod';
+	import { notComparedText } from './measurementCostRate';
 	import Button from './ui/Button.svelte';
 
 	let { state, onRetry, children }: { state: WhereToLookState; onRetry: () => void; children?: Snippet } = $props();
@@ -31,6 +32,8 @@
 		<p class="stat">
 			{#if state.period}{periodName(state.period.latest)} against {periodName(state.period.previous)}, worst change first{/if}
 		</p>
+		<!-- The lists leave cost out while Cost's headline says this, so the card says so too. -->
+		{#if state.notCompared && state.period}<p class="stat">Cost is {notComparedText(state.notCompared, state.period.grain)}.</p>{/if}
 		{#each lists as list}
 			<!-- An empty Improved list is left out; only the worse list says when nothing is in it. -->
 			{#if list.id === 'worse' || rows(list.id).length}
@@ -77,11 +80,11 @@
 	h3.gap { margin-top: 20px; }
 	.tb-wrap { min-width: 0; overflow-x: auto; }
 	.tb { width: 100%; border-collapse: collapse; color: var(--text-primary); font-size: var(--text-subhead); }
-	.tb th, .tb td { text-align: left; padding: 6px 4px; border-top: 1px solid var(--border-subtle); vertical-align: top; }
+	.tb th, .tb td { text-align: left; padding: var(--space-3) 4px; vertical-align: top; }
 	/* A subject wraps between whole words only, as in r2.7; the column is at least as wide as its longest word. */
 	.act { overflow-wrap: anywhere; }
 	.tb td:first-child, .tb th:first-child { min-width: 10ch; }
-	.tb th { border-top: 0; vertical-align: bottom; color: var(--text-secondary); font-size: var(--text-footnote); font-weight: 700; }
+	.tb th { padding-block: 6px; vertical-align: bottom; color: var(--text-secondary); font-size: var(--text-footnote); font-weight: 700; }
 	.tb td.n, .tb th.n { text-align: right; font-variant-numeric: tabular-nums; }
 	.tb td b { font-weight: 700; }
 	.act { margin-top: 2px; color: var(--text-secondary); font-size: var(--text-footnote); font-weight: 400; }
@@ -100,7 +103,7 @@
 	@media (max-width: 480px) {
 		.card { padding: 12px; }
 		.tb { font-size: var(--text-footnote); }
-		.tb th, .tb td { padding: 6px 3px; }
+		.tb th, .tb td { padding-inline: 3px; }
 		.tb th { font-size: var(--text-caption); }
 		.act { font-size: 11px; }
 	}

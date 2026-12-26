@@ -45,6 +45,7 @@ _FIRST_ROW_SQL = {
     "priceable_usage": f"""
         SELECT MIN(u.created_at) FROM llm_usage u WHERE {priceable_usage_predicate("u")}
     """,
+    "cache_write_split": "SELECT MIN(created_at) FROM llm_usage INDEXED BY idx_llm_usage_cache_write_split_start WHERE cache_creation_1h_tokens IS NOT NULL",
     "presence": "SELECT MIN(v.entered_at) FROM presence_visits v",
     "accepted_size_ratings": f"""
         SELECT e.created_at FROM plan_node_events e INDEXED BY idx_measurement_accepted_time
@@ -87,6 +88,7 @@ _LIVE_SOURCE = {
     "correction_triage": "first_correction_triage",
     "decisions": "answered_decisions",
     "tokens": "priceable_usage",
+    "cache_write_split": "cache_write_split",
     "presence": "presence",
     "estimated_human_hours_per_active_hour": "accepted_size_ratings",
     "limit_hits": "limit_hits",

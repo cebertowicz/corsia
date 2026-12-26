@@ -208,6 +208,27 @@ def test_a_stopped_install_leaves_nothing_and_keeps_the_browser_that_worked(box,
     assert box.installed() == ("two" if had_browser else "one")
 
 
+@pytest.mark.parametrize("name", ["HUP", "INT", "TERM"])
+def test_a_signal_ends_the_install_as_an_ordinary_exit(box, name):
+    # Ended by the signal itself (a negative code), bash could also end the tidy step it had just begun.
+    box.stub("curl", f'kill -{name} "$PPID"; exit 1')
+
+    result = box.run()
+
+    assert result.returncode == 1
+    assert box.leftovers() == []
+
+
+def test_a_second_signal_does_not_cut_the_tidy_step_short(box):
+    # The tidy step's first command is a `sh`; the folder is removed only after it.
+    box.stub("sh", f'kill -TERM "$PPID"; exec {shutil.which("sh")} "$@"')
+
+    result = box.run(STUB_CURL="stop")
+
+    assert result.returncode == 1
+    assert box.leftovers() == []
+
+
 def test_a_download_that_does_not_match_its_digest_is_refused(box):
     assert box.run().returncode == 0
     box.publish("two")

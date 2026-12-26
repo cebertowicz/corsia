@@ -136,6 +136,7 @@ def test_concurrent_designation_invalidates_the_conductor_each_write_replaced(
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
             runtime_context_epoch INTEGER NOT NULL DEFAULT 0,
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT
         );
         CREATE TABLE context_change_journal (
@@ -250,6 +251,7 @@ def test_caller_deferred_transaction_acquires_write_lock_before_designation_read
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL,
             runtime_context_epoch INTEGER NOT NULL DEFAULT 0,
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT
         );
         CREATE TABLE context_change_journal (
