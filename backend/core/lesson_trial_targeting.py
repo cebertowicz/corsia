@@ -34,7 +34,8 @@ def additive_only(decision: Decision, thread_id: str) -> None:
     """Refuse an in-context trial whose target already has its section.
 
     The target is a path the answer names, so it is read as ``thread_id``'s own file
-    tools would: one they can't open could not be read, whatever it holds.
+    tools would: one they can't open could not be read, whatever it holds. A skill may
+    have the section; its path is judged here because its step binding is read next.
     """
     from core.skill_validation import is_skill_file
     from infra.config import WORKSPACE
@@ -42,21 +43,26 @@ def additive_only(decision: Decision, thread_id: str) -> None:
 
     metadata = decision.case_metadata
     target_file = metadata.get("target_file")
-    if metadata.get("new_target_path") or not target_file or is_skill_file(Path(str(target_file))):
+    if metadata.get("new_target_path") or not target_file:
         return
+    skill = is_skill_file(Path(str(target_file)))
     normalized = target(decision)
     if Path(normalized).is_absolute():
+        if skill:
+            return  # a skill outside the workspace binds no step, so it is never read
         raise TrialRefused("non-additive", (
             f"{target_file} is outside the workspace; a trial for a file already in "
             "context must target a workspace file"
         ))
     try:
-        text = resolve_path(
-            normalized, workspace=Path(WORKSPACE), thread_id=thread_id,
-        ).read_text(encoding="utf-8")
+        path = resolve_path(normalized, workspace=Path(WORKSPACE), thread_id=thread_id)
+        if skill:
+            return
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         raise TrialRefused("non-additive", (
-            f"{target_file} could not be read, so a trial cannot show it only adds a section"
+            f"{target_file} could not be read; name a target file you can open, "
+            "or place the change without trial"
         )) from None
     if lesson_files.has_section(text, str(metadata.get("target_section") or "")):
         raise TrialRefused("non-additive", (
@@ -72,7 +78,7 @@ def target_trials(
     """Return this owner's open and retired trials for the decision's target.
 
     A matching trial's file is where the lesson is then saved, so a file behind a link
-    the agent can't open is never read here and never offered as a match.
+    the agent can't change is never read here and never offered as a match.
     """
     from core.context_links import closed_links
 
@@ -81,7 +87,9 @@ def target_trials(
     open_trials, retired = [], []
     normalized = target(decision)
     listed = sorted((place.tray / "skills").glob("*/SKILL.md"))
-    closed = closed_links(listed, root=place.tray.parent.parent, thread_id=place.thread_id, db=db)
+    closed = closed_links(
+        listed, root=place.tray.parent.parent, thread_id=place.thread_id, db=db, for_write=True,
+    )
     for path in listed:
         if path in closed:
             continue

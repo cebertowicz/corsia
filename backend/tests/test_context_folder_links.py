@@ -381,6 +381,14 @@ def test_a_trial_is_not_placed_behind_a_link_the_agent_cannot_open(folders):
 def test_a_lesson_joins_an_earlier_trial_only_where_the_agent_can_open_its_file(
     folders, monkeypatch, state, shape, target,
 ):
+    found = _matching_trials(folders, monkeypatch, state, shape, target)
+
+    listed = folders.scopes["thread"] / "skills" / "mine" / "SKILL.md"
+    assert found == ([listed] if target == "own_project" else [])
+
+
+def _matching_trials(folders, monkeypatch, state: str, shape: str, target: str) -> list[Path]:
+    """The agent's own earlier trials offered as a match, with one linked to ``target``."""
     from types import SimpleNamespace
 
     from core import lesson_files
@@ -399,10 +407,7 @@ def test_a_lesson_joins_an_earlier_trial_only_where_the_agent_can_open_its_file(
     place = SimpleNamespace(tray=folders.scopes["thread"], thread_id=ALPHA_AGENT)
     decision = SimpleNamespace(case_metadata={"new_target_path": "context/facts.md"})
 
-    found = [path for group in target_trials(folders.db, place, decision) for path, _ in group]
-
-    listed = folders.scopes["thread"] / "skills" / "mine" / "SKILL.md"
-    assert found == ([listed] if target == "own_project" else [])
+    return [path for group in target_trials(folders.db, place, decision) for path, _ in group]
 
 
 def test_room_is_not_made_in_an_overflow_file_the_agent_cannot_open(folders):
@@ -549,6 +554,42 @@ def test_a_trial_may_still_add_a_section_to_a_target_the_agent_can_open(named):
         _aimed(named, "own_project", "Here")
 
 
+def _aimed_at_a_skill(world, monkeypatch, target: str, section: str) -> dict:  # noqa: F811
+    """Aim a trial that fits as an index line, but not as a step's instruction, at a workflow skill."""
+    skill = world.targets[target].parent / "skills" / "ship"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: ship\ndescription: Use when shipping.\nmetadata:\n  corsia-data: corsia.yaml\n"
+        "  corsia-format: \"1\"\n---\n\n## Draft\nWrite it.\n\n## Notes\nNone.\n", encoding="utf-8")
+    (skill / "corsia.yaml").write_text(
+        "handler: {kind: instruction}\nworkflow:\n  steps:\n"
+        "    - {id: draft, title: Draft, required: true, check: Written, instruction: '## Draft'}\n",
+        encoding="utf-8")
+    monkeypatch.setattr("core.lesson_delivery.START_TOKEN_CAP", 225)
+    return _stage(world, _answer(
+        "skill_file", trial=TRIAL, text="Read the source before stating a fact. " * 14,
+        target_file=str((skill / "SKILL.md").relative_to(world.workspace)), target_section=section,
+    ))
+
+
+@pytest.mark.parametrize("target", CLOSED)
+def test_a_trial_says_nothing_about_a_skill_the_agent_cannot_open(named, monkeypatch, target):
+    from infra.continuity_store import ContinuityError
+
+    replies = []
+    for section in ("Draft", "Notes"):
+        with pytest.raises(ContinuityError, match="could not be read") as refused:
+            _aimed_at_a_skill(named, monkeypatch, target, section)
+        replies.append(str(refused.value))
+
+    assert replies[0] == replies[1]
+
+
+def test_a_trial_aimed_at_a_skill_the_agent_can_open_is_still_budgeted_by_its_steps(named, monkeypatch):
+    assert _aimed_at_a_skill(named, monkeypatch, "own_project", "Draft")["hold"] == "over-budget"
+    assert _aimed_at_a_skill(named, monkeypatch, "own_project", "Notes")["hold"] is None
+
+
 HELD = {"trial": {**TRIAL, "boundary": None}}
 
 
@@ -576,7 +617,7 @@ def test_a_held_lesson_is_not_kept_behind_a_link_the_agent_cannot_open(folders, 
 
     away = _linked_capture(folders, shape, target)
 
-    with pytest.raises(ContinuityError, match="can't open") as refused:
+    with pytest.raises(ContinuityError, match="can't change") as refused:
         _stage(folders, _answer("skill_file", **HELD))
 
     assert str(away) not in str(refused.value)
@@ -645,3 +686,69 @@ def test_a_quote_counts_only_from_a_reference_file_the_agent_can_open(folders, t
     with pytest.raises(NotThere) as refused:
         verify(folders.db, ALPHA_AGENT, str(file), MARK)
     assert "away" not in str(refused.value)
+
+
+# A lesson is saved, not only read: a place the agent may read but not change is closed to it.
+
+READ_ONLY = ["managed", "checkout"]
+
+
+@pytest.fixture
+def read_only(folders):
+    """The folders, plus one CORSIA manages and one inside a protected repository checkout."""
+    import subprocess
+
+    checkout = folders.workspace / "projects" / "alpha" / "source" / "repo"
+    folders.targets = {
+        "managed": folders.workspace / ".corsia" / "context" / "doc.md",
+        "checkout": checkout / "notes" / "doc.md",
+    }
+    for target in folders.targets.values():
+        target.parent.mkdir(parents=True)
+        target.write_text(MARK, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    folders.db.execute(
+        "INSERT INTO project_repo_policies(project_id,repo_name,repo_path,protect_base_checkout) "
+        "VALUES ('id-alpha','repo',?,1)", (str(checkout),))
+    folders.db.commit()
+    return folders
+
+
+@pytest.mark.parametrize("target", READ_ONLY)
+def test_a_linked_context_file_the_agent_may_only_read_still_loads(read_only, target):
+    _link(read_only.scopes["thread"] / "context", "note.md", read_only.targets[target])
+
+    assert _loaded(_collect(read_only))
+
+
+@pytest.mark.parametrize("target", READ_ONLY)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_lesson_is_not_placed_where_the_agent_may_only_read(read_only, monkeypatch, shape, target):
+    from infra.continuity_store import ContinuityError
+
+    file = _linked_destination(read_only, shape, target, "short\n")
+    before = file.read_bytes()
+
+    with pytest.raises(ContinuityError, match="can't change; choose another"):
+        _stage(read_only, _answer(shape))
+    assert _work(monkeypatch, _answer(shape)) == [("unplaced", "closed-link")]
+    assert file.read_bytes() == before
+
+
+@pytest.mark.parametrize("target", READ_ONLY)
+@pytest.mark.parametrize("shape", ["folder", "file"])
+def test_a_held_lesson_is_not_kept_where_the_agent_may_only_read(read_only, monkeypatch, shape, target):
+    from infra.continuity_store import ContinuityError
+
+    away = _linked_capture(read_only, shape, target)
+    before = {path: path.read_bytes() for path in away.iterdir()}
+
+    with pytest.raises(ContinuityError, match="can't change"):
+        _stage(read_only, _answer("skill_file", **HELD))
+    assert _work(monkeypatch, _answer("skill_file", **HELD)) == [("unplaced", "closed-link")]
+    assert {path: path.read_bytes() for path in away.iterdir()} == before
+
+
+@pytest.mark.parametrize("target", READ_ONLY)
+def test_a_lesson_does_not_join_an_earlier_trial_the_agent_may_only_read(read_only, monkeypatch, target):
+    assert _matching_trials(read_only, monkeypatch, "trial", "skill_folder", target) == []
