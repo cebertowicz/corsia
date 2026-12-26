@@ -118,9 +118,7 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
             done_nodes = step.nodes if end == "done" and isinstance(step, PasswordStep) else frozenset()
             # However a password step ends, the page it was on stays restricted. A changed visit (R5) is no exception:
             # the same document can be shown again later under the same visit.
-            finished = (isinstance(step, PasswordStep)
-                        or state.answers.get((_kind(step), step.visit), Answer(0)).finished)
-            answer = Answer(step.occurrence, end == "declined", done_nodes, finished)
+            answer = Answer(step.occurrence, end == "declined", done_nodes, finished=isinstance(step, PasswordStep))
             answers = dict(state.answers)
             answers[(_kind(step), step.visit)] = answer
             following = _decide_rules(StepState(answers=answers, session=state.session), event)

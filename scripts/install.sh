@@ -648,7 +648,10 @@ linux_install_chromium() {
     fi
     # apt usually asked a moment ago; ask again only when that no longer counts.
     "$SUDO_COMMAND" -n true 2> /dev/null || ask_admin_linux
-    trap linux_browser_tidy EXIT
+    # Left to end the script itself, a signal can also end the tidy step it sets off. Caught here, it
+    # becomes an ordinary exit, and a second one can't cut the tidy step short.
+    trap 'trap "" HUP INT TERM; linux_browser_tidy' EXIT
+    trap 'exit 1' HUP INT TERM
     linux_browser_tidy
     as_admin install -d -m 0755 /opt/corsia
     staging="$(as_admin mktemp -d /opt/corsia/.browser-XXXXXXXX)"
@@ -670,7 +673,7 @@ linux_install_chromium() {
         as_admin mv "$staging/$archive_dir" /opt/corsia/chromium
     fi
     linux_browser_tidy
-    trap - EXIT
+    trap - EXIT HUP INT TERM
     if ! linux_userns_restricted; then
         say '     The browser is ready.'
         return
