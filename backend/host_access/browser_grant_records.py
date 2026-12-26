@@ -56,6 +56,9 @@ _fences: dict[Key, int] = {}  # ends whose clear has not released the fence
 # Sites recorded in this process whose watch has run since and knows of nothing it missed. After a restart none is:
 # the browser may have run on.
 _watched: set[Key] = set()
+# Sites signed in to inside another site's page while they were not recorded, so which tab that was is not known. Each
+# stays, and doesn't count as watched, until a clear of it completes and its record goes.
+_signed_in_unrecorded: set[Key] = set()
 _listeners: dict[str, list[Callable[[frozenset[str]], None]]] = {}  # by profile; told its recorded domains
 
 
@@ -207,6 +210,18 @@ def frame_missed(profile: str, domain: str) -> None:
         _watched.discard((profile, domain))
 
 
+def frame_signing_in(profile: str, domain: str) -> None:
+    """Before a login is filled in a frame of the site: remember it when the site isn't recorded, or that can't be read."""
+    with _records_lock:
+        try:
+            recorded = domain in _domains(_read(profile))
+        except (OSError, ValueError):
+            recorded = False
+        if not recorded:
+            _signed_in_unrecorded.add((profile, domain))
+            _watched.discard((profile, domain))
+
+
 def frames(profile: str, domain: str) -> tuple[tuple[str, ...], bool]:
     """The storage keys recorded for the site's frames, and whether the watch ran throughout and knows of nothing it missed."""
     with _records_lock:
@@ -251,7 +266,8 @@ def arm(profile: str, site: str) -> None:
         if key[1] not in _domains(sites):
             try:
                 _drop_frame_keys(profile, key[1])  # any an earlier record left
-                _watched.add(key)
+                if key not in _signed_in_unrecorded:
+                    _watched.add(key)
             except Exception as exc:  # The site doesn't count as fully watched; the approval goes on.
                 log.warning("could not start the frame record for %s (%s)", key[1], type(exc).__name__)
         _tell(profile, [*sites, site])
@@ -349,6 +365,7 @@ def complete(profile: str, domain: str, generation: int) -> bool:
         sites = [site for site in _read(profile) if url_domain(site) != domain]
         _write(profile, sites)
         _watched.discard(key)
+        _signed_in_unrecorded.discard(key)
         _states.pop(key, None)
         _grants.pop(key, None)
         _tell(profile, sites)

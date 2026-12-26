@@ -245,7 +245,10 @@ async def _record_frame(profile: str | None, domain: str, form: page.SignInForm)
     Of a site not recorded yet, as under an approval that lasts until revoked, nothing is written. The top page needs
     none: its saved data is found by the site's own address. A failure here never stops the fill.
     """
-    if profile is None or form.top or form.session is None or form.frame_id is None:
+    if profile is None or form.top:
+        return
+    await asyncio.to_thread(browser_grant_records.frame_signing_in, profile, domain)
+    if form.session is None or form.frame_id is None:
         return
     try:
         key = (await form.session.call("Storage.getStorageKeyForFrame", frameId=form.frame_id)).get("storageKey")

@@ -17,12 +17,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from host_access import browser_grant_records as records
 from host_access.browser_domain import url_domain
 from host_access.browser_site_clear import NO_STORAGE
+from host_access.browser_tab_history import TabNotes
 
 if TYPE_CHECKING:
     from host_access.browser_cdp import CdpClient
@@ -69,6 +70,7 @@ class _Attached(NamedTuple):
     around: str | None = None  # the session it attached under; None for a page
     inside: str | None = None  # that session's frame; None for a page's
     removed: bool = False  # the frame has left its page; its session is about to end
+    tab: str | None = None  # the page it is, or is in
 
 
 class _Away(NamedTuple):
@@ -85,17 +87,12 @@ def _site(origin: str) -> tuple[str, str | None]:
     return origin.partition(":")[0], url_domain(origin)
 
 
-def _walk(tree: dict) -> Iterator[dict]:
-    yield tree["frame"]
-    for child in tree.get("childFrames") or ():
-        yield from _walk(child)
-
-
 class FrameWatch:
     """The frames of one Chrome, for the sites recorded on ``profile``."""
 
     def __init__(self, profile: str) -> None:
         self._profile = profile
+        self.tabs = TabNotes()
         self._domains: frozenset[str] = frozenset()  # the recorded ones; events are on only while there are any
         self._cdp: CdpClient | None = None
         self._lost = False
@@ -158,7 +155,7 @@ class FrameWatch:
     def lost(self) -> None:
         """No connection: whatever the recorded sites' frames do from now on goes unseen."""
         self._cdp, self._lost = None, True
-        for rows in (self._sessions, self._frames, self._asked, self._early, self._steps, self._away):
+        for rows in (self._sessions, self._frames, self._asked, self._early, self._steps, self._away, self.tabs):
             rows.clear()
         self._missed(self._domains)
 
@@ -167,8 +164,9 @@ class FrameWatch:
         with self._reported():
             info = target.get("targetInfo") or {}
             session, framed = target["sessionId"], info.get("type") == "iframe"
-            inside = self._sessions.get(around or "", _Attached()).frame
-            self._sessions[session] = _Attached(info["targetId"], around, inside) if framed else _Attached()
+            outer = self._sessions.get(around or "", _Attached())
+            self._sessions[session] = (_Attached(info["targetId"], around, outer.frame, tab=outer.tab) if framed
+                                       else _Attached(tab=info.get("targetId")))
             if framed:
                 self._away.pop(info["targetId"], None)
             if not self._domains:
@@ -186,6 +184,7 @@ class FrameWatch:
             elif not self._domains:
                 return
             elif method == "Page.frameNavigated":
+                self._replaced(message["sessionId"], params["frame"]["id"])
                 await self._show(message["sessionId"], params["frame"])
             elif method in _CHANGED:
                 await self._again(params.get("frameId") or params["targetInfo"]["targetId"])
@@ -204,8 +203,9 @@ class FrameWatch:
                 if "error" in message:
                     self._unseen(step.domain)
                 elif tree := message["result"].get("frameTree"):
-                    for frame in _walk(tree):  # each has told Chrome of its address before it is in the tree
-                        await self._show(step.session, frame, changed=True)
+                    for tree in (trees := [tree]):  # each frame has told Chrome of its address before it is in the tree
+                        await self._show(step.session, tree["frame"], changed=True)
+                        trees.extend(tree.get("childFrames") or ())
 
     def _told(self, domains: frozenset[str]) -> None:
         """From any thread, under the records lock: pass the recorded domains to the loop and return."""
@@ -214,6 +214,7 @@ class FrameWatch:
 
     def _changed(self, domains: frozenset[str]) -> None:
         self._domains = domains
+        self.tabs.keep(domains)
         if self._lost:
             self._missed(domains)
         elif self._cdp is not None:
@@ -245,13 +246,13 @@ class FrameWatch:
             origin = records.site_origin(frame.get("url"))
         except ValueError:  # about:blank, data: and the like: it uses the data of whoever opened it, or none
             origin = ""
-        site = _site(origin)
-        domain = site[1]
+        domain = (site := _site(origin))[1]
         parent = frame.get("parentId") or ("" if self._sessions.get(session, _Attached()).frame else None)
         self._left(frame["id"])  # one that was away is now shown by the page around it
         self._frames[frame["id"]] = _Frame(session, parent, origin, changed)
         self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
         if domain is not None and domain in self._domains:
+            self.tabs.shown(self._sessions.get(session, _Attached()).tab, domain)
             await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, site), changed))
 
     async def _ask(self, asked: _Asked) -> None:
@@ -310,6 +311,13 @@ class FrameWatch:
         for inner in [inner for inner, away in self._away.items() if away.inside == frame]:
             self._removed(inner)
 
+    def _replaced(self, session: str, frame: str) -> None:
+        """The page or frame shows a new document: the frames that were in its last one won't be attached again."""
+        own = self._sessions.get(session, _Attached())
+        for inner, away in list(self._away.items()):
+            if away.inside == frame or (away.around == session and frame in (own.frame, own.tab)):
+                self._removed(inner)
+
     def _left(self, frame: str) -> None:
         """A frame that was away won't be attached again."""
         if (away := self._away.pop(frame, None)) and not away.shown:
@@ -321,6 +329,8 @@ class FrameWatch:
         ``around`` is the session of the page or frame that held it, which can still attach the frame again.
         """
         ended = self._sessions.pop(session, _Attached())
+        if ended.frame is None:
+            self.tabs.closed(ended.tab)
         if ended.removed or around not in self._sessions:
             around = None
         for inner in [inner for inner, one in self._sessions.items() if one.around == session]:
@@ -377,8 +387,7 @@ class FrameWatch:
                     if not isinstance(note, tuple) and not note.done():
                         note.set_result(None)
 
-    def _record(self, notes: Iterable[Note]) -> None:
-        notes = list(notes)
+    def _record(self, notes: Collection[Note]) -> None:
         records.observe_frames(self._profile, [key for tell, key in notes if tell is None])
         for tell, value in notes:
             if tell is not None:
