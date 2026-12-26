@@ -11,10 +11,10 @@ one place that closes that gap, inside the prerequisite's write:
 - the dependent's owner gets one wake per dependent, prerequisite and outcome,
   through ``plan_wake.append``, the one writer of plan wakes.
 
-It is called from exactly three places: ``service._transition`` when a
-prerequisite is accepted or fails for good (a rejection hands its dependents
-to the revision instead, ``dependencies.move_dependents``, and they keep
-waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
+It is called from exactly three places: ``material_events.settle_transition``
+when a prerequisite is accepted or fails for good (a rejection hands its
+dependents to the revision instead, ``dependencies.move_dependents``, and they
+keep waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
 recorded end settles its phase (#3145), and ``dependencies.drop_edges_for_node``
 when a prerequisite is closed or archived. A close drops the node's edges in the same write
 (``archival.release_closed``), so its news is the edge going, told once there.

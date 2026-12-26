@@ -284,3 +284,98 @@ async def test_a_completed_run_stops_its_dependents_waiting_time(isolated_db, tm
     finally:
         db.close()
     assert waited.get(task, 0) < 60, waited
+
+
+async def _start(run, phase):
+    started = await run.update("start", _args(run, phase))
+    assert not isinstance(started, str), started
+
+
+async def test_a_started_run_that_completes_meets_the_dependency_on_it(isolated_db, tmp_path, monkeypatch):
+    """Starting the run's phase leaves it active for good; its recorded end still settles it (#5163)."""
+    run, phase, (draft, review), other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    await _start(run, phase)
+
+    await _done(run, draft)
+    assert [cause["reason_key"] for cause in _causes(task)[0]] == ["dependency"]
+    assert _wakes(run, other) == []
+    await _done(run, review)
+
+    assert run.rows("SELECT state FROM plan_nodes WHERE id=?", phase) == [{"state": "active"}]
+    assert _causes(task) == ([], {})
+    wakes = _wakes(run, other)
+    assert len(wakes) == 1 and wakes[0].endswith(f":{phase}:done")
+    assert _blocked_events(run, task) == ["blocked_raised", "blocked_cleared"]
+
+
+async def test_a_started_run_that_fails_is_a_failed_prerequisite(isolated_db, tmp_path, monkeypatch):
+    run, phase, (draft, _review), other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    await _start(run, phase)
+
+    failed = await run.update("fail", _args(run, draft))
+    assert not isinstance(failed, str), failed
+
+    assert run.rows("SELECT state FROM plan_nodes WHERE id=?", phase) == [{"state": "active"}]
+    assert [cause["reason_key"] for cause in _causes(task)[0]] == ["dependency_failed"]
+    wakes = _wakes(run, other)
+    assert len(wakes) == 1 and wakes[0].endswith(f":{phase}:failed")
+
+
+async def test_handing_a_finished_run_in_for_review_keeps_its_dependent_free(isolated_db, tmp_path, monkeypatch):
+    """A waiter freed by the run's end stays free whatever open state the phase moves to next."""
+    run, phase, draft, review, task = await _waiting_on_a_run(tmp_path, monkeypatch)
+    await _start(run, phase)
+    for step in (draft, review):
+        await _done(run, step)
+    assert _causes(task) == ([], {})
+
+    submitted = await run.update("request_review", _args(run, phase, evidence="All steps done"))
+    assert not isinstance(submitted, str), submitted
+
+    assert run.rows("SELECT state FROM plan_nodes WHERE id=?", phase) == [{"state": "review_requested"}]
+    assert _causes(task) == ([], {})
+
+
+async def test_a_started_runs_waiting_time_ends_when_the_run_does(isolated_db, tmp_path, monkeypatch):
+    from plans import node_waiting
+
+    pending = [("pending", 0.0, 10.0), ("active", 10.0, 50.0)]
+    ended = {"_recorded_at": "1970-01-01T00:00:30+00:00", "outcome": "completed"}
+    assert node_waiting._read_by_waiters(pending, ended) == [
+        ("pending", 0.0, 10.0), ("active", 10.0, 30.0), ("accepted", 30.0, 50.0),
+    ]
+    # Settled by hand after it ended: that stretch reads as stored.
+    settled = [("active", 0.0, 40.0), ("closed", 40.0, 50.0)]
+    assert node_waiting._read_by_waiters(settled, ended) == [
+        ("active", 0.0, 30.0), ("accepted", 30.0, 40.0), ("closed", 40.0, 50.0),
+    ]
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_marking_a_finished_run_done_by_hand_does_not_tell_its_dependent_again(
+    isolated_db, tmp_path, monkeypatch, start,
+):
+    run, phase, steps, other, _task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    if start:
+        await _start(run, phase)
+    for step in steps:
+        await _done(run, step)
+    told = _wakes(run, other)
+    assert len(told) == 1
+
+    await _done(run, phase)
+
+    assert _wakes(run, other) == told
+
+
+async def test_failing_a_finished_run_by_hand_still_tells_its_dependent(isolated_db, tmp_path, monkeypatch):
+    """What the dependent reads changed from done to failed, so that is news."""
+    run, phase, steps, other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    for step in steps:
+        await _done(run, step)
+
+    failed = await run.update("fail", _args(run, phase))
+    assert not isinstance(failed, str), failed
+
+    assert [wake.rsplit(":", 1)[-1] for wake in _wakes(run, other)] == ["done", "failed"]
+    assert [cause["reason_key"] for cause in _causes(task)[0]] == ["dependency_failed"]

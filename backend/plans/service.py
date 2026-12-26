@@ -356,12 +356,11 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
             provenance=provenance, settles_worker=settles_worker,
         )
     material_events.settle_transition(
-        connection, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
+        connection, node_id, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
     )
     if new_state in _TERMINAL_STATES and settles_worker:
-        from plans.cross_plan import conductor_task_settled, prerequisite_settled
+        from plans.cross_plan import conductor_task_settled
 
-        prerequisite_settled(connection, node_id, actor_id=actor_id, provenance=provenance)
         conductor_task_settled(connection, node_id, outcome=new_state)
     return _node_from_row(connection, _node_row(connection, node_id))
 
