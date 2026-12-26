@@ -4,10 +4,6 @@ A4 (12.6 s): the DuckDB product-event INSERT reached from ``tools.plans``' plan 
 It is handed to an existing ``db_async`` helper, so the row is still written, but on
 a worker thread, not the loop.
 
-D1 (11.0 s), the SQLite pricing-table SELECT reached from ``llm.base_streaming``, is
-gone altogether: ``llm.pricing.calculate_cost`` no longer reads a database, so there
-is no blocking read left to move off the loop.
-
 The test records ``threading.get_ident()`` inside the patched blocking function and
 compares it with the event-loop thread, which is what "off the loop" means here.
 """
@@ -70,5 +66,3 @@ async def test_plan_read_event_write_runs_off_the_loop(db, monkeypatch):
     assert all(ident != loop_thread for ident in emitted_on), (
         "the DuckDB product-event write ran on the event-loop thread"
     )
-
-

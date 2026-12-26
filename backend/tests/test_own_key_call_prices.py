@@ -298,10 +298,10 @@ def test_a_rate_missing_from_the_list_stays_unknown_despite_the_map(monkeypatch)
     usage = {"prompt_tokens": 10, "completion_tokens": 0,
              "cache_creation_tokens": 100, "cache_read_tokens": 0}
     assert calculate_cost("openai/gpt-5.4", usage) is None
-    # Its uncached prompt still prices at the list's own $2.50.
-    plain = {"prompt_tokens": 1_000_000, "completion_tokens": 0,
+    # Its uncached prompt still prices at the list's own $2.50 per million.
+    plain = {"prompt_tokens": 100_000, "completion_tokens": 0,
              "cache_creation_tokens": 0, "cache_read_tokens": 0}
-    assert calculate_cost("openai/gpt-5.4", plain) == pytest.approx(2.5)
+    assert calculate_cost("openai/gpt-5.4", plain) == pytest.approx(0.25)
 
 
 def test_a_model_in_neither_source_gets_no_price(monkeypatch):
