@@ -11,6 +11,8 @@ import time
 
 from loguru import logger
 
+from infra.git_failure_text import git_failure_text
+
 _HISTORY_GRAPH_TIMEOUT = 300
 _HISTORY_GRAPH_FILTERS = 100_000
 
@@ -25,6 +27,13 @@ def _graph_filters_computed(stderr: bytes) -> int | None:
         except (ValueError, TypeError, AttributeError, KeyError):
             continue
     return None
+
+
+def _what_git_said(error: subprocess.CalledProcessError) -> str:
+    """Git's own message, without the trace events that share its error output."""
+    lines = error.stderr.decode(errors="replace").splitlines()
+    said = git_failure_text("\n".join(line for line in lines if not line.startswith("{")))
+    return said or f"exit status {error.returncode}"
 
 
 def _update_history_graph() -> None:
@@ -81,6 +90,8 @@ def _update_history_graph() -> None:
         logger.info("nightly_job: history graph outcome={} commits={} filters={} elapsed_ms={:.0f}", outcome, count, computed, (time.monotonic() - started) * 1000)
     except subprocess.TimeoutExpired:
         logger.warning("nightly_job: history graph outcome=stopped at bound commits={} filters=unknown elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
+    except subprocess.CalledProcessError as exc:
+        logger.error("nightly_job: history graph outcome=failed commits={} filters=unknown elapsed_ms={:.0f}: {}", count, (time.monotonic() - started) * 1000, _what_git_said(exc))
     except Exception:
         logger.exception("nightly_job: history graph outcome=failed commits={} filters=unknown elapsed_ms={:.0f}", count, (time.monotonic() - started) * 1000)
 
