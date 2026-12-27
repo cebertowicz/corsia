@@ -18,7 +18,7 @@ Where CORSIA's code and its dependencies come from, what is pinned or signed, ho
 | ripgrep (agents' file and knowledge searches) | The Mac app builds ripgrep 16.0.0 from its published source, checked against a fixed SHA-256, with every dependency fixed by checksum in the source's own lock file. The server starts that copy by full path, never an `rg` on the `PATH`. A source install, on a Mac or on Linux, uses the `rg` on the `PATH` if there is one, whatever its version, and otherwise searches in Python | `desktop/scripts/build-macos-bundle.sh`, `backend/tools/ripgrep_program.py` |
 | Homebrew (macOS, if missing) | Homebrew's own installer from its `HEAD` | `scripts/install.sh` |
 
-The lock files don't name everything in the Mac app. `desktop/scripts/shipped-components.json` lists the rest: the programs the app ships or downloads for itself, and the packages and libraries inside them and inside some Python packages. It gives where each version is set, and where to look up advisories if a lookup is known to work. A part whose version couldn't be read from the built app is named as such.
+The lock files don't name everything in the Mac app. `desktop/scripts/shipped-components.json` lists the rest: the programs the app ships or downloads for itself, and the packages and libraries inside them and inside Python packages with compiled code. It gives where each version is set, and where to look up advisories if a lookup is known to work. It also names what it can't answer for: parts whose version the built app doesn't show, and compiled packages nobody has looked inside.
 
 No automated dependency-update service (Dependabot or Renovate) is configured.
 
