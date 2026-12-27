@@ -39,6 +39,8 @@ class Publication:
     suggestion_accept: bool = False
     #: For each moved comment, the last move ``ranges`` shows (``LiveDocument.moves``), so a later one is not undone.
     moves: dict[str, int] | None = None
+    #: The write saves what people typed in the open page, so ``ranges`` followed each edit as it was made.
+    typed: bool = False
 
     @staticmethod
     def decision_for(path: Path, shared: SharedTarget | None, authority: WriteAuthority | None = None) -> dict:

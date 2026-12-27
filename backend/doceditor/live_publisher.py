@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import logging
 
-from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor
+from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor, typed_places
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
@@ -27,11 +27,18 @@ _STAMP = "live_publication"
 PUBLICATION_ATTEMPTS = 3
 
 
-def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[dict[str, tuple], set[str]]:
-    """Capture anchor state and find sources whose text does not survive publication."""
+def _unplaced_sources(db, artifact_id: str, before: str, after: str, publication: Publication,
+                      state: bytes | None) -> tuple[dict[str, tuple], set[str], dict[str, dict], set[str]]:
+    """Capture anchor state and find sources whose text does not survive publication.
+
+    Also the typed places to keep for those, and the comments whose typed place is over because their own words are
+    placed again (``doceditor.typed_places``).
+    """
     rows = [dict(row) for row in db.execute(
         'SELECT * FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,))]
-    versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in rows if row.get('snapshot_id') is not None))
+    places = typed_places.read(db, artifact_id)
+    versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*rows, *places.values()]
+                                                if row.get('snapshot_id') is not None))
     versions[-1] = before
     candidates = []
     expected = {row['id']: (row.get('snapshot_id'), *(row.get(field) for field in snapshot_reanchor._ANCHOR_FIELDS))
@@ -48,8 +55,12 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[di
                 continue
             candidate = dict(row)
         candidates.append(candidate)
+    stored = {row['id']: dict(row) for row in candidates}
     snapshot_reanchor.resolve_versioned(candidates, after, versions=versions)
-    return expected, {row['id'] for row in candidates if row.get('orphaned')}
+    unplaced = {row['id'] for row in candidates if row.get('orphaned')}
+    typed = typed_places.after_save(publication, state, [stored[identifier] for identifier in unplaced], places,
+                                    before, after, versions)
+    return expected, unplaced, typed, (stored.keys() & places.keys()) - unplaced
 
 
 #: The columns of the root read ``register_publication`` holds for its eligibility check, after the id.
@@ -79,7 +90,8 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
     try:
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
-                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection)
+                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
+                             state=row.mirror_state)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -88,8 +100,10 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
 
 
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db) -> None:
+                         stamp: dict | None, db, state: bytes | None = None) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
+
+    ``state`` is the document state ``text`` came from, when the store still has it.
 
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
@@ -106,7 +120,8 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
-    expected, unplaced = _unplaced_sources(db, artifact['id'], before.decode('utf-8'), text) if artifact else ({}, set())
+    expected, unplaced, typed, own_again = _unplaced_sources(
+        db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set(), {}, set())
     positions = comment_anchoring.prepare_positions(artifact["id"], text, db,
                                                     ranges=publication.ranges) if artifact else []
     authority = publication.authority()
@@ -139,18 +154,21 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 comments.update_positions(artifact["id"], applied, db=db)
             gone = comment_snapshots.pair_published_positions(
                 db, artifact["id"], text, preserve=preserved, eligible=eligible)
+            typed = {identifier: place for identifier, place in typed.items() if identifier in eligible}
+            typed_places.save(db, typed, text)
+            typed_places.drop(db, own_again & eligible)
             # A root whose offsets changed here kept its words at a new place; one left where it was is no
             # evidence either way. A root whose words are gone is text gone, not kept. A root the re-anchor
             # pass could not place at all is also text gone: the pairing check is handed it as one to leave
-            # alone, so it is recorded here from the version it already holds. No extra read: every id here
-            # came from ``eligible``, which is ``current_rows``.
+            # alone, so it is recorded here from the version it already holds, unless it sits on the words typed
+            # over its own. No extra read: every id here came from ``eligible``, which is ``current_rows``.
             placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
             health_records.reanchored(db, artifact["id"], "live_edit",
                                       list(gone)
                                       + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")
-                                         for identifier in sorted(preserved)]
+                                         for identifier in sorted(preserved - typed.keys())]
                                       + [(identifier, current_rows[identifier][0], "kept", None)
-                                         for identifier in sorted(placed)])
+                                         for identifier in sorted(placed | typed.keys())])
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)

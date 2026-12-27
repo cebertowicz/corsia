@@ -5,7 +5,7 @@ from contextlib import closing
 
 from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_237_to_238_comment_anchor_moves import migrate_237_to_238
+from infra.migration_238_to_239_comment_anchor_moves import migrate_238_to_239
 from infra.schema import SCHEMA_VERSION
 
 
@@ -14,7 +14,7 @@ def _columns(db) -> list[tuple]:
 
 
 def _previous(db) -> None:
-    """A database at 237 with one comment: SQLite can't drop the column, so the empty table is made again without it."""
+    """A database at 238 with one comment: SQLite can't drop the column, so the empty table is made again without it."""
     initialize_schema(db)
     ddl = db.execute("SELECT sql FROM sqlite_master WHERE name='doc_comments'").fetchone()[0]
     indexes = [row[0] for row in db.execute(
@@ -25,7 +25,7 @@ def _previous(db) -> None:
         db.execute(statement)
     db.execute("INSERT INTO doc_comments (id,artifact_id,author,author_kind,body,anchor_text,from_off,to_off,"
                "created_at,updated_at) VALUES ('c1','a1','me','user','b','target',7,13,'t','t')")
-    db.execute("PRAGMA user_version=237")
+    db.execute("PRAGMA user_version=238")
     db.commit()
 
 
@@ -41,12 +41,12 @@ def test_an_upgraded_install_gets_the_fresh_shape_and_keeps_its_comments_unmoved
 
 
 def test_the_step_runs_twice_and_skips_a_database_without_comments():
-    assert MIGRATIONS[237] is migrate_237_to_238
+    assert MIGRATIONS[238] is migrate_238_to_239
     with closing(sqlite3.connect(":memory:")) as db:
-        migrate_237_to_238(db)
+        migrate_238_to_239(db)
         assert _columns(db) == []
         _previous(db)
-        migrate_237_to_238(db)
+        migrate_238_to_239(db)
         once = _columns(db)
-        migrate_237_to_238(db)
+        migrate_238_to_239(db)
         assert _columns(db) == once

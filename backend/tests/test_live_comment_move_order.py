@@ -274,6 +274,20 @@ async def test_a_page_opened_before_the_move_is_followed_is_given_the_new_place(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("moves", [False, True])
+async def test_a_save_of_words_typed_over_gives_no_place_to_a_comment_moved_since(page, moves):
+    typing(page.entry, 4, delete=6, insert="Handoff")
+    await page.save()
+    if moves:
+        await move(page.scope, "a b", 0, 3)
+    await page.tell_comments()
+    typed = [tuple(row) for row in page.scope["db"].execute("SELECT anchor_text FROM doc_comment_typed_places")]
+    assert typed == ([] if moves else [("Handoff",)])
+    assert page.stored() == (("a b", 0, 3) if moves else ("second", 4, 10))
+    assert place(await listed(page.scope, page.entry)) == (("a b", 0, 3) if moves else ("Handoff", 4, 11))
+
+
+@pytest.mark.asyncio
 async def test_only_a_move_is_counted_and_the_count_is_not_shown(page):
     def count():
         return page.scope["db"].execute("SELECT anchor_moves FROM doc_comments WHERE id='moved'").fetchone()[0]

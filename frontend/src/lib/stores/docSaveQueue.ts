@@ -9,7 +9,7 @@ import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
 import { createDocSaveActivityProjection } from './docSaveActivity';
-export { idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
+export { docSaveActivities, draftSaved, idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
 import {
 	docSaveDrafts as drafts, draftKey, getDraft, patchDraft, type TargetIdentity,
 } from './docSaveDrafts';
@@ -32,7 +32,6 @@ const confirmationsOwed = new Map<string, true>();
 const refusedBases = new Map<string, string>();
 const baseDigests = createBaseDigests();
 const activity = createDocSaveActivityProjection({ inflight, needsResave, reconnectWaits, confirmationsOwed });
-export const docSaveActivities = activity.store;
 const publishActivity = activity.publish;
 
 /** The cue calls this only after it displays a confirmation owed by a reconnect. */

@@ -28,7 +28,7 @@ def test_reload_reads_one_snapshot_and_leaves_connection_usable(isolated_db, mon
         return read
 
     monkeypatch.setattr(live_comments.comments, 'list_with_moves', rows_with_competing_writer)
-    rows, moves, versions = live_comments._rows_and_versions('a')
+    rows, moves, versions, _ = live_comments._rows_and_versions('a')
     assert rows[0]['snapshot_id'] == 1
     assert moves == {'c': 2}
     assert versions == {1: 'old text'}
