@@ -42,6 +42,8 @@ class Operation:
     result: dict | None = None
     downloaded: bool = False
     notified: bool = False
+    # Whether this download wrote its whole folder, noted before it is requested; None until then.
+    own_download: bool | None = None
     resident_bytes: int | None = None
     smarts_level: float | None = None
     tokens_per_second: float | None = None
@@ -118,6 +120,7 @@ def read() -> Operation | None:
         flight_id=payload.get("flight_id") or (model.repository if model else "local-model"),
         result=payload.get("result"), downloaded=payload.get("downloaded") is True,
         notified=payload.get("notified") is True,
+        own_download=payload["own_download"] if isinstance(payload.get("own_download"), bool) else None,
     )
 
 
@@ -128,7 +131,7 @@ def write(operation: Operation) -> None:
                                      "kind": operation.kind, "task_id": operation.task_id,
                                      "onboarding": operation.onboarding, "flight_id": operation.flight_id,
                                      "result": operation.result, "downloaded": operation.downloaded,
-                                     "notified": operation.notified}, sort_keys=True).encode("utf-8"))
+                                     "notified": operation.notified, "own_download": operation.own_download}, sort_keys=True).encode("utf-8"))
 
 
 def clear() -> None:

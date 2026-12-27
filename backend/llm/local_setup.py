@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Coroutine, IO
 
-from llm import local_model, local_setup_download, local_setup_operation
+from llm import local_model, local_setup_download, local_setup_operation, local_setup_stop
 from llm.local_model import LocalModel
 from llm.local_profiles import format_size
 from llm.local_setup_disk import require_free_disk
@@ -41,6 +41,8 @@ class _Flight:
     download_stalled: bool = False
     download_percent: int | None = None
     operation_lock: IO[str] | None = None
+    # Set by a stop that told the person their download is deleted.
+    delete_files: bool = False
 
 
 _flight = _Flight()
@@ -79,7 +81,10 @@ def _record_model(model: LocalModel) -> None:
     """Persist the pick before any request to download it."""
     operation = local_setup_operation.read()
     picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
-    local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
+    if operation is not None:  # one already requested without the note can't be judged now
+        own = False if operation.task_id and operation.own_download is None else operation.own_download
+        picked = replace(picked, flight_id=operation.flight_id, own_download=own)
+    local_setup_operation.write(picked)
     _flight.model = model
 
 
@@ -98,7 +103,7 @@ def start_flight(work: Coroutine[Any, Any, dict], stage: str, *,
         _flight.onboarding = operation.onboarding
         _flight.downloaded = False
     _flight.result, _flight.stage, _flight.finishing = None, stage, False
-    _flight.server_id = None
+    _flight.server_id, _flight.delete_files = None, False
     _flight.download_eta_seconds, _flight.download_stalled, _flight.download_percent = None, False, None
     _flight.task = asyncio.create_task(work)
     _flight.task.add_done_callback(_observe_setup_task)
@@ -199,6 +204,7 @@ async def _download(server_id: str, report: Callable[[str], None], model: LocalM
     _download_progress(None, False, None)
     model_dir = await local_setup_download.download_dir(server_id)
     await asyncio.to_thread(require_free_disk, model.download_size_bytes, model_dir, model.repository)
+    await local_setup_stop.note_own_download(model_dir, model.repository)
     report(f"Downloading {model.model} ({format_size(model.download_size_bytes)})")
     await _wait_for_download(server_id, report, model)
 
@@ -352,13 +358,25 @@ def _stopped_following(model: LocalModel | None, events: list[str]) -> dict:
             "message": f"{name} is still downloading in oMLX; CORSIA stopped following it.", "progress": events}
 
 
-async def cancel_local_setup() -> dict:
-    """Cancel exactly the owned download task and publish cancellation once."""
+async def end_stopped_flight() -> None:
+    """End a cancelled setup flight. It keeps the operation until the files are gone, so no new download can start there."""
+    try:
+        if _flight.delete_files and _flight.server_id and not _flight.downloaded:
+            await local_setup_stop.delete_stopped_download(_flight.server_id)
+    finally:
+        _release_operation_lock()
+
+
+async def cancel_local_setup(*, delete_files: bool = False) -> dict:
+    """Cancel exactly the owned download task and publish it once; ``delete_files`` also deletes what setup downloaded."""
     from llm.providers.omlx_endpoints import admin_request, path_name
 
     task = _flight.task
     if task is None or task.done():
         return {"ok": True, "cancelled": False}
+    if _flight.delete_files:  # an earlier stop is deleting the files: cancelling again would cut that short
+        await asyncio.wait({task})
+        return {"ok": True, "cancelled": True}
     operation = local_setup_operation.read()
     task_id = operation.task_id if operation else None
     if task_id and _flight.server_id:
@@ -367,6 +385,7 @@ async def cancel_local_setup() -> dict:
         )
         if response.status_code not in (200, 202, 204, 404, 409):
             raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")
+    _flight.delete_files = delete_files
     task.cancel()
     try:
         await task
