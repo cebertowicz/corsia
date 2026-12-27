@@ -3,11 +3,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from pathlib import Path
+import sys
 
 from host_access.browser_ports import sandbox_rules
 from infra.api_token_file import api_token_file, api_token_folder
 from tools.host_path_resolution import canonical
 from tools.protected_path_rules import ancestor_pins
+
+
+#: Places whose entries are numbers, not file names. File tools take a file by its name.
+NUMBERED_PLACES = (Path("/dev/fd"), Path("/.vol"))
+
+
+def closed_roots() -> tuple[Path, ...]:
+    """The folders no agent file tool reads, a reviewed one included, wherever a search starts."""
+    from infra.config import STATE_ROOT
+
+    roots = (STATE_ROOT, *stored_credential_roots(STATE_ROOT, Path.home()))
+    return (*roots, *NUMBERED_PLACES) if sys.platform == "darwin" else roots
 
 
 def stored_credential_roots(state_root: Path, home: Path) -> tuple[Path, ...]:
