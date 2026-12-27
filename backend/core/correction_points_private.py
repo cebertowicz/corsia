@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.placement_proposal import is_local_only
+
+if TYPE_CHECKING:
+    from tools.project_fence import Fence
 
 
 class LocalOnly:
@@ -21,7 +25,7 @@ class LocalOnly:
         self._projects = cloud_off_project_ids(db=db)
         self._threads: dict[str, bool] = {}
         self._files: dict[str, bool] = {}
-        self._roots: list[tuple[Path, str]] | None = None
+        self._folders: tuple[Fence, list[tuple[Path, str]]] | None = None
 
     def correction(self, agent_id: str, document_path: str | None) -> bool:
         """Whether a correction is protected: by its agent's chat, or by the document it was made on."""
@@ -33,15 +37,24 @@ class LocalOnly:
         return self._threads[thread_id]
 
     def file(self, path: str) -> bool:
-        """Whether a file, named absolutely or from the workspace, is inside a Local only project."""
+        """Whether a file, named absolutely or from the workspace, belongs to a Local only project.
+
+        The project fence covers its attached repositories and a folder that doesn't resolve. The fence lists
+        only folders on disk, so the stored folders are asked too: a name outlives the folder it was in.
+        """
         if not self._projects:
             return False
         if path not in self._files:
             from infra.config import WORKSPACE
             from registry.shared_principals import project_holding, project_roots
+            from tools.project_fence import fence_for_project
 
-            if self._roots is None:
-                self._roots = project_roots(workspace=WORKSPACE, db=self._db)
-            holding = project_holding(WORKSPACE / path, self._roots)
-            self._files[path] = holding is not None and holding[1] in self._projects
+            if self._folders is None:
+                self._folders = (
+                    fence_for_project(WORKSPACE, self._db, None), project_roots(workspace=WORKSPACE, db=self._db))
+            fence, stored = self._folders
+            holding = project_holding(WORKSPACE / path, stored)
+            self._files[path] = (
+                holding is not None and holding[1] in self._projects
+            ) or fence.matching_root(WORKSPACE / path) is not None
         return self._files[path]

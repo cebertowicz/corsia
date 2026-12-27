@@ -126,6 +126,38 @@ def test_a_file_that_became_a_looping_link_is_judged_by_the_folder_the_loop_is_i
     assert item["instruction_file"]["private"] is private
 
 
+@pytest.mark.parametrize("stored", ["reference", "older path"])
+def test_a_local_only_projects_files_and_repository_are_private_with_its_folder_whole_or_a_link(db, tmp_path, stored):
+    sealed, moved, repo = tmp_path / "projects" / "sealed", tmp_path / "moved", tmp_path / "outside" / "app"
+    if stored == "older path":
+        db.execute("UPDATE projects SET path=? WHERE id='sealed'", (str(sealed),))
+    (repo / "docs").mkdir(parents=True)
+    (sealed / "source").mkdir(parents=True)
+    (sealed / "source" / "app").symlink_to(repo, target_is_directory=True)
+    db.execute("INSERT INTO project_repo_policies (project_id,repo_name,repo_path) VALUES ('sealed','app',?)", (str(repo),))
+    for name, path in {
+        "document": sealed / SECRETS["path"], "repository": repo / "docs" / "plan.md",
+        "repository by its link": sealed / "source" / "app" / "docs" / "notes.md",
+        "other project": tmp_path / "projects" / "home" / "letter.md", "workspace": tmp_path / "shared" / "notes.md",
+    }.items():
+        seed.doc_comment(db, name, "agent", seed.document(db, "agent", path))
+    subject = seed.message(db, "m1", "agent")
+    seed.sort(db, subject)
+    seed.close(db, subject, outcome="instruction", instruction_file=f"projects/sealed/{SECRETS['file']}")
+    expected = {"document": True, "repository": True, "repository by its link": True,
+                "other project": False, "workspace": False, "instruction file": True}
+
+    def private() -> dict[str, bool]:
+        (item,) = listed(db, "sorted")["items"]
+        return {row["source"]["comment_id"]: row["private"] for row in listed(db, "waiting")["items"]} | {
+            "instruction file": item["instruction_file"]["private"]}
+
+    assert private() == expected
+    sealed.rename(moved)
+    sealed.symlink_to(moved, target_is_directory=True)
+    assert private() == expected
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)
@@ -167,4 +199,5 @@ def test_the_projects_are_read_once_however_many_files_a_page_names(db, tmp_path
             db.set_trace_callback(None)
         return sum("FROM projects" in statement and "WHERE" not in statement for statement in statements)
 
-    assert project_reads(range(1)) == project_reads(range(1, 6)) == 1
+    # Once for the project fence and once for the stored folders.
+    assert project_reads(range(1)) == project_reads(range(1, 6)) == 2
