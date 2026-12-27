@@ -47,7 +47,7 @@
 	const agents = $derived(ownership.choices.map((choice) => ({ id: choice.id, name: choice.name, responsibility: choice.responsibility ?? '', paused: choice.status === 'paused' })));
 	// Every person may take ownership, including when another person is recorded. A document agents follow as instructions offers only the agents who may own it.
 	const ownerAgents = $derived(ownership.owner_choices ? agents.filter((choice) => ownership.owner_choices?.includes(choice.id)) : agents);
-	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...(ownership.multi_person_refusal ? [] : ownerAgents)]);
+	const ownerChoices = $derived([{ id: 'user', name: 'You', responsibility: '', paused: false }, ...ownerAgents]);
 	const options = $derived(picker === 'owner' ? ownerChoices : agents);
 	const matches = $derived(options.filter((choice) => choice.name.toLowerCase().includes(search.trim().toLowerCase())));
 
@@ -120,7 +120,6 @@
 			<label for={`${role}-choice`}>{role === 'owner' ? 'Owner' : 'Supervisor'}</label>
 			<input id={`${role}-choice`} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={`${role}-options`} aria-activedescendant={matches.length ? `${role}-options-option-${matches[Math.min(active, matches.length - 1)].id}` : undefined} aria-describedby={failed?.role === role ? `${role}-error` : undefined} placeholder={role === 'owner' ? 'Search' : 'Search agents'} autocomplete="off" value={search} oninput={(event) => { search = event.currentTarget.value; active = 0; }} onkeydown={keys} />
 			{#if options.length}<AgentOptions id={`${role}-options`} label={role === 'owner' ? 'Owners' : 'Supervisors'} {matches} active={Math.min(active, matches.length - 1)} {choose} compact />{/if}
-			{#if role === 'owner' && ownership.multi_person_refusal}<p class="note">{ownership.multi_person_refusal}</p>{/if}
 			{#if ownership.scope === null}<p class="note">Couldn’t load the agents for this document. Reload the page to try again.</p>
 			{:else if !options.length}<p class="note">There are no agents in this {ownership.scope} to choose from.</p>{/if}
 			{#if failed?.role === role}<p id={`${role}-error`} class="failure" role="status">{failed.message}</p>{/if}
@@ -152,5 +151,5 @@
 	input { box-sizing: border-box; width: 100%; min-width: 0; min-height: var(--touch-target); padding: var(--space-2); color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 	p { margin: 0; font-size: var(--text-footnote); }
 	p.note { color: var(--text-secondary); }
-	.link { align-self: flex-start; min-height: var(--touch-target); border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-size: var(--text-footnote); cursor: pointer; }
+	.link { align-self: flex-start; min-height: var(--touch-target); border: 0; padding: 0; background: none; color: var(--accent-text); font: inherit; font-size: var(--text-footnote); cursor: pointer; }
 </style>

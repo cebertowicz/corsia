@@ -12,6 +12,7 @@ from core.legacy_context_origin import normalize_skill_scope as _legacy_normaliz
 from core.role_context_sources import RoleContextResolution, role_directory, resolve_role_context
 from core.skill_registry_types import SkillResolution, SkillRow, SkillScope
 from core.skill_scanning import (
+    WantedSkills,
     closed_skill_row,
     mark_duplicate_scope_errors,
     resolve_winners,
@@ -101,11 +102,12 @@ def scope_roots(
     project_id: str | None,
     workspace: Path,
     db,
+    wanted: WantedSkills | None = None,
 ) -> tuple[list[tuple[Path, SkillScope, str]], str | None]:
     """Return roots in their deliberate System-to-thread precedence order."""
     from core.workspace_layout import resolve_workspace_root
 
-    system_dir = system_skills_root(workspace)
+    system_dir = wanted.system_root(workspace, system_skills_root) if wanted else system_skills_root(workspace)
     system_reason = None if system_dir else _SYSTEM_UNAVAILABLE
     roots: list[tuple[Path, SkillScope, str]] = []
     if system_dir is not None:
@@ -134,43 +136,41 @@ def local_skill_inventory(
     db,
     project_id: str | None = None,
     thread_id: str | None = None,
+    reader_id: str | None = None,
 ) -> list[SkillRow]:
-    """Return only skills physically present at one requested scope."""
+    """Return only skills physically present at one requested scope.
+
+    ``reader_id`` is the agent the list is for; None is the person, who sees every row.
+    """
     if scope == "system":
         root = system_skills_root(workspace)
         return scan_scope(root, "system", SYSTEM_VERSION) if root else []
     if scope == "workspace":
         from core.workspace_layout import resolve_workspace_root
 
-        return mark_duplicate_scope_errors(
-            scan_scope(resolve_workspace_root(workspace), "workspace", "workspace")
-        )
+        root = resolve_workspace_root(workspace)
+        return _scan_for_thread(root, "workspace", "workspace", thread_id=reader_id, db=db)
     if scope == "project":
         resolved_project_dir = project_dir(project_id, workspace, db)
-        return mark_duplicate_scope_errors(
-            scan_scope(resolved_project_dir, "project", project_id or "project")
-            if resolved_project_dir
-            else []
-        )
+        if resolved_project_dir is None:
+            return []
+        return _scan_for_thread(
+            resolved_project_dir, "project", project_id or "project", thread_id=reader_id, db=db)
     if not thread_id:
         return []
     resolved_project_dir = project_dir(project_id, workspace, db)
     if project_id and resolved_project_dir is None:
         return []
-    return mark_duplicate_scope_errors(
-        scan_scope(
-            thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace),
-            "thread",
-            thread_id,
-        )
-    )
+    root = thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace)
+    return _scan_for_thread(root, "thread", thread_id, thread_id=reader_id, db=db)
 
 
 def _scan_for_thread(
-    root: Path, scope: SkillScope, scope_id: str, *, thread_id: str, db, role=None,
+    root: Path, scope: SkillScope, scope_id: str, *, thread_id: str | None, db, role=None,
+    wanted: WantedSkills | None = None,
 ) -> list[SkillRow]:
     """Scan one root as ``thread_id`` may read it: a skill linked to a file closed to it is left out."""
-    rows = scan_scope(root, scope, scope_id, role=role)
+    rows = scan_scope(root, scope, scope_id, role=role, wanted=wanted)
     if scope == "system":
         return mark_duplicate_scope_errors(rows)
     closed = closed_links([row.found_at for row in rows], root=root, thread_id=thread_id, db=db)
@@ -180,7 +180,9 @@ def _scan_for_thread(
     ]
 
 
-def _scan_role_roots(scope_root, roles, *, thread_id: str, db) -> list[SkillRow]:
+def _scan_role_roots(
+    scope_root, roles, *, thread_id: str, db, wanted: WantedSkills | None = None,
+) -> list[SkillRow]:
     """Scan each role's skill directory under one scope root."""
     rows: list[SkillRow] = []
     for role in roles:
@@ -192,7 +194,7 @@ def _scan_role_roots(scope_root, roles, *, thread_id: str, db) -> list[SkillRow]
             continue
         rows.extend(
             _scan_for_thread(
-                role_root, scope_root.scope, scope_root.scope_id, thread_id=thread_id, db=db, role=role,
+                role_root, scope_root.scope, scope_root.scope_id, thread_id=thread_id, db=db, role=role, wanted=wanted,
             )
         )
     return rows
@@ -205,14 +207,20 @@ def resolve_effective_skills(
     workspace: Path,
     db,
     role_context: RoleContextResolution | None = None,
+    wanted: WantedSkills | None = None,
 ) -> SkillResolution:
-    """Resolve System, workspace, project, role, and thread skills in order."""
+    """Resolve System, workspace, project, role, and thread skills in order.
+
+    ``wanted`` returns only the skills it names, each the one the whole read picks for that name. Such a
+    read is not the agent's skill set, so it records no event.
+    """
     rows: list[SkillRow] = []
     roots, system_unavailable = scope_roots(
         thread_id=thread_id,
         project_id=project_id,
         workspace=workspace,
         db=db,
+        wanted=wanted,
     )
     resolution = role_context or resolve_role_context(
         thread_id=thread_id,
@@ -227,10 +235,10 @@ def resolve_effective_skills(
     }
     # Thread roots come last and hold no role folders.
     for root, scope, scope_id in roots:
-        rows.extend(_scan_for_thread(root, scope, scope_id, thread_id=thread_id, db=db))
+        rows.extend(_scan_for_thread(root, scope, scope_id, thread_id=thread_id, db=db, wanted=wanted))
         scope_root = role_roots_by_scope.get((scope, scope_id))
         if scope_root is not None:
-            rows.extend(_scan_role_roots(scope_root, resolution.roles, thread_id=thread_id, db=db))
+            rows.extend(_scan_role_roots(scope_root, resolution.roles, thread_id=thread_id, db=db, wanted=wanted))
 
     errors = [row for row in rows if row.status == "error"]
     closed = [row for row in rows if row.status == "omitted"]
@@ -239,6 +247,19 @@ def resolve_effective_skills(
         valid, system_skill_names() if system_unavailable else frozenset()
     )
     omitted = [*omitted, *closed]
+    if wanted is None:
+        _record_resolution(thread_id, project_id, included, omitted, errors)
+    return SkillResolution(
+        included=included,
+        omitted=omitted,
+        errors=errors,
+        system_unavailable=system_unavailable,
+        precedence=tuple((scope, scope_id) for _root, scope, scope_id in roots),
+    )
+
+
+def _record_resolution(thread_id: str, project_id: str | None, included, omitted, errors) -> None:
+    """Record one agent's whole skill set as it resolved."""
     emit_product_event(
         "skill_registry",
         "resolved",
@@ -257,13 +278,6 @@ def resolve_effective_skills(
             thread_id=thread_id,
             properties={"error_count": len(errors)},
         )
-    return SkillResolution(
-        included=included,
-        omitted=omitted,
-        errors=errors,
-        system_unavailable=system_unavailable,
-        precedence=tuple((scope, scope_id) for _root, scope, scope_id in roots),
-    )
 
 
 def skill_scope_root(

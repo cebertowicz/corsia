@@ -151,7 +151,7 @@ def _extract_facts(raw: dict[str, Any], resolved: Mapping[str, Any] | None = Non
     if pr and not is_reply:
         facts.update({
             "pr_number": pr.get("number"), "action": raw.get("action"),
-            "merged": pr.get("merged"),
+            "merged": pr.get("merged"), "at": pr.get("closed_at") if pr_end_state(raw) == "closed" else None,
             "branch": (pr.get("base") or {}).get("ref"),
             "sha": (pr.get("head") or {}).get("sha"), **pull_facts(pr),
         })
@@ -309,7 +309,7 @@ MANIFEST = register(ConnectorManifest(
             artifact_type=PR_TYPE, artifact_integration=GITHUB_INTEGRATION,
             event_class="informational", routed_event=GITHUB_ROUTED_EVENTS["pr.merged"]),
         "pr.closed": EventTypeDecl(
-            "pr.closed", ("repo", "pr_number", "action"), _PR_FILTERABLE,
+            "pr.closed", ("repo", "pr_number", "action", "at"), _PR_FILTERABLE,  # ``at``: a reopened one can close again
             artifact_type=PR_TYPE, artifact_integration=GITHUB_INTEGRATION,
             event_class="informational", routed_event=GITHUB_ROUTED_EVENTS["pr.closed"]),
         "check.completed": EventTypeDecl(

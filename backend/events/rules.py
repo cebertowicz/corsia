@@ -36,7 +36,7 @@ from events.disposition import WAKE as TABLE_WAKE, disposition
 from events.resolve import Target, lifecycle
 from events.rule_outcomes import (  # noqa: F401 - re-exported: callers read them as rules.*
     DEAD_LETTERED, DELIVER, DIGESTED, DROP, DROPPED, DUPLICATE, ENDED, HELD, RUN_SCRIPT, START_WORKER,
-    WOKE, Delivery, Entry, Outcome, Rule, RuleEvent, RulePlan,
+    QUEUED, RUNNING, WOKE, Delivery, Entry, Outcome, Rule, RuleEvent, RulePlan,
 )
 from events.rule_runs import OWNER_GONE, queue
 from infra.delegation_scope import scope_label
@@ -337,4 +337,6 @@ def record(db: sqlite3.Connection, event: RuleEvent, outcomes: Iterable[Outcome]
             for item in outcomes
         ],
     )
-    db.execute("DELETE FROM event_route_decisions WHERE at<?", (_iso(now - RETENTION),))
+    # A run that has not settled is its own queue entry: deleting it would lose the event unrun.
+    db.execute("DELETE FROM event_route_decisions WHERE at<? AND outcome NOT IN (?, ?)",
+               (_iso(now - RETENTION), QUEUED, RUNNING))

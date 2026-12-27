@@ -14,7 +14,7 @@
 	let { kind = 'draft', text = '', subject = 'text', holder = 'sheet' }: { kind?: 'draft' | 'reply'; text?: string; subject?: 'text' | 'image' | 'chat'; holder?: 'sheet' | 'popover' } = $props();
 	let replyText = $state('');
 	$effect(() => { replyText = text; });
-	const agents = [{ id: 'a1', name: 'Governance & Scopes' }, { id: 'a2', name: 'Product Experience' }];
+	const agents = [{ id: 'a1', name: 'Greenhouses & Soils' }, { id: 'a2', name: 'Picture Exhibition' }];
 	// A chat comment has no resolver for who gets it, and no agent tags.
 	const chat = $derived(subject === 'chat');
 	const comment = $derived<CommentThreadData>({

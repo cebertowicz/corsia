@@ -9,7 +9,7 @@
  * scope card, where the workspace/project key already self-matches).
  */
 import { planKeySet } from '$lib/stores/planQuery.svelte';
-import type { OperatorKey, PlanKey } from '$lib/stores/planKeys';
+import type { OperatorKey } from '$lib/stores/planKeys';
 import type { PlanLoadStatus } from '$lib/stores/plans.svelte';
 import type { OperatorFoldLevel, OperatorNode } from '$lib/api/plans';
 
@@ -31,7 +31,7 @@ export const EMPTY_CHILD_STATE: ChildRowState = {
 	status: 'idle', planId: null, nodes: [], folds: [], rootCount: 0, currentNodeIds: [], nextNodeIds: [], errorMessage: null,
 };
 
-export function createChildExpansion(getHostKey?: () => PlanKey | null) {
+export function createChildExpansion(getHostKey?: () => OperatorKey | null) {
 	let expandedIds = $state<string[]>([]);
 	const keys = $derived(expandedIds.map((id): OperatorKey => ({ kind: 'child', id })));
 	const set = planKeySet(() => keys, getHostKey);

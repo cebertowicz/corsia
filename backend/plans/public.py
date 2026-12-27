@@ -61,9 +61,8 @@ from plans.withheld_answers import (
     envelope as withheld_envelope, of_plan as withheld_plan_part, thread_states as withheld_thread_states,
 )
 from plans.withheld_projection import (
-    DocumentWords, Withheld, admission_result as withhold_admission, for_activity as withhold_for_activity,
-    for_plan as withhold_for_plan, for_thread as withhold_for_thread, owners_of_asks as asks_plan_owners,
-    project as project_withheld, wake_next as withhold_next,
+    DocumentWords, Withheld, for_activity as withhold_for_activity, for_plan as withhold_for_plan,
+    for_thread as withhold_for_thread, owners_of_asks as asks_plan_owners, project as project_withheld,
 )
 from plans.decision_authz import resolve as resolve_decision
 from plans.decisions import (
@@ -154,6 +153,8 @@ from plans.status_context import render as render_status
 # The status a plan write left owed: drained before a digest (infra/passive_changes)
 # and swept at startup (app_lifecycle).
 from plans.status_drain import drain_for_digest as drain_status_for_digest, sweep as sweep_owed_status
+# The notice agents never got for a question an earlier send-back withdrew (app_startup_init).
+from plans.withdrawn_question_notice import tell_agents_of_withdrawn_questions
 # Once, on the first start of a build with the cap: spill each plan past it to Later (app_startup_workspace).
 from plans.plan_cap import run_startup_spill as run_plan_cap_startup_spill
 # The byte limit used for delivered document reply context.
@@ -164,7 +165,7 @@ from plans.intent_creation import MAX_INTENT_CHARS
 
 
 def intent_of(node_id: str, *, db) -> dict:
-    """Read a node's canonical intent for an authorized Agent Substrate fork."""
+    """Read a node's canonical intent for an authorized fork."""
     from plans import intent_creation, service
 
     with service._connection(db) as connection:
@@ -264,7 +265,7 @@ from plans.watch_resolution import resolve_delivered_event
 # Document feedback and shared-document ownership tasks (doceditor/, registry/).
 from plans.person_comment_recovery import run as recover_person_comments
 from plans.artifact_links import link as link_node_artifact
-# The task a PR's review starts from (Agent Substrate's review start, with intent_of).
+# The task a PR's review starts from; read with intent_of.
 from plans.artifact_links import linked_node_for_artifact
 from plans.user_step_instructions import read_for_artifact as person_step_instructions
 from plans.feedback_items import (
@@ -359,7 +360,7 @@ from plans.run_end import records as run_end_records
 from plans.node_cost_scoped import working_seconds as node_working_seconds
 # Whose a send-back was (the person's, or an agent's own review), and each Request changes the person gave.
 from plans.gate_handoff_record import ChangesRequested, changes_requested, person_sent_back_sql
-# A review step's settle script reports its verdict (Agent Substrate's step-script runner).
+# A review step's settle script reports its verdict (the step-script runner).
 from plans.review_settle_script import (
     bind_settle_run, record_pending_settle, review_version_refusal,
     settle_step_from_script, step_settle_script,

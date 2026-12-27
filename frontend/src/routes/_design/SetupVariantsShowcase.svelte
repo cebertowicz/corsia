@@ -2,7 +2,7 @@
 	import { Button, Field, ListRow, RailRow, RailSection, StatePill } from '$lib/components/ui';
 
 	/**
-	 * The setup screens' approved primitive variants. They are setup-only until Product Experience approves a
+	 * The setup screens' approved primitive variants. They are setup-only until the design owner approves a
 	 * shared rollout.
 	 */
 	type EvidenceStep = 'todo' | 'current' | 'done';

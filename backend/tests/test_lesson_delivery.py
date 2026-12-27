@@ -424,9 +424,11 @@ def test_when_no_receipt_can_be_written_nothing_is_recorded(db, monkeypatch):
 
 def test_task_start_draw_commits_before_another_connection_reads_it(tmp_path, monkeypatch):
     db_path = tmp_path / "trial-draw.sqlite"
+    from tests.schema_template import new_database
+
+    new_database(db_path)
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
-    db.executescript(SCHEMA_SQL)
     _resolved(monkeypatch, [_trial()])
 
     start_trials(db, thread_id="thread", node_id=_node("with"))

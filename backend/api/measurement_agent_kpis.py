@@ -1,8 +1,10 @@
 """Read an agent's declared KPI values from Measurement's event store."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from itertools import groupby
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,6 +18,7 @@ from core.agent_kpi_read import (bounded_names, definitions, event_names, facts,
                                  lookback_names)
 from core.correction_attribution import attributed_facts
 from core.kpi_thread_cost import thread_costs
+from core.measurement_scope import Grain
 from core.workflow_builtin_operands import Value, prepare_builtin, read_builtin, scoped_runs
 from infra.auth import require_user
 from infra.database import get_db
@@ -23,6 +26,24 @@ from infra.db_async import run_bulk
 from tools.workflow_task_fields import version_short_hash
 
 router = APIRouter()
+
+
+_SHORT_PERIOD_FIELDS = ("period", "value", "n", "unknown", "status", "reason", "partial")
+
+
+def short_grain(grain: Grain) -> Grain:
+    """``grain`` narrowed to the two periods the short form keeps: the last complete one and the current one."""
+    return replace(grain, periods=grain.periods[-1:], starts=grain.starts[-2:])
+
+
+def short_kpis(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The short form: each KPI of a read with only its current and last completed period."""
+    def trim(period: dict[str, Any]) -> dict[str, Any]:
+        return {key: period[key] for key in _SHORT_PERIOD_FIELDS if key in period}
+
+    return [{"name": item["name"], "definition_version": item["definition_version"], "workflow": item["workflow"],
+             "current": trim(item["periods"][-1]), "last_complete": trim(item["periods"][-2])}
+            for item in result["kpis"]]
 
 
 def settles_at(end: datetime, spec: dict[str, Any]) -> datetime:
@@ -61,6 +82,17 @@ def _builtins(spec: dict[str, Any]) -> set[str]:
     if spec.get('formula') == 'rate_per_run':
         needed.add('runs')
     return needed
+
+
+def _problem(item: dict[str, Any]) -> str | None:
+    """Why this KPI can't be computed, or None. One that counts a workflow's runs needs that workflow:
+    without it only this KPI is not tracked, and the agent's other KPIs still read."""
+    if (problem := unfit(item["spec"])) is not None:
+        return problem
+    if item["workflow"] is None and _builtins(item["spec"]):
+        return ("the workflow whose runs it counts was moved, removed or is no longer yours. To keep it, sync it "
+                "from the folder of a workflow you own. To drop it, do that once, then delete it")
+    return None
 
 
 def _builtin_value(result, version: str | None) -> Value:
@@ -122,6 +154,14 @@ def _workflow_builtin_reads(db, user_id, scope, workflow_names, windows):
     return reads, prepared
 
 
+def _by_name(events: list[Event]) -> Callable[[set[str]], list[Event]]:
+    """Read the events of a set of names, in the order given, without looking at every event.
+
+    ``facts`` returns them name by name, so a read passes over one run per name (#3210)."""
+    runs = [(name, list(rows)) for name, rows in groupby(events, key=lambda event: event.name)]
+    return lambda wanted: [event for name, rows in runs if name in wanted for event in rows]
+
+
 def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str | None, grain) -> dict[str, Any]:
     agent = scope.agent
     declarations = definitions(db, agent)
@@ -141,13 +181,14 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     now = datetime.now(timezone.utc)
     workflow_names: dict[str, set[str]] = {}
     # A KPI the evaluator can't compute selects no operands and reads as not tracked, with its reason.
-    problems = [unfit(item["spec"]) for item in kpis]
+    problems = [_problem(item) for item in kpis]
     for item, problem in zip(kpis, problems):
-        if problem is None and item['workflow'] and (needed := _builtins(item['spec'])):
+        if problem is None and (needed := _builtins(item['spec'])):
             workflow_names.setdefault(item['workflow'], set()).update(needed)
     windows = list(zip(boundaries, boundaries[1:]))
     builtin_reads, prepared = _workflow_builtin_reads(db, user_id, scope, workflow_names, windows)
-    selections = [prepare(item["spec"], events) if problem is None else {}
+    named = _by_name(events)
+    selections = [prepare(item["spec"], named(event_names(item["spec"]))) if problem is None else {}
                   for item, problem in zip(kpis, problems)]
     # Each fitted KPI's buckets are grouped once here; every period and version reads from
     # them, instead of re-scanning the facts per call as evaluate does (#3210).
@@ -156,17 +197,18 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     activity = ActivityIndex(events)
     reads = [KpiRead(item["spec"], windows, day_windows, chosen, activity) if problem is None else None
              for item, problem, chosen in zip(kpis, problems, selections)]
-    # A cost_of operand's threads are priced once for every KPI and period.
-    costs = thread_costs(db, user_id, set().union(*(cost_ids(item["spec"], chosen)
-                                                    for item, chosen in zip(kpis, selections))))
+    # A cost_of operand's threads are priced once for every KPI and period, and only those a
+    # period in this read counts: the ledger is never read for the agent's older threads.
+    costs = thread_costs(db, user_id, set().union(*(cost_ids(read.spec, {"num": read.counted_rows()})
+                                                    for read in reads if read is not None)))
     results = []
     for item, problem, read in zip(kpis, problems, reads):
         spec = item["spec"]
         file_events = {entry["name"] for entry in declarations
                        if entry["kind"] == "event" and entry["file_path"] == item["file_path"]}
         builtin_names = _builtins(spec) if problem is None else set()
-        version_rows = [event for event in events if event.name in file_events or event.name in event_names(spec)]
-        if builtin_names and item['workflow']:
+        version_rows = named(file_events | event_names(spec))
+        if builtin_names:
             version_rows += [Event('', timestamp(row['created_at']), {}, None, row['workflow_version'], 'Observed')
                              for row in prepared[item['workflow']].nodes]
         versions = _versions(version_rows)
@@ -202,7 +244,14 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
 @router.get("/agent-kpis")
 async def agent_kpis(project: str = Query(...), agent: str = Query(...),
                      timezone_name: str = Query(..., alias="timezone"), grain: str = "days",
-                     user: dict = Depends(require_user)):
-    """Return each synced KPI's per-period and per-version values."""
+                     summary: bool = False, user: dict = Depends(require_user)):
+    """Return each synced KPI's per-period and per-version values.
+
+    With ``summary``, return only each KPI's current and last completed period, for a reader that can't
+    take the whole answer.
+    """
     page_grain = resolve_grain(grain, timezone_name)
-    return await run_bulk(_read, user["id"], project, agent, page_grain)
+    if not summary:
+        return await run_bulk(_read, user["id"], project, agent, page_grain)
+    result = await run_bulk(_read, user["id"], project, agent, short_grain(page_grain))
+    return {"scope": result["scope"], "kpis": short_kpis(result)}

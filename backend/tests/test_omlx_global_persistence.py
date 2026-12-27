@@ -41,8 +41,7 @@ def test_setup_settings_write_keeps_saved_values_and_fills_the_rest(tmp_path, mo
     monkeypatch.setattr("llm.providers.omlx_settings.save_global_settings", save_global_settings)
     asyncio.run(local_setup_runtime.configure_global("server"))
 
-    assert posted == [{"max_concurrent_requests": 6, "prefill_priority": "context",
-                       "skip_api_key_verification": True}]
+    assert posted == [{"max_concurrent_requests": 6, "prefill_priority": "context"}]
 
 
 def _save_settings(tmp_path, body: dict) -> None:

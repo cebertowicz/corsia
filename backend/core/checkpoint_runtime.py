@@ -7,8 +7,7 @@ from dataclasses import replace
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
-from core.checkpoint_capture import commit_end, failure_text
-from core.checkpoint_capture import read_checkpoint as _read
+from core.checkpoint_capture import commit_end, failure_text, read_checkpoint as _read
 from core.checkpoint_cold_fallback import invoke_with_cold_correction
 from core.checkpoint_fold_gate import refuse_limited_target as _refuse_limited_target
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
@@ -33,8 +32,6 @@ from infra.app_loop import shutting_down
 from infra.checkpoints import CheckpointConflict
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
-
-
 from core.fork_runtime import ForkHandle, forget, handles as _tasks
 
 _T = TypeVar("_T")
@@ -119,8 +116,9 @@ async def _notify_completion(record: CheckpointRecord) -> None:
             logger.exception(
                 "checkpoint completion receipt broadcast failed: {}", record.id,
             )
-        from core import placement_worker
+        from core import checkpoint_sizes, placement_worker
 
+        checkpoint_sizes.start_save(record.id)
         placement_worker.poke()
 
     # A failed wake belongs to its thread: the input stays in the durable FIFO
@@ -154,7 +152,9 @@ async def _execute(
         if provider_request.target.harness in {'claude-code', 'codex'}:
             from core.fork_account import admit_fork
 
-            provider_request = admit_fork(provider_request)
+            provider_request = await run_in_db(admit_fork, provider_request)
+            if cancel_event.is_set():
+                raise asyncio.CancelledError
         result = await invoke_with_cold_correction(
             provider_request, cancel_event, _invoke,
         )

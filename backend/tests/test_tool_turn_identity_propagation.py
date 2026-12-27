@@ -374,6 +374,7 @@ async def test_codex_start_binds_exact_identity_onto_reused_app_session(
 ):
     from infra.thread_driver import admit_input
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
     _seed_active_turn(
@@ -412,7 +413,7 @@ async def test_codex_start_binds_exact_identity_onto_reused_app_session(
     db.commit()
     db.close()
     app_session = SimpleNamespace(corsia_turn_identity=None)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-thread",
         session=app_session,
         parent_thread_id=None,

@@ -479,7 +479,16 @@ async def test_9_a_target_only_change_also_stops_the_checked_send(mail):
 # --- 10. two sends of one version --------------------------------------------------------------
 
 
-async def test_10_two_sends_of_one_version_send_once(mail):
+async def test_10_two_sends_of_one_version_send_once(mail, monkeypatch):
+    """Both sends pass the check on the open draft before either takes it, so only taking it can stop one."""
+    prepare, both_checked = EmailSendTool._prepare, asyncio.Barrier(2)
+
+    async def check_together(self, *args):
+        prepared = await prepare(self, *args)
+        await both_checked.wait()
+        return prepared
+
+    monkeypatch.setattr(EmailSendTool, "_prepare", check_together)
     _no_turn(mail.thread)
     first = await _draft(mail)
     results = await asyncio.gather(

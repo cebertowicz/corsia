@@ -35,6 +35,7 @@ def test_cc_new_turn_drops_stopped_turns_held_delta(focus_off):
 def test_codex_new_turn_drops_stopped_turns_held_delta(isolated_db, focus_off):
     from types import SimpleNamespace
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
     from subagents.codex_runtime_events import _on_text_delta
     from test_thread_root_visibility import _seed_threads
@@ -42,7 +43,7 @@ def test_codex_new_turn_drops_stopped_turns_held_delta(isolated_db, focus_off):
     _seed_threads([('cx', None)], turns=[(2, 'new', 'cx')])
     old = TurnIdentity('old', 1)
     new = TurnIdentity('new', 2)
-    live = codex_runtime._LiveCodex(session=None, parent_thread_id=None, name='cx', corsia_turn=old)
+    live = codex_runtime_state._LiveCodex(session=None, parent_thread_id=None, name='cx', corsia_turn=old)
     frames = []
     ctx = SimpleNamespace(live=live, thread_id='cx', bcast=lambda _thread, frame: frames.append(frame))
 

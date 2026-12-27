@@ -93,6 +93,41 @@ async def test_worktree_create_fetches_before_resolving_remote_base(
 
 
 @pytest.mark.asyncio
+async def test_worktree_create_fetch_starts_no_automatic_maintenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Maintenance started by the fetch can outlast the call on a large clone (#4611)."""
+    repo, _remote, _stale_local, remote_head = _stale_clone(tmp_path)
+    policy = RepoPolicy("p1", "app", repo.resolve(), "dev", True)
+    monkeypatch.setattr(
+        "tools.worktrees.list_registered_repo_policies",
+        lambda **_kwargs: [policy],
+    )
+    monkeypatch.setattr(
+        "tools.worktrees.emit_product_event", lambda *_args, **_kwargs: None
+    )
+    trace = tmp_path / "git-trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    result = await WorktreeCreateTool().execute(
+        repo_name="app",
+        branch="fix/no-maintenance",
+        descriptor="no-maintenance",
+        remote="origin",
+        base_branch="dev",
+        _thread_id="thread-1",
+        _thread_project_id="p1",
+    )
+
+    monkeypatch.delenv("GIT_TRACE")
+    traced = trace.read_text(encoding="utf-8")
+    assert json.loads(result)["base_sha"] == remote_head
+    assert " fetch " in traced
+    assert "maintenance run" not in traced
+
+
+@pytest.mark.asyncio
 async def test_worktree_create_fetch_failure_creates_no_branch_or_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

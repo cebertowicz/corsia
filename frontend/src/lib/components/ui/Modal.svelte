@@ -3,7 +3,7 @@
 	import { backOut } from 'svelte/easing';
 	import { onMount, tick } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { focusStillOurs } from '$lib/actions/focusTrap';
+	import { focusableElements, focusStillOurs } from '$lib/actions/focusTrap';
 	import { portal } from '$lib/actions/portal';
 	import { updateScreenVisible } from '$lib/update/screenStore';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
@@ -39,21 +39,13 @@
 	let modalElement: HTMLElement;
 	let scrimElement: HTMLElement;
 
-	function focusableElements(root: HTMLElement | undefined = modalElement): HTMLElement[] {
-		if (!root) return [];
-		return Array.from(root.querySelectorAll<HTMLElement>(
-			'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), '
-			+ 'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-		));
-	}
-
 	function onKeydown(e: KeyboardEvent) {
 		if ($updateScreenVisible) return;
 		// The dialog is the top layer: the page's own Escape (pane, navigation) skips a prevented one.
 		if (closeOnEscape && e.key === 'Escape') { e.preventDefault(); onClose(); }
 		if (e.key !== 'Tab') return;
 
-		const focusable = focusableElements();
+		const focusable = focusableElements(modalElement);
 		if (!focusable.length) {
 			e.preventDefault();
 			modalElement.focus();

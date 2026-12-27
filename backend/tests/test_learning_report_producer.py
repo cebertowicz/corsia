@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -16,6 +17,39 @@ def db(isolated_db):
         yield connection
     finally:
         connection.close()
+
+
+@pytest.fixture
+def computer_zone():
+    """Sets the computer's time zone for one test."""
+    with pytest.MonkeyPatch.context() as patch:
+        def use(name):
+            patch.setenv("TZ", name)
+            time.tzset()
+        yield use
+    time.tzset()
+
+
+@pytest.mark.parametrize("zone_name, day, start, end", [
+    ("America/Los_Angeles", "2026-03-08", "2026-03-08T08", "2026-03-09T07"),  # 23 hours
+    ("America/Los_Angeles", "2026-07-01", "2026-07-01T07", "2026-07-02T07"),
+    ("America/Los_Angeles", "2026-11-01", "2026-11-01T07", "2026-11-02T08"),  # 25 hours
+    ("America/Los_Angeles", "2026-12-20", "2026-12-20T08", "2026-12-21T08"),
+    ("America/Santiago", "2026-09-06", "2026-09-06T04", "2026-09-07T03"),  # its clocks skip midnight
+])
+def test_a_day_runs_between_its_own_local_midnights(computer_zone, zone_name, day, start, end):
+    from datetime import datetime, timedelta
+
+    from jobs import learning_report
+
+    computer_zone(zone_name)
+
+    bounds = learning_report._day_bounds(day)
+
+    assert bounds == (f"{start}:00:00+00:00", f"{end}:00:00+00:00")
+    first, after = (datetime.fromisoformat(bound) for bound in bounds)
+    assert learning_report.report_date_for(first) == day
+    assert learning_report.report_date_for(after - timedelta(seconds=1)) == day
 
 
 def _event(db, *, event_name, ts, project_id=None, agent_thread_id="agent", subject_key="subject", attributes=None):
@@ -113,13 +147,12 @@ def test_correction_refs_are_capped_without_losing_the_total_count(db):
     }
 
 
-def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(db, monkeypatch):
+def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(db, monkeypatch, computer_zone):
     from datetime import date, timedelta
-    from zoneinfo import ZoneInfo
 
     from jobs import learning_report
 
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: ZoneInfo("UTC"))
+    computer_zone("UTC")
     report_day = date(2026, 10, 22)
     _event(
         db, event_name="measurement.correction", ts="2026-09-12T12:00:00+00:00", project_id="established",
@@ -158,13 +191,12 @@ def test_early_threshold_includes_zero_days_and_uses_history_age_for_its_floor(d
     assert delivered == []
 
 
-def test_sent_back_corrections_are_shown_separately_but_never_trigger_early_reports(db, monkeypatch):
+def test_sent_back_corrections_are_shown_separately_but_never_trigger_early_reports(db, monkeypatch, computer_zone):
     from datetime import date, timedelta
-    from zoneinfo import ZoneInfo
 
     from jobs import learning_report
 
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: ZoneInfo("UTC"))
+    computer_zone("UTC")
     report_day = date(2026, 10, 22)
     for offset in range(1, 27):
         timestamp = f"{report_day - timedelta(days=offset)}T12:00:00+00:00"
@@ -220,7 +252,7 @@ def test_early_report_uses_floor_then_cap_and_calls_only_the_adapter(db, monkeyp
 
 
 @pytest.mark.parametrize("zone_name", ["Europe/Berlin"])
-def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypatch, zone_name):
+def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypatch, computer_zone, zone_name):
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
@@ -237,7 +269,7 @@ def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypat
     delivered = []
     monkeypatch.setattr(database, "get_db", lambda: db)
     monkeypatch.setattr(learning_report, "deliver_learning_report_sync", delivered.append)
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: zone)
+    computer_zone(zone_name)
 
     delivered_keys = learning_report.emit_daily_reports(now=datetime(2026, 10, 23, 0, 5, tzinfo=zone))
 
@@ -247,7 +279,7 @@ def test_daily_reports_cover_two_completed_local_days_oldest_first(db, monkeypat
     ]
 
 
-def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch):
+def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch, computer_zone):
     from datetime import datetime, timezone
 
     from infra import database
@@ -269,7 +301,7 @@ def test_daily_reports_continue_after_one_scope_delivery_fails(db, monkeypatch):
 
     monkeypatch.setattr(database, "get_db", lambda: db)
     monkeypatch.setattr(learning_report, "deliver_learning_report_sync", deliver)
-    monkeypatch.setattr(learning_report, "install_timezone", lambda: timezone.utc)
+    computer_zone("UTC")
 
     delivered = learning_report.emit_daily_reports(now=datetime(2026, 10, 23, tzinfo=timezone.utc))
 

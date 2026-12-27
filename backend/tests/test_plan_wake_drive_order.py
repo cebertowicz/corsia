@@ -65,7 +65,7 @@ def test_a_codex_childs_parent_is_driven_after_its_terminal_release(
 
     _reset_runtime()
     delegated(lineage, with_worker_node=kind == "child_turn_errored")
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )
@@ -99,7 +99,7 @@ def test_a_codex_release_failure_still_drives_the_parent_it_woke(
 
     _reset_runtime()
     delegated(lineage)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None,
         parent_thread_id="parent", name="codex",
     )

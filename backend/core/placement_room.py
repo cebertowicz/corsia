@@ -205,8 +205,11 @@ def _basis_holds(
             for number, line in enumerate(lines, 1) if number not in changed
         )
     if operation.basis == "handled-by" and operation.path:
+        from tools.filesystem_gate import join_and_resolve
+
         root = workspace.resolve()
-        target = (root / operation.path).resolve()
+        # The join ``placement_plan._basis_files_open`` judged, so the file read is the file checked.
+        target = join_and_resolve(operation.path, root)
         if (
             not target.is_relative_to(root) or not target.is_file()
             or target == destination.resolve()

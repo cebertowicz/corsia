@@ -232,20 +232,26 @@ link_points_into_corsia() {
     case "$resolved_target" in "$CORSIA_HOME"/*) return 0 ;; *) return 1 ;; esac
 }
 
-link_corsia_command() {
-    local brew="$1" command_path
-    command_path="$("$brew" --prefix)/bin/corsia"
+link_corsia_command_at() {
+    local command_path="$1" existing_message="$2" failure_message="$3"
     if [ -e "$command_path" ] || [ -L "$command_path" ]; then
         if link_points_into_corsia "$command_path"; then
             rm "$command_path"
         else
-            say "     A different corsia command already exists at $command_path; leaving it unchanged."
+            say "$existing_message"
             return 1
         fi
     fi
-    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" \
-        || stop "Could not link the corsia command. Check Homebrew, then run this again."
+    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" || stop "$failure_message"
     CORSIA_COMMAND_READY=1
+}
+
+link_corsia_command() {
+    local brew="$1" command_path
+    command_path="$("$brew" --prefix)/bin/corsia"
+    link_corsia_command_at "$command_path" \
+        "     A different corsia command already exists at $command_path; leaving it unchanged." \
+        "Could not link the corsia command. Check Homebrew, then run this again."
 }
 
 add_homebrew_shellenv() {
@@ -278,14 +284,14 @@ ensure_python_env() {
     run_with_update_mutex "$CORSIA_HOME" "Install refused" ensure_python_env_locked
 }
 
-# The shared mutex wrapper reports failures through fail().
+# The shared mutex wrapper passes its failure reason as the second argument.
 fail() {
-    case "$*" in
-        *"another Update is already preparing this checkout"*)
+    case "${2:-}" in
+        busy)
             printf '%s\n' "Couldn’t start the installation. Wait for any other installation or update to finish, then run the installer again." >&2 ;;
-        *"is not a git checkout"*|*"could not resolve the serving checkout Git directory"*)
+        not-checkout|no-git-dir)
             printf '%s\n' "Couldn’t find the CORSIA folder. Run the installer again." >&2 ;;
-        *"could not open the Update mutex"*)
+        no-lock)
             printf '%s\n' "Couldn’t prepare the CORSIA folder. Check its permissions, then run the installer again." >&2 ;;
         *) printf '%s\n' "Couldn’t prepare CORSIA for installation. Run the installer again." >&2 ;;
     esac
@@ -530,7 +536,6 @@ install_python_linux() {
     "$UV_BIN" python install 3.11 || stop "uv couldn’t install Python 3.11. Run: uv python install 3.11"
     python="$(UV_PYTHON_PREFERENCE=only-managed "$UV_BIN" python find 3.11)" \
         || stop "uv installed Python 3.11 but couldn’t find it. Run: uv python find 3.11"
-    mkdir -p "$LINUX_LOCAL_BIN"
     ln -sfn "$python" "$LINUX_LOCAL_BIN/python3.11"
 }
 
@@ -732,17 +737,9 @@ linux_ensure_prereqs() {
 link_corsia_command_linux() {
     local command_path="$LINUX_LOCAL_BIN/corsia"
     mkdir -p "$LINUX_LOCAL_BIN"
-    if [ -e "$command_path" ] || [ -L "$command_path" ]; then
-        if link_points_into_corsia "$command_path"; then
-            rm "$command_path"
-        else
-            say "     A different corsia command is already at $command_path."
-            return 1
-        fi
-    fi
-    ln -s "$CORSIA_HOME/scripts/corsia" "$command_path" \
-        || stop "Couldn’t link the corsia command in $LINUX_LOCAL_BIN."
-    CORSIA_COMMAND_READY=1
+    link_corsia_command_at "$command_path" \
+        "     A different corsia command is already at $command_path." \
+        "Couldn’t link the corsia command in $LINUX_LOCAL_BIN."
 }
 
 open_browser_linux() {

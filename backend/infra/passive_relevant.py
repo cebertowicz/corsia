@@ -55,8 +55,9 @@ OWED_ROWS = {
         "SELECT artifact_id AS id FROM artifact_registrations WHERE parent_thread_id=:thread"
         " UNION SELECT json_extract(watch.value,'$.id') FROM json_each(:watched) AS watch",
     ),
+    # An input held while the agent was paused is read with the notes addressed to it.
     "plan": (
-        "EXISTS (SELECT 1 FROM plans WHERE plans.id=change.object_id "
+        "change.change_kind<>'held' AND EXISTS (SELECT 1 FROM plans WHERE plans.id=change.object_id "
         "AND plans.owner_kind='thread' AND plans.owner_id=:thread)",
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=:thread",
     ),
@@ -241,14 +242,19 @@ def _connected_app_notes(
 def _addressed_notes(
     db: sqlite3.Connection, *, thread_id: str, after: int, through: int
 ) -> list[sqlite3.Row | dict]:
-    """Notes addressed to the thread plus the app rows that concern it, newest first."""
+    """What is told to this thread alone, newest first: the notes addressed to it, the
+    inputs held while it was paused, and the app rows that concern it."""
     notes = db.execute(
-        "SELECT *, 0 AS review_row FROM context_change_journal AS change "
-        "WHERE change.seq>? AND change.seq<=? "
-        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>?) "
-        "AND change.object_kind='thread_context' AND change.object_id=? "
-        "ORDER BY change.seq DESC LIMIT ?",
-        (after, through, thread_id, thread_id, DETAIL_LIMIT + 1),
+        "SELECT change.*, 0 AS review_row FROM ("
+        " SELECT 'thread_context' AS kind, :thread AS id"
+        " UNION ALL SELECT 'plan', id FROM plans WHERE owner_kind='thread' AND owner_id=:thread"
+        ") AS own CROSS JOIN context_change_journal AS change "
+        "WHERE change.object_kind=own.kind AND change.object_id=own.id "
+        "AND (own.kind='thread_context' OR change.change_kind='held') "
+        "AND change.seq>:after AND change.seq<=:through "
+        "AND (change.actor_thread_id IS NULL OR change.actor_thread_id<>:thread) "
+        "ORDER BY change.seq DESC LIMIT :rows",
+        {"thread": thread_id, "after": after, "through": through, "rows": DETAIL_LIMIT + 1},
     ).fetchall()
     return sorted(
         [
@@ -276,10 +282,11 @@ def relevant_changes(
 ) -> tuple[list[sqlite3.Row | dict], bool]:
     """The journal rows this thread is owed, newest first, and whether more were cut.
 
-    Notes addressed to the thread are read apart from the rest so a busy
-    document can never push one out of the window. Connected-app rows are
-    reduced here to the ones that concern this thread and ride with those
-    notes, so they count against the same limit and the same overflow flag.
+    Notes addressed to the thread and inputs held while it was paused are read
+    apart from the rest so a busy document can never push one out of the window:
+    neither is offered again. Connected-app rows are reduced here to the ones that
+    concern this thread and ride with those notes, so they count against the same
+    limit and the same overflow flag.
     """
     from infra.reviewer_watch import watch_json
 
