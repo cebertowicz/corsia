@@ -27,6 +27,9 @@ LIVE_ONLY = "CREATE INDEX item_name ON item(name) WHERE live = 1"
 EVERY_ROW = "CREATE INDEX item_name ON item(name) WHERE live >= 0"
 ORDINARY = "CREATE INDEX item_name ON item(name)"
 SURPLUS = "wrong # of entries in index item_name"
+OTHER_LIVE_ONLY = "CREATE INDEX item_other ON item(live) WHERE live = 1"
+OTHER_EVERY_ROW = "CREATE INDEX item_other ON item(live) WHERE live >= 0"
+OTHER_SURPLUS = "wrong # of entries in index item_other"
 
 
 @pytest.fixture
@@ -39,10 +42,10 @@ def ladder():
     MIGRATIONS.update(original)
 
 
-def _set_index_text(conn: sqlite3.Connection, sql: str) -> None:
+def _set_index_text(conn: sqlite3.Connection, sql: str, name: str = "item_name") -> None:
     """Change only an index's stored definition; its entries stay as they were written."""
     conn.execute("PRAGMA writable_schema=ON")
-    conn.execute("UPDATE sqlite_schema SET sql=? WHERE name='item_name'", (sql,))
+    conn.execute("UPDATE sqlite_schema SET sql=? WHERE name=?", (sql, name))
     conn.execute("PRAGMA writable_schema=RESET")
 
 
@@ -82,12 +85,12 @@ def _add_column(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE item ADD COLUMN note TEXT")
 
 
-def _fails(path: Path, message: str) -> None:
-    """The migration is refused with ``message`` and the database is left as it was."""
+def _fails(path: Path, *messages: str) -> None:
+    """The migration is refused, naming ``messages``, and the database is left as it was."""
     before = path.read_bytes()
     with closing(sqlite3.connect(path)) as conn, pytest.raises(MigrationError) as raised:
         migrate_to_current(conn, 2)
-    assert str(raised.value.__cause__) == f"integrity_check(item) failed after migration: {message}"
+    assert str(raised.value.__cause__) == f"integrity_check(item) failed after migration: {'; '.join(messages)}"
     assert path.read_bytes() == before
 
 
@@ -121,6 +124,32 @@ def test_surplus_the_migration_made_still_fails(tmp_path, ladder):
     _fails(path, SURPLUS)
 
 
+@reports_surplus
+@pytest.mark.parametrize("old", ["item_name", "item_other"])
+def test_surplus_the_migration_made_beside_old_surplus_still_fails(tmp_path, ladder, old):
+    """SQLite names item_other first, so the new damage is once the first message and once the second."""
+    texts = {"item_name": (EVERY_ROW, LIVE_ONLY), "item_other": (OTHER_EVERY_ROW, OTHER_LIVE_ONLY)}
+    (new,) = set(texts) - {old}
+
+    def gains_surplus(conn: sqlite3.Connection, name: str) -> None:
+        every_row, live_only = texts[name]
+        _set_index_text(conn, every_row, name)
+        conn.execute(f"REINDEX {name}")
+        _set_index_text(conn, live_only, name)
+
+    def damages_the_other(conn: sqlite3.Connection) -> None:
+        _add_column(conn)
+        gains_surplus(conn, new)
+
+    path = _database(tmp_path, LIVE_ONLY)
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute(OTHER_LIVE_ONLY)
+        gains_surplus(conn, old)
+    assert _messages(path) == [f"wrong # of entries in index {old}"]
+    ladder[1] = damages_the_other
+    _fails(path, OTHER_SURPLUS, SURPLUS)
+
+
 def test_an_ordinary_index_with_the_same_message_in_the_backup_still_fails(tmp_path, ladder):
     path = _database(tmp_path, ORDINARY)
     _orphan_an_ordinary_entry(path)
@@ -131,10 +160,10 @@ def test_an_ordinary_index_with_the_same_message_in_the_backup_still_fails(tmp_p
 
 def test_missing_entries_in_the_backup_still_fail(tmp_path, ladder):
     path = _database(tmp_path, LIVE_ONLY, EVERY_ROW)
-    first = _messages(path)[0]
-    assert first == "row 2 missing from index item_name"
+    old = _messages(path)
+    assert old[0] == "row 2 missing from index item_name"
     ladder[1] = _add_column
-    _fails(path, first)
+    _fails(path, *old[:5])
 
 
 @reports_surplus
@@ -187,16 +216,12 @@ def test_one_other_message_fails_the_whole_table(tmp_path, ladder):
     """Old surplus in one index does not excuse old missing entries in another."""
     path = _database(tmp_path, EVERY_ROW, LIVE_ONLY)
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        conn.execute("CREATE INDEX item_live ON item(live) WHERE live = 1")
-        conn.execute("PRAGMA writable_schema=ON")
-        conn.execute(
-            "UPDATE sqlite_schema SET sql='CREATE INDEX item_live ON item(live) WHERE live >= 0' WHERE name='item_live'"
-        )
-        conn.execute("PRAGMA writable_schema=RESET")
+        conn.execute(OTHER_LIVE_ONLY)
+        _set_index_text(conn, OTHER_EVERY_ROW, "item_other")
     messages = _messages(path)
-    assert SURPLUS in messages and "row 2 missing from index item_live" in messages
+    assert SURPLUS in messages and "row 2 missing from index item_other" in messages
     ladder[1] = _add_column
-    _fails(path, messages[0])
+    _fails(path, *messages[:5])
 
 
 @reports_surplus

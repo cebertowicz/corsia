@@ -840,7 +840,7 @@ def _validate(
             continue
         if not _only_old_partial_index_surplus(conn, table, messages, backup_path):
             raise MigrationError(
-                f"integrity_check({table}) failed after migration: {messages[0]}"
+                f"integrity_check({table}) failed after migration: {'; '.join(messages[:5])}"
             )
         log.warning(
             "Migration kept surplus entries that predate it in %d partial index(es) of %s"
