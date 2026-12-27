@@ -221,3 +221,82 @@ async def test_a_stop_on_an_earlier_input_does_not_call_the_senders_own_undelive
     assert isinstance(result, InboxQueuedInput) and result.receipt.message_id == "mine"
     assert _state(main_db, "earlier") == "cancelled"
     assert _state(main_db, "mine") == "queued"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_a_pending_model_switch_still_tells_the_sender(main_db, first_check):
+    """A pending switch, not the send itself, runs the sender's message; the sender is told all the same."""
+    import ws as ws_mod
+    from infra.model_switches import request_switch
+
+    request_switch("main-1", "claude-code/sonnet", operation_id="switch-1", requested_at="t1", user_id="steve")
+    call = _send_as_agent(main_db)
+    session, _ = await _stop_in_check(
+        first_check, "main-1", lambda turn_id: ws_mod._handle_stop(USER, "main-1", turn_id),
+    )
+    await asyncio.wait({call}, timeout=HANG_GUARD)
+
+    assert not call.cancelled(), "Stop on the recipient ended its sender's tool call as cancelled"
+    assert call.result().startswith(NOT_DELIVERED)
+    await _assert_stopped_unwritten(main_db, "main-1", session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driven_by, ending", [
+    ("switch", "stopped"), ("limit", "stopped"), ("failed_prefix", "stopped"),
+    ("switch", "taken_back"), ("limit", "taken_back"),
+])
+async def test_only_a_stopped_turn_turns_a_queued_answer_into_not_delivered(
+    main_db, monkeypatch, driven_by, ending,
+):
+    """Whatever drives the message, its own row decides; one the person took back never had a Turn to stop."""
+    from dataclasses import replace
+
+    from connections import harness_usage
+    from infra import send_service
+    from infra.input_admission import input_delivery
+    from infra.model_switches import request_switch
+    from infra.queued_input_settlement import cancel_queued_input
+    from infra.send_service import send_thread_input
+    from infra.send_types import InboxQueuedInput, StoppedBeforeWrite
+    from infra.thread_input_types import FailedInputBatch
+
+    async def drive(thread_id):
+        if ending == "taken_back":
+            [revision] = main_db.execute("SELECT delivery_revision FROM messages WHERE id='mine'").fetchone()
+            cancel_queued_input(thread_id, "mine", revision=revision, db=main_db)
+        else:
+            main_db.execute(
+                "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch) "
+                "VALUES ('stopped-turn',?,0,'claude-code/sonnet','cancelled','t2','t3','boot')", (thread_id,))
+            main_db.execute(
+                "UPDATE messages SET delivery_state='cancelled',write_outcome='proved_no_write',"
+                "active_turn_id='stopped-turn' WHERE id='mine'")
+        main_db.commit()
+
+    monkeypatch.setattr("thread.model_pending.drive_pending_model_switch", drive)
+    if driven_by == "limit":
+        from vendor_account_fixtures import default_receipt
+
+        harness_usage.record_limited(provider="claude-code", reason="weekly", resets_at=None, source="test",
+                                     db=main_db, receipt=default_receipt("claude-code", db=main_db))
+    else:
+        request_switch("main-1", "claude-code/sonnet", operation_id="switch-1", requested_at="t1", user_id="steve")
+    if driven_by == "failed_prefix":
+        admit = send_service.admit_prepared_input
+        _queue(main_db, "main-1", "earlier")
+
+        async def admit_behind_a_failure(*args, **kwargs):
+            failed = FailedInputBatch("main-1", ("earlier",), "plan admission failed")
+            return replace(await admit(*args, **kwargs), batch=failed)
+
+        monkeypatch.setattr(send_service, "admit_prepared_input", admit_behind_a_failure)
+    row = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
+    send = send_thread_input("main-1", row, "mine", input_id="mine", native_mode="event")
+
+    if ending == "stopped":
+        with pytest.raises(StoppedBeforeWrite):
+            await send
+    else:
+        assert isinstance(await send, InboxQueuedInput)
+    assert input_delivery("mine", db=main_db)[0] == "cancelled"

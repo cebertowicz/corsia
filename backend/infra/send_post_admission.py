@@ -9,7 +9,7 @@ from collections.abc import Awaitable
 from typing import Callable
 
 from infra.db_async import run_in_db
-from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected
+from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected, StoppedBeforeWrite
 from infra.thread_input_types import HeldAdmission
 from infra.thread_driver import InputAdmission
 from llm.resolution import ExecutionTarget
@@ -87,12 +87,12 @@ async def request_boundary_for_admission(
     await send_service.request_safe_boundary(admission.accepted.thread_id, target.harness)
 
 
-async def undelivered(admission: InputAdmission) -> bool:
-    """Whether this accepted input itself ended without delivery, by its stored state."""
-    from infra.input_admission import input_delivery
+async def raise_if_stopped(admission: InputAdmission) -> None:
+    """Raise the sender's answer if a Stop ended this input's own Turn unwritten, whoever drove that Turn."""
+    from infra.input_admission import stopped_with_its_turn
 
-    state, _error = await run_in_db(input_delivery, admission.accepted.message_id)
-    return state in {"failed", "cancelled"}
+    if await run_in_db(stopped_with_its_turn, admission.accepted.message_id):
+        raise StoppedBeforeWrite
 
 
 async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> None:

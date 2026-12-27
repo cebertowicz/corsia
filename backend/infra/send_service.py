@@ -14,10 +14,10 @@ from infra.send_post_admission import (
     fail_unrun_claim,
     publish_accepted_admission,
     publish_projection,
+    raise_if_stopped,
     request_boundary_for_admission,
     resolve_claimed_target,
     target_for as _target_for,
-    undelivered,
 )
 from infra.send_types import InboxQueuedInput, SendRejected, SendResult, StoppedBeforeWrite
 from infra.input_preparation import admit_prepared_input
@@ -169,6 +169,7 @@ async def _raise_if_committed_failure(admission: InputAdmission) -> str | None:
                 },
                 input_undeliverable=True,
             )
+        await raise_if_stopped(admission)
         from infra.input_admission import input_delivery
 
         state, error = await run_in_db(
@@ -278,9 +279,7 @@ async def _deliver_admission(
             after_persist_before_dispatch=after_persist_before_dispatch,
         )
     except StoppedBeforeWrite:
-        if await undelivered(admission):
-            raise
-        return queued  # the stopped Turn ran earlier inputs; this one is still queued or already ran
+        return queued  # perhaps only earlier inputs' Turn: send_thread_input asks this input's own row
 
 
 @_drain_admitted
@@ -352,7 +351,7 @@ async def send_thread_input(
         raise SendRejected(400, str(exc), metadata=cause) from exc
     from jobs.corrections_recording import notify_if_owner  # best effort; never fails the send
     notify_if_owner(admission.accepted, role=role, content=text, metadata=metadata)
-    return await _deliver_admission(
+    result = await _deliver_admission(
         admission, thread_row,
         delivery_intent=delivery_intent,
         target=target, user=user, ws=ws,
@@ -362,6 +361,9 @@ async def send_thread_input(
         broadcast_exclude_ws=broadcast_exclude_ws,
         on_admitted=on_admitted, human_origin=human_origin,
     )
+    if isinstance(result, InboxQueuedInput):  # a switch or a limit may have run this input's Turn instead
+        await raise_if_stopped(admission)
+    return result
 
 
 def _accepted_text(
