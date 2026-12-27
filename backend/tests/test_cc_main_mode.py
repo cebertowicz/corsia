@@ -975,6 +975,15 @@ def _track_resume_verdict_wait(monkeypatch) -> asyncio.Event:
     return entered
 
 
+async def _set_or_ceiling(event: asyncio.Event) -> None:
+    """Hold a session's reader until ``event``, or 15 s if the launch failed before setting it.
+
+    Teardown waits for the reader, so an unbounded wait here would hang the whole run.
+    """
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(event.wait(), 15)
+
+
 class TestLoudFailure:
     @pytest.mark.parametrize(
         "fake_claude_fixture",
@@ -1759,7 +1768,7 @@ class TestLoudFailure:
         async def read_once_bound(session):
             # A refusal read any earlier can land in the replacement check, which
             # starts a second process and leaves the Turn running (#5379).
-            await bound.wait()
+            await _set_or_ceiling(bound)
             await original_read(session)
 
         monkeypatch.setattr(CCStreamSession, "_read_loop", read_once_bound)
@@ -1855,7 +1864,7 @@ class TestLoudFailure:
 
         async def read_once_feeding(session):
             # A refusal read any earlier can land in the replacement check: the test below.
-            await feeding.wait()
+            await _set_or_ceiling(feeding)
             await original_read(session)
 
         async def feed_after_exit(session, *args, **kwargs):
@@ -1922,7 +1931,7 @@ class TestLoudFailure:
 
         async def read_in_order(session):
             launched.append(session)
-            await (reading if session is launched[0] else feeding).wait()
+            await _set_or_ceiling(reading if session is launched[0] else feeding)
             await original_loop(session)
 
         def read_until_refused(*args):
