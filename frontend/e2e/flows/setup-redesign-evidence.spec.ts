@@ -113,7 +113,9 @@ async function serve(page: Page, fixture: Fixture) {
 			(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: async () => screen === 'protected' ? { state: 'ready', path: '~/Documents', folder_warning: { kind: 'personal_folder', folder: 'Documents' } } : { state: 'unwritable', path: '/Volumes/Archive/CORSIA', reason: 'read-only' } };
 		}
 	}, { screen: fixture.screen });
-	await page.route((url) => url.pathname.startsWith('/api/'), async (route: Route) => {
+	// A pattern, not a function: with a function, every one of a page's 1,500 or so file requests goes through this process,
+	// and each page in the run loads slower than the last.
+	await page.route(/^https?:\/\/[^/]+\/api\//, async (route: Route) => {
 		const url = new URL(route.request().url()), path = url.pathname, method = route.request().method();
 		let json: unknown = {};
 		if (path === '/api/auth/status') json = { has_users: false };
