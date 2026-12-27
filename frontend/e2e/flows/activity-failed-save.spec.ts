@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { allowSaves, backToList, chatWithItem, isPhone, openActivity, openChat, refuse, row, size, TYPED, typeInItem } from '../support/activityItems';
 import { loginByUrl } from '../support/corsia';
@@ -14,6 +14,20 @@ test.afterEach(allowSaves);
 const frame = async (page: Page, name: string) => {
 	if (process.env.ACTIVITY_OUT) await page.screenshot({ path: `${process.env.ACTIVITY_OUT}/unsaved-${name}-${size().width}.png`, animations: 'disabled' });
 };
+
+/** The tab's whole name and its close button are inside the tab row, clear of the fade at an end that has more to scroll to. */
+const expectReadable = (tab: Locator) => expect.poll(() => tab.evaluate((el) => {
+	const row = el.closest('.tabs')!;
+	const box = row.getBoundingClientRect();
+	const probe = row.appendChild(document.createElement('i'));
+	probe.style.cssText = 'position: absolute; width: var(--edge)';
+	const fade = probe.getBoundingClientRect().width;
+	probe.remove();
+	const start = box.left + (row.classList.contains('start-hidden') ? fade : 0);
+	const end = box.right - (row.classList.contains('end-hidden') ? fade : 0);
+	const short = [start - el.querySelector('.tab-title')!.getBoundingClientRect().left, el.querySelector('.tab-close')!.getBoundingClientRect().right - end];
+	return fade > 0 && short.every((by) => by <= 0.5) ? 'readable' : `fade ${fade}, short by ${short.map(Math.round).join(' and ')}`;
+})).toBe('readable');
 
 /** Holds back each save, and what follows it for the same document, as a slow server would. */
 async function slowSaves(page: Page) {
@@ -104,8 +118,8 @@ for (const names of ['short', 'long'] as const) test(`a document whose save was 
 		const order = await tabs.locator('.tab-close').evaluateAll((all) => all.map((one) => one.getAttribute('aria-label')));
 		expect(order).toEqual([own, left, next].map((doc) => `Close ${doc.name.split('/').pop()}`));
 		await expect(listed(next)).toBeInViewport({ ratio: 0.99 });
-		// Inside the row, not only in the page: the row scrolls. Two long names don't fit side by side.
-		if (names === 'short') await expect(listed(left)).toBeInViewport({ ratio: 0.99 });
+		// Two long names don't fit side by side.
+		if (names === 'short') await expectReadable(listed(left));
 	}
 	await expect(text).toContainText(next.body);
 	await frame(page, `${names}-listed`);
@@ -164,7 +178,7 @@ test('a save refused after the next item is drawn lists its document without mov
 		note();
 	});
 	saves.release();
-	await expect(tab(left)).toBeInViewport({ ratio: 0.99 });
+	await expectReadable(tab(left));
 	await expect(tab(next)).toBeInViewport({ ratio: 0.99 });
 	await settled(page);
 	const drawnAt = await page.evaluate(() => (window as unknown as { drawnAt: number[] }).drawnAt);
