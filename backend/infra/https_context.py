@@ -50,7 +50,8 @@ def git_settings(repo: Path, remote: str | None = None, env: Mapping[str, str] |
 
     Empty, so git decides as it always did, when the address isn't https or the person has chosen a list
     for git themselves: in the environment, or in any config git reads for that address. No ``remote``
-    means the one a plain ``git pull`` would use. Contacts nothing.
+    means the one a plain ``git pull`` would use. Anything but a remote, such as a branch that follows it
+    in the command, also comes back empty, with no error. Contacts nothing.
     """
     env = os.environ if env is None else env
     trusted = _in_place_of_macos_list()

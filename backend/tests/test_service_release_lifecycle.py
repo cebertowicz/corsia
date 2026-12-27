@@ -50,7 +50,7 @@ prepare_redeploy_locked "$CHECKOUT" "$GIT_DIR"
 @pytest.mark.parametrize(
     ("failure", "expected_status"),
     [
-        ("redeploy_git_settings", 41),
+        ("redeploy_git_settings", 1),
         ("git pull", 41),
         ("redeploy_sync_python_dependencies", 42),
         ("redeploy_build", 42),

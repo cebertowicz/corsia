@@ -1110,8 +1110,9 @@ prepare_redeploy_locked() {
         return "$UPDATE_PREPARE_AWAITING_RESTART"
     fi
     if ! git_settings="$(redeploy_git_settings "$checkout")"; then
+        # Not fetch-failed: no download was tried. 1 is reported as "Couldn't prepare the update".
         fail "Redeploy refused: $PYTHON could not read the certificate settings for the pull — checkout left untouched"
-        return "$UPDATE_PREPARE_FETCH_FAILED"
+        return 1
     fi
     echo "  Pulling --ff-only ($branch) in $checkout ..."
     if ! pull_output="$(
