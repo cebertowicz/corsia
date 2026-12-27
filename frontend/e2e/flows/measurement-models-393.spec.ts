@@ -76,6 +76,13 @@ async function expectCosts(item: import('@playwright/test').Locator, pair: (type
 }
 const FIRST_SHARE = `${(TOKEN_SHARES[0].share_of_tokens * 100).toFixed(1)}%`;
 
+/** Cost with nothing recorded and its weeks comparable. The Models table shows a cost change only once Cost has answered that they are. */
+const COST = {
+	definition_version: 1, series: [], latest: null, previous: null, marks: [], not_compared: null,
+	coverage: { priced_records: 0, usage_records: 0 }, not_api_priced_records: 0, excluded: [],
+	actual: { subscription_records: 0, unknown_charge_records: 0, external_unset_records: 0, direct_api_dollars: 0, complete: true, workspace_subscription: null },
+};
+
 type ModelsOutcome = 'rows' | 'none' | 'fail-once' | keyof typeof SIZED;
 /** Every priced model with tasks in the first `count` size classes; with `atLeast`, the first one's figures all carry that prefix. */
 function sized(count: number, atLeast = false) {
@@ -93,6 +100,10 @@ function serveModels(mode: ModelsOutcome) {
 			const url = new URL(route.request().url());
 			if (url.pathname.endsWith('/agents')) {
 				await route.fulfill({ json: agentsBody(project, agentId, agentName, url) });
+				return;
+			}
+			if (url.pathname.endsWith('/cost')) {
+				await route.fulfill({ json: COST });
 				return;
 			}
 			if (url.pathname.endsWith('/models')) {
