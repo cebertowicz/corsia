@@ -226,6 +226,17 @@ def test_a_repository_cannot_choose_the_keychain(shipped, clone_from):
     given = https_context.git_settings(clone, "origin")
     _git(clone, "config", "http.sslBackend", "secure-transport")
     assert given and https_context.git_settings(clone, "origin") == given
+    _git(clone, "config", "--unset", "http.sslBackend")
+    _git(clone, "config", "http.userAgent", "x\nglobal\thttp.sslbackend secure-transport")
+    assert https_context.git_settings(clone, "origin") == given
+
+
+def test_a_setting_that_is_not_utf_8_changes_nothing(shipped, clone_from, tmp_path, monkeypatch):
+    clone = clone_from(shipped)
+    (tmp_path / "home" / ".gitconfig").write_bytes(b"[http]\n\tuserAgent = caf\xe9\n")
+    assert _update_check(clone, tmp_path, monkeypatch)
+    _git(clone, "config", "--global", "http.sslBackend", "secure-transport")
+    assert https_context.git_settings(clone, "origin") == {}
 
 
 @pytest.mark.parametrize("name", ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH"])

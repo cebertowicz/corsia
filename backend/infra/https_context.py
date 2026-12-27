@@ -72,15 +72,18 @@ def git_settings(repo: Path, remote: str | None = None, env: Mapping[str, str] |
 
     def ask(*args: str) -> str:
         # An error git has here, it has again in the command that follows, which reports it.
-        return subprocess.run(git_argv(*args), cwd=repo, env=env, capture_output=True, text=True).stdout
+        answer = subprocess.run(git_argv(*args), cwd=repo, env=env, capture_output=True).stdout
+        return os.fsdecode(answer)  # git's settings can hold bytes that aren't text
 
     address = ask("ls-remote", "--get-url", *([remote] if remote else [])).strip()
     if not address.lower().startswith("https:"):
         return {}
-    for line in ask("config", "--show-scope", "--get-urlmatch", "http", address).lower().splitlines():
-        scope, _, setting = line.rpartition("\t")
-        if setting.startswith(("http.sslcainfo", "http.sslcapath")):
+    # A zero byte after each scope and each setting: a value can hold a line break, never a zero byte.
+    fields = ask("config", "-z", "--show-scope", "--get-urlmatch", "http", address).lower().split("\0")
+    for scope, setting in zip(fields[::2], fields[1::2]):
+        name, _, value = setting.partition("\n")
+        if name in ("http.sslcainfo", "http.sslcapath"):
             return {}
-        if setting == f"http.sslbackend {_KEYCHAIN}" and scope in ("system", "global", "command"):
+        if name == "http.sslbackend" and value == _KEYCHAIN and scope in ("system", "global", "command"):
             return {}
     return {"GIT_SSL_CAINFO": trusted["SSL_CERT_FILE"], "GIT_SSL_CAPATH": trusted["SSL_CERT_DIR"], **_ONLY_THE_LIST}
