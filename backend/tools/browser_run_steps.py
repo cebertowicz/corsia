@@ -124,8 +124,9 @@ class BrowserRunStepsTool(Tool):
     description = (
         "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard "
         "result so you can resume at that step. If the browser fails partway, `steps` lists what ran and `step` is the "
-        "one to go on from; `may_have_run` means that step may already have run, so don't repeat a click that creates "
-        "or sends something until you know it didn't."
+        "one to go on from; `may_have_run` means that step may already have run. If it is a click that creates or "
+        "sends something, don't repeat it and don't look at the page to find out: call again with `start_at` set to "
+        "the step after it."
     )
     parameters = {
         "type": "object",
