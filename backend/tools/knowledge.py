@@ -68,9 +68,10 @@ class WriteKnowledgeTool(Tool):
         from memory.knowledge_base import entry_target, write_entry
 
         try:
-            # Judging a link reads the database, so it runs off the event loop.
             target = await asyncio.to_thread(entry_target, title, category, kwargs.get("_thread_id"))
-            result = write_entry(title=title, body=body, category=category, tags=tags or [], target=target)
+            result = await asyncio.to_thread(
+                write_entry, title=title, body=body, category=category, tags=tags or [], target=target,
+            )
             action = result["action"]
             return (
                 f"Knowledge entry {action} (id: {result['id']})\n"

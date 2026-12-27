@@ -20,6 +20,7 @@ from prompts.plan_tools import (
     CLOSE_NEXT_DESCRIPTION, DECISION_DESCRIPTION, USER_TASKS_DESCRIPTION,
 )
 from tools.base import Tool
+from tools.delegation import read_context
 from tools.plan_read_events import emit_read
 from tools.plan_schemas import (
     READ_PARAMS, THREAD_PARAM, decision_schema, published, update_schema,
@@ -127,7 +128,7 @@ def _current_operation(thread_id, actor_row, ensure, read: dict, reader):
 async def _execute_current(kwargs: dict[str, Any], *, ensure: bool) -> str:
     """Read or ensure the plan bound to the current execution actor."""
 
-    context = _require_context(kwargs)
+    context = await read_context(kwargs, _require_context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
@@ -300,7 +301,7 @@ class PlanDecisionTool(_OperationTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Apply one authorized decision operation and return its projection."""
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor_row = context
@@ -360,7 +361,7 @@ class PlanUpdateTool(_OperationTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Apply one authorized plan mutation and return its durable projection."""
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor_row = context
