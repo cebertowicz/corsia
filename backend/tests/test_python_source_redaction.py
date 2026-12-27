@@ -311,11 +311,11 @@ def _assert_falsification_property(content: str, safe: str) -> None:
     run_ends, shifts = [0], [0]
     cursor = 0
     for run in re.finditer(b"\x01+", redacted):
-        marker = _marker_run(content[run.start():run.end()])
-        expected += [content[cursor:run.start()], marker]
+        covered = _marker_run(content[run.start():run.end()])
+        expected += [content[cursor:run.start()], covered]
         cursor = run.end()
         run_ends.append(cursor)
-        shifts.append(shifts[-1] + len(marker) - len(run.group()))
+        shifts.append(shifts[-1] + len(covered) - len(run.group()))
     expected.append(content[cursor:])
     assert safe == "".join(expected)
     # (c) re-scanning the output finds nothing outside kept code or a marker.
