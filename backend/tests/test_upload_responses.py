@@ -17,7 +17,7 @@ MOV = b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  " + b"\x00" * 16
 WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 32
 # MP4-family labels that phones, cameras, Apple's apps and streaming tools write, beyond the ones an agent reads as video.
 PLAYED_LABELS = (
-    "iso7 iso8 iso9 isoa isob isoc isod avc3 hvc1 hev1 av01 dby1 mmp4 mp71 cmf2 cmfc cmff cmfs msdh "
+    "iso7 iso8 iso9 isoa isob isoc isod avc3 hvc1 hev1 av01 dby1 mmp4 mp71 cmf2 cmfc "
     "3gp4 3gp5 3gp6 3gp7 3gp8 3gp9 3g2a 3g2b 3g2c "
     "M4V_ M4VH M4VP F4V_ f4v_ CAEP caqv LCAG MFSM MSNV NDSC XAVC XFVC niko pana senv"
 ).split()
