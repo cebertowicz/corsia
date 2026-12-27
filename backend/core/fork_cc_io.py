@@ -18,8 +18,6 @@ from infra.db_async import run_in_db
 from infra.provider_usage import from_anthropic, unmeasured_ledger_row
 
 _PROCESS_EXIT_TIMEOUT = 5.0
-_STDERR_END_TIMEOUT = 1.0  # a child of the ended process can hold its stderr open
-_LOGGED_STDERR_BYTES = 2_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,12 +178,12 @@ async def _read_stderr(process, errors: bytearray) -> None:
 
 async def _log_refusal(process, request, refusal, input_note, stderr: asyncio.Task, errors: bytearray) -> None:
     """Log an ended process's exit code and stderr, which the refusal a person reads leaves out."""
-    await asyncio.wait({stderr}, timeout=_STDERR_END_TIMEOUT)
+    # The limit any output has after the exit: a child of the process can hold its stderr open.
+    await asyncio.wait({stderr}, timeout=_PROCESS_EXIT_TIMEOUT)
     logger.warning(
-        "fork.refused thread={} fork={} source={} exit_code={} {} reason={} stderr={!r}",
+        "fork.refused thread={} fork={} source={} exit_code={} input={!r} reason={!r} stderr={!r}",
         request.thread_id, request.fork_id, "cold" if request.warm_source is None else "warm",
-        process.returncode, input_note, refusal,
-        errors[-_LOGGED_STDERR_BYTES:].decode("utf-8", "replace").strip(),
+        process.returncode, input_note, str(refusal), errors.decode("utf-8", "replace").strip(),
     )
 
 
