@@ -13,6 +13,7 @@ def db():
         CREATE TABLE doc_comment_snapshots (id INTEGER PRIMARY KEY, digest BLOB NOT NULL, text BLOB NOT NULL);
         CREATE INDEX snapshots_digest ON doc_comment_snapshots(digest);
         CREATE TABLE doc_comments (id TEXT PRIMARY KEY, snapshot_id INTEGER REFERENCES doc_comment_snapshots(id));
+        CREATE TABLE doc_comment_typed_places (comment_id TEXT PRIMARY KEY, snapshot_id INTEGER);
     ''')
     yield connection
     connection.close()

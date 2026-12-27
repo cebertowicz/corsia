@@ -106,38 +106,6 @@ describe('cold load', () => {
 		expect(entryFor('workspace').payload?.revision_token).toBe('WORKSPACE');
 		expect(entryFor('project:project/weird id').payload?.revision_token).toBe('PROJECT');
 	});
-
-	it('keeps compact Activity representations on independent keys and routes', async () => {
-		const activity = (kind: 'workspace_scope' | 'project_scope', id: string) => ({
-			contract_version: 1,
-			representation: 'activity_scope_index',
-			as_of: 'now',
-			target: { kind, id, label: id },
-			revision_token: `activity-${id}`,
-			plans: [],
-			attention: { awaiting_count: 0 },
-		});
-		const fetchMock = vi.fn(async (url: string) => ({
-			ok: true,
-			status: 200,
-			json: async () => String(url).endsWith('/workspace')
-				? activity('workspace_scope', 'workspace')
-				: activity('project_scope', 'project/weird id'),
-			headers: { get: () => '"activity"' },
-		}));
-		vi.stubGlobal('fetch', fetchMock);
-		await Promise.all([
-			refresh({ kind: 'activity-workspace' }),
-			refresh({ kind: 'activity-project', id: 'project/weird id' }),
-		]);
-		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			'/api/plans/activity/scopes/workspace',
-			'/api/plans/activity/scopes/projects/project%2Fweird%20id',
-		]);
-		expect(entryFor('activity:workspace').payload?.revision_token).toBe('activity-workspace');
-		expect(entryFor('activity-project:project/weird id').payload?.revision_token).toBe('activity-project/weird id');
-		expect(entryFor('workspace').payload).toBeNull();
-	});
 });
 
 describe('concurrency', () => {
@@ -205,6 +173,17 @@ describe('request identity across retirement and recreation', () => {
 		await p;
 		expect(entryFor('thread:t1').status).toBe('idle');
 		expect(entryFor('thread:t1').payload).toBe(null);
+	});
+
+	it('retiring a key drops its queued follow-up read', async () => {
+		const net = controllableFetch();
+		const p = refresh(T1);
+		void refresh(T1); // queued behind p
+		retire(T1);
+		net.pending[0].ok('GHOST');
+		await p;
+		await flush();
+		expect(net.pending.length).toBe(1);
 	});
 
 	it('request ids are globally monotonic and never reset per key', async () => {

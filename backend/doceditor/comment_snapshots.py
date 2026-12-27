@@ -193,7 +193,8 @@ def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
         if snapshot_id is not None:
             count += db.execute(
                 "DELETE FROM doc_comment_snapshots WHERE id=? AND NOT EXISTS "
-                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id)",
+                "(SELECT 1 FROM doc_comments WHERE snapshot_id=doc_comment_snapshots.id) AND NOT EXISTS "
+                "(SELECT 1 FROM doc_comment_typed_places WHERE snapshot_id=doc_comment_snapshots.id)",
                 (snapshot_id,),
             ).rowcount
     return count
