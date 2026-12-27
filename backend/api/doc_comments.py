@@ -43,7 +43,7 @@ from doceditor.comment_actions import (
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
-from infra.auth import authenticate_async
+from infra.auth import RequestToken, authenticate_async
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
@@ -58,7 +58,7 @@ router = APIRouter(prefix="/api", tags=["doc-comments"])
 
 @router.get("/artifacts/{artifact_id}/comments")
 async def list_comments(
-    artifact_id: str, token: str,
+    artifact_id: str, token: RequestToken,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
     user = await authenticate_async(token)

@@ -15,7 +15,7 @@ from infra.queries import get_thread_for_user
 from infra.tool_result_errors import ToolResultText
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_target import resolve_doc_target as _resolve_doc_target
 
 
@@ -146,7 +146,7 @@ class DocumentOpenTool(Tool):
         })
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context

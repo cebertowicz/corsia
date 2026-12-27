@@ -354,7 +354,7 @@ def _stopped_following(model: LocalModel | None, events: list[str]) -> dict:
 
 async def cancel_local_setup() -> dict:
     """Cancel exactly the owned download task and publish cancellation once."""
-    from llm.providers.omlx_endpoints import admin_request
+    from llm.providers.omlx_endpoints import admin_request, path_name
 
     task = _flight.task
     if task is None or task.done():
@@ -363,7 +363,7 @@ async def cancel_local_setup() -> dict:
     task_id = operation.task_id if operation else None
     if task_id and _flight.server_id:
         response = await admin_request(
-            {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{task_id}", timeout=15.0,
+            {"server_id": _flight.server_id}, "POST", f"/hf/cancel/{path_name(task_id)}", timeout=15.0,
         )
         if response.status_code not in (200, 202, 204, 404, 409):
             raise RuntimeError(f"oMLX could not cancel the model download (HTTP {response.status_code}).")

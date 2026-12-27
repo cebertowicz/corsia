@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.host_path_policy import ordinary_host_path_denial
-from tools.host_path_resolution import canonical
+from tools.host_path_resolution import canonical, containment_key
 
 
 def forbidden_path(value: Any, *, for_write: bool) -> bool:
@@ -18,10 +18,11 @@ def forbidden_path(value: Any, *, for_write: bool) -> bool:
             path = canonical(Path(item))
             if ordinary_host_path_denial(path, for_write=for_write):
                 return True
-            if path.name.startswith(".env") or path.suffix in {".pem", ".key", ".p12"}:
+            folded = Path(containment_key(path))
+            if folded.name.startswith(".env") or folded.suffix in {".pem", ".key", ".p12"}:
                 return True
             if for_write and (
-                {".corsia", "context"}.issubset(path.parts) or {".corsia", "skills"}.issubset(path.parts)
+                {".corsia", "context"}.issubset(folded.parts) or {".corsia", "skills"}.issubset(folded.parts)
             ):
                 return True
         if forbidden_path(item, for_write=for_write):

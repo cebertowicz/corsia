@@ -29,10 +29,12 @@ export interface WeeklyWorkflow {
 }
 export interface MeasureValue { numerator: number | null; n: number; value: number | null }
 export interface WorkflowVersion { id: string; label: string; started: string; runs: number; measures: Record<Measure, MeasureValue> }
+/** `viewer` marks the person looking, whom the read calls "the user" for its agent readers. */
+export interface WorkflowOwner { id: string; label: string; viewer?: boolean }
 export interface WorkflowEntry {
   ref: string;
   name: string | null;
-  owner: { id: string; label: string | null } | null;
+  owner: WorkflowOwner | null;
   runs: WorkflowRun[];
   history: WorkflowRun[];
   weekly: WeeklyWorkflow[];
@@ -48,7 +50,7 @@ export interface WorkflowEntry {
 export interface WorkflowRow {
   ref: string;
   name: string | null;
-  owner: { id: string; label: string | null } | null;
+  owner: WorkflowOwner | null;
   /** Runs that started in the window. */
   runs: number;
   /** The scope's judged runs from the first. */
@@ -93,6 +95,8 @@ export const caughtText: Record<NonNullable<WorkflowRun['caught']>, string> = {
 };
 export const dayName = (value: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
 export const agentName = (run: WorkflowRun) => run.agent?.label ?? '—';
+/** The table's Owner cell; a dash only when no owner is recorded. */
+export const ownerName = (owner: WorkflowOwner | null) => owner?.viewer ? 'You' : owner?.label ?? '—';
 export const workflowName = (entry: { ref: string; name: string | null }) => entry.name ?? entry.ref;
 export function value<M extends Measure>(measures: Record<M, MeasureValue>, measure: M): number | null {
   const result = measures[measure].value;
