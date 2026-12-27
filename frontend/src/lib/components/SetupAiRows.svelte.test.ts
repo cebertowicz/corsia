@@ -40,7 +40,7 @@ describe('setup row progress', () => {
 });
 
 describe('setup row after a press', () => {
-	const failed: AiRow = { key: 'omlx', name: 'Local model', meta: 'Downloading 42%', detail: 'It failed.', error: true, reference: '7K3M9Q', toggle: { on: true, run: () => undefined } };
+	const failed: AiRow = { key: 'omlx', name: 'Local model', meta: 'Downloading 42%', detail: 'It failed.', error: true, metaIsStatus: true, reference: '7K3M9Q', toggle: { on: true, run: () => undefined } };
 	const row = (host: HTMLElement) => host.querySelector('section[aria-label="Local model"]')!;
 	const button = (host: HTMLElement, label: string) => [...host.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label)!;
 	async function open(rows: AiRow[]) {
@@ -54,6 +54,32 @@ describe('setup row after a press', () => {
 		expect(host.querySelector('[role="alert"]')).toBeNull();
 		show([failed]);
 		expect(host.querySelector('[role="alert"]')?.textContent).toBe('It failed.');
+		await close();
+	});
+
+	it('announces the whole failure where the line under the name carries it', async () => {
+		const { host, show, close } = await open([{ key: 'codex', name: 'Codex', meta: 'Waiting for your sign-in…', busy: true }]);
+		const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent);
+		const quiet = host.querySelector('.row-meta');
+		expect(alerts()).toEqual([]);
+		show([{ key: 'codex', name: 'Codex', meta: 'Sign-in didn’t finish.', error: true, action }]);
+		expect(alerts()).toEqual(['Sign-in didn’t finish.']);
+		// A new element, not a role added to the line that was there.
+		expect(host.querySelector('[role="alert"]')).not.toBe(quiet);
+		show([{ key: 'omlx', name: 'Local model', meta: 'Close other apps, then press Retry.', detail: 'Not loaded: needs 12 GB', error: true }]);
+		expect(alerts()).toEqual(['Close other apps, then press Retry.', 'Not loaded: needs 12 GB']);
+		await close();
+	});
+
+	it('keeps a running download out of the announcement of a stop that failed', async () => {
+		const local = (percent: number) => setupLocalRow({ source: { source: 'omlx', name: 'Local model', state: 'needs_setup', local_state: 'downloading', download_percent: percent }, pick: null, eligible: true, downloading: true, ready: false, startError: '', cloudReady: true, stopFailed: {}, start: () => {}, stop: () => {}, check: () => {} });
+		const { host, show, close } = await open([local(42)]);
+		const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent);
+		const heard = alerts();
+		expect(heard).toEqual([expect.stringMatching(/^Couldn’t cancel/)]);
+		show([local(43)]);
+		expect(host.textContent).toContain('Downloading 43%');
+		expect(alerts()).toEqual(heard);
 		await close();
 	});
 

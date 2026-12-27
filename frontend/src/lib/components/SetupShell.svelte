@@ -271,12 +271,9 @@
 		.brand { top: calc(var(--space-8) + var(--space-7) + var(--space-2)); }
 		.body { margin-top: var(--space-3); padding-bottom: var(--space-2); }
 	}
-	/* Beside the rail there is no room for the note and the button on one line, so the note goes above it. */
-	@media (max-width: 48em) {
-		.primary-action { flex-direction: column; align-items: flex-end; }
-	}
 	@media (max-width: 40em) {
 		.rail { display: none; }
+		.primary-action { flex-direction: column; align-items: flex-end; }
 		.error-footer { flex-direction: column; align-items: stretch; gap: var(--space-3); }
 		.error-footer .primary-action { align-items: flex-start; }
 		.error-footer .primary-action :global(.btn.pill) { min-height: var(--touch-target); }
