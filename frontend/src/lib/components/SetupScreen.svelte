@@ -24,7 +24,7 @@
 	import { on } from '$lib/ws/events';
 	import { connect } from '$lib/ws';
 	import { checkSetupModels, hasReadySetupModel, setupModelWorks, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
-	import { readLocalRow, readPreauthLocal, withLocalRow } from '$lib/setupLocalSources';
+	import { readLocalRow, readPreauthLocal, withLocalOff, withLocalRow } from '$lib/setupLocalSources';
 	import { fetchSetupProgress, recordSetupProgress } from '$lib/setupProgress';
 	import { saveSetupReport, withReportAction, type SetupReportRow } from '$lib/setupReport';
 	import { createSetupClassifier, type ClassifierState } from '$lib/setupClassifier.svelte';
@@ -234,9 +234,9 @@
 		if (!current) return;
 		const stopped = await stopLocalServer().catch(() => ({ ok: false, ref: undefined }));
 		localOffFailed = stopped.ok ? undefined : { reference: stopped.ref };
+		// It did stop: known before the check, so a check that fails keeps it off.
+		if (stopped.ok) { sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
 		await refreshSources();
-		// It did stop, so a check that failed must not leave it reading Ready.
-		if (stopped.ok && sourceError) catalog = catalog.filter((row) => row.connection !== 'omlx');
 	}
 	async function connectToAnotherComputer() {
 		await stopLocal();

@@ -93,6 +93,8 @@ describe('SetupScreen stopping the local download', () => {
 	});
 });
 
+// The service reports a ready model with no download under way as `stopped`.
+const LOCAL_READY = { state: 'ready', local_state: 'stopped' };
 const CHECK_FAILED = 'CORSIA couldn’t check your model sources. Try again.';
 const localSwitch = () => row().querySelector<HTMLButtonElement>('button[aria-label="Local model"]')!;
 const start = () => Array.from(host.querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === 'Start using CORSIA')!;
@@ -127,7 +129,7 @@ describe('SetupScreen after a failed check of the model sources', () => {
 	});
 
 	it('says turning the ready local model off failed when nothing answers', async () => {
-		local = { ...local, state: 'ready', local_state: 'ready' };
+		local = { ...local, ...LOCAL_READY };
 		await checkAgain();
 		expect(row().textContent).toContain('Ready');
 		unreachable = true;
@@ -136,18 +138,20 @@ describe('SetupScreen after a failed check of the model sources', () => {
 		expect(row().textContent).toContain('Ready');
 	});
 
-	it('does not call the local model ready once it is off, when only the models could not be read', async () => {
-		local = { ...local, state: 'ready', local_state: 'ready' };
+	it('reads the local model as off once it is off, when only the models could not be read', async () => {
+		local = { ...local, ...LOCAL_READY };
 		await checkAgain();
-		local = { ...local, state: 'needs_setup', local_state: 'stopped' }; modelsFail = true;
+		local = { ...local, state: 'needs_setup', local_state: 'stopped', reason_code: 'not_running' }; modelsFail = true;
 		localSwitch().click(); await settle();
 		expect(host.textContent).toContain(CHECK_FAILED);
 		expect(row().textContent).not.toContain('Ready');
+		expect(row().textContent).toContain('Local model · Off');
+		expect(row().textContent).not.toContain('Download');
 		expect(codex()).toContain('Ready');
 	});
 
-	it('does not call the local model ready once it is off, when nothing answers after that', async () => {
-		local = { ...local, state: 'ready', local_state: 'ready' };
+	it('reads the local model as off once it is off, when nothing answers after that', async () => {
+		local = { ...local, ...LOCAL_READY };
 		await checkAgain();
 		const answer = vi.mocked(fetch).getMockImplementation()!;
 		vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -159,6 +163,8 @@ describe('SetupScreen after a failed check of the model sources', () => {
 		expect(unreachable).toBe(true);
 		expect(host.textContent).toContain(CHECK_FAILED);
 		expect(row().textContent).not.toContain('Ready');
+		expect(row().textContent).toContain('Local model · Off');
+		expect(row().textContent).not.toContain('Download');
 		expect(codex()).toContain('Ready');
 	});
 
