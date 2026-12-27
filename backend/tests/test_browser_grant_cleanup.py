@@ -91,6 +91,74 @@ async def test_failed_clear_closes_and_keeps_journal(tmp_path, monkeypatch, rese
     assert outcomes(reset_records) == ["clear_failed", "browser_closed"]
 
 
+def _two_browsers(profile):
+    """One browser on the saved profile and one on a copy of it, with an owner that runs both."""
+    saved, copy = runtime(profile), runtime(profile)
+    copy.record.profile, copy.record.copy_of, copy.chrome.endpoint = None, profile, "ws://copy"
+    copy.chrome.temporary_profile = f"{profile}-copy"
+    parent = owner(saved)
+    parent._sessions["copy"] = copy
+    return parent, saved, copy
+
+
+@pytest.mark.asyncio
+async def test_two_browsers_are_cleared_side_by_side(tmp_path, monkeypatch, reset_records):
+    """So the wait inside each clear is spent once: neither clear here goes on before the other has begun."""
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, _saved, _copy = _two_browsers(profile)
+    both = asyncio.Barrier(2)
+
+    async def clear(_endpoint, _site):
+        async with asyncio.timeout(5):  # one after another never meets
+            await both.wait()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    parent._close_one.assert_not_awaited()
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ["cleared"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("failing", ["ws://test", "ws://copy"])
+async def test_a_browser_whose_clear_fails_leaves_the_others_clear_to_finish(tmp_path, monkeypatch, reset_records, failing, confirmed):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, saved, copy = _two_browsers(profile)
+    failed = saved if failing == "ws://test" else copy
+    failed.leftover = not confirmed
+    cleared = []
+
+    async def clear(endpoint, _site):
+        if endpoint == failing:
+            raise ConnectionError
+        await asyncio.sleep(0.05)  # still under way when the other browser is closed
+        cleared.append(endpoint)
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert cleared == [({"ws://test", "ws://copy"} - {failing}).pop()]
+    parent._close_one.assert_awaited_once_with(failed)
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile) is not confirmed  # a browser not confirmed closed keeps agents out
+    assert outcomes(reset_records) == ["clear_failed"] + ["browser_closed"] * confirmed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_still", [{"saved"}, {"copy"}, set()], ids=["saved-open", "copy-open", "both-closed"])
+async def test_agents_stay_out_until_every_browser_whose_clear_failed_is_closed(tmp_path, monkeypatch, reset_records, open_still):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, saved, copy = _two_browsers(profile)
+    saved.leftover, copy.leftover = "saved" in open_still, "copy" in open_still
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", AsyncMock(side_effect=ConnectionError))
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert parent._close_one.await_count == 2
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile) is bool(open_still)
+    assert sorted(outcomes(reset_records)) == ["browser_closed"] * (2 - len(open_still)) + ["clear_failed"] * 2
+
+
 @pytest.mark.asyncio
 async def test_oversized_cookie_reply_retains_record_and_fence_when_close_unconfirmed(tmp_path, monkeypatch, reset_records):
     profile = str(tmp_path / "profile")

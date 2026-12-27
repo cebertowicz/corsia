@@ -83,4 +83,23 @@ describe('version history in the viewer', () => {
 		expect(restore()).toBeTruthy();
 		expect(restore()!.getAttribute('aria-disabled')).not.toBe('true');
 	});
+
+	it('shows the document first, then History once the version list answers for a file put back outside CORSIA', async () => {
+		let answer!: (value: Awaited<ReturnType<typeof fetchHistory>>) => void;
+		vi.mocked(fetchHistory).mockReset();
+		vi.mocked(fetchHistory).mockReturnValue(new Promise(resolve => { answer = resolve; }));
+		api.fetchContent.mockResolvedValue({ text: 'disk copy', writable: true, history: false, history_path: target.path, artifact: { id: 'artifact' }, freshness: null, live: false });
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(DocViewer, { target: host, props: { target } });
+		flushSync();
+		await vi.waitFor(() => expect(wire.frames.some(frame => frame.type === 'doc_open')).toBe(true));
+		emit('doc_opened', { type: 'doc_opened', request_id: wire.frames.findLast(frame => frame.type === 'doc_open')!.request_id, live: false });
+		await vi.waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(1));
+		await flush();
+		expect(host.querySelector('.cm-content')?.textContent).toContain('disk copy');
+		expect(host.querySelector('.history-tool')).toBeNull();
+		answer({ versions: [{ id: 'v0', author: 'Author', savedAt: '2026-11-03T16:02:00Z', reason: null }], truncated: false }); await flush();
+		expect(host.querySelector('.history-tool')).not.toBeNull();
+		expect(fetchHistory).toHaveBeenCalledTimes(1);
+	});
 });

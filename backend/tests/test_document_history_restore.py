@@ -8,7 +8,7 @@ import pytest
 from api import files
 from doceditor.document_save import DocumentSave, save_document_text
 from infra.database import get_db
-from tests.test_guidance_history import history_scope as history_scope, SKILL_BODY, _git, _save
+from tests.test_guidance_history import history_scope as history_scope, SKILL_BODY, _IDENTITY, _git, _save
 
 REASON = re.compile(r"Reason: Restored .+’s version of [A-Z][a-z]{2} \d{1,2}, \d{4} at \d{1,2}:\d{2} [AP]M \S+\.")
 
@@ -229,7 +229,7 @@ async def test_a_workspace_with_no_repository_of_its_own_is_history_off(skill, s
 
     assert list_versions(workspace, path.relative_to(workspace).as_posix()) == ([], False)
     # The open's own read asks no Git; the route decides history, off the database pool.
-    assert read_document(str(path), user_id, None, thread_id)["_recorded"] is True
+    assert read_document(str(path), user_id, None, thread_id)["_history"] is not None
     assert (await files.content("test", str(path), thread_id=thread_id))["history"] is False
     assert refusal(await restore(skill, first, sha(current))) == (409, "history_off")
     assert path.read_text() == current
@@ -299,9 +299,9 @@ def test_document_open_says_whether_the_file_is_recorded(history_scope):
     plain = workspace / '.threads' / thread_id / 'scratch' / 'notes.md'
     plain.parent.mkdir(parents=True)
     plain.write_text('notes')
-    assert read_document(str(path), user_id, None, thread_id)['_recorded'] is True
+    assert read_document(str(path), user_id, None, thread_id)['_history'] is not None
     # Opened with no thread, the tray file stays unregistered (a thread's open registers it, and records it).
-    assert read_document(str(plain), user_id, None, None)['_recorded'] is False
+    assert read_document(str(plain), user_id, None, None)['_history'] is None
 
 
 @pytest.mark.asyncio
@@ -311,6 +311,7 @@ async def test_document_open_asks_git_only_off_the_database_pool(skill, monkeypa
     from infra import db_async, document_history
 
     _workspace, thread_id, path, user_id = skill
+    await recorded(skill, SKILL_BODY + '\nRecorded.\n')
     asked = []
     monkeypatch.setattr(document_history, 'repository', lambda workspace: asked.append(workspace) or workspace)
     files_load.read_document(str(path), user_id, None, thread_id)
@@ -325,3 +326,73 @@ async def test_document_open_asks_git_only_off_the_database_pool(skill, monkeypa
     monkeypatch.setattr(files, 'run_off_db', counted)
     assert (await files.content('test', str(path), thread_id=thread_id))['history'] is True
     assert len(asked) == 1 and off_db == [document_history.history_offered]
+
+
+@pytest.fixture(params=['instruction file', 'document'])
+def either_kind(request, skill):
+    """The recorded skill, or an ordinary document of the same workspace."""
+    workspace, thread_id, path, user_id = skill
+    if request.param == 'document':
+        path = workspace / 'notes' / 'plan.md'
+        path.parent.mkdir()
+        path.write_text(SKILL_BODY)
+    return workspace, thread_id, path, user_id
+
+
+async def opened(skill) -> tuple[bool, str | None, int]:
+    """What the open says (a version in the latest state, the path versions are kept under) and how many the list holds."""
+    _workspace, thread_id, path, _user = skill
+    answer = await files.content('test', str(path), thread_id=thread_id)
+    listed = await files.document_history('test', str(path), thread_id=thread_id)
+    return answer['history'], answer['history_path'], len(listed['versions'])
+
+
+@pytest.mark.asyncio
+async def test_an_open_tells_a_recorded_file_with_no_version_yet_from_one_never_recorded(either_kind):
+    workspace, thread_id, path, user_id = either_kind
+    _git([*_IDENTITY, 'commit', '--allow-empty', '-qm', 'start'], cwd=workspace)
+    assert await opened(either_kind) == (False, str(path), 0)
+    await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
+    # The list holds the save as soon as the save is answered.
+    assert (await opened(either_kind))[2] >= 1
+    outside = workspace / '.threads' / thread_id / 'working' / 'draft.md'
+    outside.parent.mkdir(parents=True)
+    outside.write_text('Draft.\n')
+    assert await opened((workspace, None, outside, user_id)) == (False, None, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_file_put_back_outside_corsia_still_lists_its_earlier_versions(either_kind):
+    workspace, _thread, path, _user = either_kind
+    await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
+    _git(['rm', '-q', '--', str(path)], cwd=workspace)
+    _git([*_IDENTITY, 'commit', '-qm', 'removed'], cwd=workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(SKILL_BODY)
+    offered, kept_under, versions = await opened(either_kind)
+    # The quick look reads the latest state only, so the viewer asks the list, which has them.
+    assert (offered, kept_under) == (False, str(path)) and versions >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_file_opened_through_a_link_says_the_path_its_versions_are_kept_under(either_kind):
+    workspace, thread_id, path, user_id = either_kind
+    link = workspace / 'linked'
+    link.symlink_to(path.parent, target_is_directory=True)
+    # A live document names the same path when a write of it records a version.
+    assert (await opened((workspace, thread_id, link / path.name, user_id)))[1] == str(path)
+
+
+@pytest.mark.asyncio
+async def test_each_write_of_a_persons_accept_says_whether_it_recorded_a_version(either_kind, monkeypatch):
+    from api.doc_comments import _person_writer
+    from infra import guidance_git
+
+    workspace, _thread, path, user_id = either_kind
+    saved: dict = {}
+    write = _person_writer({'id': user_id}, saved)
+    first = await write(str(path), SKILL_BODY + '\nAccepted.\n', None, 'Accepted', None, None, ())
+    assert saved['version'] == first['version'] == _git(['rev-parse', 'HEAD'], cwd=workspace).strip()
+    monkeypatch.setattr(guidance_git, '_commit', lambda *_a, **_k: (_ for _ in ()).throw(guidance_git.GitFault('disk full')))
+    await write(str(path), SKILL_BODY + '\nAgain.\n', None, 'Accepted', None, None, ())
+    assert path.read_text().endswith('Again.\n') and saved['version'] is None

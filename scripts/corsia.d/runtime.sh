@@ -309,7 +309,7 @@ drain_operation_is_confirmed() {
     local drain_url="$1" operation_id="$2" status
     status="$(loopback_curl -sf --max-time 5 \
         "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" || return 1
-    printf '%s' "$status" | python3 -c 'import json,sys
+    printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("operation_id") != expected or payload.get("status") != "in_flight":
@@ -353,7 +353,7 @@ run_owned_restart_lifecycle() {
 
 parse_started_drain_operation() {
     local response="$1" requested_id="$2"
-    printf '%s' "$response" | python3 -c 'import json,sys
+    printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 requested_id = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != requested_id:
@@ -363,7 +363,7 @@ print(requested_id)' "$requested_id" 2>/dev/null
 
 parse_drain_refusal_detail() {
     local response="$1"
-    printf '%s' "$response" | python3 -c 'import json,sys
+    printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 payload = json.load(sys.stdin)
 detail = payload.get("detail")
 if (
@@ -380,7 +380,7 @@ print(detail)' 2>/dev/null
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
     status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
-    operation_id="$(printf '%s' "$status" | python3 -c 'import json,re,sys
+    operation_id="$(printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
     print("none")
@@ -402,7 +402,7 @@ print(operation_id)' 2>/dev/null)" || return 1
             return 1
         }
     local confirmed
-    if ! confirmed="$(printf '%s' "$response" | python3 -c 'import json,sys
+    if ! confirmed="$(printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != expected:
@@ -458,7 +458,7 @@ drain_and_wait() {
     if [ -z "$operation_id" ]; then
         local requested_id start_output start_response start_http_status start_refusal
         local returned_operation_id
-        operation_id="$(python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
+        operation_id="$("$PYTHON" -I -B -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
             || { warn "Could not create an exact drain operation id"; return 1; }
         requested_id="$operation_id"
         reason="$reason [corsia-operation:$requested_id]"
@@ -523,7 +523,7 @@ drain_and_wait() {
         local poll_status
         if ! poll_status=$(
             printf '%s' "$status" |
-                python3 -c 'import json,sys
+                "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 active_state = payload.get("active")
@@ -621,7 +621,7 @@ print(blocker)' "$operation_id" 2>/dev/null
             ready_response="${ready_output%$'\n'*}"
             if [ "$ready_http_status" = "409" ] \
                 && printf '%s' "$ready_response" |
-                    python3 -c 'import json,sys
+                    "$PYTHON" -I -B -c 'import json,sys
 if json.load(sys.stdin) != {"detail": "restart operation is not quiescent"}:
     raise ValueError("not the readiness race")' 2>/dev/null
             then
@@ -635,7 +635,7 @@ if json.load(sys.stdin) != {"detail": "restart operation is not quiescent"}:
                 return 1
             fi
             if ! printf '%s' "$ready_response" |
-                python3 -c 'import json,sys
+                "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != expected:
@@ -667,7 +667,7 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         return 1
     fi
     if ! hard_cap_forced=$(printf '%s' "$hard_cap_response" |
-        python3 -c 'import json,sys
+        "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if (
@@ -812,7 +812,7 @@ print_backend_status() {
     fi
     if ! identity=$(
         printf '%s' "$payload" |
-            python3 -c 'import json,sys
+            "$PYTHON" -I -B -c 'import json,sys
 payload = json.load(sys.stdin)
 backend = payload.get("backend") or {}
 frontend = payload.get("frontend") or {}

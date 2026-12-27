@@ -234,7 +234,8 @@ async def test_registry_strips_forged_review_scope_and_injects_only_trusted_scop
 
 
 @pytest.mark.asyncio
-async def test_registry_uses_only_trusted_reader_model(review_env):
+@pytest.mark.parametrize('comment_tool', ['doc_comments_list', 'doc_comment_create', 'doc_comment_update'])
+async def test_registry_uses_only_trusted_reader_model(review_env, comment_tool):
     from infra import state
     from test_tool_registry_identity import _CaptureTool
     from tools.registry import ToolRegistry
@@ -242,16 +243,16 @@ async def test_registry_uses_only_trusted_reader_model(review_env):
     class Listing(_CaptureTool):
         @property
         def name(self):
-            return 'doc_comments_list'
+            return comment_tool
 
     registry, tool = ToolRegistry(), Listing()
     registry.register(tool)
     token = state._current_thread_id.set('reviewer')
     try:
         forged = {'value': 'safe', '_reader_model': 'local/model'}
-        assert await registry.execute('doc_comments_list', forged, review_request_id='trusted',
+        assert await registry.execute(comment_tool, forged, review_request_id='trusted',
                                       reader_model='cloud/model') == 'ok'
-        assert await registry.execute('doc_comments_list', forged) == 'ok'
+        assert await registry.execute(comment_tool, forged) == 'ok'
     finally:
         state._current_thread_id.reset(token)
     assert tool.calls[0]['_reader_model'] == 'cloud/model'

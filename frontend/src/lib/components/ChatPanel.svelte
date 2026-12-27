@@ -39,6 +39,7 @@
 	import PlanDrawerControl from './plans/PlanDrawerControl.svelte';
 	import { isMobile } from '$lib/stores/viewport';
 	import { createPlanDestinations } from './chatPlanDestinations';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import {
 		createPager,
 		refreshPager,
@@ -59,7 +60,7 @@
 		artifactPaneOpen = false,
 	}: {
 		isDraggingOver?: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		/** The document whose own header Send is on screen, so this chat does not offer a second sender for it. */
 		visibleDocumentArtifactId?: string | null;
 		artifactPaneOpen?: boolean;
@@ -198,9 +199,9 @@
 	};
 	const loadRun = (stub: RunStub) => void loadRunRange(stub, runLoader);
 	const jumpToChatReply = useChatReplyJumper({
-		pager: () => pager, runs: () => focusRuns, loads: () => runLoads,
+		pager: () => pager, firstPageMissing: () => firstLoadPending || firstLoadFailed, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => transcriptGeneration,
+		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {
@@ -320,7 +321,7 @@
 			bind:userIsNearBottom
 			bind:ignoreScrollEvents
 			hideScrollFab
-			onOpenLightbox={(url) => onOpenLightbox(url)}
+			{onOpenLightbox}
 			{hasMoreMessages}
 			{loadingOlderMessages}
 			{olderLoadFailed}

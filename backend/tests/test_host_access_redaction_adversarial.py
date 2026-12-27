@@ -345,6 +345,39 @@ def test_short_u_literal_inside_a_substitution_is_refused(command: str) -> None:
     assert check_command_safety(command) is not None
 
 
+@pytest.mark.parametrize(
+    "ending",
+    ["authorization:", "authorization=", "Authorization: Bearer", "authorization: basic"],
+)
+def test_header_word_with_no_value_is_shown_once_and_accepted(ending: str) -> None:
+    from host_access.redaction import (
+        redact_shell_command,
+        validate_shell_command_descriptor,
+    )
+    from tools.shell_guard import check_command_safety
+
+    command = f"echo {ending}"
+    rendered = redact_shell_command(command)
+    assert rendered.tokens == tuple(command.split())
+    assert rendered.redactions == 0
+    validate_shell_command_descriptor(rendered.descriptor())
+    assert check_command_safety(command) is None
+
+
+@pytest.mark.parametrize(
+    "header", ["authorization:", "authorization=", "Authorization: Bearer", "authorization: basic"]
+)
+def test_value_after_a_header_word_is_still_hidden_and_refused(header: str) -> None:
+    from host_access.redaction import REDACTED, redact_shell_command
+    from tools.shell_guard import check_command_safety
+
+    command = f"echo {header} not-a-ref after"
+    rendered = redact_shell_command(command)
+    assert rendered.tokens == ("echo", *header.split(), REDACTED, "after")
+    assert rendered.redactions == 1
+    assert check_command_safety(command) is not None
+
+
 def test_short_u_is_a_switch_only_for_commands_known_to_use_it_so() -> None:
     from host_access.redaction import redact_shell_command
 

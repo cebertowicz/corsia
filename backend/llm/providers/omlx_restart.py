@@ -27,10 +27,12 @@ backend shutdown    watches dropped             restart cancelled               
 ==================  ==========================  ===============================  =================
 
 A stop is announced (``Life.announce_stop``) before any signal is sent, so the exit it causes is
-never read as a crash. The pid record is replaced when the new process spawns, with no await between
-the spawn and the write; before that no process of this server exists, and a stop reaches a server
-whose restart has not spawned yet through its ``Life``. An exit CORSIA was not told about (a Force
-Quit, ``kill``) looks like a crash and is restarted; after three restarts in ten minutes it gives up.
+never read as a crash. The process it signals is noted as well (``omlx_process.ask_to_end``): a start
+still waiting on that process can't undo the stop, and a start that spawned its own is left alone.
+The pid record is replaced when the new process spawns, with no await between the spawn and the
+write; before that no process of this server exists, and a stop reaches a server whose restart has
+not spawned yet through its ``Life``. An exit CORSIA was not told about (a Force Quit, ``kill``)
+looks like a crash and is restarted; after three restarts in ten minutes it gives up.
 """
 
 from __future__ import annotations
@@ -63,7 +65,8 @@ class Life:
     unwatch: Callable[[], None] | None = None
     stopping: bool = False  # a stop was asked for: the exit it causes is not a crash
     restart: asyncio.Task | None = None
-    hold_requests: bool = False  # only an upgrade drains calls before replacing the process
+    hold_requests: bool = False  # a replacement CORSIA chose drains calls first; a crash can't
+    cache_restart: bool = False  # that replacement is for a lost cache: held calls aren't told of an update
     exit_generation: int = 0  # incremented for every observed exit during an operation
     exit_status: str = ""
     exit_models: list[str] | None = None  # first observation carried to the current owner
@@ -119,7 +122,8 @@ _POST_START_FAILURES = {
     "loaded_unknown": "The local model server is running, but CORSIA couldn’t verify which models to restore. Check the loaded models in Settings.",
     "reload_failed": "The local model server is running, but CORSIA couldn’t restore its previous models. Check the loaded models in Settings.",
 }
-_UNKNOWN_FAILURE = "CORSIA couldn’t get the local model server ready. Check the server and loaded models in Settings. Restart CORSIA if the server still needs updating."
+_UNKNOWN_FAILURE = "CORSIA couldn’t get the local model server ready. Check the server and loaded models in Settings."
+_STILL_OUTDATED = " Restart CORSIA if the server still needs updating."
 
 
 @asynccontextmanager
@@ -127,24 +131,29 @@ async def request_slot(lives: dict[str, Life], server_id: str | None) -> AsyncIt
     """Keep concurrent calls admitted before replacement alive; later calls wait through restoration."""
     life = lives.get(server_id or "")
     while life is not None and life.hold_requests and life.restart is not None:
-        task = life.restart
+        task, updating = life.restart, not life.cache_restart
+        outdated = _STILL_OUTDATED if updating else ""
         await asyncio.wait({task})  # caller cancellation must not cancel the restart
         if task.cancelled():
-            raise UpgradeAdmissionError("The local model server update was cancelled. Check the server and loaded models in Settings. Restart CORSIA if the server still needs updating.")
+            what = "server update" if updating else "server’s restart"
+            raise UpgradeAdmissionError(f"The local model {what} was cancelled. Check the server and loaded models in Settings.{outdated}")
         try:
             result = task.result()
         except TimeoutError as exc:
-            raise UpgradeAdmissionError("The local model server wasn’t ready in time. Check the server and loaded models in Settings. Restart CORSIA if the server still needs updating.") from exc
+            raise UpgradeAdmissionError(f"The local model server wasn’t ready in time. Check the server and loaded models in Settings.{outdated}") from exc
         except Exception as exc:
-            raise UpgradeAdmissionError(_UNKNOWN_FAILURE) from exc
-        if isinstance(result, dict) and result.get("reason") != "already_current":
+            raise UpgradeAdmissionError(_UNKNOWN_FAILURE + outdated) from exc
+        kept = isinstance(result, dict) and (result.get("reason") == "already_current" or result.get("still_serving"))
+        if isinstance(result, dict) and not kept:
             if not result.get("restarted") or result.get("reason"):
                 if result.get("restarted") and result.get("reason") in _POST_START_FAILURES:
                     raise UpgradeAdmissionError(_POST_START_FAILURES[result["reason"]])
                 reason = _UPGRADE_FAILURES.get(str(result.get("reason")))
-                if reason:
+                if reason and updating:
                     raise UpgradeAdmissionError(f"Couldn’t upgrade the local model server because {reason}. Restart CORSIA to retry the upgrade.")
-                raise UpgradeAdmissionError(_UNKNOWN_FAILURE)
+                if reason:
+                    raise UpgradeAdmissionError(f"Couldn’t restart the local model server because {reason}.")
+                raise UpgradeAdmissionError(_UNKNOWN_FAILURE + outdated)
         life = lives.get(server_id or "")
     if life is None:
         yield  # unmanaged and other providers have no supervisor admission
@@ -178,7 +187,8 @@ async def stop(
     """Stop a server that is running or has a restart in flight, and never restart it for that.
 
     ``spawned`` says whether a pid record exists. A stop that fails leaves the server running, so a
-    later exit is a crash again; one that works forgets the server's ``Life``.
+    later exit is a crash again; one that works forgets the server's ``Life``, unless a start beside it
+    has spawned a new process, which keeps it.
     """
     life = lives.setdefault(server_id, Life())
     task = life.announce_stop()
@@ -188,7 +198,7 @@ async def stop(
         result: dict[str, Any] = {"ok": True, "already_stopped": True, "message": "Stopped before the restart finished"}
     else:
         result = await stop_process()
-    if result.get("ok"):
+    if result.get("ok") and not spawned():
         life.drop_watch()
         lives.pop(server_id, None)
     else:
@@ -237,7 +247,7 @@ def on_exit(
     life.unwatch = None
     loaded = sorted(forget_loaded_on_exit(server_id))
     status, clean = observed if observed is not None else process.reap_status(pid)
-    if life.stopping:
+    if life.stopping or process.asked_to_end(pid):
         log.info("oMLX %s (pid %s) stopped as asked; not restarting", server_id, pid)
         return
     if life.restart is not None and not life.restart.done():
@@ -266,14 +276,17 @@ def on_exit(
     schedule(server_id, life, recover(server_id, life, status, loaded, generation, start, tail_log, timeout=timeout))
 
 
-def schedule(server_id: str, life: Life, operation: Coroutine[Any, Any, Any], *, hold_requests: bool = False) -> asyncio.Task:
+def schedule(
+    server_id: str, life: Life, operation: Coroutine[Any, Any, Any],
+    *, hold_requests: bool = False, cache_restart: bool = False,
+) -> asyncio.Task:
     """Own one restart through the same Life, so Stop and shutdown can cancel and await it."""
     from infra.state.ws import broadcast_all
 
     life.exit_models = None
     task = asyncio.get_running_loop().create_task(operation)
     life.restart = task
-    life.hold_requests = hold_requests
+    life.hold_requests, life.cache_restart = hold_requests, cache_restart
     task.add_done_callback(lambda done: _done(server_id, life, done))
     try:
         broadcast_all({"type": "models_updated", "server_id": server_id})

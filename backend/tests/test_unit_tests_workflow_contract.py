@@ -154,8 +154,8 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "self-hosted" not in workflow
     assert "hdiutil" not in workflow
     assert "uv venv --python 3.11 --managed-python --seed .venv-onnx" in backend_job
-    # Both jobs resolve the same free-threaded interpreter (pinned while #3875 is open).
-    free_threaded_venv = "uv venv --python 3.14.10t --managed-python --seed .venv"
+    # Both jobs resolve the same free-threaded interpreter (the one the desktop app bundles).
+    free_threaded_venv = "uv venv --python 3.14.11t --managed-python --seed .venv"
     assert free_threaded_venv in backend_job
     assert "actions/setup-python" not in backend_job
     assert "CORSIA_BACKUP_FREE_FLOOR_BYTES:" in backend_job
@@ -225,7 +225,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert "RUNNER_TOOL_CACHE" not in workflow
 
 
-def test_l3_enables_contract_suite_for_integration_matrix() -> None:
+def test_l3_enables_contract_suite_for_integration_tests() -> None:
     workflow = (
         Path(__file__).resolve().parents[2] / ".github/workflows/integration.yml"
     ).read_text()

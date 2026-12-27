@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import uuid
 from infra.time import utc_now_iso
 from pathlib import Path
@@ -12,9 +13,11 @@ from typing import Any
 from loguru import logger
 
 from infra.config import WORKSPACE
+from memory.knowledge_snippets import line_snippet, matching_lines, shown_lines, window_snippet
 
 VALID_CATEGORIES = {"facts", "entities", "decisions", "preferences"}
 KB_ROOT = WORKSPACE / "memory" / "kb"
+_SAVING = threading.Lock()  # one save at a time, so two of one entry can't mix
 FOLDER_CLOSED = (
     "The knowledge folder is behind a link to a place these tools can't use, so no entry was read or saved. "
     "Move the folder itself back into the workspace, at memory/kb, and they will work again."
@@ -173,38 +176,45 @@ def write_entry(
     target = target or entry_target(title, category, None)
 
     tags = [str(tag) for tag in (tags or [])]
-    now = utc_now_iso()
     entry_id = str(uuid.uuid4())[:8]
     slug = _slugify(title)
     file_path = KB_ROOT / category / f"{slug}.md"
 
-    action = "created"
-    created_at = now
     try:
-        existing_content = _read(target)
+        with _SAVING:  # another save of this entry may be halfway through its write
+            replaced = _read(target)
     except FileNotFoundError:
         pass
     else:
-        existing_meta, _ = _parse_frontmatter(existing_content)
-        entry_id = existing_meta.get("id", entry_id)
-        created_at = existing_meta.get("created_at", now)
-        action = "updated"
-
-    tag_str = ", ".join(tags) if tags else ""
-    frontmatter = (
-        f"---\n"
-        f"id: {entry_id}\n"
-        f"category: {category}\n"
-        f"tags: [{tag_str}]\n"
-        f"created_at: {created_at}\n"
-        f"updated_at: {now}\n"
-        f"---\n\n"
-    )
-
-    if action == "updated":
+        # Outside the lock: it can wait for its turn to write to the database, and only this entry needs that.
         from doceditor.comment_snapshots import adopt_before_write
-        adopt_before_write(target, before=existing_content)
-    write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
+        adopt_before_write(target, before=replaced)
+
+    with _SAVING:
+        action = "created"
+        created_at = now = utc_now_iso()  # read here, so times follow the order of the saves
+        try:
+            existing_content = _read(target)
+        except FileNotFoundError:
+            pass
+        else:
+            existing_meta, _ = _parse_frontmatter(existing_content)
+            entry_id = existing_meta.get("id", entry_id)
+            created_at = existing_meta.get("created_at", now)
+            action = "updated"
+
+        tag_str = ", ".join(tags) if tags else ""
+        frontmatter = (
+            f"---\n"
+            f"id: {entry_id}\n"
+            f"category: {category}\n"
+            f"tags: [{tag_str}]\n"
+            f"created_at: {created_at}\n"
+            f"updated_at: {now}\n"
+            f"---\n\n"
+        )
+
+        write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
@@ -253,33 +263,27 @@ def _search_ripgrep(
         if proc.returncode not in (0, 1):  # 1 = no matches (not an error)
             return None
 
-        file_matches: dict[str, list[str]] = {}
+        # ripgrep only says which files to read. What is shown comes from the judged file's own text.
+        matched: dict[str, None] = {}
         # A name or a line can hold any character, so only the NUL after a name and the newline after a line count.
         for line in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
             filepath, _, numbered = line.partition("\0")
             if not Path(filepath).is_relative_to(target):
                 continue
-            for text in numbered.partition(":")[2].splitlines():
-                stripped = text.strip()
-                if stripped in ("---",) or re.match(r"^(id|category|created_at|updated_at):", stripped):
-                    continue
-                file_matches.setdefault(filepath, []).append(stripped)
+            if shown_lines(numbered.partition(":")[2]):
+                matched[filepath] = None
 
         results = []
         # Judged by the path in the knowledge folder, which is the one that shows a linked folder.
-        found = {folder / Path(filepath).relative_to(target): lines for filepath, lines in file_matches.items()}
-        for path, file in _opened(list(found), thread_id).items():
+        found = [folder / Path(filepath).relative_to(target) for filepath in matched]
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        for path, file in _opened(found, thread_id).items():
             content = _read_entry(path, file)
-            if content is None:
-                continue
-            # ripgrep follows a link put there since, so only lines the judged file holds are shown.
-            held = {line.strip() for line in content.removeprefix("\ufeff").splitlines()}
-            lines = [line for line in found[path] if line in held]
-            if not lines:
+            # ripgrep may have read through a link put there since, so the judged file must match too.
+            if content is None or not matching_lines(content, pattern):
                 continue
             entry = _entry_meta(path, content)
-            clean = [s for s in lines if s and not s.startswith("#")]
-            entry["snippet"] = " … ".join(clean[:2]) if clean else ""
+            entry["snippet"] = line_snippet(content, pattern, path)
             results.append(entry)
             if len(results) >= limit:
                 break
@@ -299,14 +303,11 @@ def _search_python(
 
     for md_file, file in _entry_files(root, thread_id).items():
         content = _read_entry(md_file, file)
-        m = pattern.search(content) if content is not None else None
-        if content is None or m is None:
+        if content is None or pattern.search(content) is None:
             continue
 
         entry = _entry_meta(md_file, content)
-        start = max(0, m.start() - 60)
-        end = min(len(content), m.end() + 60)
-        entry["snippet"] = "…" + content[start:end].strip() + "…"
+        entry["snippet"] = window_snippet(content, pattern, md_file)
         results.append(entry)
         if len(results) >= limit:
             break

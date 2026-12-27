@@ -9,6 +9,12 @@ from infra.background_tasks import background_tasks, drain, remaining, track_bac
 from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, drained, warnings_logged  # noqa: F401  (fixtures)
 
 
+def _forget(task: asyncio.Task) -> None:
+    """Drop a task left pending on purpose, without asyncio logging its collection during a later test."""
+    background_tasks.discard(task)
+    task._log_destroy_pending = False  # asyncio offers no public way to say this
+
+
 def _strand_on_a_closed_loop() -> asyncio.Task:
     """A tracked task suspended on a future of a loop that then closed."""
     earlier = asyncio.new_event_loop()
@@ -55,7 +61,7 @@ async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained, w
         assert stranded not in background_tasks
         assert any("stranded-on-closed-loop" in line for line in warnings_logged)
     finally:
-        background_tasks.discard(stranded)
+        _forget(stranded)
 
 
 @pytest.mark.asyncio
@@ -112,7 +118,7 @@ async def test_a_loop_closing_mid_drain_still_lets_this_loop_join_its_own(
         assert any("loop-closed-mid-drain" in line and "stranded" in line for line in warnings_logged)
         assert not any("loop-closed-mid-drain" in line and "asked to cancel" in line for line in warnings_logged)
     finally:
-        background_tasks.discard(foreign)
+        _forget(foreign)
         idle.close()
 
 

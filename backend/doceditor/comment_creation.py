@@ -159,8 +159,7 @@ async def _reserve_and_create(manager, path, artifact_id, identifier, author, us
         finally:
             # db_async has joined this exact worker even on repeated cancellation.
             if receipt.rolled_back and not receipt.committed:
-                live.ranges.pop(identifier, None)
-                live.snapshot = (live.text, dict(live.ranges))
+                live.forget_range(identifier)
 
 
 async def create_validated_comment(request, client_id):

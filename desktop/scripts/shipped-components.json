@@ -1,0 +1,1482 @@
+{
+  "about": [
+    "What the Mac app ships or downloads for itself that no lock file names, so it can be checked against published advisories.",
+    "pins: where the version is set. The pattern's version group (and build group, joined with +) is the version now.",
+    "read_at: the pinned version that contains was read from. If the pin has moved on, read contains again from a build. The two Pythons were read from the archives their pins name.",
+    "osv: the queries for osv.dev, with {version} filled in from the pin. A repository is listed under each of its names, mirrors included, that was in osv.dev's published records when they were read on December 27, 2026 and that answers a lookup by version. Forks and other projects that share a name are left out. Ask every one: osv.dev matches a name by exact case. A library with no osv entry had no such name.",
+    "No match is not proof that a version is clean. osv.dev works out a repository's affected versions from its history, and a patch release made on a side branch, such as 1.2.3, can be left out where 1.2.0 is named. For a patch release, ask for the first release of its line too, and read what that returns.",
+    "read: the maker's page to check by hand, because osv.dev returned no record for any version tried, or because no file here sets the version.",
+    "contains: what a scan of the build found, so a row can be short. A library is found by version text, by a function that returns its version, by a build path, or by the names of its functions. One that leaves none of these, or only a few names, as a small copied-in source file can, may be missing. The rest shows less: a Rust crate shows only if the program names it in its own code, and a copied-in Python package only if it states a version. Ripgrep's crates come from its lock file.",
+    "packages are PyPI names and crates are crates.io names. commits are looked up on osv.dev by commit alone.",
+    "version_not_read: parts that are inside, where the scan found no version that a lookup can use.",
+    "compiled_packages_nothing_found: Python packages with compiled code where the scan found no other project's library, crate or package."
+  ],
+  "read_from_build": "0.5.4-dev.2865",
+  "compiled_packages_nothing_found": [
+    "cffi", "chardet", "charset-normalizer", "frozenlist", "MarkupSafe", "multidict", "omlx", "propcache",
+    "protobuf", "psutil", "regex", "setproctitle", "websockets", "wrapt", "yarl"
+  ],
+  "components": [
+    {
+      "name": "Backend Python",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "cpython-(?P<version>3\\.14\\.[0-9]+)%2B(?P<build>[0-9]+)", "read_at": "3.14.11+20261215"}
+      ],
+      "osv": [
+        {"ecosystem": "GIT", "name": "https://github.com/python/cpython", "version": "v{version}"}
+      ],
+      "contains": {
+        "packages": [
+          "backports.ssl_match_hostname==3.5.0.1", "CacheControl==0.14.4", "certifi==2026.10.23",
+          "distlib==0.4.4", "distro==1.9.0", "idna==3.20", "msgpack==1.2.4", "packaging==26.3", "pip==26.3.1",
+          "platformdirs==4.12.4", "pygments==2.21.0", "pyproject-hooks==1.3.3", "requests==2.34.2",
+          "resolvelib==1.2.1", "rich==15.0.0", "setuptools==70.3.0", "tomli-w==1.2.0", "tomli==2.3.2",
+          "truststore==0.10.5", "urllib3==2.8.0"
+        ],
+        "libraries": [
+          {"name": "OpenSSL", "version": "3.5.10", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-3.5.10"}]},
+          {"name": "SQLite", "version": "3.55.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/sqlite/sqlite", "version": "version-3.55.0"}]},
+          {"name": "Expat", "version": "2.11.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libexpat/libexpat", "version": "R_2_11_0"}]},
+          {"name": "bzip2", "version": "1.0.8"},
+          {"name": "libmpdec", "version": "4.0.0"},
+          {"name": "Tcl and Tk", "version": "9.0.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tcltk/tcl", "version": "core-9-0-5"}]},
+          {"name": "Zstandard", "version": "1.6.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.6.0"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.6.0"}
+          ]},
+          {"name": "xz", "version": "5.8.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.5"}]},
+          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]},
+          {"name": "libffi", "version": "3.8.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libffi/libffi", "version": "v3.8.3"}]},
+          {"name": "Itcl", "version": "4.3.9"},
+          {"name": "LibTomMath", "version": "1.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libtom/libtommath", "version": "v1.3.0"}]},
+          {"name": "Thread, the Tcl extension", "version": "3.0.7"}
+        ],
+        "version_not_read": [
+          "HACL*", "libuuid", "mimalloc", "NanoSVG"
+        ]
+      }
+    },
+    {
+      "name": "Helper Python",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "cpython-(?P<version>3\\.11\\.[0-9]+)%2B(?P<build>[0-9]+)", "read_at": "3.11.18+20261215"}
+      ],
+      "osv": [
+        {"ecosystem": "GIT", "name": "https://github.com/python/cpython", "version": "v{version}"}
+      ],
+      "contains": {
+        "packages": [
+          "autocommand==2.2.2", "backports-tarfile==1.2.0", "backports.ssl_match_hostname==3.5.0.1",
+          "CacheControl==0.14.4", "certifi==2026.10.23", "distlib==0.4.4", "distro==1.9.0", "idna==3.20",
+          "importlib-metadata==8.0.0", "importlib-metadata==8.7.1", "inflect==7.3.1",
+          "jaraco-collections==5.1.0", "jaraco-context==5.3.0", "jaraco-context==6.1.0",
+          "jaraco-functools==4.0.1", "jaraco-functools==4.4.0", "jaraco-text==3.12.1", "jaraco-text==4.0.0",
+          "more-itertools==10.3.0", "more-itertools==10.8.0", "msgpack==1.2.4", "packaging==24.0",
+          "packaging==24.2", "packaging==26.3", "pip==26.3.1", "platformdirs==4.12.4", "platformdirs==4.2.2",
+          "platformdirs==4.4.0", "pygments==2.21.0", "pyproject-hooks==1.3.3", "requests==2.34.2",
+          "resolvelib==1.2.1", "rich==15.0.0", "setuptools==70.3.0", "setuptools==79.0.1",
+          "setuptools==84.2.1", "tomli-w==1.2.0", "tomli==2.0.1", "tomli==2.3.2", "tomli==2.4.0",
+          "truststore==0.10.5", "typeguard==4.3.0", "typing_extensions==4.12.2", "urllib3==2.8.0",
+          "wheel==0.45.1", "wheel==0.46.3", "zipp==3.19.2", "zipp==3.23.0"
+        ],
+        "libraries": [
+          {"name": "OpenSSL", "version": "3.5.10", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-3.5.10"}]},
+          {"name": "SQLite", "version": "3.55.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/sqlite/sqlite", "version": "version-3.55.0"}]},
+          {"name": "Expat", "version": "2.11.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libexpat/libexpat", "version": "R_2_11_0"}]},
+          {"name": "bzip2", "version": "1.0.8"},
+          {"name": "libmpdec", "version": "4.0.0"},
+          {"name": "Tcl and Tk", "version": "9.0.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tcltk/tcl", "version": "core-9-0-5"}]},
+          {"name": "xz", "version": "5.8.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.5"}]},
+          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]},
+          {"name": "libffi", "version": "3.8.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libffi/libffi", "version": "v3.8.3"}]},
+          {"name": "Itcl", "version": "4.3.9"},
+          {"name": "LibTomMath", "version": "1.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libtom/libtommath", "version": "v1.3.0"}]},
+          {"name": "Thread, the Tcl extension", "version": "3.0.7"}
+        ],
+        "version_not_read": [
+          "BLAKE2", "libuuid", "NanoSVG"
+        ]
+      }
+    },
+    {
+      "name": "Git",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "^readonly GIT_VERSION=\"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "GIT", "name": "https://github.com/git/git", "version": "v{version}"},
+        {"ecosystem": "GIT", "name": "https://gitlab.com/git-scm/git", "version": "v{version}"}
+      ]
+    },
+    {
+      "name": "ripgrep",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "^readonly RIPGREP_VERSION=\"(?P<version>[^\"]+)\"$", "read_at": "16.0.0"}
+      ],
+      "osv": [
+        {"ecosystem": "crates.io", "name": "ripgrep", "version": "{version}"},
+        {"ecosystem": "GIT", "name": "https://github.com/burntsushi/ripgrep", "version": "{version}"}
+      ],
+      "contains": {
+        "crates": [
+          "aho-corasick==1.1.5", "anyhow==1.0.104", "bstr==1.14.0", "cc==1.11.3", "cfg-if==1.0.5",
+          "core_detect==1.0.0", "crossbeam-deque==0.8.8", "crossbeam-epoch==0.9.21", "crossbeam-utils==0.8.23",
+          "encoding_rs==0.8.44", "encoding_rs_io==0.1.8", "find-msvc-tools==0.1.15", "getrandom==0.4.3",
+          "globset==0.4.22", "grep==0.4.2", "grep-cli==0.1.13", "grep-matcher==0.1.10", "grep-pcre2==0.1.11",
+          "grep-printer==0.3.2", "grep-regex==0.1.15", "grep-searcher==0.1.18", "ignore==0.4.35", "itoa==1.0.19",
+          "jobserver==0.1.35", "lexopt==0.3.2", "libc==0.2.191", "log==0.4.35", "memchr==2.8.3", "memmap2==0.9.12",
+          "multiversion_no_op==1.0.0", "pcre2==0.2.11", "pcre2-sys==0.2.10", "pkg-config==0.3.34",
+          "proc-macro2==1.0.107", "quote==1.0.47", "r-efi==6.0.0", "regex-automata==0.4.19", "regex-syntax==0.8.12",
+          "rustversion==1.0.23", "same-file==1.0.6", "scopeguard==1.2.0", "serde==1.0.229", "serde_core==1.0.229",
+          "serde_derive==1.0.229", "serde_json==1.0.154", "shlex==2.0.1", "simdutf8==0.1.5", "syn==3.0.10",
+          "termcolor==1.4.1", "textwrap==0.16.4",
+          "tikv-jemalloc-sys==0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8", "tikv-jemallocator==0.7.0",
+          "unicode-ident==1.0.27", "walkdir==2.5.1", "winapi-util==0.1.11", "windows-link==0.2.1",
+          "windows-sys==0.61.2", "zmij==1.0.23"
+        ]
+      }
+    },
+    {
+      "name": "CORSIA's app shell",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/src-tauri/rust-toolchain.toml", "pattern": "^channel = \"(?P<version>[^\"]+)\"$", "read_at": "1.99.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "gimli==0.34.0", "rustc-demangle==0.1.28"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ]
+      }
+    },
+    {
+      "name": "agent-browser",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "^readonly AGENT_BROWSER_VERSION=\"(?P<version>[^\"]+)\"$", "read_at": "0.31.2"}
+      ],
+      "read": "https://github.com/vercel-labs/agent-browser/releases",
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "aes==0.8.4", "atomic-waker==1.1.2", "base64==0.22.1", "bytemuck==1.25.0",
+          "bytes==1.11.1", "chrono==0.4.44", "crossbeam-deque==0.8.6", "crossbeam-epoch==0.9.18",
+          "data-encoding==2.10.0", "exr==1.74.0", "fax==0.2.6", "fdeflate==0.3.7", "flate2==1.1.9",
+          "form_urlencoded==1.2.2", "futures-channel==0.3.32", "futures-core==0.3.32", "futures-util==0.3.32",
+          "generic-array==0.14.7", "gif==0.14.1", "gimli==0.32.3", "hashbrown==0.16.1", "hashbrown==0.17.1",
+          "http-body-util==0.1.3", "http==1.4.0", "httparse==1.10.1", "hyper-rustls==0.27.7", "hyper-util==0.1.20",
+          "hyper==1.8.1", "icu_normalizer==2.1.1", "idna==1.1.0", "image-webp==0.2.4", "image==0.25.9",
+          "indexmap==2.13.0", "ipnet==2.12.0", "iri-string==0.7.10", "itoa==1.0.17", "memchr==2.7.6", "mio==1.1.1",
+          "object==0.37.3", "percent-encoding==2.3.2", "png==0.18.1", "rand==0.8.5", "rayon-core==1.13.0",
+          "reqwest==0.12.28", "ring==0.17.14", "rustc-demangle==0.1.27", "rustls-pki-types==1.14.0",
+          "rustls-webpki==0.103.9", "rustls==0.23.37", "serde_json==1.0.149", "signal-hook-registry==1.4.8",
+          "similar==2.7.0", "smallvec==1.15.1", "socket2==0.6.2", "tiff==0.10.3", "time==0.3.47",
+          "tokio-rustls==0.26.4", "tokio-tungstenite==0.24.0", "tokio==1.49.0", "tower==0.5.3",
+          "tungstenite==0.24.0", "typed-path==0.12.3", "untrusted==0.9.0", "url==2.5.8", "utf-8==0.7.6",
+          "uuid==1.21.0", "want==0.3.1", "weezl==0.1.12", "zip==8.2.0", "zlib-rs==0.6.3", "zune-core==0.4.12",
+          "zune-core==0.5.1", "zune-inflate==0.2.54", "zune-jpeg==0.4.21", "zune-jpeg==0.5.12"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "2d8144b7880597b6e6d3dfd63a9a9efae3f533d3"}
+        ]
+      }
+    },
+    {
+      "name": "Agent Safehouse",
+      "how": "in the app",
+      "pins": [
+        {"file": "desktop/scripts/build-macos-bundle.sh", "pattern": "^readonly SAFEHOUSE_VERSION=\"(?P<version>[^\"]+)\"$"}
+      ],
+      "read": "https://github.com/eugene1g/agent-safehouse/releases"
+    },
+    {
+      "name": "Google Workspace CLI",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/tools/gws_release.py", "pattern": "^GWS_VERSION=\"(?P<version>[^\"]+)\"$", "read_at": "0.22.5"}
+      ],
+      "read": "https://github.com/googleworkspace/cli/releases",
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "aes==0.8.4", "anstream==1.0.0", "anstyle==1.0.14", "anyhow==1.0.102",
+          "atomic-waker==1.1.2", "base64==0.22.1", "bytes==1.11.1", "chrono-tz==0.10.4", "chrono==0.4.44",
+          "clap_builder==4.6.0", "clap_lex==1.1.0", "compact_str==0.9.0", "core-foundation==0.10.1",
+          "crossbeam-channel==0.5.15", "crossterm==0.29.0", "dotenvy==0.15.7", "form_urlencoded==1.2.2",
+          "futures-channel==0.3.32", "futures-core==0.3.32", "futures-util==0.3.32", "gimli==0.32.3", "h2==0.4.13",
+          "hashbrown==0.16.1", "http-body-util==0.1.3", "http==1.4.0", "httparse==1.10.1", "httpdate==1.0.3",
+          "hyper-rustls==0.27.7", "hyper-util==0.1.20", "hyper==1.9.0", "icu_collections==2.1.1",
+          "icu_normalizer==2.1.1", "idna==1.1.0", "indexmap==2.13.0", "ipnet==2.12.0", "iri-string==0.7.12",
+          "itertools==0.14.0", "itoa==1.0.18", "kasuari==0.4.12", "keyring==3.6.3", "lazy_static==1.5.0",
+          "lru==0.16.3", "mail-builder==0.4.4", "matchers==0.2.0", "mime==0.3.17", "mime_guess2==2.3.1",
+          "mio==1.2.0", "object==0.37.3", "once_cell==1.21.4", "parking_lot==0.12.5", "parking_lot_core==0.9.12",
+          "percent-encoding==2.3.2", "phf==0.12.1", "phf_shared==0.12.1", "rand==0.8.5", "rand_chacha==0.3.1",
+          "rand_core==0.6.4", "ratatui-core==0.1.0", "ratatui-widgets==0.3.0", "ratatui==0.30.0",
+          "regex-automata==0.4.14", "regex-syntax==0.8.10", "reqwest==0.12.28", "ring==0.17.14",
+          "rustc-demangle==0.1.26", "rustls-pki-types==1.14.0", "rustls-webpki==0.103.10", "rustls==0.23.37",
+          "security-framework==3.7.0", "serde_json==1.0.149", "sha1_smol==1.0.1", "sharded-slab==0.1.7",
+          "signal-hook-registry==1.4.8", "signal-hook==0.3.18", "slab==0.4.12", "smallvec==1.15.1", "socket2==0.6.3",
+          "strsim==0.11.1", "thread_local==1.1.9", "time==0.3.47", "tokio-rustls==0.26.4", "tokio-util==0.7.18",
+          "tokio==1.50.0", "toml_edit==0.22.27", "toml_write==0.1.2", "tower==0.5.3", "tracing-appender==0.2.4",
+          "tracing-core==0.1.36", "tracing-log==0.2.0", "tracing-subscriber==0.3.23", "unicode-segmentation==1.13.2",
+          "unicode-truncate==2.0.1", "unicode-width==0.2.2", "untrusted==0.9.0", "url==2.5.8", "want==0.3.1",
+          "winnow==0.7.15", "yup-oauth2==12.1.2"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "e408947bfd200af42db322daf0fadfe7e26d3bd1"}
+        ]
+      }
+    },
+    {
+      "name": "tokenizers in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements_314t.py", "pattern": "print\\(\"tokenizers==(?P<version>[^\"]+)\"", "read_at": "0.23.3"}
+      ],
+      "osv": [
+        {"ecosystem": "PyPI", "name": "tokenizers", "version": "{version}"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "ahash==0.8.12", "aho-corasick==1.1.5", "anstream==1.0.0", "anstyle==1.0.14",
+          "base64==0.13.1", "compact_str==0.9.1", "console==0.16.4", "crossbeam-deque==0.8.7",
+          "crossbeam-epoch==0.9.20", "daachorse==3.0.3", "env_filter==2.0.0", "env_logger==0.11.11",
+          "esaxx-rs==0.1.10", "futures-channel==0.3.34", "gimli==0.34.0", "hashbrown==0.17.1", "indicatif==0.18.6",
+          "itertools==0.14.0", "itoa==1.0.18", "jiff-core==0.1.0", "jiff==0.2.35", "memchr==2.8.3",
+          "ndarray==0.17.2", "numpy==0.29.0", "once_cell==1.21.4", "onig==6.5.3", "pyo3-async-runtimes==0.29.0",
+          "pyo3-ffi==0.29.2", "pyo3==0.29.2", "rand==0.9.5", "rand_chacha==0.9.0", "rayon-core==1.13.0",
+          "rayon==1.12.0", "regex-automata==0.4.18", "regex-syntax==0.8.11", "regex==1.13.1",
+          "rustc-demangle==0.1.28", "serde_core==1.0.229", "serde_json==1.0.151", "smallvec==1.16.0",
+          "spm_precompiled==0.1.4", "tokio==1.53.1", "unicode-normalization-alignments==0.1.12",
+          "unicode-segmentation==1.13.3", "unicode-width==0.2.2"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
+        ]
+      }
+    },
+    {
+      "name": "LiteLLM",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^litellm @ git\\+\\S+@(?P<version>[0-9a-f]{40})$", "read_at": "e1fc955464bf493c15aef08f98e0e22bdf24d4cf"}
+      ],
+      "contains": {
+        "packages": [
+          "litellm==1.84.0"
+        ],
+        "commits": [
+          {"name": "litellm", "commit": "e1fc955464bf493c15aef08f98e0e22bdf24d4cf"}
+        ]
+      }
+    },
+    {
+      "name": "oMLX's packages from Git",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_release.py", "pattern": "^OMLX_VERSION=\"(?P<version>[^\"]+)\"$", "read_at": "0.8.9"}
+      ],
+      "contains": {
+        "packages": [
+          "mlx-audio==0.6.11", "mlx-embeddings==0.1.0", "mlx-lm==0.32.3.dev8+g0d4d3d04f", "mlx-vlm==0.8.1"
+        ],
+        "commits": [
+          {"name": "mlx-lm", "commit": "0d4d3d04f8ab7ce4a51e7209e8615755a48ba94d"},
+          {"name": "mlx-embeddings", "commit": "32981fa4e8064ed664b52071789dd18271fe4206"},
+          {"name": "mlx-vlm", "commit": "36494b42c7676081aa3c14878b3175b90c2fedf4"},
+          {"name": "mlx-audio", "commit": "a6fd88e302b25cbb65bba75fa95b62f9fe431e56"}
+        ]
+      }
+    },
+    {
+      "name": "Node.js",
+      "how": "downloaded by CORSIA",
+      "pins": [
+        {"file": "backend/tools/managed_runtime.py", "pattern": "^_NODE_VERSION = \"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "GIT", "name": "https://github.com/nodejs/node", "version": "v{version}"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "the libraries built into Node.js"
+        ]
+      }
+    },
+    {
+      "name": "uv",
+      "how": "downloaded by CORSIA",
+      "pins": [
+        {"file": "backend/tools/managed_runtime.py", "pattern": "^_UV_VERSION = \"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "PyPI", "name": "uv", "version": "{version}"},
+        {"ecosystem": "GIT", "name": "https://github.com/astral-sh/uv", "version": "{version}"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "the crates built into uv"
+        ]
+      }
+    },
+    {
+      "name": "GitHub CLI",
+      "how": "downloaded by CORSIA",
+      "pins": [
+        {"file": "backend/tools/managed_runtime.py", "pattern": "^_GH_VERSION = \"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "Go", "name": "github.com/cli/cli/v2", "version": "{version}"},
+        {"ecosystem": "GIT", "name": "https://github.com/cli/cli", "version": "v{version}"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "the Go modules built into it"
+        ]
+      }
+    },
+    {
+      "name": "Claude Code",
+      "how": "downloaded by CORSIA",
+      "pins": [
+        {"file": "backend/tools/managed_runtime.py", "pattern": "^_CLAUDE_CODE_VERSION = \"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "npm", "name": "@anthropic-ai/claude-code", "version": "{version}"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "the runtime and packages built into it"
+        ]
+      }
+    },
+    {
+      "name": "Codex",
+      "how": "downloaded by CORSIA",
+      "pins": [
+        {"file": "backend/tools/managed_runtime.py", "pattern": "^_CODEX_VERSION = \"(?P<version>[^\"]+)\"$"}
+      ],
+      "osv": [
+        {"ecosystem": "npm", "name": "@openai/codex", "version": "{version}"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "the crates built into it"
+        ]
+      }
+    },
+    {
+      "name": "Chrome for Testing",
+      "how": "downloaded by agent-browser when the Mac has no Chrome",
+      "pins": [],
+      "read": "https://chromereleases.googleblog.com",
+      "contains": {
+        "version_not_read": [
+          "the libraries built into Chrome"
+        ]
+      }
+    },
+    {
+      "name": "cryptography in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^cryptography==(?P<version>\\S+)$", "read_at": "48.0.1"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "asn1==0.24.1", "base64==0.22.1", "gimli==0.32.3", "hashbrown==0.16.1",
+          "itoa==1.0.18", "object==0.37.3", "once_cell==1.21.4", "openssl-sys==0.9.115", "openssl==0.10.79",
+          "pem==3.0.6", "pyo3-ffi==0.28.3", "pyo3==0.28.3", "rustc-demangle==0.1.27"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96"}
+        ],
+        "libraries": [
+          {"name": "OpenSSL", "version": "4.0.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-4.0.1"}]}
+        ]
+      }
+    },
+    {
+      "name": "cryptography for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^cryptography==(?P<version>\\S+)$", "read_at": "51.0.1"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "asn1==0.25.1", "base64==0.23.1", "gimli==0.34.0", "hashbrown==0.17.1",
+          "itoa==1.0.19", "once_cell==1.21.4", "openssl-sys==0.9.118", "openssl==0.10.82", "pem==4.0.0",
+          "pyo3-ffi==0.30.1", "pyo3==0.30.1", "rustc-demangle==0.1.28"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"}
+        ],
+        "libraries": [
+          {"name": "OpenSSL", "version": "4.1.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-4.1.1"}]}
+        ]
+      }
+    },
+    {
+      "name": "lxml in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^lxml==(?P<version>\\S+)$", "read_at": "6.1.1"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "libxml2", "version": "2.14.6", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/gnome/libxml2", "version": "v2.14.6"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxml2", "version": "v2.14.6"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxml2", "version": "v2.14.6"}
+          ]},
+          {"name": "libxslt", "version": "1.1.43", "osv": [
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxslt", "version": "v1.1.43"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxslt", "version": "v1.1.43"}
+          ]},
+          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]},
+          {"name": "libiconv", "version": "1.18"}
+        ]
+      }
+    },
+    {
+      "name": "lxml for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^lxml==(?P<version>\\S+)$", "read_at": "6.2.1"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "libxml2", "version": "2.14.6", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/gnome/libxml2", "version": "v2.14.6"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxml2", "version": "v2.14.6"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxml2", "version": "v2.14.6"}
+          ]},
+          {"name": "libxslt", "version": "1.1.43", "osv": [
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxslt", "version": "v1.1.43"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxslt", "version": "v1.1.43"}
+          ]},
+          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]},
+          {"name": "libiconv", "version": "1.18"}
+        ]
+      }
+    },
+    {
+      "name": "Pillow",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^pillow==(?P<version>\\S+)$", "read_at": "13.0.0"},
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pillow==(?P<version>\\S+)$", "read_at": "13.0.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "Brotli", "version": "1.2.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/brotli", "version": "v1.2.0"}]},
+          {"name": "dav1d", "version": "1.5.3", "osv": [{"ecosystem": "GIT", "name": "https://code.videolan.org/videolan/dav1d", "version": "1.5.3"}]},
+          {"name": "FreeType", "version": "2.14.3", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/freetype/freetype", "version": "VER-2-14-3"}
+          ]},
+          {"name": "HarfBuzz", "version": "14.5.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/harfbuzz/harfbuzz", "version": "14.5.0"}]},
+          {"name": "libaom", "version": "3.14.1", "osv": [{"ecosystem": "GIT", "name": "https://aomedia.googlesource.com/aom", "version": "v3.14.1"}]},
+          {"name": "libavif", "version": "1.4.2", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/AOMediaCodec/libavif", "version": "v1.4.2"},
+            {"ecosystem": "GIT", "name": "https://github.com/aomediacodec/libavif", "version": "v1.4.2"}
+          ]},
+          {"name": "libjpeg-turbo", "version": "3.2.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libjpeg-turbo/libjpeg-turbo", "version": "3.2.0"}]},
+          {"name": "libpng", "version": "1.6.58", "osv": [{"ecosystem": "GIT", "name": "https://github.com/pnggroup/libpng", "version": "v1.6.58"}]},
+          {"name": "LibTIFF", "version": "4.7.2", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/vadz/libtiff", "version": "Release-v4-7-2"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/gitlab-org/build/omnibus-mirror/libtiff", "version": "v4.7.2"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/libtiff/libtiff", "version": "v4.7.2"}
+          ]},
+          {"name": "libwebp", "version": "1.6.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "v1.6.0"},
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "1.6.0"}
+          ]},
+          {"name": "Little CMS", "version": "2.19", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/mm2/Little-CMS", "version": "lcms2.19"},
+            {"ecosystem": "GIT", "name": "https://github.com/mm2/little-cms", "version": "lcms2.19"}
+          ]},
+          {"name": "OpenJPEG", "version": "2.5.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/uclouvain/openjpeg", "version": "v2.5.4"}]},
+          {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
+          {"name": "zlib-ng", "version": "2.3.3"},
+          {"name": "libraqm", "version": "0.11.0"},
+          {"name": "libyuv", "version": "1924"}
+        ],
+        "version_not_read": [
+          "libXau", "libxcb"
+        ]
+      }
+    },
+    {
+      "name": "pillow-heif",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^pillow-heif==(?P<version>\\S+)$", "read_at": "1.7.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "libheif", "version": "1.23.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/strukturag/libheif", "version": "v1.23.3"}]},
+          {"name": "libde265", "version": "1.1.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/strukturag/libde265", "version": "v1.1.2"}]},
+          {"name": "x265", "version": "4.2+1-e444744"}
+        ],
+        "version_not_read": [
+          "json11"
+        ]
+      }
+    },
+    {
+      "name": "pypdfium2 in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^pypdfium2==(?P<version>\\S+)$", "read_at": "5.14.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "PDFium", "version": "156.0.8076.0"},
+          {"name": "FreeType", "version": "2.14.3", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/freetype/freetype", "version": "VER-2-14-3"}
+          ]}
+        ],
+        "version_not_read": [
+          "Abseil", "Anti-Grain Geometry", "HarfBuzz", "ICU 78, minor version not shown", "libc++",
+          "libjpeg-turbo", "Little CMS", "OpenJPEG", "zlib"
+        ]
+      }
+    },
+    {
+      "name": "pypdfium2 for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pypdfium2==(?P<version>\\S+)$", "read_at": "5.16.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "PDFium", "version": "161.0.8216.0"},
+          {"name": "FreeType", "version": "2.15.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/freetype/freetype", "version": "VER-2-15-0"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/freetype/freetype", "version": "VER-2-15-0"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/freetype/freetype", "version": "VER-2-15-0"}
+          ]}
+        ],
+        "version_not_read": [
+          "Abseil", "Anti-Grain Geometry", "Brotli", "HarfBuzz", "Highway",
+          "ICU 78, minor version not shown", "libc++", "libjpeg-turbo", "libyuv", "Little CMS", "OpenJPEG", "zlib"
+        ]
+      }
+    },
+    {
+      "name": "PyYAML in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^PyYAML==(?P<version>\\S+)$", "read_at": "6.0.3"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "LibYAML", "version": "0.2.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/yaml/libyaml", "version": "0.2.5"}]}
+        ]
+      }
+    },
+    {
+      "name": "PyYAML for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pyyaml==(?P<version>\\S+)$", "read_at": "6.0.5"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "LibYAML", "version": "0.2.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/yaml/libyaml", "version": "0.2.6"}]}
+        ]
+      }
+    },
+    {
+      "name": "SciPy",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^scipy==(?P<version>\\S+)$", "read_at": "1.17.1"},
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^scipy==(?P<version>\\S+)$", "read_at": "1.17.1"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "GCC runtime libraries", "version": "13.4.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/gcc-mirror/gcc", "version": "releases/gcc-13.4.0"}]},
+          {"name": "HiGHS", "version": "1.12.0"},
+          {"name": "Qhull", "version": "2020.2"}
+        ],
+        "version_not_read": [
+          "ARPACK", "Boost", "Cephes", "cuPDLP-C", "fast_matrix_market", "PocketFFT", "PROPACK", "pybind11",
+          "SuperLU", "task-thread-pool", "trlib", "UNU.RAN"
+        ]
+      }
+    },
+    {
+      "name": "numpy",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^numpy==(?P<version>\\S+)$", "read_at": "2.4.6"},
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^numpy==(?P<version>\\S+)$", "read_at": "2.3.5"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "Highway", "PocketFFT"
+        ]
+      }
+    },
+    {
+      "name": "debugpy",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^debugpy==(?P<version>\\S+)$", "read_at": "1.8.20"}
+      ],
+      "contains": {
+        "packages": [
+          "bytecode==0.13.0.dev", "fsnotify==0.1.5", "pydevd==3.2.3"
+        ]
+      }
+    },
+    {
+      "name": "botocore",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^botocore==(?P<version>\\S+)$", "read_at": "1.40.61"}
+      ],
+      "contains": {
+        "packages": [
+          "six==1.16.0"
+        ]
+      }
+    },
+    {
+      "name": "OpenCV",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^opencv-python==(?P<version>\\S+)$", "read_at": "5.1.0.95"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "OpenSSL", "version": "4.1.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-4.1.0"}]},
+          {"name": "FFmpeg", "version": "9.0.2", "osv": [
+            {"ecosystem": "GIT", "name": "https://code.ffmpeg.org/FFmpeg/FFmpeg", "version": "n9.0.2"},
+            {"ecosystem": "GIT", "name": "https://git.ffmpeg.org/ffmpeg", "version": "n9.0.2"},
+            {"ecosystem": "GIT", "name": "https://github.com/ffmpeg/ffmpeg", "version": "n9.0.2"}
+          ]},
+          {"name": "dav1d", "version": "1.5.4", "osv": [{"ecosystem": "GIT", "name": "https://code.videolan.org/videolan/dav1d", "version": "1.5.4"}]},
+          {"name": "libjpeg-turbo", "version": "3.1.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libjpeg-turbo/libjpeg-turbo", "version": "3.1.2"}]},
+          {"name": "libpng", "version": "1.6.57", "osv": [{"ecosystem": "GIT", "name": "https://github.com/pnggroup/libpng", "version": "v1.6.57"}]},
+          {"name": "LibTIFF", "version": "4.7.2", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/vadz/libtiff", "version": "Release-v4-7-2"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/gitlab-org/build/omnibus-mirror/libtiff", "version": "v4.7.2"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/libtiff/libtiff", "version": "v4.7.2"}
+          ]},
+          {"name": "OpenJPEG", "version": "2.5.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/uclouvain/openjpeg", "version": "v2.5.4"}]},
+          {"name": "Protocol Buffers", "version": "3.19.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/protocolbuffers/protobuf", "version": "v3.19.1"}]},
+          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]},
+          {"name": "libvpx", "version": "1.17.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://chromium.googlesource.com/webm/libvpx", "version": "v1.17.0"},
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libvpx", "version": "v1.17.0"}
+          ]},
+          {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
+          {"name": "HarfBuzz", "version": "14.2.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/harfbuzz/harfbuzz", "version": "14.2.1"}]},
+          {"name": "KleidiCV", "version": "26.09"},
+          {"name": "carotene", "version": "0.0.1"},
+          {"name": "libX11", "version": "1.8.14", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/mirror/libx11", "version": "libX11-1.8.14"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/xorg/lib/libx11", "version": "libX11-1.8.14"}
+          ]},
+          {"name": "FlatBuffers", "version": "25.9.23", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/flatbuffers", "version": "v25.9.23"}]},
+          {"name": "ITT API", "version": "3.25.4"},
+          {"name": "libwebp", "version": "1.6.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "v1.6.0"},
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "1.6.0"}
+          ]}
+        ],
+        "version_not_read": [
+          "Annoy", "FLANN", "libXau", "libxcb", "libXdmcp"
+        ]
+      }
+    },
+    {
+      "name": "PyArrow",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pyarrow==(?P<version>\\S+)$", "read_at": "27.0.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "Abseil", "version": "20260107.1"},
+          {"name": "aws-c-auth", "version": "1.1.0"},
+          {"name": "aws-c-cal", "version": "1.0.0"},
+          {"name": "aws-c-common", "version": "1.0.6"},
+          {"name": "aws-c-event-stream", "version": "1.0.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/awslabs/aws-c-event-stream", "version": "v1.0.0"}]},
+          {"name": "aws-c-http", "version": "1.3.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/awslabs/aws-c-http", "version": "v1.3.1"}]},
+          {"name": "aws-c-io", "version": "1.1.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/awslabs/aws-c-io", "version": "v1.1.2"}]},
+          {"name": "aws-c-mqtt", "version": "1.1.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/awslabs/aws-c-mqtt", "version": "v1.1.3"}]},
+          {"name": "aws-c-s3", "version": "1.5.2"},
+          {"name": "aws-c-sdkutils", "version": "1.0.1"},
+          {"name": "aws-crt-cpp", "version": "0.44.5"},
+          {"name": "AWS SDK for C++", "version": "1.11.920", "osv": [{"ecosystem": "GIT", "name": "https://github.com/aws/aws-sdk-cpp", "version": "1.11.920"}]},
+          {"name": "bzip2", "version": "1.0.8"},
+          {"name": "curl", "version": "8.23.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/curl/curl", "version": "curl-8_23_0"}]},
+          {"name": "Google Cloud C++", "version": "2.37.0"},
+          {"name": "gRPC", "version": "1.84.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/grpc/grpc", "version": "v1.84.0"}]},
+          {"name": "OpenSSL", "version": "3.6.5", "osv": [{"ecosystem": "GIT", "name": "https://github.com/openssl/openssl", "version": "openssl-3.6.5"}]},
+          {"name": "OpenTelemetry C++", "version": "1.30.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/open-telemetry/opentelemetry-cpp", "version": "v1.30.0"}]},
+          {"name": "Protocol Buffers", "version": "36.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/protocolbuffers/protobuf", "version": "v36.2"}]},
+          {"name": "s2n-tls", "version": "1.7.14", "osv": [{"ecosystem": "GIT", "name": "https://github.com/aws/s2n-tls", "version": "v1.7.14"}]},
+          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]},
+          {"name": "libxml2", "version": "2.15.4", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/gnome/libxml2", "version": "v2.15.4"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxml2", "version": "v2.15.4"},
+            {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxml2", "version": "v2.15.4"}
+          ]},
+          {"name": "JSON for Modern C++", "version": "3.12.0"},
+          {"name": "Azure SDK for C++, Storage Blobs", "version": "12.19.1"},
+          {"name": "Azure SDK for C++, Storage Files Data Lake", "version": "12.17.0"},
+          {"name": "Azure SDK for C++, Identity", "version": "1.13.3"},
+          {"name": "Brotli", "version": "1.2.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/brotli", "version": "v1.2.1"}]},
+          {"name": "LZ4", "version": "1.11.1", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4", "version": "v1.11.1"},
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4.git", "version": "v1.11.1"}
+          ]},
+          {"name": "nanoarrow", "version": "0.9.0"},
+          {"name": "utf8proc", "version": "2.12.0"},
+          {"name": "Zstandard", "version": "1.5.7", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.7"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.7"}
+          ]},
+          {"name": "cJSON", "version": "1.7.19", "osv": [{"ecosystem": "GIT", "name": "https://github.com/davegamble/cjson", "version": "v1.7.19"}]},
+          {"name": "mimalloc", "version": "3.4.1"},
+          {"name": "ORC", "version": "2.2.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/apache/orc", "version": "v2.2.2"}]}
+        ],
+        "version_not_read": [
+          "aws-checksums", "Azure SDK for C++, Core and Storage Common", "c-ares", "crc32c", "date",
+          "double-conversion", "fast_float", "FlatBuffers", "numpydoc", "packaging", "PCG", "RE2",
+          "simdjson", "Snappy", "Substrait", "Thrift", "TinyXML-2", "uriparser", "UTF8-CPP", "xxHash"
+        ]
+      }
+    },
+    {
+      "name": "sounddevice",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^sounddevice==(?P<version>\\S+)$", "read_at": "0.5.6"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "PortAudio", "version": "19.7.0-devel"}
+        ]
+      }
+    },
+    {
+      "name": "ONNX Runtime",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^onnxruntime==(?P<version>\\S+)$", "read_at": "1.31.0"},
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^onnxruntime==(?P<version>\\S+)$", "read_at": "1.32.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "Abseil", "version": "20250814.0"},
+          {"name": "Protocol Buffers", "version": "33.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/protocolbuffers/protobuf", "version": "v33.6"}]},
+          {"name": "ONNX", "version": "1.22.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/onnx/onnx", "version": "v1.22.0"}]},
+          {"name": "ONNX", "version": "1.23.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/onnx/onnx", "version": "v1.23.2"}]},
+          {"name": "JSON for Modern C++", "version": "3.12.0"}
+        ],
+        "version_not_read": [
+          "C++ Client Telemetry", "Core ML Tools", "cpuinfo", "date", "Eigen", "FlatBuffers",
+          "Guidelines Support Library", "KleidiAI", "pybind11", "RE2", "SafeInt"
+        ]
+      }
+    },
+    {
+      "name": "uvloop",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^uvloop==(?P<version>\\S+)$", "read_at": "0.22.1"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "libuv", "version": "1.48.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libuv/libuv", "version": "v1.48.0"}]}
+        ]
+      }
+    },
+    {
+      "name": "zstandard",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^zstandard==(?P<version>\\S+)$", "read_at": "0.25.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "Zstandard", "version": "1.5.7", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.7"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.7"}
+          ]}
+        ]
+      }
+    },
+    {
+      "name": "miniaudio",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^miniaudio==(?P<version>\\S+)$", "read_at": "1.73"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "miniaudio", "version": "0.11.26", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/miniaudio", "version": "0.11.26"}]},
+          {"name": "dr_wav", "version": "0.14.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_wav-0.14.6"}]},
+          {"name": "dr_flac", "version": "0.13.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_flac-0.13.4"}]},
+          {"name": "dr_mp3", "version": "0.7.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_mp3-0.7.4"}]}
+        ],
+        "version_not_read": [
+          "stb_vorbis"
+        ]
+      }
+    },
+    {
+      "name": "aiohttp",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^aiohttp==(?P<version>\\S+)$", "read_at": "3.14.4"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "llhttp"
+        ]
+      }
+    },
+    {
+      "name": "httptools",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^httptools==(?P<version>\\S+)$", "read_at": "0.8.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "http-parser", "version": "2.9.4"}
+        ],
+        "version_not_read": [
+          "llhttp"
+        ]
+      }
+    },
+    {
+      "name": "ijson",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^ijson==(?P<version>\\S+)$", "read_at": "3.5.0"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "YAJL"
+        ]
+      }
+    },
+    {
+      "name": "DuckDB",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^duckdb==(?P<version>\\S+)$", "read_at": "1.5.3"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "ICU", "version": "66.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/unicode-org/icu", "version": "release-66-1"}]},
+          {"name": "Brotli", "version": "1.1.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/brotli", "version": "v1.1.0"}]},
+          {"name": "cpp-httplib", "version": "0.27.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/yhirose/cpp-httplib", "version": "v0.27.0"}]},
+          {"name": "LZ4", "version": "1.9.4", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4", "version": "v1.9.4"},
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4.git", "version": "v1.9.4"}
+          ]},
+          {"name": "utf8proc", "version": "2.9.0"},
+          {"name": "yyjson", "version": "0.9.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/ibireme/yyjson", "version": "0.9.0"}]},
+          {"name": "Zstandard", "version": "1.5.6", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.6"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.6"}
+          ]}
+        ],
+        "version_not_read": [
+          "Arrow ADBC", "ConcurrentQueue", "FastPFor", "fmt 6, minor version not shown", "FSST",
+          "HyperLogLog from Redis", "libpg_query", "Mbed TLS", "miniz, which reports 10.0.3, its own count",
+          "nanoarrow", "pybind11", "RE2", "ska_sort", "SkipList", "Snappy", "Thrift"
+        ]
+      }
+    },
+    {
+      "name": "SentencePiece",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^sentencepiece==(?P<version>\\S+)$", "read_at": "0.2.3"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "Abseil", "version": "20260817"}
+        ],
+        "version_not_read": [
+          "Darts-clone", "FlatBuffers", "libsais", "Protocol Buffers", "pybind11"
+        ]
+      }
+    },
+    {
+      "name": "MLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^mlx==(?P<version>\\S+)$", "read_at": "0.32.5"},
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^mlx-metal==(?P<version>\\S+)$", "read_at": "0.32.5"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "JSON for Modern C++", "version": "3.11.3"}
+        ],
+        "version_not_read": [
+          "fmt 12, minor version not shown", "gguf-tools", "metal-cpp", "PocketFFT"
+        ]
+      }
+    },
+    {
+      "name": "fastuuid",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^fastuuid==(?P<version>\\S+)$", "read_at": "0.14.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "gimli==0.34.0", "hashbrown==0.17.1", "once_cell==1.21.3", "pyo3-ffi==0.26.0",
+          "pyo3==0.26.0", "rand==0.8.5", "rustc-demangle==0.1.28", "sha1_smol==1.0.1", "uuid==1.18.1"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ]
+      }
+    },
+    {
+      "name": "hf-xet in the backend and the classifier",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^hf-xet==(?P<version>\\S+)$", "read_at": "1.5.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "aho-corasick==1.1.4", "anyhow==1.0.102", "atomic-waker==1.1.2", "aws-lc-rs==1.16.2",
+          "base64==0.22.1", "blake3==1.8.3", "bytes==1.11.1", "chrono==0.4.44", "colored==3.1.1",
+          "core-foundation==0.10.1", "core-foundation==0.9.4", "crossbeam-channel==0.5.15",
+          "futures-channel==0.3.32", "futures-core==0.3.32", "futures-util==0.3.32", "generic-array==0.14.7",
+          "gimli==0.32.3", "hashbrown==0.16.1", "heapify==0.2.0", "http-body-util==0.1.3", "http==1.4.0",
+          "httparse==1.10.1", "humantime==2.3.0", "hyper-rustls==0.27.7", "hyper-util==0.1.20", "hyper==1.8.1",
+          "icu_normalizer==2.1.1", "idna==1.1.0", "ipnet==2.12.0", "iri-string==0.7.11", "itertools==0.14.0",
+          "itoa==1.0.18", "lazy_static==1.5.0", "lz4_flex==0.13.0", "matchers==0.2.0", "memchr==2.8.0",
+          "objc2-core-foundation==0.3.2", "object==0.37.3", "once_cell==1.21.4", "oneshot==0.1.13",
+          "percent-encoding==2.3.2", "pyo3-ffi==0.26.0", "pyo3==0.26.0", "rand==0.10.1", "redb==3.1.1",
+          "regex-automata==0.4.14", "regex-syntax==0.8.10", "regex==1.12.3", "reqwest-middleware==0.5.1",
+          "reqwest==0.13.2", "rustc-demangle==0.1.27", "rustls-pki-types==1.14.0", "rustls-platform-verifier==0.6.2",
+          "rustls-webpki==0.103.13", "rustls==0.23.37", "security-framework==3.7.0", "serde_json==1.0.149",
+          "sharded-slab==0.1.7", "shellexpand==3.1.2", "signal-hook-registry==1.4.8", "smallvec==1.15.1",
+          "sysinfo==0.38.4", "thread_local==1.1.9", "time==0.3.47", "tokio-retry==0.3.1", "tokio-rustls==0.26.4",
+          "tokio-util==0.7.18", "tokio==1.50.0", "tower==0.5.3", "tracing-appender==0.2.4", "tracing-core==0.1.36",
+          "tracing-log==0.2.0", "tracing-subscriber==0.3.23", "twox-hash==2.1.2", "untrusted==0.9.0", "url==2.5.8",
+          "uuid==1.22.0", "want==0.3.1"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "hf-xet for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^hf-xet==(?P<version>\\S+)$", "read_at": "1.8.2"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "aho-corasick==1.1.4", "anyhow==1.0.103", "atomic-waker==1.1.2", "aws-lc-rs==1.18.1",
+          "base64==0.22.1", "blake3==1.8.3", "bytes==1.11.1", "colored==3.1.1", "core-foundation==0.10.1",
+          "core-foundation==0.9.4", "crc-fast==1.10.0", "crossbeam-channel==0.5.15", "futures-channel==0.3.32",
+          "futures-util==0.3.32", "gearhash==0.1.4", "gimli==0.34.0", "hashbrown==0.17.1", "heapify==0.2.0",
+          "http-body-util==0.1.3", "http==1.4.0", "httparse==1.10.1", "hyper-rustls==0.27.7", "hyper-util==0.1.20",
+          "hyper==1.12.0", "icu_normalizer==2.1.1", "idna==1.1.0", "ipnet==2.12.0", "iri-string==0.7.11",
+          "itertools==0.14.0", "itoa==1.0.18", "jiff-core==1.0.2", "jiff==1.0.3", "lazy_static==1.5.0",
+          "lz4_flex==0.13.0", "matchers==0.2.0", "memchr==2.8.0", "objc2-core-foundation==0.3.2",
+          "once_cell==1.21.4", "oneshot==0.1.13", "percent-encoding==2.3.2", "pyo3-ffi==0.29.0", "pyo3==0.29.0",
+          "rand==0.10.1", "redb==3.1.1", "regex-automata==0.4.14", "regex-syntax==0.8.10", "regex==1.12.3",
+          "reqwest-middleware==0.5.1", "reqwest==0.13.2", "rustc-demangle==0.1.28", "rustls-pki-types==1.14.0",
+          "rustls-platform-verifier==0.6.2", "rustls-webpki==0.103.16", "rustls==0.23.46",
+          "security-framework==3.7.0", "serde==1.0.228", "serde_core==1.0.228", "serde_json==1.0.149",
+          "sharded-slab==0.1.7", "shellexpand==3.1.2", "signal-hook-registry==1.4.8", "smallvec==1.15.1",
+          "sysinfo==0.39.6", "thread_local==1.1.9", "time==0.3.47", "tokio-retry==0.3.1", "tokio-rustls==0.26.4",
+          "tokio-util==0.7.18", "tokio==1.53.3", "tower==0.5.3", "tracing-appender==0.2.4", "tracing-core==0.1.36",
+          "tracing-log==0.2.0", "tracing-subscriber==0.3.23", "twox-hash==2.1.2", "untrusted==0.9.0", "url==2.5.8",
+          "uuid==1.22.0", "want==0.3.2"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"}
+        ]
+      }
+    },
+    {
+      "name": "jiter",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^jiter==(?P<version>\\S+)$", "read_at": "0.15.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "ahash==0.8.12", "gimli==0.32.3", "hashbrown==0.16.1", "lexical-parse-float==1.0.6",
+          "num-bigint==0.4.6", "object==0.37.3", "once_cell==1.21.4", "pyo3-ffi==0.28.3", "pyo3==0.28.3",
+          "rustc-demangle==0.1.27", "smallvec==1.15.1"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "primp in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^primp==(?P<version>\\S+)$", "read_at": "2.0.1"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "ahash==0.8.12", "anyhow==1.0.104", "arc-swap==1.9.2", "async-compression==0.4.46",
+          "atomic-waker==1.1.2", "aws-lc-rs==1.18.1", "base64==0.22.1", "base64==0.23.1",
+          "brotli-decompressor==5.0.3", "brotli-decompressor==6.0.0", "brotli==9.0.0", "bytes==1.12.1",
+          "compression-codecs==0.4.41", "compression-core==0.4.33", "cookie==0.18.2", "cookie_store==0.22.1",
+          "core-foundation==0.10.1", "core-foundation==0.9.4", "crc32fast==1.5.2", "crossbeam-channel==0.5.17",
+          "crossbeam-epoch==0.9.21", "data-encoding==2.11.1", "encoding_rs==0.8.41", "form_urlencoded==1.2.2",
+          "futures-channel==0.3.34", "futures-core==0.3.34", "futures-util==0.3.34", "gimli==0.32.3", "h2==0.4.19",
+          "hashbrown==0.17.1", "hickory-net==0.26.3", "hickory-proto==0.26.3", "hickory-resolver==0.26.3",
+          "html2text==0.17.1", "html5ever==0.39.0", "http==1.5.0", "httparse==1.10.1", "hyper-util==0.1.20",
+          "hyper==1.11.1", "icu_normalizer==2.3.0", "idna==1.1.0", "indexmap==2.14.2", "ipnet==2.12.2",
+          "itoa==1.0.18", "jiter==0.17.0", "lexical-parse-float==1.0.6", "markup5ever==0.39.0", "mime==0.3.17",
+          "miniz_oxide==0.9.1", "moka==0.12.16", "num-bigint==0.4.8", "object==0.37.3", "once_cell==1.21.4",
+          "parking_lot==0.12.5", "parking_lot_core==0.9.12", "percent-encoding==2.3.2", "prefix-trie==0.8.4",
+          "psl-types==2.0.11", "pyo3-async-runtimes==0.29.0", "pyo3-ffi==0.29.2", "pyo3-log==0.13.4", "pyo3==0.29.2",
+          "pythonize==0.29.0", "rand==0.10.2", "rustc-demangle==0.1.27", "rustls-pki-types==1.15.1",
+          "rustls-webpki==0.103.15", "rustls==0.23.44", "security-framework==3.7.0", "signal-hook-registry==1.4.8",
+          "simdutf8==0.1.5", "slab==0.4.12", "smallvec==1.16.1", "string_cache==0.9.0", "tagptr==0.2.0",
+          "tendril==0.5.1", "time==0.3.55", "tinyvec==1.13.2", "tokio-rustls==0.26.5", "tokio-util==0.7.19",
+          "tokio==1.53.1", "tower-http==0.7.1", "tower==0.5.3", "tracing-core==0.1.36", "unicode-width==0.2.2",
+          "untrusted==0.9.0", "url==2.5.8", "want==0.3.1", "zlib-rs==0.6.7", "zstd-safe==8.0.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "48a229ceaefd4985c50990b14116b6d856af0985"}
+        ]
+      }
+    },
+    {
+      "name": "primp for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^primp==(?P<version>\\S+)$", "read_at": "2.0.2"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "ahash==0.8.15", "anyhow==1.0.105", "arc-swap==1.9.5", "async-compression==0.4.54",
+          "atomic-waker==1.1.2", "aws-lc-rs==1.19.0", "base64==0.23.1", "brotli-decompressor==5.0.3",
+          "brotli-decompressor==6.4.1", "brotli==8.0.4", "bytes==1.12.2", "compression-codecs==0.4.49",
+          "compression-core==0.4.34", "cookie==0.18.3", "cookie_store==0.22.1", "core-foundation==0.10.1",
+          "core-foundation==0.9.4", "crossbeam-channel==0.5.17", "crossbeam-epoch==0.9.21", "data-encoding==2.11.1",
+          "encoding_rs==0.8.44", "form_urlencoded==1.2.3", "futures-channel==0.3.34", "futures-core==0.3.34",
+          "futures-util==0.3.34", "gimli==0.34.0", "h2==0.4.21", "hashbrown==0.17.1", "hashbrown==0.17.2",
+          "hickory-net==0.26.4", "hickory-proto==0.26.4", "hickory-resolver==0.26.4", "html2text==0.17.4",
+          "html5ever==0.40.1", "http==1.6.0", "httparse==1.10.1", "hyper-util==0.1.21", "hyper==1.13.0",
+          "icu_normalizer==2.4.0", "idna==1.1.0", "indexmap==2.14.2", "ipnet==2.12.3", "jiter==0.19.0",
+          "lexical-parse-float==1.0.6", "markup5ever==0.40.0", "mime==0.3.18", "miniz_oxide==0.9.1", "moka==0.12.16",
+          "num-bigint==0.4.8", "once_cell==1.21.4", "parking_lot==0.12.5", "parking_lot_core==0.9.12",
+          "percent-encoding==2.3.2", "prefix-trie==0.10.2", "psl-types==2.0.11", "pyo3-async-runtimes==0.30.0",
+          "pyo3-ffi==0.30.1", "pyo3-log==0.13.5", "pyo3==0.30.1", "pythonize==0.30.0", "rand==0.10.4",
+          "rustc-demangle==0.1.28", "rustls-pki-types==1.16.0", "rustls-webpki==0.103.17", "rustls==0.23.47",
+          "security-framework==3.7.0", "signal-hook-registry==1.4.8", "simdutf8==0.1.5", "slab==0.4.12",
+          "smallvec==1.16.6", "string_cache==0.11.0", "tagptr==0.2.0", "tendril==0.5.1", "time==0.3.55",
+          "tinyvec==1.13.3", "tokio-rustls==0.26.6", "tokio-util==0.7.20", "tokio==1.54.1", "tower-http==0.7.1",
+          "tower==0.5.3", "tracing-core==0.1.36", "unicode-width==0.2.3", "untrusted==0.9.0", "url==2.5.9",
+          "want==0.3.2", "zlib-rs==0.6.9", "zstd-safe==8.4.0", "zstd==0.14.5"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"}
+        ]
+      }
+    },
+    {
+      "name": "pycrdt",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^pycrdt==(?P<version>\\S+)$", "read_at": "0.14.8"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "arc-swap==1.9.2", "async-lock==3.4.2", "event-listener==5.4.2", "gimli==0.34.0",
+          "hashbrown==0.17.1", "itoa==1.0.18", "once_cell==1.21.4", "parking==2.2.1", "pyo3-ffi==0.29.2",
+          "pyo3==0.29.2", "rustc-demangle==0.1.28", "serde_core==1.0.229", "serde_json==1.0.151", "smallvec==1.16.2",
+          "yrs==0.28.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ]
+      }
+    },
+    {
+      "name": "pydantic-core in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^pydantic_core==(?P<version>\\S+)$", "read_at": "2.46.4"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "ahash==0.8.12", "aho-corasick==1.1.3", "base64==0.22.1", "gimli==0.32.3",
+          "hashbrown==0.16.1", "hex==0.4.3", "icu_normalizer==1.5.0", "idna==1.1.0", "jiter==0.14.0",
+          "lexical-parse-float==1.0.5", "lru==0.16.3", "memchr==2.7.4", "num-bigint==0.4.6", "num-integer==0.1.46",
+          "object==0.37.3", "once_cell==1.21.3", "percent-encoding==2.3.2", "pyo3-ffi==0.28.3", "pyo3==0.28.3",
+          "regex-automata==0.4.13", "regex-syntax==0.8.5", "regex==1.12.3", "rustc-demangle==0.1.27",
+          "serde_json==1.0.149", "smallvec==1.15.1", "speedate==0.17.0", "url==2.5.8", "uuid==1.23.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "pydantic-core for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pydantic-core==(?P<version>\\S+)$", "read_at": "2.50.5"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "ahash==0.8.12", "aho-corasick==1.1.3", "base64==0.23.1", "gimli==0.34.0",
+          "hashbrown==0.17.1", "hex==0.4.3", "icu_normalizer==1.5.0", "idna==1.1.0", "indexmap==2.14.0",
+          "jiter==0.19.0", "lexical-parse-float==1.0.6", "lru==0.18.5", "memchr==2.7.4", "num-bigint==0.4.6",
+          "num-integer==0.1.46", "once_cell==1.21.3", "percent-encoding==2.3.2", "pyo3-ffi==0.30.1", "pyo3==0.30.1",
+          "regex-automata==0.4.18", "regex-syntax==0.8.11", "regex==1.13.1", "rustc-demangle==0.1.28",
+          "serde_json==1.0.151", "smallvec==1.16.2", "speedate==0.18.0", "url==2.5.8", "uuid==1.23.4"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a"}
+        ]
+      }
+    },
+    {
+      "name": "rpds-py in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^rpds-py==(?P<version>\\S+)$", "read_at": "0.30.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.0", "gimli==0.32.0", "hashbrown==0.15.5", "object==0.37.3", "once_cell==1.21.3",
+          "pyo3-ffi==0.27.2", "pyo3==0.27.2", "rpds==1.2.0", "rustc-demangle==0.1.26", "triomphe==0.1.15"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "ed61e7d7e242494fb7057f2657300d9e77bb4fcb"}
+        ]
+      }
+    },
+    {
+      "name": "rpds-py for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^rpds-py==(?P<version>\\S+)$", "read_at": "2026.9.1"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "gimli==0.32.3", "hashbrown==0.17.1", "object==0.37.3", "once_cell==1.21.3",
+          "pyo3-ffi==0.29.3", "pyo3==0.29.3", "rpds==1.2.1", "rustc-demangle==0.1.27", "smallvec==1.15.1",
+          "triomphe==0.1.16"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "48a229ceaefd4985c50990b14116b6d856af0985"}
+        ]
+      }
+    },
+    {
+      "name": "tiktoken in the backend",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^tiktoken==(?P<version>\\S+)$", "read_at": "0.13.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "aho-corasick==1.1.4", "bit-set==0.8.0", "bit-vec==0.8.0", "bstr==1.12.1",
+          "fancy-regex==0.17.0", "gimli==0.32.3", "hashbrown==0.16.1", "memchr==2.8.0", "object==0.37.3",
+          "once_cell==1.21.4", "pyo3-ffi==0.28.3", "pyo3==0.28.3", "regex-automata==0.4.14", "regex-syntax==0.8.10",
+          "rustc-demangle==0.1.27"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "tiktoken for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^tiktoken==(?P<version>\\S+)$", "read_at": "0.14.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "aho-corasick==1.1.5", "bit-set==0.8.0", "bit-vec==0.8.0", "bstr==1.13.1",
+          "fancy-regex==0.19.0", "gimli==0.32.3", "hashbrown==0.17.1", "memchr==2.8.3", "object==0.37.3",
+          "once_cell==1.21.4", "pyo3-ffi==0.29.2", "pyo3==0.29.2", "regex-automata==0.4.18", "regex-syntax==0.8.11",
+          "rustc-demangle==0.1.27"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "8bab26f4f68e0e26f0bb7960be334d5b520ea452"}
+        ]
+      }
+    },
+    {
+      "name": "tokenizers in the classifier",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^tokenizers==(?P<version>\\S+)$", "read_at": "0.23.1"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "ahash==0.8.12", "aho-corasick==1.1.4", "anstream==1.0.0", "anstyle==1.0.14",
+          "base64==0.13.1", "compact_str==0.9.0", "console==0.16.3", "crossbeam-deque==0.8.6",
+          "crossbeam-epoch==0.9.18", "daachorse==1.0.1", "env_filter==1.0.1", "env_logger==0.11.10",
+          "esaxx-rs==0.1.10", "futures-channel==0.3.32", "gimli==0.32.3", "hashbrown==0.16.1", "indicatif==0.18.4",
+          "itertools==0.14.0", "itoa==1.0.18", "jiff==0.2.24", "memchr==2.8.0", "ndarray==0.17.2", "numpy==0.28.0",
+          "object==0.37.3", "once_cell==1.21.4", "onig==6.5.3", "pyo3-async-runtimes==0.28.0", "pyo3-ffi==0.28.2",
+          "pyo3==0.28.2", "rand==0.9.4", "rand_chacha==0.9.0", "rayon-core==1.13.0", "rayon==1.12.0",
+          "regex-automata==0.4.14", "regex-syntax==0.8.10", "regex==1.12.3", "rustc-demangle==0.1.27",
+          "serde_core==1.0.228", "serde_json==1.0.149", "smallvec==1.15.1", "spm_precompiled==0.1.4",
+          "tokio==1.52.1", "unicode-normalization-alignments==0.1.12", "unicode-segmentation==1.13.2",
+          "unicode-width==0.2.2"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
+        ]
+      }
+    },
+    {
+      "name": "tokenizers for oMLX",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^tokenizers==(?P<version>\\S+)$", "read_at": "0.23.3"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "ahash==0.8.12", "aho-corasick==1.1.5", "anstream==1.0.0", "anstyle==1.0.14",
+          "base64==0.13.1", "compact_str==0.9.1", "console==0.16.4", "crossbeam-deque==0.8.7",
+          "crossbeam-epoch==0.9.20", "daachorse==3.0.3", "env_filter==2.0.0", "env_logger==0.11.11",
+          "esaxx-rs==0.1.10", "futures-channel==0.3.34", "gimli==0.34.0", "hashbrown==0.17.1", "indicatif==0.18.6",
+          "itertools==0.14.0", "itoa==1.0.18", "jiff-core==0.1.0", "jiff==0.2.35", "memchr==2.8.3",
+          "ndarray==0.17.2", "numpy==0.29.0", "once_cell==1.21.4", "onig==6.5.3", "pyo3-async-runtimes==0.29.0",
+          "pyo3-ffi==0.29.2", "pyo3==0.29.2", "rand==0.9.5", "rand_chacha==0.9.0", "rayon-core==1.13.0",
+          "rayon==1.12.0", "regex-automata==0.4.18", "regex-syntax==0.8.11", "regex==1.13.1",
+          "rustc-demangle==0.1.28", "serde_core==1.0.229", "serde_json==1.0.151", "smallvec==1.16.0",
+          "spm_precompiled==0.1.4", "tokio==1.53.1", "unicode-normalization-alignments==0.1.12",
+          "unicode-segmentation==1.13.3", "unicode-width==0.2.2"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
+        ]
+      }
+    },
+    {
+      "name": "watchfiles",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^watchfiles==(?P<version>\\S+)$", "read_at": "1.2.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "fsevent-sys==4.1.0", "gimli==0.32.3", "hashbrown==0.16.1", "log==0.4.22",
+          "notify==8.0.0", "object==0.37.3", "once_cell==1.21.3", "pyo3-ffi==0.28.3", "pyo3==0.28.3",
+          "rustc-demangle==0.1.27", "same-file==1.0.6", "walkdir==2.5.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "cohere-melody",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^cohere-melody==(?P<version>\\S+)$", "read_at": "0.15.3"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "aho-corasick==1.1.4", "gimli==0.34.0", "hashbrown==0.16.1", "hashbrown==0.17.1",
+          "indexmap==2.13.0", "itertools==0.14.0", "liquid-core==0.26.11", "liquid-lib==0.26.11", "memchr==2.7.6",
+          "minijinja==2.16.0", "once_cell==1.21.3", "percent-encoding==2.3.2", "pest==2.8.5", "pyo3-ffi==0.27.2",
+          "pyo3==0.27.2", "pythonize==0.27.0", "regex-automata==0.4.13", "regex-syntax==0.8.8", "regex==1.12.3",
+          "rustc-demangle==0.1.28", "serde_core==1.0.228", "serde_json==1.0.145", "time==0.3.47",
+          "unicode-segmentation==1.12.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ]
+      }
+    },
+    {
+      "name": "kernels",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^kernels==(?P<version>\\S+)$", "read_at": "0.19.3"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.27.1", "aho-corasick==1.1.4", "base64==0.22.1", "gimli==0.34.0", "hashbrown==0.17.0",
+          "hashbrown==0.17.1", "icu_collections==2.2.0", "icu_normalizer==2.2.0", "idna==1.1.0", "indexmap==2.14.0",
+          "itertools==0.13.0", "itoa==1.0.18", "memchr==2.8.0", "once_cell==1.21.4", "percent-encoding==2.3.2",
+          "pyo3-ffi==0.30.1", "pyo3==0.30.1", "regex-automata==0.4.18", "regex-syntax==0.8.10", "regex==1.12.3",
+          "rustc-demangle==0.1.28", "same-file==1.0.6", "serde==1.0.228", "serde_core==1.0.228",
+          "serde_json==1.0.149", "smallvec==1.15.1", "toml_edit==0.22.27", "toml_write==0.1.2", "url==2.5.8",
+          "walkdir==2.5.0", "winnow==0.7.15"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"}
+        ]
+      }
+    },
+    {
+      "name": "llguidance",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^llguidance==(?P<version>\\S+)$", "read_at": "1.11.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "ahash==0.8.12", "aho-corasick==1.1.3", "anyhow==1.0.98", "base64==0.13.1",
+          "bit-set==0.5.3", "bit-set==0.8.0", "bit-vec==0.6.3", "bit-vec==0.8.0", "crossbeam-deque==0.8.6",
+          "crossbeam-epoch==0.9.18", "daachorse==3.0.3", "derivre==0.3.13", "fancy-regex==0.13.0",
+          "fancy-regex==0.17.0", "fluent-uri==0.4.1", "gimli==0.32.3", "hashbrown==0.15.4", "hashbrown==0.16.1",
+          "hashbrown==0.17.1", "indexmap==2.10.0", "memchr==2.7.5", "micromap==0.3.0", "object==0.37.3",
+          "once_cell==1.21.3", "parking_lot==0.12.4", "parking_lot_core==0.9.11", "percent-encoding==2.3.1",
+          "pyo3-ffi==0.29.1", "pyo3==0.29.1", "rand==0.9.4", "rand_chacha==0.9.0", "rayon-core==1.12.1",
+          "rayon==1.10.0", "referencing==0.65.0", "regex-automata==0.4.19", "regex-syntax==0.8.12", "regex==1.13.2",
+          "rustc-demangle==0.1.27", "serde==1.0.219", "serde_json==1.0.140", "smallvec==1.15.1",
+          "spm_precompiled==0.1.4", "tiktoken-rs==0.7.0", "tokenizers==0.23.2",
+          "unicode-normalization-alignments==0.1.12", "unicode-segmentation==1.12.0"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "magika",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^magika==(?P<version>\\S+)$", "read_at": "1.0.3"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "anstream==0.6.21", "anstyle==1.0.13", "anyhow==1.0.100", "async-channel==2.5.0",
+          "clap_builder==4.5.48", "clap_lex==0.7.5", "colored==3.0.0", "concurrent-queue==2.5.0",
+          "event-listener-strategy==0.5.4", "event-listener==5.4.1", "gimli==0.32.3", "hashbrown==0.16.1",
+          "ndarray==0.17.1", "object==0.37.3", "ort==2.0.0-rc.12", "parking==2.2.1", "parking_lot==0.12.5",
+          "parking_lot_core==0.9.12", "rustc-demangle==0.1.27", "serde_json==1.0.145", "signal-hook-registry==1.4.6",
+          "smallvec==1.15.1", "strsim==0.11.1", "tokio==1.47.1"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ],
+        "libraries": [
+          {"name": "ONNX Runtime", "version": "1.24.2"},
+          {"name": "Abseil", "version": "20250814"},
+          {"name": "JSON for Modern C++", "version": "3.11.3"}
+        ],
+        "version_not_read": [
+          "Core ML Tools", "cpuinfo", "Eigen", "FlatBuffers", "Guidelines Support Library", "KleidiAI", "ONNX",
+          "Protocol Buffers", "RE2"
+        ]
+      }
+    },
+    {
+      "name": "openai-harmony",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^openai-harmony==(?P<version>\\S+)$", "read_at": "0.0.8"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.0", "aho-corasick==1.1.3", "anyhow==1.0.98", "base64==0.22.1", "bit-set==0.5.3",
+          "bit-vec==0.6.3", "bytes==1.10.1", "fancy-regex==0.13.0", "futures-channel==0.3.31",
+          "futures-core==0.3.31", "futures-util==0.3.31", "generic-array==0.14.7", "gimli==0.32.0",
+          "hashbrown==0.15.2", "hashbrown==0.15.4", "http==1.3.1", "httparse==1.10.1", "hyper-rustls==0.27.5",
+          "hyper-util==0.1.11", "hyper==1.6.0", "icu_collections==2.0.0", "icu_normalizer==2.0.0", "idna==1.0.3",
+          "indexmap==2.9.0", "ipnet==2.11.0", "memchr==2.7.4", "mio==1.0.3", "object==0.37.1", "once_cell==1.21.3",
+          "percent-encoding==2.3.1", "pyo3-ffi==0.25.0", "pyo3==0.25.0", "regex-automata==0.4.9",
+          "regex-syntax==0.8.5", "reqwest==0.12.15", "ring==0.17.14", "rustc-demangle==0.1.25",
+          "rustls-pki-types==1.12.0", "rustls-webpki==0.103.3", "rustls==0.23.27", "serde==1.0.219",
+          "serde_json==1.0.140", "smallvec==1.15.0", "socket2==0.5.9", "tokio-rustls==0.26.2", "tokio==1.45.0",
+          "tower==0.5.2", "tracing-core==0.1.33", "untrusted==0.9.0", "url==2.5.4", "want==0.3.1"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "1159e78c4747b02ef996e55082b704c09b970588"}
+        ]
+      }
+    },
+    {
+      "name": "safetensors",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^safetensors==(?P<version>\\S+)$", "read_at": "0.8.0"}
+      ],
+      "contains": {
+        "crates": [
+          "addr2line==0.25.1", "gimli==0.32.3", "hashbrown==0.16.1", "itoa==1.0.18", "memmap2==0.9.10",
+          "objc2==0.6.4", "object==0.37.3", "once_cell==1.21.4", "pyo3-ffi==0.28.3", "pyo3==0.28.3",
+          "rustc-demangle==0.1.27", "serde_core==1.0.228", "serde_json==1.0.150"
+        ],
+        "commits": [
+          {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "pandas",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pandas==(?P<version>\\S+)$", "read_at": "3.1.2"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "fast_float", "klib", "UltraJSON"
+        ]
+      }
+    },
+    {
+      "name": "xxhash",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^xxhash==(?P<version>\\S+)$", "read_at": "4.1.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "xxHash", "version": "0.8.4"}
+        ]
+      }
+    },
+    {
+      "name": "mmh3",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^mmh3==(?P<version>\\S+)$", "read_at": "5.2.1"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "MurmurHash3"
+        ]
+      }
+    }
+  ]
+}

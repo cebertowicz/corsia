@@ -8,6 +8,7 @@ from typing import Any
 
 from loguru import logger
 
+from host_access.credential_sanitizer import CredentialSafeText, sanitize_credential_text
 from tools.base import Tool
 
 
@@ -68,9 +69,10 @@ class WriteKnowledgeTool(Tool):
         from memory.knowledge_base import entry_target, write_entry
 
         try:
-            # Judging a link reads the database, so it runs off the event loop.
             target = await asyncio.to_thread(entry_target, title, category, kwargs.get("_thread_id"))
-            result = write_entry(title=title, body=body, category=category, tags=tags or [], target=target)
+            result = await asyncio.to_thread(
+                write_entry, title=title, body=body, category=category, tags=tags or [], target=target,
+            )
             action = result["action"]
             return (
                 f"Knowledge entry {action} (id: {result['id']})\n"
@@ -152,16 +154,18 @@ class SearchKnowledgeTool(Tool):
             scope = f" in category '{category}'" if category else ""
             return f"No knowledge entries found matching '{query}'{scope}"
 
-        lines = [f"Found {len(results)} knowledge entry(ies) matching '{query}':\n"]
+        # Hidden line by line, because a snippet is cut from text that is hidden already: hiding that again garbles it.
+        hide = sanitize_credential_text
+        lines = [hide(f"Found {len(results)} knowledge entry(ies) matching '{query}':\n")]
         for r in results:
             tags_str = f" [{', '.join(r['tags'])}]" if r.get("tags") else ""
-            lines.append(f"**{r['title']}** ({r['category']}){tags_str}")
+            lines.append(hide(f"**{r['title']}** ({r['category']}){tags_str}"))
             if r.get("snippet"):
                 lines.append(f"  {r['snippet']}")
-            lines.append(f"  id: {r['id']} | updated: {r.get('updated_at', '')[:16]}")
+            lines.append(hide(f"  id: {r['id']}") + f" | updated: {hide(r.get('updated_at', ''))[:16]}")
             lines.append("")
 
-        return "\n".join(lines)
+        return CredentialSafeText("\n".join(lines))
 
 
 class ListKnowledgeTool(Tool):

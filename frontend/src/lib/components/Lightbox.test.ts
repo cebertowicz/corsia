@@ -13,8 +13,8 @@ function pop(state: unknown = null): PopStateEvent {
 	return event;
 }
 
-function render() {
-	component = mount(Lightbox, { target: host, props: { url: '/image.png', open: true } });
+function render(url = '/image.png', kind: 'image' | 'pdf' = 'image') {
+	component = mount(Lightbox, { target: host, props: { file: { url, kind } } });
 	flushSync();
 }
 
@@ -67,5 +67,19 @@ describe('Lightbox back-layer integration', () => {
 		pop(artifactState);
 		expect(artifact).not.toHaveBeenCalled();
 		expect(backLayerDepth()).toBe(1);
+	});
+});
+
+describe('Lightbox file kind', () => {
+	it.each(['/photo.pdf.gif', '/photo.png?from=application/pdf'])('draws %s as the picture its caller says it is', (url) => {
+		render(url, 'image');
+		expect(host.querySelector('iframe')).toBeNull();
+		expect(host.querySelector('.lightbox-img')?.getAttribute('src')).toBe(url);
+	});
+
+	it('draws a PDF whose address does not say so in the PDF viewer', () => {
+		render('/report', 'pdf');
+		expect(host.querySelector('.lightbox-img')).toBeNull();
+		expect(host.querySelector('iframe')?.getAttribute('src')).toBe('/report');
 	});
 });

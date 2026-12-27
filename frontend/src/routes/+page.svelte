@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { LightboxFile } from '$lib/lightbox';
 	import { onMount, tick } from 'svelte';
 	import { watchActivityOpenRequests } from '$lib/stores/activityOpen';
 	import { get } from 'svelte/store';
@@ -74,8 +75,7 @@
 	});
 
 	let isDraggingOver = $state(false);
-	let lightboxUrl = $state('');
-	let lightboxOpen = $state(false);
+	let lightbox = $state<LightboxFile | null>(null);
 
 	let systemStatus = $state<{ memory?: any; cpu?: any; llama_server?: any }>({});
 	let deleteConfirmId = $state<string | null>(null);
@@ -209,9 +209,8 @@
 		loadSettings();
 	}
 
-	function openLightbox(url: string) {
-		lightboxUrl = url;
-		lightboxOpen = true;
+	function openLightbox(file: LightboxFile) {
+		lightbox = file;
 		emitProductEvent('ui', 'modal_opened', { modal_name: 'lightbox' });
 	}
 
@@ -456,7 +455,7 @@
 	isAuthenticated={$isAuthenticated} {activeView} bind:sidebarOpen bind:chatPanelRef
 	{conductorThreadId} {conductorKnownAbsent} {systemStatus} {isDraggingOver} {paneConfig}
 	onSetupFinished={() => { setupFinishedIntent = selectionIntent; setupFinishedHandoff++; }}
-	bind:lightboxUrl bind:lightboxOpen
+	bind:lightbox
 	{deleteConfirmId}
 	onNewChat={focusEmptyChat} onActivity={openActivity} onConductor={goConductor} onDocuments={goDocuments}
 	onAttachProject={attachThreadToProject} onSelectThread={(id) => selectThread(id, 'sidebar')}

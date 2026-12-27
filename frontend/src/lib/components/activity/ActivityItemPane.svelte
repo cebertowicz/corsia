@@ -227,7 +227,7 @@
 
 <!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
 {#snippet taskBand(browser: boolean)}
-	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
+	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked shortStatus={!browser} placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			{#if offline}<p class="act-failure-row above offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}<div class="rb-actions closes">
 				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
@@ -298,7 +298,7 @@
 		{/snippet}
 		{#snippet band()}
 			<!-- Answered here with a comment still unsent, the pane stays for the comment and the band says what was answered. -->
-			{#if !closed}<ReviewBarShell view={settledHere ? 'receipt' : 'ask'} receipt={answeredReceipt(decision, { selected: choice.selected, picked: [...choice.picked], other: choice.other })} {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
+			{#if !closed}<ReviewBarShell view={settledHere ? 'receipt' : 'ask'} receipt={answeredReceipt(decision, { selected: choice.selected, picked: [...choice.picked], other: choice.other })} {who} full="Waiting for your answer" askLabel="Decision" docked shortStatus busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<Button size="sm" variant="primary" loading={sending} disabled={!choice.ready(decision) || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
@@ -331,7 +331,7 @@
 			<blockquote class="pre">{held.text}</blockquote>
 		{/snippet}
 		{#snippet band()}
-			<ReviewBarShell view="ask" {who} full="Waiting for your yes before it’s sent" askLabel="Message waiting for your yes" docked busy={sending}>
+			<ReviewBarShell view="ask" {who} full="Waiting for your yes before it’s sent" askLabel="Message waiting for your yes" docked shortStatus busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void decide('decline')}>{labelFor('dont_send', 'Don’t send')}</Button>

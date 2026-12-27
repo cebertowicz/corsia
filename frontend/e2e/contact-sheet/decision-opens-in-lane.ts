@@ -314,6 +314,8 @@ export async function seed(page: Page, request: APIRequestContext) {
 			// stays put. Asserting the row first is what makes the difference between the two halves.
 			await expect(row).toBeVisible({ timeout: 20_000 });
 			gone = true;
+			// The server's plan stops counting it too, with no event here: the press is what finds out.
+			envelope.attention = { awaiting_count: 0 };
 			await row.click();
 			await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
 			return;

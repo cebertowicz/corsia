@@ -65,7 +65,7 @@ def test_two_people_can_take_a_project_document(owned_document):
     try:
         artifact = models.get_artifact(artifact_id, db=db)
         assert ownership(db, artifact, user_id=OTHER_USER, workspace=config.WORKSPACE,
-                         multi_person=True, owner_agents=None)["owner"]["label"] == PERSON["id"]
+                         owner_agents=None)["owner"]["label"] == PERSON["id"]
     finally:
         db.close()
 
@@ -175,8 +175,7 @@ def test_the_owner_reads_the_same_word_on_every_person_facing_surface(owned_docu
         path = artifact["path"] or artifact["external_id"]
         # Agents keep their own wording; every person-facing read asks for the person's.
         assert artifact_freshness(artifact, path, db=db)["owner_name"] == "the user"
-        assert artifact_freshness(artifact, path, db=db, multi_person=False)["owner_name"] == "You"
-        assert artifact_freshness(artifact, path, db=db, multi_person=True)["owner_name"] == "You"
+        assert artifact_freshness(artifact, path, db=db, for_person=True)["owner_name"] == "You"
     finally:
         db.close()
     seed_account(OTHER_USER, OTHER_TOKEN)
@@ -225,20 +224,16 @@ def test_a_rejected_pick_says_who_can_be_picked(owned_document):
 
 
 @pytest.mark.parametrize("owner", ["ui", "project:p1"])
-def test_shared_owner_cannot_be_given_to_an_agent_on_a_two_person_install(owned_document, owner):
+def test_the_person_gives_a_shared_document_to_an_agent_with_a_leftover_account(owned_document, owner):
+    """A second row in ``users``, used by anyone or not, never keeps the document from an agent."""
     client, artifact_id = owned_document
     _set_owner(artifact_id, owner)
     url = f"/api/artifacts/{artifact_id}/ownership"
-    sentence = "Giving it to an agent would hide it from the other people who use CORSIA here."
-    view = _view(artifact_id)
-    assert view["multi_person_refusal"] == sentence
-    assert any(choice["id"] == "agent-1" for choice in view["choices"])  # supervisor choices remain available
-    refused = client.put(url, json={"owner": "agent-1"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, sentence)
-    assert client.put(url, json={"supervisor_thread_id": "agent-1"}).status_code == 200
-    assert client.put(url, json={"owner": "user"}).status_code == 200
-    _one_person_account()
-    assert client.put(url, json={"owner": "agent-1"}).status_code == 200
+    assert any(choice["id"] == "agent-1" for choice in _view(artifact_id)["choices"])
+    given = client.put(url, json={"owner": "agent-1"})
+    assert given.status_code == 200, given.text
+    assert given.json()["ownership"]["owner"]["id"] == "agent-1"
+    assert client.put(url, json={"owner": "user"}).json()["ownership"]["owner"]["label"] == "You"
 
 
 @pytest.mark.asyncio
@@ -440,8 +435,8 @@ def test_a_put_that_changes_nothing_stored_emits_nothing(owned_document, monkeyp
     assert _stored_pick(artifact_id) == "agent-2"
 
 
-def test_a_pick_on_a_shared_document_keeps_routing_when_the_install_becomes_multi_person(owned_document):
-    """The earlier supervisor pick stays visible and changeable when another person joins."""
+def test_a_pick_on_a_shared_document_keeps_routing_when_an_account_is_added(owned_document):
+    """The earlier supervisor pick stays visible and changeable when another account is added."""
     client, artifact_id = owned_document
     _one_person_account()
     _add_agent("agent-2", "Research coordinator")

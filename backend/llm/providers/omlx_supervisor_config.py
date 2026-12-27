@@ -19,6 +19,13 @@ def is_managed_server(server_id: str) -> bool:
     return is_corsia_managed_server(get_server(server_id) or {})
 
 
+def is_removed_server(server_id: str) -> bool:
+    """Whether the server was removed; its row is kept, so a lookup still finds it."""
+    from llm.network_discovery import get_server
+
+    return (get_server(server_id) or {}).get("status") == "removed"
+
+
 def resolve_settings(cfg: dict) -> dict:
     """A launch's settings: row metadata and the stored key, with explicit configuration winning."""
     sid = cfg.get("server_id")
