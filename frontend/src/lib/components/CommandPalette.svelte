@@ -85,12 +85,19 @@
 		close();
 	}
 
+	// The arrows move the highlight, so Enter must mean it again: the keyboard goes back to the search box.
+	function moveSel(next: number) {
+		sel = next;
+		inputEl?.focus();
+	}
+
 	function onKey(e: KeyboardEvent) {
 		if (!$paletteOpen) return;
 		if (e.key === 'Escape') closeOnEscape(e);
-		else if (e.key === 'ArrowDown' && items.length > 0) { e.preventDefault(); sel = Math.min(sel + 1, items.length - 1); }
-		else if (e.key === 'ArrowUp' && items.length > 0) { e.preventDefault(); sel = Math.max(sel - 1, 0); }
-		else if (e.key === 'Enter' && items.length > 0) { e.preventDefault(); items[sel]?.run(); }
+		else if (e.key === 'ArrowDown' && items.length > 0) { e.preventDefault(); moveSel(Math.min(sel + 1, items.length - 1)); }
+		else if (e.key === 'ArrowUp' && items.length > 0) { e.preventDefault(); moveSel(Math.max(sel - 1, 0)); }
+		// A focused button in the palette takes Enter itself, so Close search closes. Tab can also reach the page behind, where Enter still means the highlight.
+		else if (e.key === 'Enter' && items.length > 0 && !(e.target instanceof Element && e.target.closest('.palette button'))) { e.preventDefault(); items[sel]?.run(); }
 	}
 </script>
 
