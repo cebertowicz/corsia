@@ -223,7 +223,7 @@ def _person_writer(user: dict, saved: dict):
             DocumentSave(path=path, text=text, project_id=project_id), user["id"], reason=reason,
             expected_sha256=expected_sha256, accepted=accepted, suppress_feedback=suppress_feedback,
         )
-        saved.update(text=text, revision=receipt["revision"])
+        saved.update(text=text, revision=receipt["revision"], version=receipt.get("version"))
         return receipt
     return write
 

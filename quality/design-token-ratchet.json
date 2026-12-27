@@ -200,20 +200,6 @@
       "raw_shadows": 0,
       "row_menu_buttons": 0
     },
-    "frontend/src/lib/api/activityIndexDecode.ts": {
-      "raw_colors": 0,
-      "raw_px": 0,
-      "heavy_borders": 0,
-      "raw_shadows": 0,
-      "row_menu_buttons": 0
-    },
-    "frontend/src/lib/api/activityIndexTypes.ts": {
-      "raw_colors": 0,
-      "raw_px": 0,
-      "heavy_borders": 0,
-      "raw_shadows": 0,
-      "row_menu_buttons": 0
-    },
     "frontend/src/lib/api/artifactPane.ts": {
       "raw_colors": 0,
       "raw_px": 0,
@@ -3946,13 +3932,6 @@
       "row_menu_buttons": 0
     },
     "frontend/src/lib/stores/planQuery.svelte.ts": {
-      "raw_colors": 0,
-      "raw_px": 0,
-      "heavy_borders": 0,
-      "raw_shadows": 0,
-      "row_menu_buttons": 0
-    },
-    "frontend/src/lib/stores/planRefreshSpacing.ts": {
       "raw_colors": 0,
       "raw_px": 0,
       "heavy_borders": 0,

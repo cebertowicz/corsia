@@ -234,3 +234,17 @@ def test_the_pricing_queries_do_not_grow_with_the_rows(db):
         _row(db, node, f"u-claude-{number}", CLAUDE, source="external_harness:claude-code")
 
     assert queries() == few
+
+
+def test_an_own_key_row_that_may_hide_writes_keeps_its_task_at_least(db):
+    """``unknown_rows`` above 0 is what makes a task's cost say "at least"."""
+    plan = service.ensure_plan("thread", "owner", db=db)
+    node = _task(db, plan.id, "Own key")
+    for usage_id, model in (("u-apart", "openai/gpt-5.6-sol"), ("u-same", "openai/gpt-5.4")):
+        _row(db, node, usage_id, model, source="conversation", prompt=1000, completion=500)
+
+    # gpt-5.4: 1,000 input x $2.50 + 500 output x $15 + 0 written + 0 cached,
+    # per million = $0.01. The gpt-5.6-sol row is unknown, never $0.
+    assert _own(db, plan, node)["model_cost_usd"] == {
+        "known": pytest.approx(0.01), "unknown_rows": 1,
+    }

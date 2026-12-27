@@ -21,6 +21,7 @@ from infra.input_admission import accept_thread_input
 from infra.passive_changes import append_change
 from infra.schema import SCHEMA_SQL
 from infra.thread_inputs import claim_safe_boundary, start_idle_turn
+from infra.time import utc_now_iso
 import plans.admission_projection as admission_projection
 import plans.boundary as boundary
 import plans.lifecycle as lifecycle
@@ -281,6 +282,69 @@ def test_resuming_an_agent_restarts_a_worker_whose_wake_was_armed():
 
     assert _selection_wakes(db, "mid") == 1
     assert _liveness(db, "mid") == "armed"
+
+
+def _turn(db, turn_id: str, status: str, thread_id: str = "mid", *, sent_at: str | None = None) -> None:
+    """A person's message, sent at ``sent_at``, starts the agent's Turn, which ends as ``status``."""
+    accept_thread_input(
+        thread_id, role="user", content="Look at this too.", intent="queue_after_turn",
+        message_id=f"to-{turn_id}", db=db,
+    )
+    assert start_idle_turn(
+        thread_id, turn_id=turn_id, boot_epoch="boot", started_at=sent_at or utc_now_iso(), db=db,
+    ) is not None
+    if status != "running":
+        db.execute(
+            "UPDATE active_turns SET status=?, ended_at=? WHERE id=?",
+            (status, utc_now_iso(), turn_id),
+        )
+    db.commit()
+
+
+@pytest.mark.parametrize("status", ["completed", "error", "running"])
+def test_a_quiet_worker_messaged_while_paused_is_restarted(status):
+    """The message starts its Turn at once, so nothing is held for it (#5104)."""
+    db = _db()
+    _finished_worker(db)
+    _change(db, "top", "pause")
+    _turn(db, "messaged", status)
+
+    _change(db, "top", "resume")
+
+    assert _selection_wakes(db, "mid") == 1
+    assert _liveness(db, "mid") == "armed"
+
+
+@pytest.mark.parametrize("status", ["completed", "error", "running"])
+def test_a_message_sent_as_the_pause_landed_restarts_the_worker(status):
+    """A Turn carries the time its message was sent, which can be before a pause that lands first."""
+    db = _db()
+    _finished_worker(db)
+    sent_at = utc_now_iso()
+    _change(db, "top", "pause")
+    _turn(db, "messaged", status, sent_at=sent_at)
+
+    _change(db, "top", "resume")
+
+    assert _selection_wakes(db, "mid") == 1
+    assert _liveness(db, "mid") == "armed"
+
+
+def test_a_turn_before_the_pause_or_stopped_during_it_leaves_a_worker_quiet():
+    """Stop leaves a worker quiet, and a resume does not undo it."""
+    db = _db()
+    _finished_worker(db)
+    _turn(db, "before", "completed")
+    _change(db, "top", "pause")
+    _change(db, "top", "resume")
+    assert _selection_wakes(db, "mid") == 0
+
+    _change(db, "top", "pause")
+    _turn(db, "stopped", "cancelled")
+    _change(db, "top", "resume")
+
+    assert _selection_wakes(db, "mid") == 0
+    assert _liveness(db, "mid") != "armed"
 
 
 def test_a_quiet_worker_that_was_sent_something_while_paused_is_restarted():
