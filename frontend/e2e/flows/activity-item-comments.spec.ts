@@ -472,6 +472,15 @@ test.describe('on a phone', () => {
 		await expect(page.getByRole('dialog')).toContainText('both names stay on it');
 		expect(await chosen(page)).toEqual(state);
 	});
+	test('a half-typed comment waits for its item, and never opens over the list', async ({ page, request }) => {
+		await start(page, request, {}); await openActivity(page); await openItem(page, TASK);
+		await writeComment(page, 'your own phone', 'Which phone?'); await page.waitForTimeout(300);
+		await openAppPastLanding(page); await openActivity(page);
+		await page.waitForTimeout(1_000);
+		await expect(commentEditor(page)).toHaveCount(0);
+		await openItem(page, TASK);
+		await expect(commentEditor(page)).toHaveValue('Which phone?');
+	});
 	test('a tap on an option’s words chooses it', async ({ page, request }) => {
 		await start(page, request); await openActivity(page); await openItem(page, ONE);
 		const { mid } = await place(page, 'Nothing changes'); await page.touchscreen.tap(mid.x, mid.y);

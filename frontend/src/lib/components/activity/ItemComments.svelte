@@ -20,11 +20,13 @@
 	 * and thread, sent to the agent the item names. An item that names no agent's chat shows its words alone. Mount it
 	 * once for each item: which item it is never changes.
 	 */
-	let { item, threadId, onRead, children }: {
+	let { item, threadId, onScreen = true, onRead, children }: {
 		/** The item's Activity key. */
 		item: string;
 		/** The chat of the agent it came from. */
 		threadId: string | null;
+		/** Whether the words can be seen: a box or thread never opens for an item a phone keeps behind its list. */
+		onScreen?: boolean;
 		/** An answer on it was read, so the list's counts are stale. */
 		onRead: () => Promise<void> | void;
 		children: Snippet;
@@ -57,7 +59,7 @@
 	</div>
 	<ReplyAnnouncements bind:this={announcements} />
 	{#if margin?.shown}<ChatMarginColumn threadId={chat} scroller={scroller()} selectedId={margin.selectedId} onSelect={(id) => { if (margin) margin.selectedId = id; }} onSendReply={send} composer={margin.composer} />{/if}
-	{#if margin}<ChatCommentSelection threadId={chat} onSendReply={send} marginComments={margin.shown} bind:selectedCommentId={margin.selectedId} bind:marginComposer={margin.composer} />{/if}
+	{#if margin && onScreen}<ChatCommentSelection threadId={chat} onSendReply={send} marginComments={margin.shown} bind:selectedCommentId={margin.selectedId} bind:marginComposer={margin.composer} />{/if}
 {:else}
 	{@render children()}
 {/if}

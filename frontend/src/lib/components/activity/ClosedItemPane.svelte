@@ -10,11 +10,12 @@
 	import { answeredDraft, KIND_LABEL } from './activityItems';
 
 	/** A closed task or decision whose comments have an answer to read, in the pane it was open in, with nothing to act on it with. */
-	let { item, workspaceKey, phone, stale, onRead, onOpenChat }: {
+	let { item, workspaceKey, phone, onScreen, stale, onRead, onOpenChat }: {
 		/** The item's Activity key. */
 		item: string;
 		workspaceKey: string;
 		phone: boolean;
+		onScreen: boolean;
 		stale: boolean;
 		onRead: () => Promise<void> | void;
 		onOpenChat: (threadId: string) => void;
@@ -47,7 +48,7 @@
 		{/snippet}
 	</ActivityKindPanel>
 {:else}
-	<ActivityItemPane item={found} closed noLonger {workspaceKey} {phone} {stale} draft={answeredDraft(found)} onDraft={() => {}} onClearDraft={() => {}} onActed={() => {}} onKeep={() => {}} {onRead} {onOpenChat} />
+	<ActivityItemPane item={found} closed noLonger {workspaceKey} {phone} {onScreen} {stale} draft={answeredDraft(found)} onDraft={() => {}} onClearDraft={() => {}} onActed={() => {}} onKeep={() => {}} {onRead} {onOpenChat} />
 {/if}
 
 <style>

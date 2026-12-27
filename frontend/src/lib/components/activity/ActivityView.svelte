@@ -342,9 +342,9 @@
 				{@const mountedInstance = paneInstance}
 				{@const closed = repliesOf(openItem)}
 				{#if closed}
-					<ClosedItemPane item={closed.item} {workspaceKey} phone={$isMobile} stale={$isMobile && phoneOpen && store.failure !== null} onRead={() => store.reload()} onOpenChat={openChat} />
+					<ClosedItemPane item={closed.item} {workspaceKey} phone={$isMobile} onScreen={!$isMobile || phoneOpen} stale={$isMobile && phoneOpen && store.failure !== null} onRead={() => store.reload()} onOpenChat={openChat} />
 				{:else}
-					<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => { if (draft) decisionDrafts.set(key, draft); else decisionDrafts.delete(key); }} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && allReadKey === null} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onRead={() => store.reload()} onOpenChat={openChat} />
+					<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} onScreen={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => { if (draft) decisionDrafts.set(key, draft); else decisionDrafts.delete(key); }} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && allReadKey === null} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onRead={() => store.reload()} onOpenChat={openChat} />
 				{/if}
 			{/key}
 		{:else if !loading && store.status === 'ready'}

@@ -42,11 +42,12 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, closed = false, surface = 'activity', onActed, onKeep, onRead = () => {}, onOpenChat }: {
+	let { item, workspaceKey, phone = false, onScreen = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, closed = false, surface = 'activity', onActed, onKeep, onRead = () => {}, onOpenChat }: {
 		item: ActivityQueueItem;
 		workspaceKey: string;
 		phone?: boolean;
-		showBrowser?: boolean;
+		/** Off while a phone shows the list: the item's browser and its half-typed comment wait until the person opens it. */
+		onScreen?: boolean;
 		draft?: DecisionDraft;
 		/** The choice to keep, or undefined to keep none. */
 		onDraft: (draft: DecisionDraft | undefined, key: string) => void;
@@ -80,10 +81,10 @@
 	const doc = $derived(documentOf(item));
 	const sourceThread = $derived(item.source.thread_id);
 	const browserThread = untrack(() => task?.browser_thread_id ?? null);
-	$effect(() => { if (browserThread && showBrowser) openActivityBrowser(workspaceKey, browserThread); });
+	$effect(() => { if (browserThread && onScreen) openActivityBrowser(workspaceKey, browserThread); });
 	// The browser shows while its tab is open here, even with no page in it yet, as in a chat; closing the tab
 	// (tab strip or phone sheet) returns to the task.
-	const browserShown = $derived(!!browserThread && showBrowser
+	const browserShown = $derived(!!browserThread && onScreen
 		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
 	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
 	const { key: ownKey, source: { thread_id: documentThread } } = untrack(() => item);
@@ -262,7 +263,7 @@
 {:else if decision}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Decision">
 		{#snippet body()}
-			<ItemComments item={item.key} threadId={sourceThread} {onRead}>
+			<ItemComments item={item.key} threadId={sourceThread} {onScreen} {onRead}>
 				{#key decision.title}<h1 class="dh" tabindex="-1">{decision.title}</h1>{/key}
 				{#if !decision.source.parent_reviewed}<p class="dctx">Raised directly — no parent review.</p>{/if}
 				{#if decision.context}{#key decision.context}<p class="dctx">{decision.context}</p>{/key}{/if}
@@ -311,7 +312,7 @@
 {:else if task}
 	<ActivityKindPanel notice={noLonger || stale || settledHere ? itemNotice : undefined} label="Task">
 		{#snippet body()}
-			<ItemComments item={item.key} threadId={sourceThread} {onRead}>
+			<ItemComments item={item.key} threadId={sourceThread} {onScreen} {onRead}>
 				{#key item.title}<h1 class="dh" tabindex="-1">{item.title}</h1>{/key}
 				{#if task.description}{@render taskInstructions(task.description)}{/if}
 			</ItemComments>
