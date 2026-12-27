@@ -8,7 +8,7 @@ import pytest
 
 from doceditor.live_document import LiveDocument
 from doceditor.live_lane import DocumentLane, Operation
-from doceditor.document_save import write_atomic_plain
+from doceditor.document_file_write import write_atomic_plain
 from registry.shared_write_errors import SharedIdentitySetupRequired
 from tests.test_document_live_publisher import owed
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope, _write, _enforce

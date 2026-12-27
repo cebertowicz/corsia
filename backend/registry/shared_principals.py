@@ -184,7 +184,8 @@ def pickable_agents(project_id: str | None, user_id: str, *, db, name: str | Non
     """The agents one person may pick as an owner or supervisor in one scope, by title; with ``name``, those whose id or title match.
 
     The one home of that rule: this person's persistent agents in this scope
-    that are still available (not archived by the person, not purged).
+    that are still available (not archived by the person, not purged). The scope's
+    named lead is one of them whether or not it is also enabled as an agent.
     ``resolve_explicit_owner``, the document picker's choices and the ownership
     PUT all read it, so what is offered, accepted and resolved is one list.
     """
@@ -192,13 +193,14 @@ def pickable_agents(project_id: str | None, user_id: str, *, db, name: str | Non
     params: list[object] = [user_id]
     if project_id is not None:
         params.append(project_id)
+    params.append(scope_conductor(project_id, db=db))
     match_sql = ""
     if name is not None:
         match_sql = "AND (id=? OR title=?)"
         params.extend((name, name))
     return db.execute(
         f"""SELECT id,title,project_id,user_id,agent_enabled,lifecycle_state,archived_reason,agent_responsibility FROM threads
-            WHERE user_id=? AND {scope_sql} AND COALESCE(agent_enabled,0)=1 AND {thread_available_sql()} {match_sql}
+            WHERE user_id=? AND {scope_sql} AND (COALESCE(agent_enabled,0)=1 OR id=?) AND {thread_available_sql()} {match_sql}
             ORDER BY title COLLATE NOCASE, id""",
         params,
     ).fetchall()
