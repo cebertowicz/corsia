@@ -10,15 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from connections import fact_memo
+from connections import account_operation, fact_memo
 from connections.account_policy import AccountAdmissionError
 from core import checkpoint_runtime as runtime
-from core import fork_account, fork_cc, fork_cc_io, fork_codex
+from core import fork_account, fork_cc, fork_cc_io, fork_codex, fork_codex_control
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
 from core.fork_types import ProviderForkResult
 from llm import isolated_admission, isolated_structured
@@ -39,7 +40,7 @@ class Check:
         self.calls: list[tuple[bool, object]] = []
         self.entered, self.release = threading.Event(), threading.Event()
 
-    def __call__(self, *args):
+    def __call__(self, *args, **kwargs):
         try:
             asyncio.get_running_loop()
             on_loop = True
@@ -51,7 +52,7 @@ class Check:
             assert self.release.wait(5), "the check was never released"
         if self.error is not None:
             raise self.error
-        return self.real(*args)
+        return self.real(*args, **kwargs)
 
     async def reached(self) -> None:
         assert await asyncio.to_thread(self.entered.wait, 5)
@@ -500,6 +501,7 @@ def structured(monkeypatch):
     state.claude = lambda: isolated_structured._invoke_claude_code_structured(
         _target("claude-code"), request, binary="unused")
     state.codex = lambda: isolated_structured._invoke_codex_structured(_target("codex"), request, binary="unused")
+    state.request = request
     return state
 
 
@@ -539,3 +541,153 @@ async def test_a_cancel_during_a_codex_structured_calls_admission_makes_no_home(
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 10)
     assert structured.homes == 0
+
+
+# --- the Codex session builders run off the loop, where a bind already is -------------------------------------
+
+
+_REAL_OPERATION_HOME = account_operation.operation_home
+_REAL_RUN_SESSION = fork_codex_control.run_session
+
+
+def _recording_home(roots):
+    """The real ``operation_home``, recording each temporary root it entered."""
+
+    @asynccontextmanager
+    async def home(request, **kwargs):
+        async with _REAL_OPERATION_HOME(request, **kwargs) as entered:
+            roots.append(entered[1])
+            yield entered
+
+    return home
+
+
+@pytest.fixture
+def codex_build(monkeypatch):
+    """A real Codex fork build, stopping at its session start; ``built`` counts the sessions run."""
+    seed_vendor_checkpoint_thread([_target("codex")])
+    state = SimpleNamespace(built=0, session=None)
+
+    def fit(request, _cwd, *, kind):
+        return request, SimpleNamespace(first_included_seq=1, input_tokens=10,
+                                        as_prompt=lambda instruction: instruction)
+
+    async def run_session(session, _capture, _item_limit, _stop):
+        state.built += 1
+        state.session = session
+        return ProviderForkResult("body", None)
+
+    monkeypatch.setattr(fork_codex, "_fit_cold_request", fit)
+    monkeypatch.setattr(fork_codex, "_fork_tools", lambda *a, **k: (object(), ()))
+    monkeypatch.setattr("core.fork_codex_control.run_session", run_session)
+    request = _request(_target("codex"), None, binary="unused")
+    state.invoke = lambda stop: fork_codex.invoke_fork(request, stop, kind=CHECKPOINT_KIND)
+    return state
+
+
+async def test_a_codex_forks_session_binds_off_the_loop(codex_build, monkeypatch):
+    bind = Check(fork_codex.bind_fork_session)
+    monkeypatch.setattr(fork_codex, "bind_fork_session", bind)
+    result = await asyncio.wait_for(codex_build.invoke(asyncio.Event()), 10)
+
+    assert (result.raw_body, codex_build.built) == ("body", 1)
+    assert bind.calls == [(False, None)]
+    assert codex_build.session.vendor_account_bound is True
+
+
+async def test_a_cancel_during_a_codex_forks_bind_starts_nothing_and_retires_the_home(codex_build, monkeypatch):
+    bind = Check(fork_codex.bind_fork_session)
+    bind.held = 1
+    monkeypatch.setattr(fork_codex, "bind_fork_session", bind)
+    roots = []
+    monkeypatch.setattr(account_operation, "operation_home", _recording_home(roots))
+    task = asyncio.create_task(codex_build.invoke(asyncio.Event()))
+    await _cancel_during(bind, task)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert codex_build.built == 0
+    assert len(roots) == 1 and not roots[0].exists()
+
+
+async def test_a_stop_during_a_codex_forks_bind_starts_nothing(codex_build, monkeypatch):
+    """A stop landing during the bind is honored by the real run_session before any process starts."""
+    bind = Check(fork_codex.bind_fork_session)
+    bind.held = 1
+    monkeypatch.setattr(fork_codex, "bind_fork_session", bind)
+    started = []
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def start(self):
+            started.append(True)
+            return False
+
+        async def terminate(self):
+            pass
+
+    monkeypatch.setattr("subagents.codex_app_server.CodexAppServerSession", Session)
+    monkeypatch.setattr("core.fork_codex_control.run_session", _REAL_RUN_SESSION)
+    stop = asyncio.Event()
+    task = asyncio.create_task(codex_build.invoke(stop))
+    await bind.reached()
+    stop.set()
+    bind.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert started == []
+
+
+class RefusedSession:
+    """A Codex session whose start is refused, so the call ends where a refused start ends."""
+
+    def __init__(self) -> None:
+        self.started, self.closed = 0, 0
+
+    async def start(self) -> bool:
+        self.started += 1
+        return False
+
+    async def close(self) -> None:
+        self.closed += 1
+
+
+async def test_a_codex_structured_session_binds_off_the_loop(structured, monkeypatch):
+    bind = Check(account_operation.bind_operation_session)
+    monkeypatch.setattr(account_operation, "bind_operation_session", bind)
+    roots = []
+    monkeypatch.setattr(account_operation, "operation_home", _recording_home(roots))
+    session = RefusedSession()
+
+    with pytest.raises(isolated_structured.IsolatedStructuredError):
+        await asyncio.wait_for(
+            isolated_structured._invoke_codex_structured(
+                _target("codex"), structured.request, binary="unused",
+                session_factory=lambda **_kwargs: session),
+            10,
+        )
+
+    assert bind.calls == [(False, None)]
+    assert (structured.dispatched, session.started, session.closed) == (0, 1, 1)
+    assert len(roots) == 1 and not roots[0].exists()
+
+
+async def test_a_cancel_during_a_codex_structured_bind_starts_nothing_and_retires_the_home(structured, monkeypatch):
+    bind = Check(account_operation.bind_operation_session)
+    bind.held = 1
+    monkeypatch.setattr(account_operation, "bind_operation_session", bind)
+    roots = []
+    monkeypatch.setattr(account_operation, "operation_home", _recording_home(roots))
+    session = RefusedSession()
+    task = asyncio.create_task(isolated_structured._invoke_codex_structured(
+        _target("codex"), structured.request, binary="unused",
+        session_factory=lambda **_kwargs: session))
+    await _cancel_during(bind, task)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert (session.started, structured.dispatched) == (0, 0)
+    assert len(roots) == 1 and not roots[0].exists()
