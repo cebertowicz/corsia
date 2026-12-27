@@ -10,11 +10,12 @@ The owning task is the owner registration's origin node (the task the document
 was registered for), else the task a send-back retired the document's
 registration from, else the newest task in the plan that took the document as
 a result, else the newest task that asked the person to review the document.
-The first three are the document's work: when that task was sent back, the
-document belongs to the newest task of its revision chain. A send-back carries
-work on in the same plan, as the judged task's revision, or, for the steps a
-delegated worker had settled under the hand-over that was judged, as the
-``Revise:`` step in the worker's own plan (``plans.revision_walk``). A chain
+The first three are the document's work: when that task was sent back, or the
+item that holds it was, the document belongs to the newest task of its revision
+chain. A send-back carries work on in the same plan, as the judged task's
+revision, or, for the steps a delegated worker had settled under the hand-over
+that was judged, as the ``Revise:`` step in the worker's own plan
+(``plans.revision_walk``). A chain
 whose newest task was closed or archived leaves the document to the task it
 started from, if that one is done and not closed, else to the next source. A
 retired registration owns through a revision only, so a task that was accepted

@@ -26,7 +26,7 @@ from infra.db_async import run_in_db, run_off_db, run_read
 import tools.continuity_learning as continuity_learning
 import tools.continuity_runtime as continuity_runtime
 from tools.base import Tool
-from tools.continuity_place import _place, _place_error, _queued, _trial_text
+from tools.continuity_place import _place, _place_error, _queued, _trial_text, check_queued
 from tools.continuity_schema import (
     _FIELD_SCHEMAS,
     _OPERATIONS,
@@ -37,7 +37,9 @@ from tools.continuity_schema import (
 )
 
 
-def _live_operation(db, thread_id: str, operation: str, params: dict[str, Any]):
+def _live_operation(
+    db, thread_id: str, operation: str, params: dict[str, Any], checked: dict[str, Any] | None = None,
+):
     learning = continuity_learning.live_operation(db, thread_id, operation, params)
     if learning is not None:
         return learning
@@ -81,7 +83,7 @@ def _live_operation(db, thread_id: str, operation: str, params: dict[str, Any]):
         )
         return {"operation": operation, "entry_id": entry_id, "field": params["field"]}
     if operation == "place":
-        return _place(db, thread_id, epoch, params)
+        return _place(db, thread_id, epoch, params, checked)
     if operation == "replace":
         replace_entry(
             db,
@@ -181,10 +183,9 @@ def _run(
             if gate.refusal is not None:
                 lesson_gate.record_refusal(db, thread_id, str(params["verdict"]), gate)
                 return gate.refusal
+        checked = None
         if _asks_git(operation, params):  # before the write transaction opens
-            from core.placement_keepable import check_keepable
-
-            check_keepable(db, thread_id, params, operation=operation)
+            checked = _check_answer(db, thread_id, operation, params, checkpoint_id)
         # An inspect only reads, so it neither waits for the write lock nor holds it.
         inspecting = operation == "inspect"
         with _read_snapshot(db) if inspecting else write_transaction(db, scope="continuity_edit") as connection:
@@ -195,9 +196,10 @@ def _run(
                     thread_id=thread_id,
                     operation=operation,
                     params=params,
+                    answer=partial(_checked_answer, connection, thread_id, checked),
                 )
             else:
-                result = _live_operation(connection, thread_id, operation, params)
+                result = _live_operation(connection, thread_id, operation, params, checked)
                 if gate is not None:
                     lesson_gate.record_accepted(connection, thread_id, str(params["verdict"]), gate)
         return _result_text(result, staged=bool(checkpoint_id))
@@ -205,6 +207,40 @@ def _run(
         return f"Error: {exc}"
     finally:
         db.close()
+
+
+def _check_answer(
+    db, thread_id: str, operation: str, params: dict[str, Any], checkpoint_id: str | None,
+) -> dict[str, Any]:
+    """Check the answer this call would store, before its write opens: links are judged and Git asked here."""
+    from core.placement_answer import stage
+    from core.placement_keepable import check_keepable
+
+    check_keepable(db, thread_id, params, operation=operation)
+    if checkpoint_id is None:
+        return check_queued(db, thread_id, continuity_runtime.epoch(db, thread_id), params)
+    checked: dict[str, Any] = {}
+
+    def answer(entry: dict[str, Any], placement: object, room: object) -> dict[str, Any]:
+        checked.update(stage(db, thread_id, entry, placement, room))
+        return checked
+
+    stage_edit(
+        db, checkpoint_id=checkpoint_id, thread_id=thread_id, operation=operation,
+        params=params, answer=answer, insert=lambda **_row: None,
+    )
+    return checked
+
+
+def _checked_answer(
+    db, thread_id: str, checked: dict[str, Any] | None, entry: dict[str, Any], *_given: object,
+) -> dict[str, Any]:
+    """The answer already checked for ``entry``: a checkpoint's view of it cannot have changed since."""
+    from core.placement_answer import record_flags
+
+    assert checked is not None
+    record_flags(db, thread_id, entry, checked)
+    return checked
 
 
 def _asks_git(operation: str, params: dict[str, Any]) -> bool:
