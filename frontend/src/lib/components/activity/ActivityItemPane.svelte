@@ -27,7 +27,7 @@
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
 	import {
-		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, reviewOf, taskOf, taskSteps,
+		agentsLabel, answeredReceipt, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, reviewOf, taskOf, taskSteps,
 		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
 	import {
@@ -241,7 +241,7 @@
 {#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
 {#if browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale ? itemNotice : undefined} bottom={task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale || settledHere ? itemNotice : undefined} bottom={task && !settledHere ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
@@ -293,7 +293,8 @@
 			</ItemComments>
 		{/snippet}
 		{#snippet band()}
-			{#if !closed}<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
+			<!-- Answered here with a comment still unsent, the pane stays for the comment and the band says what was answered. -->
+			{#if !closed}<ReviewBarShell view={settledHere ? 'receipt' : 'ask'} receipt={answeredReceipt(decision, { selected: choice.selected, picked: [...choice.picked], other: choice.other })} {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<Button size="sm" variant="primary" loading={sending} disabled={!choice.ready(decision) || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
@@ -305,7 +306,7 @@
 		{/snippet}
 	</ActivityKindPanel>
 {:else if task}
-	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Task">
+	<ActivityKindPanel notice={noLonger || stale || settledHere ? itemNotice : undefined} label="Task">
 		{#snippet body()}
 			<ItemComments item={item.key} threadId={sourceThread} {onRead}>
 				{#key item.title}<h1 class="dh" tabindex="-1">{item.title}</h1>{/key}
@@ -313,7 +314,7 @@
 			</ItemComments>
 		{/snippet}
 		{#snippet band()}
-			{#if !closed}{@render taskBand(false)}{/if}
+			{#if !closed && !settledHere}{@render taskBand(false)}{/if}
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}

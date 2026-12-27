@@ -6,7 +6,7 @@
 	import ReviewBarShell from './ReviewBarShell.svelte';
 	import Button from './ui/Button.svelte';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
-	import { isPickAny, OTHER_OPTION_ID, type AttentionQueueItem, type DecisionDetail } from '$lib/api/attentionQueue';
+	import type { AttentionQueueItem, DecisionDetail } from '$lib/api/attentionQueue';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
@@ -14,7 +14,7 @@
 	import { ms } from '$lib/popoverMotion';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { decisionOpenRequest, returnDecisionFocus, takeDecisionOpen } from '$lib/decisionLeafFocus';
-	import type { DecisionDraft } from './activity/activityItems';
+	import { answeredReceipt, type DecisionDraft } from './activity/activityItems';
 
 	/**
 	 * A decision the person opened from the lane that raised it. It shows the same pane Activity shows, so answering
@@ -89,18 +89,6 @@
 	let closeButton = $state<HTMLButtonElement>();
 	let leaf = $state<HTMLElement>();
 
-	const receiptLine = $derived.by(() => {
-		const decision = item?.detail as DecisionDetail | undefined;
-		if (!answered || !decision) return 'Answered.';
-		const chosen = isPickAny(decision) ? answered.picked : answered.selected ? [answered.selected] : [];
-		const labels = chosen
-			.filter((id) => id !== OTHER_OPTION_ID)
-			.map((id) => decision.options.find((option) => option.id === id)?.label)
-			.filter((label): label is string => !!label);
-		if (labels.length) return `Answered: ${labels.join(', ')}.`;
-		return answered.other.trim() ? 'Answered with your own reply.' : 'Answered.';
-	});
-
 	/** Opened by a press on the plan: the leaf enters as a sheet does, and its heading takes focus. */
 	const entering = untrack(() => takeDecisionOpen(threadId, externalId));
 	function enter(node: Element) {
@@ -156,7 +144,7 @@
 	{#if answered && item}
 		<!-- The band's own receipt, as the ask's Answer leaves it behind. -->
 		<div class="receipt">
-			<ReviewBarShell view="receipt" askLabel="Decision" receipt={{ icon: 'check', label: 'Decision answered', segments: [receiptLine] }}>
+			<ReviewBarShell view="receipt" askLabel="Decision" receipt={answeredReceipt(item.detail as DecisionDetail, answered)}>
 				{#snippet actions()}{/snippet}
 			</ReviewBarShell>
 			<Button size="sm" variant="secondary" bind:el={closeButton} onclick={() => void close()}>Close tab</Button>

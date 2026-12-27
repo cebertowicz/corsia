@@ -177,6 +177,19 @@ export function answerBody(
 	return { selected: isPickAny(decision) ? null : selected, picked: isPickAny(decision) ? [...picked] : null, other };
 }
 
+/** The line a decision's receipt says once it is answered: the options chosen, by name. */
+export function answeredLine(decision: DecisionDetail, { selected, picked, other }: DecisionDraft): string {
+	const chosen = isPickAny(decision) ? picked : selected ? [selected] : [];
+	const labels = chosen
+		.filter((id) => id !== OTHER_OPTION_ID)
+		.map((id) => decision.options.find((option) => option.id === id)?.label)
+		.filter((label): label is string => !!label);
+	if (labels.length) return `Answered: ${labels.join(', ')}.`;
+	return other.trim() ? 'Answered with your own reply.' : 'Answered.';
+}
+/** The band's receipt for an answered decision, wherever it shows. */
+export const answeredReceipt = (decision: DecisionDetail, chosen: DecisionDraft) => ({ icon: 'check' as const, label: 'Decision answered', segments: [answeredLine(decision, chosen)] });
+
 /** What a decision that was answered chose, as the pane shows a choice; undefined when it closed with no answer. */
 export function answeredDraft(item: ActivityQueueItem): DecisionDraft | undefined {
 	const answer = item.kind === 'decision'

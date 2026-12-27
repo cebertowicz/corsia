@@ -8,6 +8,8 @@ import { openDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { closeArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import { chatDraftKey } from '$lib/stores/commentDraftKeys';
+import { keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
 import type { AttentionQueue, AttentionQueueItem, DecisionDetail } from '$lib/api/attentionQueue';
 
 const STORAGE_KEY = 'corsia:artifactWorkspace:v1';
@@ -138,6 +140,7 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	keptCommentDrafts.reset();
 	threadWorkspaces.set({});
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
@@ -268,6 +271,30 @@ describe('a decision leaf in its own lane', () => {
 		expect(document.activeElement).toBe(buttonNamed('Close tab'));
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
+	});
+
+	it.each([
+		['one', ['B'], 'Answered: The park pavilion.'], ['any', ['A', 'C'], 'Answered: The community room, A member’s garage.'],
+	] as const)('pick %s: with a comment half written, the decision stays and its band says what was answered', async (pick, chosen, line) => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow({ pick, ...(pick === 'any' ? { recommendation: [] } : {}) } as Partial<DecisionDetail>)]);
+		const key = chatDraftKey(LANE, 'decision:decision-venue', { from_off: 0, to_off: 5, quote: 'Which', anchor_prefix: '', anchor_suffix: ' venue' });
+		keptCommentDrafts.keep(key, 'And if it rains?', [] as never);
+		sendAnswer.mockResolvedValue({ status: 'ok' });
+		mountLeaf(instanceId);
+		await settled();
+		for (const id of chosen) { [...host.querySelectorAll<HTMLInputElement>('fieldset input')]['ABC'.indexOf(id)].click(); await settled(); }
+		nextRead([]);
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+
+		expect(host.querySelector('h1')?.textContent).toBe('Which venue for the spring meetup?');
+		expect(host.querySelector('[data-ask-card]')?.getAttribute('aria-label')).toBe('Decision answered');
+		expect(host.querySelector('[data-ask-card]')?.textContent).toContain(line);
+		expect(host.textContent).not.toContain('Waiting for your answer');
+		expect(buttonNamed('Answer')).toBeUndefined();
+		expect(keptCommentDrafts.get(key)?.body).toBe('And if it rains?');
 	});
 
 	it('keeps the decision and the server’s reason when an answer is finally refused', async () => {
