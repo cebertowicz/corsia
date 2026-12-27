@@ -24,23 +24,21 @@ _SENSITIVE_KEY_RE = re.compile(
     rf"^(?:{_CREDENTIAL_KEY}|authorization|cookie)$",
     re.IGNORECASE,
 )
-_TEXT_ASSIGNMENT_KEY = _CREDENTIAL_KEY
 # A quote may be escaped (\") when the text is itself JSON-encoded, such as a tool call's arguments.
-_ASSIGNMENT_LABEL = (
-    rf"(?P<prefix>(?:(?P<key_quote>\\?[\"']){_TEXT_ASSIGNMENT_KEY}(?P=key_quote)"
-    rf"|(?<![A-Za-z0-9_-]){_TEXT_ASSIGNMENT_KEY})\s*[:=]\s*)"
+_ASSIGNMENT_LABEL_RE = re.compile(
+    rf"(?P<prefix>(?:(?P<key_quote>\\?[\"']){_CREDENTIAL_KEY}(?P=key_quote)"
+    rf"|(?<![A-Za-z0-9_-]){_CREDENTIAL_KEY})\s*[:=]\s*)",
+    re.IGNORECASE,
 )
-_ASSIGNMENT_LABEL_RE = re.compile(_ASSIGNMENT_LABEL, re.IGNORECASE)
 _ASSIGNMENT_RE = re.compile(
-    _ASSIGNMENT_LABEL +
+    _ASSIGNMENT_LABEL_RE.pattern +
     r"(?:(?P<quote>\\?[\"'])(?P<quoted>.*?)(?P=quote)"
     r"|(?P<bare>[^\s,;&}\]]+))",
     re.IGNORECASE,
 )
-_COOKIE_LABEL = r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)"
-_COOKIE_LABEL_RE = re.compile(_COOKIE_LABEL, re.IGNORECASE)
+_COOKIE_LABEL_RE = re.compile(r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)", re.IGNORECASE)
 _COOKIE_ASSIGNMENT_RE = re.compile(
-    _COOKIE_LABEL +
+    _COOKIE_LABEL_RE.pattern +
     r"(?:(?P<quote>[\"'])(?P<quoted>.*?)(?P=quote)"
     r"|(?P<bare>[^\s,;&}\]]+))",
     re.IGNORECASE,
@@ -264,8 +262,6 @@ _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
     _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_ASSIGNMENT_RE,
 }
-
-
 # The label alone, for the rules whose value can run on over further labels.
 _LABEL_RES = {_ASSIGNMENT_RE: _ASSIGNMENT_LABEL_RE, _COOKIE_ASSIGNMENT_RE: _COOKIE_LABEL_RE}
 
