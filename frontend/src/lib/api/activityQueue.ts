@@ -135,10 +135,11 @@ export interface ActivityQueue {
 
 /**
  * A read the server answered but that can't be shown: a refusal or failure status, or a body that isn't Activity's
- * view. It carries the status so the view can tell it from a request that never reached the server.
+ * view. It carries the status so the view can tell it from a request that never reached the server, and the reference
+ * the server logged a failure of its own under, where the read asked for it.
  */
 export class ActivityQueueError extends Error {
-	constructor(readonly status: number) {
+	constructor(readonly status: number, readonly reference?: string) {
 		super(`HTTP ${status}`);
 	}
 }

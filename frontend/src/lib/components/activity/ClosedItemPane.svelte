@@ -2,7 +2,8 @@
 	import { onMount, untrack } from 'svelte';
 	import { on } from '$lib/ws/events';
 	import { Button } from '$lib/components/ui';
-	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
+	import { ActivityQueueError, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import { fetchActivityItem } from '$lib/api/activityRead';
 	import ActivityItemPane from './ActivityItemPane.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
@@ -22,9 +23,13 @@
 	const key = untrack(() => item);
 	const kind = key.startsWith('decision:') ? 'decision' : 'task';
 	let found = $state.raw<ActivityQueueItem | 'reading' | 'gone' | 'failed'>('reading');
+	let reference = $state<string>();
 	async function read() {
 		found = 'reading';
-		try { found = (await fetchActivityItem(key)) ?? 'gone'; } catch { found = 'failed'; }
+		try { found = (await fetchActivityItem(key)) ?? 'gone'; } catch (error) {
+			reference = error instanceof ActivityQueueError ? error.reference : undefined;
+			found = 'failed';
+		}
 	}
 	onMount(() => {
 		void read();
@@ -38,7 +43,7 @@
 	<ActivityKindPanel label={KIND_LABEL[kind]}>
 		{#snippet body()}
 			{#if found === 'gone'}<p class="line" role="status">This {kind} is no longer available.</p>
-			{:else}<p class="line" role="alert">This {kind} couldn’t load. Try again.</p><Button size="sm" variant="secondary" onclick={() => void read()}>Retry</Button>{/if}
+			{:else}<div class="line" role="alert">This {kind} couldn’t load. Try again.<ErrorReference {reference} /></div><Button size="sm" variant="secondary" onclick={() => void read()}>Retry</Button>{/if}
 		{/snippet}
 	</ActivityKindPanel>
 {:else}

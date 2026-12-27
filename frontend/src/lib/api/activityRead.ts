@@ -1,3 +1,4 @@
+import { failureReference } from '$lib/api/errorBody';
 import { apiFetch } from '$lib/api/request';
 import { ActivityQueueError, isRow, type ActivityQueueItem } from '$lib/api/activityQueue';
 
@@ -8,7 +9,8 @@ import { ActivityQueueError, isRow, type ActivityQueueItem } from '$lib/api/acti
 export async function fetchActivityItem(key: string): Promise<ActivityQueueItem | null> {
 	const res = await apiFetch(`/api/attention/items/${encodeURIComponent(key)}`);
 	if (res.status === 404) return null;
-	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
+	if (!res.ok) throw new ActivityQueueError(res.status, await failureReference(res));
+	const data: unknown = await res.json().catch(() => null);
 	if (!isRow(data)) throw new ActivityQueueError(res.status);
 	return data as ActivityQueueItem;
 }
