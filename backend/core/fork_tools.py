@@ -72,6 +72,8 @@ def over_room_reply(kind, request, result: str, used: int, tokens: int) -> str |
     fork can still finish. The call's effect stands. A result no longer than the short reply is
     sent as it is, because holding it back would free nothing.
     """
+    if not kind.holds_vendor_results:
+        return None
     from core.token_estimation import measure_request
 
     excess = used + tokens - (request.target.context_window - request.max_output_tokens)

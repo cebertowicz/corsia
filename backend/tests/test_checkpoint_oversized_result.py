@@ -277,24 +277,35 @@ def test_a_result_is_held_only_when_the_output_allowance_would_be_used(harness):
     assert over_room_reply(CHECKPOINT_KIND, request, "Staged.", room + 100, 8) is None
 
 
-@pytest.mark.parametrize("kind_path, tail", [
-    ("core.artifact_review_fork_kind.ARTIFACT_REVIEW_KIND",
-     "tokens over the remaining review room and was not sent; "
-     "leave your comments and call doc_feedback_send now."),
-    ("core.comment_side_run_kind.COMMENT_SIDE_RUN_KIND",
-     "tokens over the remaining side-run room and was not sent; "
-     "answer what you can on the page now and end with your note for the agent."),
+@pytest.mark.parametrize("kind_path", [
+    "core.artifact_review_fork_kind.ARTIFACT_REVIEW_KIND",
+    "core.comment_side_run_kind.COMMENT_SIDE_RUN_KIND",
 ])
-def test_other_forks_get_their_own_words_not_the_checkpoints(kind_path, tail):
+def test_a_fork_that_comments_still_sees_that_its_comment_was_saved(kind_path):
+    """Told only that the result was not sent, it could post the same comment twice."""
     import importlib
+    from functools import partial
 
+    from core.fork_cc_context import CCForkContext
+    from core.fork_codex_context import CodexForkContext
     from core.fork_tools import over_room_reply
+    from subagents.codex_dynamic_tools import dynamic_tool_response
 
     module, name = kind_path.rsplit(".", 1)
     kind = getattr(importlib.import_module(module), name)
-    request = _request(_target("claude-code"), None, binary="unused")
-    held = over_room_reply(kind, request, "x " * 9000, WINDOW - 100, 9000)
-    assert held is not None and held.endswith(tail)
+    saved = json.dumps({"comment": {"id": "c1", "body": "This date is wrong. " * 40}})
+    # Inside the output allowance the reply is sent whole; past the window the fork is stopped.
+    for used, fits in ((WINDOW - 8_000, True), (WINDOW - 10, False)):
+        claude = CCForkContext(_target("claude-code"), used)
+        assert claude.release_tool_result(saved, partial(
+            over_room_reply, kind, _request(_target("claude-code"), None, binary="unused"),
+        )) == (saved, fits)
+
+        codex, reply = CodexForkContext(_target("codex"), used), dynamic_tool_response(saved)
+        assert codex.release_tool_result(reply, partial(
+            over_room_reply, kind, _request(_target("codex"), None, binary="unused"),
+        )) is fits
+        assert reply == dynamic_tool_response(saved)
 
 
 def test_a_held_image_result_leaves_neither_its_picture_nor_its_size_behind():

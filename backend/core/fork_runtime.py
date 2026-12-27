@@ -51,6 +51,9 @@ class ForkKind:
     usage_binder: ForkUsageBinder
     shutdown_handler: ForkHandler
     provider_failure: ForkProviderFailure
+    #: Claude Code and Codex hold back a result over the room, as Native does for every kind. False for a
+    #: kind whose reply could make it repeat a write that was saved: its results are sent until the window ends.
+    holds_vendor_results: bool = False
 
     def __post_init__(self) -> None:
         missing = FORK_HARNESSES - self.step_limits.keys()
