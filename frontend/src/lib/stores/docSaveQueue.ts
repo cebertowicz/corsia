@@ -8,6 +8,7 @@ import { saveErrorCode, saveErrorMessage } from './docSaveError';
 import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
+import { versionRecorded } from './recordedVersions';
 import { createDocSaveActivityProjection } from './docSaveActivity';
 export { docSaveActivities, draftSaved, idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
 import {
@@ -129,6 +130,7 @@ async function runSave(key: string): Promise<boolean> {
 			const saved = !live || live.durability.saved;
 			if (!saved) needsResave.set(key, true);
 			publishActivity(key);
+			if (result && 'version' in result && result.version) versionRecorded(draft.target.path);
 			const cur = getDraft(key);
 			if (cur) {
 				const savedText = live ? (saved ? cur.editText : cur.savedText) : textAtStart;

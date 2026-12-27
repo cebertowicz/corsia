@@ -183,6 +183,33 @@ async def test_history_is_offered_only_once_a_version_is_recorded(history_scope)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('relative', 'text'), [
+    ('skills/demo-skill/SKILL.md', SKILL_BODY), ('context/NOTES.md', '# Notes\n')])
+async def test_an_instruction_file_offers_history_only_once_a_version_is_recorded(
+        history_scope, monkeypatch, relative, text):
+    from api import files, files_history
+    from infra.guidance_targets import guidance_target
+
+    workspace, thread_id = history_scope
+    user_id = owner(thread_id)
+    async def _auth_stub(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
+    path = placed(workspace / relative, text)
+    assert guidance_target(path, workspace) is not None
+
+    async def opened() -> tuple[bool, int]:
+        offered = (await files.content('test', str(path), thread_id=thread_id))['history']
+        return offered, len(files_history.history(str(path), user_id, None, thread_id)['versions'])
+
+    # Written outside CORSIA and not recorded yet: nothing to list, so no History control (VH7).
+    assert await opened() == (False, 0)
+    await save_document_text(DocumentSave(path=str(path), text=text + '\nMore.\n', thread_id=thread_id), user_id)
+    offered, versions = await opened()
+    assert offered is True and versions >= 1
+
+
+@pytest.mark.asyncio
 async def test_a_fault_offers_history_so_its_panel_shows_it(history_scope, monkeypatch):
     from fastapi import HTTPException
 
@@ -552,6 +579,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
     from doceditor import live_runtime
     from doceditor.live_runtime import LiveDocuments
     from tools.filesystem_edit import EditFileTool, MultiEditTool
+    from ws.document_control import _pending_state
     from tools.filesystem_rw import ReadFileTool, WriteFileTool
 
     workspace, thread_id = history_scope
@@ -574,7 +602,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
         monkeypatch.setattr(live_runtime, '_manager', manager)
         real = live_runtime.write_live_text
         monkeypatch.setattr(live_runtime, 'write_live_text', lambda *a: lane_writes.append(a[1]) or real(*a))
-        assert await manager.open(artifact_id, path) is not None
+        entry = await manager.open(artifact_id, path)
+        # Nothing written yet: the open's own lookup answers for the versions already there.
+        assert (await _pending_state(entry))['version_path'] is None
     try:
         await ReadFileTool(workspace=workspace).execute(str(path), **context)
         calls = [
@@ -589,6 +619,9 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
             # Each save is its own version, authored by the agent that made it, never "Unknown editor".
             assert _git(['log', '--format=%an <%ae>', f'{before}..HEAD'], cwd=workspace).split('\n')[:-1] == [
                 f'History Tester <{thread_id}@agents.corsia.local>'], tool.__name__
+            if open_live:
+                # Its viewers are told, whoever wrote, so History appears with the first version.
+                assert (await _pending_state(entry))['version_path'] == str(path)
     finally:
         if manager is not None:
             await manager.close()
@@ -599,6 +632,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
 
 @pytest.mark.asyncio
 async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_path, monkeypatch):
+    from doceditor.live_text_write import write_live_text
     from doceditor.live_operation import Operation
     from doceditor.live_publication_record import WriteActor
     from infra import guidance_git
@@ -613,6 +647,8 @@ async def test_live_write_with_a_history_fault_still_lands(history_scope, tmp_pa
     finally:
         live.close()
     assert path.read_text() == 'Still saved.\n'
+    # It says it recorded no version, so no viewer offers History for it.
+    assert write_live_text(path, 'Saved again.\n', sha('Still saved.\n')) is False
 
 
 @pytest.mark.asyncio
