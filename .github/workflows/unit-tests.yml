@@ -138,9 +138,8 @@ jobs:
 
       - name: Install managed Python
         run: |
-          # Temporary: 3.14.11t bundles SQLite 3.55.0, which four backend tests
-          # do not yet handle (#3875). Lift once they pass on the newer runtime.
-          uv venv --python 3.14.10t --managed-python --seed .venv
+          # The version the desktop app bundles (desktop/scripts/build-macos-bundle.sh); move them together.
+          uv venv --python 3.14.11t --managed-python --seed .venv
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
           .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip

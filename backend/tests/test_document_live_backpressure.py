@@ -38,7 +38,7 @@ async def gated(tmp_path, monkeypatch, registration, *, bound=3, wait=5.0):
     from doceditor import live_backpressure, live_publisher
     from doceditor.live_lane import DocumentLane
     from doceditor.live_document import LiveDocument
-    from doceditor.document_save import write_atomic_plain
+    from doceditor.document_file_write import write_atomic_plain
     if bound is not None:
         monkeypatch.setattr(live_backpressure, "OWED_ROW_BOUND", bound)
         monkeypatch.setattr(live_backpressure, "DRAIN_WAIT_S", wait)

@@ -21,8 +21,10 @@ export interface DocContent {
 	artifact: ArtifactRow | null;
 	freshness: DocumentFreshness | null;
 	ownership?: DocOwnership | null;
-	/** The file's versions are recorded, so it has a History. */
+	/** The latest recorded version holds this file, so it has a History. */
 	history?: boolean;
+	/** CORSIA keeps this file's versions. With `history` false there may be none yet, or only earlier ones: the version list knows. */
+	history_path?: string | null;
 	/** On a live_open read: false with a reason when the document opens as a non-live file. */
 	live?: boolean;
 	live_unavailable?: string;

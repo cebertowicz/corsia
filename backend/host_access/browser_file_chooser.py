@@ -6,26 +6,33 @@ field asked, and the pane offers the person their own device's picker. Intercept
 that asked for it, so it ends with the pane and an agent-only session behaves as before.
 
 The picked files are written to a fresh folder under the browser's private runtime folder, which agent shells
-cannot write, and handed to the field by path. A session's folders go when the session ends.
+cannot write, and handed to the field by path. A session's folders go when the session ends, or at the next startup
+when this backend died first.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 import shutil
 import tempfile
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import BinaryIO, Callable, Sequence
 
-from host_access import browser_executables
+from host_access import browser_executables, browser_launch
 from host_access.browser_cdp import CdpClient
+from host_access.browser_copy_sweep import clear_abandoned, lock_folder
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 
 GONE = "The page isn’t waiting for a file. Press its button on the page to try again."
+NOT_COPIED = "The file couldn’t be attached. Try again."
+_FOLDER = "pane-uploads"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -46,9 +53,20 @@ _waiting: dict[str, dict[object, Chooser]] = {}
 def _thread_root(thread_id: str) -> Path:
     # Thread ids arrive through a route; a digest keeps any id inside the uploads folder.
     name = hashlib.sha256(thread_id.encode()).hexdigest()[:24]
-    root = browser_executables.runtime_root() / "pane-uploads"
+    root = browser_executables.runtime_root() / _FOLDER
     root.mkdir(mode=0o700, exist_ok=True)
     return root / name
+
+
+@cache
+def _in_use(root: Path) -> int:
+    """Keep startup's sweep off this backend's picks: a shared lock on their folder, held until the process ends."""
+    return lock_folder(root, exclusive=False)
+
+
+def sweep_abandoned() -> int:
+    """Remove files that a killed backend left behind, at backend startup; return how many chats' folders went."""
+    return clear_abandoned(browser_launch.profile_root() / "runtime" / _FOLDER, "*", "pane upload")
 
 
 async def watch(thread_id: str, endpoint: str, report: Callable[[dict], None]) -> None:
@@ -131,7 +149,11 @@ async def attach(thread_id: str, chooser_id: str, files: Sequence[tuple[str | No
         raise BrowserSessionError(GONE)
     if not files or (not chooser.multiple and len(files) > 1):
         raise ValueError("This field takes one file")
-    paths = await asyncio.to_thread(_write, thread_id, files)
+    try:
+        paths = await asyncio.to_thread(_write, thread_id, files)
+    except (OSError, ValueError) as exc:  # A full disk, or a name the disk doesn't take. The field still waits.
+        logger.warning("picked files not copied: %s", type(exc).__name__)
+        raise ValueError(NOT_COPIED) from exc
     try:
         async with CdpClient(chooser.endpoint) as cdp:
             await cdp.call("DOM.setFileInputFiles", files=[str(path) for path in paths], backendNodeId=chooser.node)
@@ -150,18 +172,23 @@ async def attach(thread_id: str, chooser_id: str, files: Sequence[tuple[str | No
 
 def _write(thread_id: str, files: Sequence[tuple[str | None, BinaryIO]]) -> list[Path]:
     root = _thread_root(thread_id)
+    _in_use(root.parent)
     root.mkdir(mode=0o700, exist_ok=True)
     upload = Path(tempfile.mkdtemp(prefix="upload-", dir=root))
     paths = []
-    # Each file keeps its own name in its own folder, so two picks with one name both reach the page.
-    for index, (name, stream) in enumerate(files):
-        folder = upload / str(index)
-        folder.mkdir(mode=0o700)
-        base = Path(name or "").name
-        path = folder / (base if base not in {"", ".", ".."} else "file")
-        with path.open("wb") as out:
-            shutil.copyfileobj(stream, out)
-        paths.append(path)
+    try:
+        # Each file keeps its own name in its own folder, so two picks with one name both reach the page.
+        for index, (name, stream) in enumerate(files):
+            folder = upload / str(index)
+            folder.mkdir(mode=0o700)
+            base = Path(name or "").name
+            path = folder / (base if base not in {"", ".", ".."} else "file")
+            with path.open("wb") as out:
+                shutil.copyfileobj(stream, out)
+            paths.append(path)
+    except BaseException:
+        shutil.rmtree(upload, ignore_errors=True)
+        raise
     return paths
 
 

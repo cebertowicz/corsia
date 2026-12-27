@@ -7,6 +7,7 @@ from doceditor import comments, comment_recipients, comment_snapshots, diagram_p
 from doceditor.comment_action_errors import CommentSelectionChanged, diagram_changed, not_active_message
 from doceditor.comment_creation import Anchor, CreateReceipt, kept_anchor, kept_sides
 from doceditor.comments import CommentAccessDenied, CommentTargetMoved  # storage raises the first too, for a reply's parent
+from doceditor.comment_visibility import as_shown
 from doceditor.doc_text import read_doc_text
 from doceditor.quote_anchor import anchor_context, resolve_quote
 from doceditor.suggestion_overlap import check_agent_suggestion_fits
@@ -53,6 +54,8 @@ class CommentInput:
     # An agent's ask for the person on this comment, who is the account in user_id; only agent paths set it.
     tag_person: bool = False
     viewing_thread_id: str | None = None
+    # The model a side or review run names for itself (``comment_visibility.run_reader``).
+    reader: dict | None = None
 
 
 def _anchor(request: CommentInput, anchor: Anchor | None, duplicate: dict | None) -> tuple:
@@ -188,7 +191,8 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
                 and duplicate is None and artifact_id is not None):
             # Creates of one live document are already serialized by its comment mutex.
             check_agent_suggestion_fits(db, artifact_id, request.path, start, end,
-                                        insert_after=request.insert_after)
+                                        insert_after=request.insert_after, agent_id=request.author_thread_id,
+                                        reader=request.reader)
         _default_owner_first(request, db)
         with write_transaction(db, scope="create_document_comment") as connection:
             receipt.bind(connection)
@@ -211,6 +215,9 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
                 tagged_user_id=request.user_id if request.tag_person else None, client_id=identifier,
                 region=request.region, image_rev=image_rev, image_src=image_src, db=connection,
             )
+            if not created and request.author_kind == "agent":
+                # The id was already used: the answer is that stored comment, so it is one the agent is shown.
+                as_shown(connection, row, request.author_thread_id, reader=request.reader, words=True)
             if created:
                 # The anchor and the text it was measured against are written in this one
                 # transaction; this is the path that knows both.

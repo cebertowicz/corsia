@@ -25,6 +25,10 @@ class CCProcessExitedBeforeWrite(RuntimeError):
     """The Claude Code process exited before the input frame was written."""
 
 
+class CCStoppedBeforeWrite(RuntimeError):
+    """Stop ended the Turn before its input was written; no task was cancelled, so none may look cancelled."""
+
+
 class ResumeVerdictOwnsWrite(Exception):
     """A native resume exited before its input was written or drained.
 

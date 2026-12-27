@@ -42,7 +42,24 @@ def _version_208() -> sqlite3.Connection:
 _FIXTURES = {208: _version_208}
 # The guard and body-pin proof share this mapping so neither can drift.
 _PINNED_BODIES = {
+    238: '''
+    def step(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+        if {"id", "created_at", "thread_id", "active_turn_id", "role"} <= columns:
+            db.execute(CREATE_INDEX)
+    ''',
+    236: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "continuity_entries" in tables:
+            db.execute(CREATE_INDEX)
+    ''',
     235: '''
+    def step(conn):
+        conn.execute(CREATE_TABLE)
+        conn.execute(CREATE_INDEX)
+    ''',
+    237: '''
     def step(conn):
         conn.execute(CREATE_TABLE)
         conn.execute(CREATE_INDEX)
@@ -408,6 +425,17 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
         "WHERE plan_node_id IS NOT NULL"
     )
+    from infra.migration_236_to_237_waiting_lessons_index import CREATE_INDEX as WAITING_LESSONS_INDEX
+    assert ' '.join(WAITING_LESSONS_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_continuity_entries_selected "
+        "ON continuity_entries(thread_id, history_epoch, revision, placement_revision) "
+        "WHERE state='active' AND placement_state='selected'"
+    )
+    from infra.migration_238_to_239_user_message_times import CREATE_INDEX as USER_MESSAGES_INDEX
+    assert ' '.join(USER_MESSAGES_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_measurement_user_messages "
+        "ON messages(id, created_at, thread_id, active_turn_id) WHERE role='user'"
+    )
     from infra.migration_227_to_228_registration_origin_index import CREATE_INDEX as ORIGIN_NODE_INDEX
     assert ' '.join(ORIGIN_NODE_INDEX.split()) == (
         "CREATE INDEX IF NOT EXISTS idx_artifact_registrations_origin_node "
@@ -447,13 +475,15 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE held_replies (id TEXT PRIMARY KEY);
             CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
             CREATE TABLE messages (id TEXT, thread_id TEXT, seq INTEGER, created_at TEXT, role TEXT,
-                metadata TEXT);
+                metadata TEXT, active_turn_id TEXT);
             CREATE TABLE active_turns (thread_id TEXT);
             CREATE TABLE artifact_reconcile_receipts (thread_id TEXT, created_at TEXT);
             CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,
                 prompt_tokens INTEGER, completion_tokens INTEGER, cache_creation_tokens INTEGER,
                 plan_id TEXT, thread_id TEXT, created_at TEXT);
             CREATE TABLE artifact_registrations (origin_plan_node_id TEXT);
+            CREATE TABLE continuity_entries (thread_id TEXT, history_epoch INTEGER, revision INTEGER,
+                placement_revision INTEGER, state TEXT, placement_state TEXT);
             -- An older trigger for step 225 to replace, so its drop really runs.
             CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
             BEGIN UPDATE plans SET id=id WHERE 0; END;

@@ -74,43 +74,36 @@ def test_native_fresh_prefill_does_not_subtract_cache_twice():
     assert attributes["llm.prefill_new_tokens"] == 100
 
 
-@pytest.fixture
-def rates(monkeypatch):
-    class PricingDB:
-        def execute(self, *_args):
-            return self
-
-        def fetchone(self):
-            return dict(input_cost_per_token=0.01, output_cost_per_token=0.02,
-                        cache_creation_cost_per_token=0.03, cache_read_cost_per_token=0.001)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(pricing, "get_db", PricingDB)
-
-
 def test_unknown_pricing_remains_unknown(monkeypatch):
-    monkeypatch.setattr(pricing, "get_db", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    import litellm
+
+    # A model no source has, and a measurement that is not usable, are both
+    # unknown; pricing does no database work to find out.
+    monkeypatch.setattr(litellm, "model_cost", {})
     assert pricing.calculate_cost("openai/test", {}) is None
+    assert pricing.calculate_cost("openai/test", dict(
+        prompt_tokens=100, completion_tokens=50, cache_creation_tokens=0, cache_read_tokens=0,
+    )) is None
 
 
-def test_local_intentional_zero_does_not_need_pricing(monkeypatch):
-    monkeypatch.setattr(pricing, "get_db", lambda: pytest.fail("local model must not query cloud rates"))
+def test_local_intentional_zero_does_not_need_pricing():
     assert pricing.calculate_cost("omlx@local/test", {}) == 0.0
 
 
 @pytest.mark.parametrize("missing", ["prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens"])
-def test_incomplete_measurement_cannot_be_billed_as_zero(rates, missing):
+def test_incomplete_measurement_cannot_be_billed_as_zero(missing):
     usage = dict(prompt_tokens=100, completion_tokens=50, cache_creation_tokens=0, cache_read_tokens=500)
     usage[missing] = None
-    assert pricing.calculate_cost("openai/test", usage) is None
+    assert pricing.calculate_cost("anthropic/claude-sonnet-5-6", usage) is None
 
 
-def test_disjoint_billing_counts_each_bucket_once(rates):
-    assert pricing.calculate_cost("openai/test", dict(
+def test_disjoint_billing_counts_each_bucket_once():
+    # anthropic/claude-sonnet-5-6: $2 in, $10 out, $2.50 write, $0.10 read
+    # per million. 100 x $2 + 50 x $10 + 200 x $2.50 + 300 x $0.10, per
+    # million, = $0.00123.
+    assert pricing.calculate_cost("anthropic/claude-sonnet-5-6", dict(
         prompt_tokens=100, completion_tokens=50, cache_creation_tokens=200, cache_read_tokens=300,
-    )) == 8.3
+    )) == pytest.approx(0.00123)
 
 
 def test_local_transport_alias_does_not_turn_intentional_zero_into_unknown(isolated_db):
