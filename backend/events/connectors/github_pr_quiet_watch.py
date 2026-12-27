@@ -35,6 +35,7 @@ from events.connectors import github_pr_quiet_unfound as unfound
 from events.connectors import github_notifications_feed as feed
 from events.connectors.github_read_budget import budget_of
 from infra.db_async import run_in_db
+from infra.queries import get_thread
 from registry import pr_lifecycle
 
 log = logging.getLogger(__name__)
@@ -214,6 +215,7 @@ async def _wake(
     expire, as for refused continuation wakes).
     """
     marker = reasons.fired_marker(reason, ci)
+    thread_row = await run_in_db(get_thread, candidate.thread_id)  # read first: no await may follow the claim
     if not await run_in_db(rows.update_head_state, candidate.external_id, view.head, fired=marker):
         return False
     details = {
@@ -226,7 +228,7 @@ async def _wake(
     summary = reasons.summary(view, reason, ci, now, reviewer_state)
     delivery_id = f"pr_quiet:{candidate.external_id}:{view.head}:{marker}"
     accepted = await delivery.deliver_to_thread(
-        candidate.thread_id, event, summary, details, delivery_id=delivery_id,
+        candidate.thread_id, event, summary, details, delivery_id=delivery_id, thread_row=thread_row,
     )
     message_id = delivery._event_idempotency_key(event, summary, details, delivery_id=delivery_id)
     if accepted:

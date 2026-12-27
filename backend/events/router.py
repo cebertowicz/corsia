@@ -285,6 +285,7 @@ async def route_event(
             delivery_id=delivery_id,
             chip=prepared.chip,
             notice=prepared.notice,
+            thread_row=prepared.thread_row,
         )
     finally:
         # A refused or raising delivery (StaleContinuation, cancellation) releases

@@ -15,8 +15,8 @@ from uuid import uuid4
 
 import pytest
 
-# The clear waits up to COMMAND_TIMEOUT (30 s) on each of two locks per browser, and two browsers hold the site.
-CLEAR_BOUND = 4 * 30 + 10
+# The clear waits up to COMMAND_TIMEOUT (30 s) on each of a browser's two locks, for both browsers at once.
+CLEAR_BOUND = 2 * 30 + 10
 
 
 class Handler(BaseHTTPRequestHandler):
