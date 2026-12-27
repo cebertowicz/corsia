@@ -345,9 +345,6 @@ async def system_status(user: dict = Depends(require_user)):
                 "total_gb": round(total / GIB, 1),
                 "free_mb": round(free / (1024**2)),
                 "free_gb": round(free / GIB, 2),
-                "active_gb": 0.0,
-                "wired_gb": 0.0,
-                "compressed_gb": 0.0,
                 "pressure": "critical"
                 if free < 512 * 1024 * 1024
                 else "warning"

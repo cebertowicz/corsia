@@ -48,7 +48,7 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 	if (ready) {
 		const failed = cloudReady && turnOffFailed;
 		return { ...at('ready'), meta: `${model} · runs on this computer`, pill: { state: 'success', label: 'Ready' },
-			detail: failed ? localTurnOffFailed(turnOffFailed.reference) : cloudReady ? undefined : LOCAL_HELD_READY, error: Boolean(failed), reference: failed ? turnOffFailed.reference : undefined, reportable: Boolean(failed),
+			detail: failed ? localTurnOffFailed(turnOffFailed.reference) : cloudReady ? undefined : LOCAL_HELD_READY, error: Boolean(failed), metaIsStatus: true, reference: failed ? turnOffFailed.reference : undefined, reportable: Boolean(failed),
 			toggle: { on: true, held: !cloudReady, run: (next) => { if (!next) turnOff?.(); } } };
 	}
 	if (!eligible || pick?.state === 'low_memory') return { ...at('unavailable'), meta: LOW_MEMORY_LOCAL_MODEL_MESSAGE };
@@ -63,7 +63,7 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 			return { ...at('downloading'), meta, toggle, detail: `Stop downloading the local model? ${gb === null ? 'Everything' : `The ${gb} GB`} downloaded so far is deleted.`,
 				confirm: [{ label: 'Stop download', run: () => { confirmStop?.(false); stop(); } }, { label: 'Keep downloading', run: () => confirmStop?.(false) }] };
 		}
-		return { ...at('downloading'), meta, toggle, detail: stopFailed ? localStopFailed(stopFailed.reference) : undefined, error: Boolean(stopFailed), reference: stopFailed?.reference, reportable: Boolean(stopFailed) };
+		return { ...at('downloading'), meta, toggle, detail: stopFailed ? localStopFailed(stopFailed.reference) : undefined, error: Boolean(stopFailed), metaIsStatus: true, reference: stopFailed?.reference, reportable: Boolean(stopFailed) };
 	}
 	// Downloaded, and its server was turned off: the switch turns it back on.
 	if (source?.reason_code === 'not_running' && source.local_state === 'stopped') {
