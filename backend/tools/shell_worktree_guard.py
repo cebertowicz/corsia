@@ -324,6 +324,8 @@ def _git_open_from_elsewhere(segment: str, folder: Path, start: Path) -> bool:
 def chained_base_git_denial_guidance(command: str, cwd: str) -> str | None:
     """Teach the one-literal-command rule for chained Git on a protected base.
 
+    Reads the repository policies and can run Git, so call it off the event loop.
+
     Verified-worktree inventory grants ordinary Git independently of cwd, so
     this residual guidance is scoped to the base checkout: a composed command
     (never a single literal Git invocation) with at least one Git operation
