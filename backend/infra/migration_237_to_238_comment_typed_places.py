@@ -1,4 +1,4 @@
-"""Schema 236 -> 237: a table for where a comment sits once people typed over its words.
+"""Schema 237 -> 238: a table for where a comment sits once people typed over its words.
 
 Creates ``doc_comment_typed_places`` and its index, both empty, and reads nothing.
 A comment whose words were typed over before this step keeps its row as it is.
@@ -23,6 +23,6 @@ CREATE TABLE IF NOT EXISTS doc_comment_typed_places (
 CREATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_doc_comment_typed_places_snapshot ON doc_comment_typed_places(snapshot_id)"
 
 
-def migrate_236_to_237(conn) -> None:
+def migrate_237_to_238(conn) -> None:
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_INDEX)

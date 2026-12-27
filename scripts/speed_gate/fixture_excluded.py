@@ -53,7 +53,7 @@ EXCLUDED: dict[str, str] = {
     "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
     **{table: NOT_IN_CENSUS for table in (
         "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
-    "doc_comment_typed_places": ("new in schema 237, so no production census; one row per comment whose words people typed "
+    "doc_comment_typed_places": ("new in schema 238, so no production census; one row per comment whose words people typed "
                                  "over and have not put back"),
     "checkpoint_sizes": ("new in schema 236, so no production census; one row per checkpoint installed since, read only by an "
                          "agent's restart_holds audit read, which the harness does not measure"),

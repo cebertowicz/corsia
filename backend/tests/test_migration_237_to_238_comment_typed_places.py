@@ -18,7 +18,7 @@ def _shape(db) -> list[tuple]:
 def _previous(db) -> None:
     initialize_schema(db)
     db.execute("DROP TABLE doc_comment_typed_places")
-    db.execute("PRAGMA user_version=236")
+    db.execute("PRAGMA user_version=237")
     db.commit()
 
 
@@ -36,14 +36,14 @@ def test_a_failed_step_leaves_the_dump_and_version_unchanged(monkeypatch):
     with closing(sqlite3.connect(":memory:")) as db:
         _previous(db)
         before = list(db.iterdump())
-        real = migrations.MIGRATIONS[236]
+        real = migrations.MIGRATIONS[237]
 
         def failing(conn):
             real(conn)
             raise sqlite3.OperationalError("injected failure after the step's writes")
 
-        monkeypatch.setitem(migrations.MIGRATIONS, 236, failing)
+        monkeypatch.setitem(migrations.MIGRATIONS, 237, failing)
         with pytest.raises(migrations.MigrationError, match="rolled back"):
             migrations.migrate_to_current(db, SCHEMA_VERSION)
         assert list(db.iterdump()) == before
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 236
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 237
