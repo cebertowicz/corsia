@@ -174,6 +174,7 @@ from infra.migration_234_to_235_one_hour_writes import migrate_234_to_235
 from infra.migration_235_to_236_checkpoint_sizes import migrate_235_to_236
 from infra.migration_236_to_237_waiting_lessons_index import migrate_236_to_237
 from infra.migration_237_to_238_comment_typed_places import migrate_237_to_238
+from infra.migration_238_to_239_user_message_times import migrate_238_to_239
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -280,7 +281,7 @@ class MigrationResult:
 #: removing the leading steps raises that floor.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235, 236, 237})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235, 236, 237, 238})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -305,6 +306,8 @@ refresh fills any recorded 1-hour counts.
 236 creates a partial index on ``continuity_entries`` and writes no row.
 
 237 creates the empty table ``doc_comment_typed_places`` and its index, and reads nothing.
+
+238 creates a partial index on ``messages`` and writes no row.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
@@ -392,6 +395,7 @@ MIGRATIONS[234] = migrate_234_to_235
 MIGRATIONS[235] = migrate_235_to_236
 MIGRATIONS[236] = migrate_236_to_237
 MIGRATIONS[237] = migrate_237_to_238
+MIGRATIONS[238] = migrate_238_to_239
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
