@@ -107,7 +107,7 @@ def test_a_busy_threads_connection_is_closed_once_by_that_thread(isolated_db, mo
     database.close_thread_db()
     ready, exit_worker = threading.Event(), threading.Event()
     closing, finish_close = threading.Event(), threading.Event()
-    closers = queue.Queue()
+    closers, opened = queue.Queue(), queue.Queue()
     real_connect = sqlite3.connect
 
     class Connection(PooledConnection):
@@ -124,6 +124,7 @@ def test_a_busy_threads_connection_is_closed_once_by_that_thread(isolated_db, mo
 
     def work():
         db = database.get_db()  # held until this thread ends, as a caller's local is
+        opened.put(db._conn)
         assert db.execute("SELECT 1").fetchone()[0] == 1
         ready.set()
         assert exit_worker.wait(timeout=5)
@@ -149,7 +150,8 @@ def test_a_busy_threads_connection_is_closed_once_by_that_thread(isolated_db, mo
 
     assert not worker.is_alive()
     assert [closers.get_nowait() for _ in range(closers.qsize())] == [worker.ident]
-    assert not database._all_connections
+    # The session's shared app may be running: its idle threads keep theirs until they next use the database.
+    assert opened.get_nowait() not in database._all_connections
 
 
 def test_pool_close_closes_its_own_threads_connections_and_leaves_shared_threads_theirs(isolated_db):
