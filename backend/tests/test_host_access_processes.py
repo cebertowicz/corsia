@@ -162,7 +162,7 @@ async def test_foreground_cleanup_keeps_loop_responsive_during_process_scan(
 
     monkeypatch.setattr(process_owner, "_owned_group_exists", group_scan)
     monkeypatch.setattr(process_owner, "_owned_marker_processes", marker_scan)
-    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: None)
+    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: asyncio.sleep(0))
     started = time.monotonic()
     cleanup = asyncio.create_task(process_owner._finish_normal_foreground(runtime))
     try:
@@ -899,7 +899,7 @@ async def test_background_timeout_cleanup_failure_is_retained_and_spool_joined(
 
     async def fail_cleanup(runtime, *, reason):
         del reason
-        owner._set_state(runtime, "death_unverified")
+        await owner._set_state(runtime, "death_unverified")
         raise processes.ProcessCleanupError("synthetic timeout cleanup failure")
 
     monkeypatch.setattr(owner, "_spool_background_output", held_spool)
@@ -1806,7 +1806,7 @@ async def test_death_unverified_remains_outstanding_and_shutdown_retries(
 
     async def retry(candidate, *, reason):
         attempts.append(reason)
-        owner._set_state(candidate, "terminated")
+        await owner._set_state(candidate, "terminated")
         return candidate.record
 
     monkeypatch.setattr(owner, "_terminate_runtime", retry)
