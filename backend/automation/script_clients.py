@@ -57,6 +57,24 @@ async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> 
     return await run_off_db(_write_client, made, thread_id, prefix)
 
 
+def _make_socket_dir(made: ExitStack) -> Path:
+    """Blocking. Create the run's private socket folder under CORSIA's private temp root."""
+    return Path(made.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
+
+
+async def install_socket_dir(stack: AsyncExitStack) -> Path:
+    """A fresh run-private folder for the run's sockets, removed when ``stack`` closes.
+
+    The folder's creation, with ``corsia_temp_root()``, and its removal both run off the event
+    loop. The removal is pushed before the create starts, so a cancel that ``run_off_db`` raises
+    after the job has finished cannot lose the folder; at the stack's first position, the sockets
+    entered after it still close first.
+    """
+    made = ExitStack()
+    stack.push_async_callback(run_off_db, made.close)
+    return await run_off_db(_make_socket_dir, made)
+
+
 @asynccontextmanager
 async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None, repo: str):
     """The repository-scoped read channel for rule-started scripts that are not authenticated.
@@ -85,7 +103,7 @@ async def _authenticated_client(
     sockets answer only processes of the script run ``run_id``.
     """
     async with AsyncExitStack() as stack:
-        socket_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="r", dir=corsia_temp_root())))
+        socket_dir = await install_socket_dir(stack)
         tool_socket = socket_dir / "t"
         await stack.enter_async_context(tool_channel(tool_socket, thread_id))
         client_dir = await install_client(stack, thread_id, "script-client-")

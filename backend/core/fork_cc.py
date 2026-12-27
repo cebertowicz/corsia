@@ -273,7 +273,7 @@ async def invoke_fork(request, cancel_event, *, kind: ForkKind,
     from core.fork_cc_bridge import bind_bridge
 
     kind.step_limit("claude-code", request)
-    with bind_bridge(request, kind, cancel_event) as (request, handle):
+    async with bind_bridge(request, kind, cancel_event) as (request, handle):
         async def bind_executor(executor):
             handle.tool_executor = executor
             if on_tool_executor is not None:
