@@ -411,7 +411,34 @@ def test_inaccessible_chrome_is_not_recorded(tmp_path, monkeypatch):
     assert not (tmp_path / 'test-session.chrome').exists()
 
 
-async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('code', 'status'), [
+    ('raise SystemExit(3)', 3),
+    ('import os, signal; os.kill(os.getpid(), signal.SIGKILL)', -9),
+], ids=['exits', 'killed'])
+async def test_a_chrome_that_ends_while_starting_leaves_its_exit_status_in_the_log(
+        tmp_path, monkeypatch, caplog, code, status):
+    def until_reaped(pid, _port):
+        for _ in range(500):  # a hang guard: the stand-in child ends by itself
+            if not psutil.pid_exists(pid):
+                break
+            time.sleep(0.01)
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', lambda *_: None)
+    start, children, _record = _start_chrome_with(tmp_path, monkeypatch, code, until_reaped)
+    try:
+        with pytest.raises(RuntimeError, match=browser_chrome.CHROME_EXITED):
+            await start
+    finally:
+        await _reap(children)
+    assert _exit_statuses(caplog) == [f'managed Chrome ended while starting (exit status {status})']
+
+
+def _exit_statuses(caplog):
+    return [item.getMessage() for item in caplog.records if item.name == browser_chrome.__name__]
+
+
+async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, monkeypatch, caplog):
     """A Chrome that exits at once (a locked profile, bad flags) keeps its known startup cause.
 
     Recording runs before the exit check, so the child can already be gone when its record is
@@ -444,4 +471,5 @@ async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, 
         await _reap(children)
     assert str(failure.value) == browser_chrome.CHROME_EXITED
     assert startup_message(failure.value) == browser_chrome.CHROME_EXITED
+    assert _exit_statuses(caplog) == ['managed Chrome ended while starting (exit status 3)']
     assert not record.exists()

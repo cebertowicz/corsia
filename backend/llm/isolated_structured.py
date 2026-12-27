@@ -15,6 +15,7 @@ from loguru import logger
 
 from connections.harness_process import killed_on_exit
 from infra.cache_write_split import split_from_columns
+from infra.db_async import run_in_db
 from llm.isolated_failure import (
     nonnegative_cost as _nonnegative_cost,
     nonnegative_count as _nonnegative_count,
@@ -859,10 +860,10 @@ async def _invoke_claude_code_structured(
     )
     from llm.isolated_admission import admit_structured, require_structured_write
     from connections.account_runtime import LaunchHomes
-    request = admit_structured(target, request)
+    request = await run_in_db(admit_structured, target, request)
     env = _claude_structured_env(request, clean_env=clean_env, claude_dir=cast(LaunchHomes, request.vendor_launch).claude_dir)
     with tempfile.TemporaryDirectory(prefix="corsia-isolated-cc-") as cwd:
-        require_structured_write(target, request)
+        await run_in_db(require_structured_write, target, request)
         process = await asyncio.create_subprocess_exec(
             binary,
             *_claude_structured_argv(target, request),
@@ -881,7 +882,7 @@ async def _invoke_claude_code_structured(
             async with killed_on_exit(process):
                 if request.dispatch_observer is not None:
                     await request.dispatch_observer()
-                require_structured_write(target, request)
+                await run_in_db(require_structured_write, target, request)
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(request.user_prompt.encode()),
                     timeout=request.timeout_seconds,
@@ -2037,8 +2038,7 @@ async def _invoke_codex_structured(
             f"Codex target is unavailable: {target.availability_reason or 'unknown'}"
         )
     from llm.isolated_admission import admit_structured
-
-    request = admit_structured(target, request)
+    request = await run_in_db(admit_structured, target, request)
     terminal = (terminal_factory or _new_terminal_future)()
     capture = _CodexInvocationCapture(request=request, terminal=terminal)
     from connections.account_operation import operation_home

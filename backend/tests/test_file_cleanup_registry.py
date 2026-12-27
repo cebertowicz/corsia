@@ -165,6 +165,22 @@ def test_a_working_copy_git_lists_after_the_reading_is_kept(db, workspace, agent
     assert report.removed == [entry for entry in entries if entry != kept]
 
 
+def test_a_repository_that_goes_missing_after_the_reading_holds_linked_copies(db, workspace, agent, at):  # noqa: F811
+    """Its folder is no row either: the reading made while it could list its copies stops counting."""
+    entries = [make_folder(agent / "working" / name) for name in ("one", "two")]
+    for entry in entries:
+        make_file(entry / "sub" / ".git", "gitdir: /elsewhere/.git/worktrees/copy")
+    repo = _repository(db, workspace)
+    _register_repository(db, repo)
+    ran = at("after the last walk", lambda: (repo / ".git").rmdir())
+
+    report = cleanup.run_cleanup(db, now=SOON)
+
+    assert ran and report.removed == removals(db) == []
+    assert len(report.put_back) == 1, "the one already moved aside comes back"
+    assert all((entry / "top.txt").exists() and (entry / "sub" / ".git").exists() for entry in entries)
+
+
 # --- when the registry cannot be settled --------------------------------------
 
 def test_a_registry_that_keeps_changing_is_read_until_it_holds_still(db, agent, monkeypatch):  # noqa: F811
