@@ -5,6 +5,7 @@ import asyncio
 import json
 
 from infra.db_async import run_in_db
+from infra.shutdown_claims import closing_refusal
 from subagents.codex_app_server_errors import CodexAppServerError
 from subagents.vendor_write_admission import require_session_write
 
@@ -50,7 +51,7 @@ def _steer_deferred(session, method) -> bool:
     if method == "turn/steer" and not session._dynamic_tool_requests_idle.is_set():
         return True
     if session._closing and method in {"thread/inject_items", "turn/start", "turn/steer"}:
-        raise RuntimeError("Codex app-server terminated before provider write")
+        raise closing_refusal("Codex app-server terminated before provider write")
     return False
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from core._tool_result_delivery_support import ToolResultBindingError
 from core.fork_cc_context import CCForkContext
+from infra.shutdown_claims import closing_refusal
 from infra.write_admission import sqlite_errorname_tag
 from subagents.cc_confinement import drop_untrusted_credentials
 from subagents.cc_git_snapshot import prepare_session_git_snapshot
@@ -155,7 +156,7 @@ class CCStreamSession:
         )
         if self._closing:
             await self.terminate()
-            raise RuntimeError("CCStreamSession terminated during process spawn")
+            raise closing_refusal("CCStreamSession terminated during process spawn")
         self._reader = asyncio.create_task(self._read_loop())
 
     async def feed(

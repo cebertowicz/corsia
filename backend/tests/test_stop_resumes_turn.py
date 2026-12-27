@@ -15,7 +15,7 @@ import pytest
 
 from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, drained  # noqa: F401
 from tests.test_shutdown_keeps_claimed_input import (  # noqa: F401
-    THREAD, _native, _shut_down, thread,
+    THREAD, _native, _next_startup, _shut_down, thread,
 )
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")
@@ -344,21 +344,29 @@ async def test_shutdown_waits_behind_a_feed_already_in_its_account_check(
 
 
 @pytest.mark.asyncio
-async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
-    thread, drained, monkeypatch,
+@pytest.mark.parametrize("told_to_stop", [True, False], ids=["shutdown", "closed-other-way"])
+async def test_a_first_message_refused_by_a_closing_session(
+    thread, drained, monkeypatch, told_to_stop,  # noqa: F811
 ):
-    """The reported fault (#5359): the shutdown is already terminating when the feed arrives.
+    """A frame a closing session refuses before its write (#5359).
 
     ``prepare_live_close`` holds ``event_lock`` only to quarantine, then releases it, and
-    ``terminate`` waits for the process to exit without it. So a first message fed in that
-    wait gets the lock at once and is refused by a session that is closing. Nothing reached
-    the provider, so the contract leaves the Turn running and the input for the next startup.
+    ``terminate`` waits for the process to exit without it. So a first message fed in that wait
+    gets the lock at once and meets a session that is closing. At a shutdown nothing reached
+    the provider, so the refusal is a cancellation: the Turn keeps its place and the next
+    startup claims the input. Closed any other way, the same refusal is the error it was.
+
+    The account check is a stand-in. This database has no configured account, so the real one
+    refuses first for a reason that has nothing to do with the session's state.
     """
     import infra.app_loop as app_loop
-    from infra.input_writes import dispatch_fenced_batch
+    from infra.db_async import run_in_db
+    from infra.input_writes import dispatch_fenced_batch, lift_batch_fence
     from infra.provider_write_evidence import ProviderWriteEvidence
+    from infra.shutdown_claims import shutdown_cancelled
     from infra.thread_input_types import TurnIdentity
-    from subagents import cc_accept, cc_shutdown
+    from subagents import cc_accept, cc_shutdown, vendor_write_admission
+    from subagents.cc_process_exit import _CommittedTerminalFailure
     from subagents.cc_runtime_state import _LIVE, _Live
     from subagents.cc_stream import CCStreamSession
 
@@ -368,11 +376,10 @@ async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
     batch = _send("first", "closing-turn", intent="apply_now")
     identity = TurnIdentity(batch.turn_id, batch.turn_order)
 
-    # The real mark of a stopping process, undone after the test.
-    monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
-    monkeypatch.setattr(app_loop, "_ENDING", None)
-    app_loop.begin_shutdown()
-    assert app_loop.shutting_down()
+    monkeypatch.setattr(
+        vendor_write_admission, "require_session_write",
+        lambda _session, _provider: "acct-1",
+    )
 
     provider = _Provider(hold_exit=True)
     session = CCStreamSession(binary="claude", session_id="s1", corsia_thread_id=THREAD)
@@ -383,19 +390,23 @@ async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
     )
     _LIVE.put(THREAD, live)
 
-    # The real shutdown reaches terminate, which closes the session and waits for the exit.
-    shutdown = asyncio.create_task(cc_shutdown.shutdown_all())
-    await asyncio.wait_for(provider.exiting.wait(), _HANG_GUARD_SECONDS)
+    shutdown = None
+    if told_to_stop:
+        # The real mark of a stopping process, undone after the test.
+        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+        monkeypatch.setattr(app_loop, "_ENDING", None)
+        app_loop.begin_shutdown()
+        assert app_loop.shutting_down()
+        # The real shutdown reaches terminate, which closes the session and waits for the exit.
+        shutdown = asyncio.create_task(cc_shutdown.shutdown_all())
+        await asyncio.wait_for(provider.exiting.wait(), _HANG_GUARD_SECONDS)
+    else:
+        closing = asyncio.create_task(session.terminate())
+        await asyncio.wait_for(provider.exiting.wait(), _HANG_GUARD_SECONDS)
+        provider.let_exit()
+        await closing
     assert session._closing is True
     assert provider.kills == 1
-
-    # The account check passes, so what decides is the session's own state after it.
-    from subagents import vendor_write_admission
-
-    monkeypatch.setattr(
-        vendor_write_admission, "require_session_write",
-        lambda _session, _provider: "acct-1",
-    )
 
     frame = SimpleNamespace(  # the shape build_cc_user_frame returns
         turn_text="first", snapshot_id="snap-1",
@@ -403,8 +414,11 @@ async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
     )
     settled: list[str] = []
 
-    async def settle_terminal(outcome, _error):
+    async def settle_terminal(outcome, error):
+        """What the caller's own settle does: lift the fence for a shutdown's cancel."""
         settled.append(outcome)
+        if shutdown_cancelled(outcome, error):
+            await run_in_db(lift_batch_fence, batch, attempt_id="write")
 
     evidence = ProviderWriteEvidence()
 
@@ -427,12 +441,13 @@ async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
         await asyncio.wait_for(feed, _HANG_GUARD_SECONDS)
     except BaseException as exc:  # noqa: BLE001 - the test reports what the feed raised
         feed_error = exc
-    provider.let_exit()
     shutdown_error = None
-    try:
-        await asyncio.wait_for(shutdown, _HANG_GUARD_SECONDS)
-    except BaseException as exc:  # noqa: BLE001 - what the shutdown did with the live is a fact
-        shutdown_error = f"{type(exc).__name__}: {exc}"
+    if shutdown is not None:
+        provider.let_exit()
+        try:
+            await asyncio.wait_for(shutdown, _HANG_GUARD_SECONDS)
+        except BaseException as exc:  # noqa: BLE001 - what the shutdown did is a fact too
+            shutdown_error = f"{type(exc).__name__}: {exc}"
 
     turns = _rows("SELECT status FROM active_turns")
     inputs = _rows(
@@ -443,7 +458,21 @@ async def test_a_first_message_refused_by_a_session_terminating_at_shutdown(
         f"settled={settled} feed_error={type(feed_error).__name__}: {feed_error} "
         f"shutdown_error={shutdown_error} turns={turns} inputs={inputs}"
     )
-    # What the contract promises: nothing was written, so the Turn keeps its place.
     assert provider.stdin.written == [], f"a frame reached the process: {observed}"
-    assert turns == [("running",)], observed
-    assert inputs == [("queued", None, None)], observed
+    if told_to_stop:
+        # Nothing was written, so the Turn keeps its place for the next startup to claim.
+        assert isinstance(feed_error, _CommittedTerminalFailure), observed
+        assert isinstance(feed_error.__cause__, asyncio.CancelledError), observed
+        assert turns == [("running",)], observed
+        assert inputs == [("queued", None, None)], observed
+        claimed = [item.message_id for b in _next_startup().batches for item in b.items]
+        assert claimed == ["first"], f"the next startup claimed {claimed}: {observed}"
+        # Last: what the shutdown made of the live the feed had bound a Turn to.
+        assert shutdown_error is None, observed
+    else:
+        # Closed for no shutdown's reason, the refusal ends the Turn as it always did.
+        assert isinstance(feed_error, _CommittedTerminalFailure), observed
+        assert isinstance(feed_error.__cause__, RuntimeError), observed
+        assert turns == [("error",)], observed
+        assert inputs != [("queued", None, None)], observed
+        assert _next_startup().batches == (), observed

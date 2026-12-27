@@ -19,6 +19,7 @@ from subagents.codex_app_server_errors import CodexAppServerError
 from subagents.codex_app_server_reader import read_app_server
 from subagents.codex_tool_requests import ToolRequests
 from infra.process_group import OwnedProcessGroup
+from infra.shutdown_claims import closing_refusal
 from subagents.codex_process import cancel_reader_bounded, signal_process
 from subagents.codex_dynamic_tools import dynamic_tool_values as _dynamic_tool_values
 from subagents.codex_dynamic_tools import execute_dynamic_tool
@@ -246,7 +247,7 @@ class CodexAppServerSession:
             self._process_group = OwnedProcessGroup(self._proc.pid)
         if self._closing:
             await self.terminate()
-            raise RuntimeError("Codex app-server terminated during process spawn")
+            raise closing_refusal("Codex app-server terminated during process spawn")
         self._reader = asyncio.create_task(self._read_loop())
         background_tasks.track_background_task(asyncio.create_task(self._drain_stderr()))
         await self._initialize()
