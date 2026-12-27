@@ -24,6 +24,7 @@ from host_access.shell_credential_positions import (
     SECURITY_PASSWORD_SUBCOMMANDS,
     SHELL_SEPARATORS,
     credential_stdin_source_indices,
+    header_word_count,
     plain_word_indices,
     security_password_value_indices,
     short_u_is_switch,
@@ -410,12 +411,10 @@ def _redact_shell_tokens(
             index += 1
             continue
 
-        if token.casefold().strip() in {"authorization:", "authorization="}:
-            redacted.append(token)
-            index += 1
-            if index < len(tokens) and str(tokens[index]).casefold() in {"basic", "bearer"}:
-                redacted.append(str(tokens[index]))
-                index += 1
+        header_words = header_word_count(tokens, index)
+        if header_words:
+            redacted.extend(map(str, tokens[index:index + header_words]))
+            index += header_words
             if index < len(tokens):
                 append_sensitive(str(tokens[index]))
                 index += 1

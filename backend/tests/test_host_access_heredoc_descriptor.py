@@ -318,6 +318,62 @@ def test_credential_in_a_body_that_does_not_tokenize_is_still_refused(
     assert check_command_safety(command) == f"Error: {LITERAL_CREDENTIAL_REFUSAL}"
 
 
+_HEADER_ENDINGS = ["authorization:", "authorization=", "Authorization: Bearer", "authorization: basic"]
+
+
+@pytest.mark.parametrize("header", _HEADER_ENDINGS)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'EOF'\nit's prose\n{}\nfake-hd-95\nEOF",
+        "cat <<'EOF'\nit's prose\n{}\n\nfake-hd-95 more\nEOF",
+        "cat <<'EOF' {}\nfake-hd-95\nit's prose\nEOF",
+        "cat <<A <<B\nit's prose\n{}\nA\nfake-hd-95\nB",
+    ],
+    ids=["next line", "after a blank line", "body after the shell's last word", "next body"],
+)
+def test_value_on_the_line_after_a_header_word_is_hidden_and_refused(command: str, header: str) -> None:
+    from host_access.redaction import CommandRedactionError, redact_shell_command, validate_shell_command_descriptor
+    from host_access.refusal_messages import LITERAL_CREDENTIAL_REFUSAL
+    from tools.shell_guard import check_command_safety
+
+    command = command.format(header)
+    descriptor = redact_shell_command(command).descriptor()
+
+    assert "fake-hd-95" not in json.dumps(descriptor)
+    assert check_command_safety(command) == f"Error: {LITERAL_CREDENTIAL_REFUSAL}"
+    with pytest.raises(CommandRedactionError):
+        validate_shell_command_descriptor(descriptor)
+
+
+@pytest.mark.parametrize("header", _HEADER_ENDINGS)
+@pytest.mark.parametrize(
+    "command",
+    ["cat <<'EOF'\nit's prose\n{}\nEOF", "cat <<'EOF'\nit's prose\nEOF\necho {}"],
+    ids=["body ends there", "command ends there after a body"],
+)
+def test_header_word_with_nothing_after_it_is_accepted_around_a_body(command: str, header: str) -> None:
+    from host_access.redaction import redact_shell_command, validate_shell_command_descriptor
+    from tools.shell_guard import check_command_safety
+
+    command = command.format(header)
+    result = redact_shell_command(command)
+
+    assert result.redactions == 0
+    assert check_command_safety(command) is None
+    validate_shell_command_descriptor(result.descriptor())
+
+
+def test_a_whole_header_after_its_option_awaits_no_value_on_the_next_line() -> None:
+    from host_access.redaction import redact_shell_command, validate_shell_command_descriptor
+    from tools.shell_guard import check_command_safety
+
+    command = "cat <<'EOF'\nit's prose\ncurl -H authorization:\nnext words\nEOF"
+
+    assert check_command_safety(command) is None
+    validate_shell_command_descriptor(redact_shell_command(command).descriptor())
+
+
 @pytest.mark.parametrize("delimiter", ["'EOF'", "EOF"])
 @pytest.mark.parametrize(("line", "hidden", "shown"), _CREDENTIAL_LINES)
 def test_credentials_inside_bodies_stay_redacted_and_classified(
