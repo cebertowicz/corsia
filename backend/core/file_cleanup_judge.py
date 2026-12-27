@@ -10,7 +10,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -25,7 +25,7 @@ from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.keep_areas import AGENT_WORK_FOLDERS, PLATFORM_ENTRIES, PURGE_ONLY_ENTRIES, WorkAreas
 from registry.keep_state import FirstWait, collect_marks, keep_state, leave_date
-from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time, entry_facts
+from registry.keep_walk import DIRECTORY_FLAGS, EntryFacts, _entry_time, entry_facts, is_repository_top
 from registry.path_spelling import Respelling
 from registry.script_holds import SCRIPT
 from tools.host_path_resolution import containment_key
@@ -58,6 +58,7 @@ class Entry:
     name: str
     own_time: float
     is_link: bool = False
+    in_repository: bool = False  # what ``in_repository`` said of its work area
 
     @property
     def path(self) -> Path:
@@ -86,6 +87,21 @@ def open_folder(folder: WorkFolder) -> Iterator[int]:
         yield fd
     finally:
         os.close(fd)
+
+
+def in_repository(folder: WorkFolder, fd: int, names: Collection[str]) -> bool:
+    """Whether a work area, open as ``fd`` and holding ``names``, or its agent's own folder is the top of a repository.
+
+    Its entries are then parts of that repository. Never looks higher: a workspace is itself a repository.
+    """
+    top = is_repository_top(names)
+    if top or len(folder.parts) < 3:
+        return top
+    agents_own = os.open("..", DIRECTORY_FLAGS, dir_fd=fd)
+    try:
+        return is_repository_top(os.listdir(agents_own))
+    finally:
+        os.close(agents_own)
 
 
 def _real_folder(path: Path) -> bool:
@@ -154,14 +170,16 @@ def list_entries(areas: WorkAreas, report: CleanupReport, wait: FirstWait | None
         found = []
         try:
             with open_folder(folder) as fd:
-                for name in os.listdir(fd):
+                names = os.listdir(fd)
+                repository = in_repository(folder, fd, names)
+                for name in names:
                     if has_holding_prefix(name) or (agents_own and _reserved(fd, name)):
                         continue
                     try:
                         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     except FileNotFoundError:
                         continue  # Gone since the listing.
-                    found.append(Entry(folder, name, _entry_time(info), stat.S_ISLNK(info.st_mode)))
+                    found.append(Entry(folder, name, _entry_time(info), stat.S_ISLNK(info.st_mode), repository))
         except OSError as error:
             _unread(report, folder.path, error)
             continue

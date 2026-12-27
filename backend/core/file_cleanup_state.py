@@ -77,7 +77,7 @@ class CleanupReport:
     # By the agent whose folder it is, what leaves within ``LEAVING_WINDOW``.
     leaving: dict[str, list[Listed]] = field(default_factory=dict)
     script_held: int = 0  # due by age, and staying only because a registered script's folder holds it
-    repository_held: int = 0  # due by date, and staying because it holds a Git repository
+    repository_held: int = 0  # due by date, and staying because it holds or is part of a Git repository
     record_passes: int = 0  # the most readings of the registry one removal's record took
 
 

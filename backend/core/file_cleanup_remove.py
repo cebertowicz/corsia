@@ -37,7 +37,7 @@ import stat
 
 from loguru import logger
 
-from core.file_cleanup_judge import Entry, WorkFolder, open_folder, work_folders
+from core.file_cleanup_judge import Entry, WorkFolder, in_repository, open_folder, work_folders
 from core.file_cleanup_registry import Registry, Unchecked, read_stamp
 from core.file_cleanup_state import INVENTORY, CleanupReport, failure_category
 from core.thread_lifecycle_keep import KEPT, NOT_KEPT, UNKNOWN
@@ -90,7 +90,7 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, report: Cl
             recorded: bool | None
             try:
                 recorded = _unchanged(held_fd, entry.name, found) and _record(
-                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, report)
+                    db, registry, entry, folder_fd, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, report)
             except Exception as error:
                 recorded = _after_failure(db, entry, at, error, report)
             if recorded is None:
@@ -151,8 +151,16 @@ def _holding_folder(entry: Entry, folder_fd: int, report: CleanupReport) -> Iter
             os.rmdir(name, dir_fd=folder_fd)
 
 
-def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: EntryFacts,
-            now: datetime, report: CleanupReport) -> bool:
+def _became_repository(entry: Entry, folder_fd: int) -> bool:
+    """Whether the entry, now moved aside, is part of a repository; making one changes no file already there."""
+    try:
+        return in_repository(entry.folder, folder_fd, [*os.listdir(folder_fd), entry.name])
+    except OSError as error:
+        raise Unchecked from error
+
+
+def _record(db, registry: Registry, entry: Entry, folder_fd: int, held: Path, at: datetime, is_folder: bool,
+            facts: EntryFacts, now: datetime, report: CleanupReport) -> bool:
     """Write the Deleted record unless something holds the entry now; say whether it was written.
 
     The registry is read before the write lock is taken. Under it the reading is only
@@ -171,6 +179,9 @@ def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_f
             return False
         taken = snapshot.taken(entry, held, is_folder=is_folder)
         evidence = retirement_candidates(db, taken)
+        if _became_repository(entry, folder_fd):
+            report.repository_held += 1
+            return False
         with write_transaction(db, scope="file_cleanup_record") as connection:
             if not snapshot.live_inputs_match(connection, entry, live):
                 report.kept.append(entry.path)

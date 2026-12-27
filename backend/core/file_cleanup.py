@@ -120,7 +120,7 @@ def _due(areas: WorkAreas, entries: list[Entry], standing: Standing, now: dateti
             logger.warning("file cleanup could not read an entry: {}", failure_category(error))
             report.unread.append(entry.path)
             continue
-        if facts.repository:  # FK11: a code copy has its own remover, which checks for unsaved work.
+        if facts.repository or entry.in_repository:  # FK11: its own remover checks for unsaved work.
             report.repository_held += leaves <= now
         elif leaves <= now:
             due[entry] = Due(facts, leaves)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from collections.abc import Iterable, Set
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Set
 from pathlib import Path
 from typing import NamedTuple
 
@@ -119,6 +120,11 @@ def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
     return found
 
 
+def is_repository_top(names: Collection[str]) -> bool:
+    """Whether a folder that holds items of these names is the top of a Git repository, a bare one included."""
+    return _REPOSITORY_ITEMS.issubset(names) or any(name.casefold() == _REPOSITORY for name in names)
+
+
 def _repository_outside_caches(repositories: Iterable[tuple[str, ...]], caches: Set[tuple[str, ...]]) -> bool:
     """Whether a folder in ``repositories`` has no folder of ``caches`` above it; both are parts below the entry.
 
@@ -138,9 +144,12 @@ def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> Ent
     markers = [times[parts] for parts, info in found.items()
                if (parts[-1] if parts else name).casefold() == _MARKER
                and (not parts or not stat.S_ISDIR(info.st_mode))]
-    repositories = [parts[:-1] for parts in found if (parts[-1] if parts else name).casefold() == _REPOSITORY
-                    or (parts and parts[-1] == "HEAD"
-                        and all((*parts[:-1], item) in found for item in _REPOSITORY_ITEMS))]
+    inside: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for parts in filter(None, found):
+        inside[parts[:-1]].append(parts[-1])
+    repositories = [folder for folder, names in inside.items() if is_repository_top(names)]
+    if is_repository_top([name]):
+        repositories.append(())
     caches = {parts[:-1] for parts, info in found.items()
               if parts and parts[-1] == _CACHE_TAG and stat.S_ISREG(info.st_mode)
               and (*parts[:-1], _ENVIRONMENT) not in found}
@@ -158,12 +167,12 @@ def entry_facts(entry: Path) -> EntryFacts:
     info = entry.lstat()
     newest = _entry_time(info)
     marker = newest if entry.name == _MARKER else None
-    repositories: list[tuple[str, ...]] = [()] if entry.name.casefold() == _REPOSITORY else []
+    repositories: list[tuple[str, ...]] = [()] if is_repository_top([entry.name]) else []
     caches: set[tuple[str, ...]] = set()
     linked = _marks_linked_copy(entry.name, info)
     if stat.S_ISDIR(info.st_mode):
         for root, directories, files in os.walk(entry, followlinks=False, onerror=_raise):
-            if _REPOSITORY_ITEMS.issubset((*directories, *files)):
+            if is_repository_top((*directories, *files)):
                 repositories.append(Path(root).relative_to(entry).parts)
             for name in (*directories, *files):
                 item = os.lstat(os.path.join(root, name))
@@ -171,10 +180,8 @@ def entry_facts(entry: Path) -> EntryFacts:
                 newest = max(newest, changed)
                 if name == _MARKER and name in files:
                     marker = max(marker or changed, changed)
-                if name.casefold() == _REPOSITORY:
-                    repositories.append(Path(root).relative_to(entry).parts)
-                    linked = linked or _marks_linked_copy(name, item)
-                elif name == _CACHE_TAG and stat.S_ISREG(item.st_mode) and _ENVIRONMENT not in (*directories, *files):
+                linked = linked or _marks_linked_copy(name, item)
+                if name == _CACHE_TAG and stat.S_ISREG(item.st_mode) and _ENVIRONMENT not in (*directories, *files):
                     caches.add(Path(root).relative_to(entry).parts)
     return EntryFacts(newest, marker, _repository_outside_caches(repositories, caches), linked)
 
