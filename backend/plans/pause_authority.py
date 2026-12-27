@@ -107,7 +107,7 @@ def _with_a_helper(db, plan, projected) -> bool:
     stopped.
     """
     from plans import projections, wait_causes
-    from plans.lifecycle import cascade_paused
+    from plans.lifecycle import carried_pauses
 
     steps = [
         ({"id": node_id}, plan) for node_id, projection in projected.items()
@@ -117,7 +117,7 @@ def _with_a_helper(db, plan, projected) -> bool:
     return any(
         wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db)
         or projections.delegated_work_returned(db, plan_id)
-        for plan_id in cascade_paused(db, sorted(helpers))
+        for plan_id in carried_pauses(db, sorted(helpers))
     )
 
 
@@ -174,12 +174,15 @@ def held_since(db, paused_at: dict[str, str]) -> set[str]:
 
 
 def turned_since(db, paused_at: dict[str, str]) -> set[str]:
-    """The plans among ``paused_at`` whose agent's latest Turn began since their pause.
+    """The plans among ``paused_at``, each idle when paused, whose agent has had a Turn since.
 
     A message that starts a paused agent's Turn is never held, so ``held_since``
-    does not see it (#5104). A Turn the person stopped does not count: Stop
-    leaves an agent quiet. Both times are UTC in one ISO form, so they compare
-    as text whether or not they carry the offset.
+    does not see it (#5104). An agent idle at the pause had no Turn to end, so
+    one still running or ended later began after it. The Turn's start does not
+    tell: it is the time its message was sent, which a pause can overtake. A
+    Turn the person stopped does not count: Stop leaves an agent quiet. Both
+    times are UTC in one ISO form, so they compare as text whether or not they
+    carry the offset.
     """
     if not paused_at:
         return set()
@@ -187,14 +190,14 @@ def turned_since(db, paused_at: dict[str, str]) -> set[str]:
     return {
         str(row["id"])
         for row in db.execute(
-            f"""SELECT p.id, t.started_at FROM plans p
+            f"""SELECT p.id, t.ended_at FROM plans p
                 JOIN active_turns t ON t.turn_order=(
                   SELECT MAX(turn_order) FROM active_turns WHERE thread_id=p.owner_id
                 )
                 WHERE p.id IN ({marks}) AND t.status!='cancelled'""",
             list(paused_at),
         ).fetchall()
-        if str(row["started_at"]) > paused_at[str(row["id"])]
+        if row["ended_at"] is None or str(row["ended_at"]) > paused_at[str(row["id"])]
     }
 
 
