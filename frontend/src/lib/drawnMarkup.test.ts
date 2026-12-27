@@ -404,6 +404,20 @@ describe('drawn text: comments', () => {
 });
 
 describe('drawn text: its cleaner', () => {
+	it.each([
+		['the tag alone', '<frameset>'],
+		['the tag before words', '<frameset> is obsolete. Use CSS.'],
+		['a whole page', '<!doctype html><html><head><title>Old</title></head><frameset cols="50%,50%"><frame src="a.html"></frameset></html>'],
+	])('draws nothing for text that opens as a page of frames: %s', (_case, text) => {
+		expect(renderMarkdown(text)).toBe('');
+		expect(renderMentions(text, [])).toBe('');
+	});
+
+	it('draws the same comment the same way each time', () => {
+		const text = '<svg width="10" height="10"><defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><rect width="10" height="10" fill="url(#g)"/></svg>';
+		expect(renderMentions(text, [agent])).toBe(renderMentions(text, [agent]));
+	});
+
 	it('shares no hook with the copy of the library other code imports', () => {
 		const other = vi.fn();
 		DOMPurify.addHook('afterSanitizeAttributes', other);

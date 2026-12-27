@@ -1,4 +1,5 @@
 import DOMPurify, { type Config } from 'dompurify';
+import { hashSeed } from '$lib/typingPace';
 
 /**
  * What drawn text may carry: the one list behind `renderMarkdown` and `renderMentions`.
@@ -42,7 +43,10 @@ const ALIGNMENT = /^text-align:(left|center|right)$/;
 /** One colour and nothing beside it. */
 const COLOUR = /^(?:[a-z]+|#[\da-f]+|(?:rgb|hsl)a?\([\d\s.,%/]+\))$/i;
 
-/** The style of a coloured label, a `span`: these declarations, each with a whole value that matches. */
+/**
+ * The style of a coloured label, a `span`: these declarations, each with a whole value that matches. The limits on padding
+ * and rounding hold a label to the size of a label, within its line of text.
+ */
 const LABEL = new Map([
 	['background', COLOUR],
 	['color', COLOUR],
@@ -132,18 +136,17 @@ function plainLinks(root: Element) {
 	}
 }
 
-let drawings = 0;
-
 /**
  * Gives every name in a drawing a prefix of that drawing's own, and the values that point at it the same one, so a drawing
- * uses its own parts and takes no name the app uses. The same text drawn twice shares its names, because `renderMarkdown`
- * keeps its result: both copies hold the same parts. A value that points at no name in its drawing is removed. This runs
- * after the cleaning, when a part defined later in the drawing is known and a part that was removed is gone.
+ * uses its own parts and takes no name the app uses. The prefix comes from the text and the drawing's place in it, so the
+ * same text gives the same markup each time, and two copies of it share names for the same parts. A value that points at
+ * no name in its drawing is removed. This runs after the cleaning, when a part defined later in the drawing is known and a
+ * part that was removed is gone.
  */
-function nameParts(root: Element) {
-	for (const svg of root.querySelectorAll('svg')) {
+function nameParts(root: Element, html: string) {
+	for (const [place, svg] of root.querySelectorAll('svg').entries()) {
 		if (svg.parentElement?.closest('svg')) continue; // a part of the drawing around it
-		const prefix = `drawing-${++drawings}-`;
+		const prefix = `drawing-${html.length}-${hashSeed(html)}-${place}-`;
 		const parts = [svg, ...svg.querySelectorAll('*')];
 		const names = new Set<string>();
 		for (const part of parts) {
@@ -202,9 +205,10 @@ function cleaner(inComment: boolean): (html: string) => string {
 	};
 	return (html) => {
 		purifier ??= create();
-		const root = purifier.sanitize(html, { ...CONFIG, RETURN_DOM: true }) as HTMLElement;
+		const root = purifier.sanitize(html, { ...CONFIG, RETURN_DOM: true }) as HTMLElement | null;
+		if (root === null) return ''; // text that opens with a frameset tag parses to a page with no body
 		plainLinks(root);
-		nameParts(root);
+		nameParts(root, html);
 		return root.innerHTML;
 	};
 }
