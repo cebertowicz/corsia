@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Any
 
 from registry import models as registry_models
+from registry.shared_principals import UI_PRINCIPAL
 
-USER_AUTHOR_ID = "ui"
+USER_AUTHOR_ID = UI_PRINCIPAL
 
 
 def undelivered_for_document(db, *, author_kind: str, author_id: str, artifact_id: str) -> list[dict]:
