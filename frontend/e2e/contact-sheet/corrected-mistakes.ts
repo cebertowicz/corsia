@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import {
-	countButton, droppableSocket, enterMeasurement, FAILURE, listItems, openAndReturn, openList, PROJECT, section, seedScope, serveMeasurement, showAll, type Seeded,
+	countButton, droppableSocket, enterMeasurement, FAILURE, listItems, madeLink, openAndReturn, openList, PROJECT, section, seedScope, serveMeasurement, showAll, type Seeded,
 } from '../support/corrected-mistakes-fixture';
 import { selectProjectScope } from '../support/measurement-fixture';
 
@@ -26,7 +26,7 @@ export async function arrange(page: Page, state: string) {
 	if (state === 'row-error') {
 		await openList(page, 'sorted');
 		await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 500, json: FAILURE }));
-		await listItems(page, 'sorted').nth(1).locator('button.link').click();
+		await madeLink(listItems(page, 'sorted').nth(1)).click();
 		await expect(listItems(page, 'sorted').nth(1)).toContainText(`Reference: ${FAILURE.reference}`);
 	}
 	if (state === 'stale' || state === 'list-stale') {
@@ -38,7 +38,7 @@ export async function arrange(page: Page, state: string) {
 	if (state === 'returned') {
 		await openList(page, 'sorted');
 		await openAndReturn(page, 'sorted', 2);
-		await expect(listItems(page, 'sorted').nth(2).locator('button.link')).toBeFocused();
+		await expect(madeLink(listItems(page, 'sorted').nth(2))).toBeFocused();
 	}
 }
 

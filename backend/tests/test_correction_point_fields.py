@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,41 @@ def test_a_call_from_an_older_tool_list_is_told_enough_to_send_it_again(db, tier
 
     assert not _call({**older, "went_wrong": WRONG}, dispatched=dispatched).startswith("Error")
     assert _stored(db, TRIAGE_EVENT)["went_wrong"] == WRONG
+
+
+def test_other_saves_go_through_while_a_triage_reads_the_threads_history(db, monkeypatch):
+    from core import correction_learning
+
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+    walk, others = correction_learning.serious_proposed, []
+
+    def reading(*args) -> bool:
+        other = sqlite3.connect(path, timeout=0)  # refused at once if the triage holds the write lock
+        try:
+            other.execute("UPDATE threads SET title='renamed meanwhile' WHERE id='peer'")
+            other.commit()
+        finally:
+            other.close()
+        others.append("saved")
+        return walk(*args)
+
+    monkeypatch.setattr(correction_learning, "serious_proposed", reading)
+
+    assert not _call(SORTED).startswith("Error")
+    assert others == ["saved"]
+    assert _stored(db, TRIAGE_EVENT)["serious_proposed"] == "no"
+
+
+def test_a_slow_save_is_logged_under_its_operation(db, monkeypatch):
+    from tools import continuity
+
+    scopes = []
+    write = continuity.write_transaction
+    monkeypatch.setattr(continuity, "write_transaction", lambda db, *, scope: scopes.append(scope) or write(db, scope=scope))
+
+    assert not _call(SORTED).startswith("Error")
+    assert not _call(CLOSED).startswith("Error")
+    assert scopes == ["continuity_edit_triage", "continuity_edit_outcome"]
 
 
 def test_an_instruction_may_leave_out_what_went_wrong_and_no_tasks_is_stored_as_not_known(db):
