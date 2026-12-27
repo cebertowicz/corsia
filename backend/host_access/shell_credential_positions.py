@@ -37,6 +37,14 @@ _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _PLAIN_COMMAND_RE = re.compile(r"[A-Za-z0-9._/+-]+")
 
 
+def header_word_count(tokens: Sequence[str], index: int) -> int:
+    """How many words from ``index`` name an authorization header: it, and its scheme if one follows."""
+    if str(tokens[index]).casefold().strip() not in {"authorization:", "authorization="}:
+        return 0
+    scheme = str(tokens[index + 1]).casefold() if index + 1 < len(tokens) else ""
+    return 2 if scheme in {"basic", "bearer"} else 1
+
+
 def credential_stdin_source_indices(
     tokens: Sequence[str],
 ) -> frozenset[int]:

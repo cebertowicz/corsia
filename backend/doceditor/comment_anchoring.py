@@ -185,7 +185,7 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
         finally:
             owned.close()
 
-    from doceditor import snapshot_reanchor
+    from doceditor import comment_snapshots, snapshot_reanchor, typed_places
 
     supplied_text = text
     for _attempt in range(3):
@@ -208,7 +208,11 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
             resolve_threads(threads, current_text, ranges=ranges)
             return threads, True
         try:
-            legacy, updates, invalid = snapshot_reanchor.resolve_versioned(threads, current_text, db)
+            places = typed_places.read(db, artifact_id)
+            versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*threads, *places.values()]
+                                                        if row.get('snapshot_id') is not None))
+            legacy, updates, invalid = snapshot_reanchor.resolve_versioned(threads, current_text, versions=versions)
+            typed_places.stand_in(threads, places, current_text, versions)
         except LookupError:
             # A concurrent update may have collected the version after the row read.
             # Re-read the row; a persistent broken reference remains an error.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -164,7 +165,8 @@ def project_roots(*, workspace: Path, db) -> list[tuple[Path, str]]:
 
 def project_holding(path: Path | str, roots: list[tuple[Path, str]]) -> tuple[Path, str] | None:
     """The innermost of ``project_roots`` that contains ``path``."""
-    resolved = Path(path).expanduser().resolve(strict=False)
+    # Path.resolve raises on a link that loops before Python 3.13; realpath answers the same on every version.
+    resolved = Path(os.path.realpath(Path(path).expanduser()))
     holding = [entry for entry in roots if resolved.is_relative_to(entry[0])]
     return max(holding, key=lambda entry: len(entry[0].parts), default=None)
 

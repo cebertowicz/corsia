@@ -8,6 +8,8 @@ export interface SuggestionDecision {
 	skipped?: { id: string; reason: string }[];
 	text?: string;
 	revision?: string;
+	/** The version this write recorded, if it recorded one. */
+	version?: string | null;
 }
 
 /**
