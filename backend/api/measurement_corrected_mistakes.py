@@ -14,7 +14,7 @@ from core.correction_points import correction_counts, correction_list
 from core.correction_points_private import LocalOnly
 from core.measurement_scope import MeasurementScope
 from doceditor.document_scope import ProjectNotFound, scope_bases
-from infra import config
+import infra.config as config
 from infra.auth import require_human_user
 from infra.database import get_db
 from infra.db_async import run_bulk
