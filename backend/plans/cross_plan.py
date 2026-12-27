@@ -14,8 +14,8 @@ one place that closes that gap, inside the prerequisite's write:
 It is called from exactly three places: ``service._transition`` when a
 prerequisite is accepted or fails for good (a rejection hands its dependents
 to the revision instead, ``dependencies.move_dependents``, and they keep
-waiting), ``material_events.settle_phases_waited_on`` when a workflow run's
-recorded end settles its phase (#3145), and ``dependencies.drop_edges_for_node``
+waiting), ``material_events._tell_ended`` when a workflow run records its end
+and its phase is not settled with it (#3145), and ``dependencies.drop_edges_for_node``
 when a prerequisite is closed or archived. A close drops the node's edges in the same write
 (``archival.release_closed``), so its news is the edge going, told once there.
 
@@ -33,9 +33,13 @@ from plans import plan_wake
 from plans.node_states import _ACCEPTED_STATES, _TERMINAL_STATES, CLOSED, in_work_sql
 from prompts.plan_local_only_chat import LOCAL_ONLY_CHAT_TASK, WAKE_LOCAL_ONLY_CHAT_TASK_SETTLED
 
+#: Stands where a wake's identity takes its subject's revision. An outcome is told once, however often it is
+#: written: a workflow run's end, and later its phase settled by hand at another revision (#5163).
+_ONE_PER_OUTCOME = 0
+
 
 def prerequisite_settled(connection, node_id: str, *, actor_id: str | None, provenance: str) -> None:
-    """Tell each foreign dependent's owner that ``node_id`` was accepted or failed."""
+    """Tell each foreign dependent's owner that ``node_id`` was accepted or failed, once per outcome."""
     prerequisite = _prerequisite(connection, node_id)
     if prerequisite["state"] == CLOSED:
         return
@@ -46,8 +50,7 @@ def prerequisite_settled(connection, node_id: str, *, actor_id: str | None, prov
     )
     if outcome == "failed":
         _tell_own_plan(
-            connection, prerequisite,
-            _dependents(connection, prerequisite, own_plan=True, not_owner=actor_id),
+            connection, prerequisite, _dependents(connection, prerequisite, own_plan=True, not_owner=actor_id),
         )
 
 
@@ -133,10 +136,13 @@ def own_dependents_of(connection, node_id: str, *, actor_id: str | None) -> list
     """The open dependents in a closed node's own plan whose owner did not close it.
 
     Read before the edges drop, like :func:`dependents_of`. An archive is a
-    retirement, not an outcome, and tells nobody in its own plan.
+    retirement, not an outcome, and tells nobody in its own plan. Nor does closing
+    a workflow run that had completed: its dependents were freed then.
     """
+    from plans.material_events import completed_before
+
     prerequisite = _prerequisite(connection, node_id)
-    if prerequisite["state"] != CLOSED:
+    if prerequisite["state"] != CLOSED or completed_before(connection, node_id):
         return []
     return _dependents(connection, prerequisite, own_plan=True, not_owner=actor_id)
 
@@ -150,14 +156,19 @@ def prerequisite_removed(
     connection, node_id: str, dependents: list, *, actor_id: str | None, provenance: str,
     own_dependents: list | None = None,
 ) -> None:
-    """Tell each dependent read by :func:`dependents_of` or :func:`own_dependents_of`."""
+    """Tell each dependent read by :func:`dependents_of` or :func:`own_dependents_of`.
+
+    A workflow run that had completed before it was closed is told as ``done``, never as closed
+    before it was done: a repeat of that is dropped, and a dependent never told of the end hears it.
+    """
+    from plans.material_events import completed_before
+
     if dependents:
         prerequisite = _prerequisite(connection, node_id)
-        _tell(
-            connection, prerequisite, dependents,
-            outcome="closed" if prerequisite["state"] == CLOSED else "archived",
-            actor_id=actor_id, provenance=provenance,
-        )
+        outcome = "closed" if prerequisite["state"] == CLOSED else "archived"
+        if completed_before(connection, node_id):
+            outcome = "done"
+        _tell(connection, prerequisite, dependents, outcome=outcome, actor_id=actor_id, provenance=provenance)
     if own_dependents:
         _tell_own_plan(connection, _prerequisite(connection, node_id), own_dependents)
 
@@ -248,7 +259,7 @@ def _tell_own_plan(connection, prerequisite, dependents) -> None:
             recipient=recipient,
             kind=plan_wake.PREREQUISITE_SETTLED,
             subject_id=str(dependent["id"]),
-            revision=int(prerequisite["revision"]),
+            revision=_ONE_PER_OUTCOME,
             about=f"{prerequisite['id']}:{outcome}",
             open_node_id=str(dependent["id"]),
             plan_id=plan_id,
@@ -284,7 +295,7 @@ def _notify(
         recipient=recipient,
         kind=plan_wake.PREREQUISITE_SETTLED,
         subject_id=str(dependent["id"]),
-        revision=int(prerequisite["revision"]),
+        revision=_ONE_PER_OUTCOME,
         about=f"{prerequisite['id']}:{outcome}",
         open_node_id=str(dependent["id"]),
         plan_id=plan_id,

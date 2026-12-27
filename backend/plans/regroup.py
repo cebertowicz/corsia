@@ -22,9 +22,10 @@ edges), so ``plans.dependencies``, the graph's one guard, refuses a move that
 would leave work waiting on itself, and the plan is reconciled after it: work
 the move put behind an unmet prerequisite gives up its slot, and work it freed
 is selected. A move changes only inherited edges, so it raises no
-``blocked_raised``/``blocked_cleared``: those are own-edge deltas
+``blocked_raised``/``blocked_cleared`` of its own: those are own-edge deltas
 (``node_waits.waits_on_dependency``), which ``add_dependency`` on a branch does
-not write for the work beneath it either.
+not write for the work beneath it either. A move that ends the run it left
+releases and tells what waits on that run, as a settle that ends one does.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from typing import Any
 import plans.admission as admission
 import plans.aggregates_move as aggregates_move
 import plans.dependencies as dependencies
+import plans.material_events as material_events
 import plans.node_creation as node_creation
 import plans.node_states as node_states
 import plans.run_end as run_end
@@ -140,7 +142,7 @@ def finish(connection, before, moved: Move | None, *, actor_id: str | None, prov
         connection, before, after, from_parent=moved.from_level, to_parent=moved.to_level,
         at=str(after["updated_at"]),
     )
-    service._event(
+    event_id = service._event(
         connection, before["id"], EVENT, actor_id=actor_id, provenance=provenance,
         payload={"from": moved.from_parent, "to": moved.to_parent},
     )
@@ -150,7 +152,11 @@ def finish(connection, before, moved: Move | None, *, actor_id: str | None, prov
     # Work moved out of a run may have been the run's last open work: it ends here,
     # as it would have when that work settled. Work moved in is what an `add` there
     # would be, which keeps the run open until it settles.
+    phases = material_events.phases_waited_on(connection, moved.from_parent)
     run_end.record_from(connection, moved.from_parent)
+    material_events.settle_phases_waited_on(
+        connection, phases, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
+    )
 
 
 def reconcile(connection, node, *, actor_id: str | None, provenance: str) -> None:
