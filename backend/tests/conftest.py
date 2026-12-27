@@ -22,6 +22,10 @@ _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from tests import keep_chrome_hidden  # noqa: E402 - needs the path above
+
+keep_chrome_hidden.install()
+
 
 _TEST_MODEL_WINDOWS = [
     ("anthropic/claude-3-5-sonnet", 200000),
