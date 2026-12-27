@@ -271,6 +271,60 @@ async def test_no_lease_opens_a_sandbox_profile_in_use(places, reviews, tmp_path
     assert reviews == [] and profile.read_text() == "fixture words\n"
 
 
+@pytest.fixture
+def browser_folder(places, monkeypatch) -> Path:
+    """A made-up copy of the folder the shared browser keeps its files in, with one file."""
+    from host_access import browser_ports
+
+    folder = places["top"] / "browser-sockets"
+    file = folder / "owner" / "uploads" / "note.txt"
+    file.parent.mkdir(parents=True)
+    file.write_text("fixture words\n")
+    monkeypatch.setattr(browser_ports, "SOCKET_ROOT", folder)
+    return file
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["plain", "link", "data volume", "file number", "other case"])
+async def test_no_lease_opens_the_shared_browsers_folder(places, reviews, browser_folder, tmp_path, form):
+    if form == "link":
+        written = places["top"] / "open" / "linked"
+        written.symlink_to(browser_folder)
+    else:
+        written = _written(browser_folder, form)
+    edit = {"old_string": "fixture", "new_string": "changed"}
+    for tool, params in (
+        (ReadFileTool(workspace=tmp_path), {}), (WriteFileTool(workspace=tmp_path), {"content": "changed"}),
+        (EditFileTool(workspace=tmp_path), edit), (MultiEditTool(workspace=tmp_path), {"edits": [edit]}),
+    ):
+        with pytest.raises(gate.HostAccessBlocked, match="Use the browser tools.*No host-access lease can open it"):
+            await _leased(tool, {"path": str(written), **params})
+    for tool, pattern in ((GrepTool, "fixture"), (GlobTool, "*")):
+        with pytest.raises(gate.HostAccessBlocked, match="No host-access lease can open it"):
+            await _leased(tool(workspace=tmp_path), {"path": str(browser_folder.parent), "pattern": pattern})
+    assert reviews == [] and browser_folder.read_text() == "fixture words\n"
+
+
+@pytest.mark.asyncio
+async def test_a_leased_search_above_the_browsers_folder_leaves_it_out(places, reviews, browser_folder, tmp_path):
+    top = str(places["top"])
+    for tool, pattern in ((GrepTool, "fixture words"), (GlobTool, "**/note.txt")):
+        found = await _leased(tool(workspace=tmp_path), {"path": top, "pattern": pattern})
+        assert "open/note.txt" in found and "browser-sockets" not in found and NOTICE in found
+
+
+def test_the_browsers_folder_is_closed_under_both_of_its_names(tmp_path):
+    """On a Mac /tmp is a link, so the folder has two names; nothing in it is opened here."""
+    from host_access.browser_ports import SOCKET_ROOT
+
+    policy = ProtectedHostPathPolicy(home=tmp_path / "home", state_root=tmp_path / "state")
+    for root in (SOCKET_ROOT, SOCKET_ROOT.resolve()):
+        for path in (root, root / "made-up-owner" / "config.json"):
+            for write in (False, True):
+                assert "No host-access lease can open it." in (policy.hard_floor_denial(path, for_write=write) or "")
+    assert policy.hard_floor_denial(SOCKET_ROOT.with_name(SOCKET_ROOT.name + "-notes") / "note.txt") is None
+
+
 def test_a_second_link_to_a_file_keeps_its_own_name(tmp_path):
     first, second = tmp_path / "first" / "note.txt", tmp_path / "second" / "note.txt"
     for file in (first, second):

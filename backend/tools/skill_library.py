@@ -58,9 +58,9 @@ class SkillLibraryTool(Tool):
         return _parameters()
 
     async def execute(self, action: str, **kwargs: Any) -> str:
-        from tools.delegation import _require_context
+        from tools.delegation import read_context
 
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return json.dumps({"error": "context_required", "message": context})
         thread_id, thread = context

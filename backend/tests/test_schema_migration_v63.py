@@ -29,7 +29,7 @@ def _shape(db) -> dict[str, str]:
 
 
 def test_fresh_schema_is_the_current_version_with_the_update_index():
-    assert SCHEMA_VERSION == 236
+    assert SCHEMA_VERSION == 237
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
         assert set(_shape(db)) == set(_OBJECTS)

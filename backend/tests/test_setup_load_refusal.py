@@ -12,6 +12,12 @@ from onboarding.local_download_state import normalize
 MODEL = LocalModel("owner/example", 1000, 32768)
 
 
+@pytest.fixture(autouse=True)
+def _the_name_is_the_downloads_own(monkeypatch):
+    """No other model has this one's name; test_local_model_names.py covers one that does."""
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
+
+
 @pytest.mark.parametrize("cause", ["other", "connection"])
 def test_unrelated_failure_does_not_expose_message_in_setup(cause):
     from llm.local_sources import _project_local_flight

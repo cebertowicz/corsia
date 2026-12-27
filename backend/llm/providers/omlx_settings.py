@@ -188,7 +188,7 @@ def person_only_setting(body: dict) -> tuple[str, str] | None:
 
 
 def person_only_model_setting(value: Any) -> tuple[str, str] | None:
-    """The setting that lets a model run its own code, with what to tell an agent, else None; checks nested values."""
+    """The first model setting only the person may change, with what to tell an agent, else None; checks nested values."""
     if isinstance(value, list):
         return next((refused for item in value if (refused := person_only_model_setting(item))), None)
     if not isinstance(value, dict):
@@ -197,7 +197,13 @@ def person_only_model_setting(value: Any) -> tuple[str, str] | None:
         if str(name).casefold() == "trust_remote_code" and item is not None and item is not False:
             return name, (
                 "Only the signed-in person can let a model run its own code. "
-                "CORSIA has no button for it, so use a model that doesn't need it."
+                "CORSIA has no button for it. On an oMLX server they run themselves, they can turn it on in "
+                "oMLX's own settings; otherwise use a model that doesn't need it."
+            )
+        if str(name).casefold() == "model_type_override":
+            return name, (
+                "Only the signed-in person can change what kind of model this is treated as, "
+                "and CORSIA has no screen for it."
             )
         if (refused := person_only_model_setting(item)) is not None:
             return refused

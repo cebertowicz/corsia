@@ -131,6 +131,21 @@ export function insertTextAtCaret(inputEl: HTMLDivElement | undefined, text: str
 	sel.addRange(range);
 }
 
+/**
+ * Deleting everything makes a browser leave one line break, as a <br> or a newline, so the box is not `:empty` (#4890).
+ * Marks the box while that is all it holds, however its content changed. The break itself stays: undo needs it.
+ */
+export function markLeftoverBreak(el: HTMLElement) {
+	const mark = () => {
+		const held = el.textContent + '\n'.repeat(el.querySelectorAll('br').length);
+		el.toggleAttribute('data-leftover-break', held === '\n');
+	};
+	const observer = new MutationObserver(mark);
+	observer.observe(el, { childList: true, characterData: true, subtree: true });
+	mark();
+	return { destroy: () => observer.disconnect() };
+}
+
 export function placeCaretAtEnd(el: HTMLElement) {
 	el.focus();
 	const range = document.createRange();

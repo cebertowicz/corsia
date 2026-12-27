@@ -240,6 +240,8 @@ def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
     unusable = tmp_path / "python"
     unusable.write_text(
         "#!/bin/bash\n"
+        "# An isolated one-liner works unless it adds this checkout's code to its path; anything else is refused.\n"
+        f"[[ \"$1\" != -I || \"$*\" == *sys.path* ]] || exec '{sys.executable}' \"$@\"\n"
         "echo 'sqlite3.OperationalError: table self_restart_requests has no column named kind' >&2\n"
         "exit 1\n"
     )
