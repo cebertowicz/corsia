@@ -24,7 +24,7 @@ def test_scoped_delegation_keeps_the_api_label_after_an_earlier_removal(monkeypa
     from llm.delegation_model import _account_label
 
     account = {
-        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/default",
+        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/example",
         "state": "signed_in", "is_default": True,
         "identity": {"plan": "Plus"},
     }
@@ -301,10 +301,12 @@ async def test_all_delegation_tools_refuse_limited_selector(deleg_db, monkeypatc
     from tools.delegation import DelegateCreateThreadTool
     from tools.delegation_model import DelegateSetModelTool
 
-    monkeypatch.setattr(status, "get_model_status_rows", lambda: [
-        _row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
-        _row("anthropic/claude-3-5-opus", "ready"),
-    ])
+    def rows(**_scope):
+        return [_row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
+                _row("anthropic/claude-3-5-opus", "ready")]
+
+    monkeypatch.setattr(status, "get_model_status_rows", rows)
+    monkeypatch.setattr(status, "scoped_status_rows", rows)
 
     create = await DelegateCreateThreadTool().execute(
         model="anthropic/claude-3-5-sonnet", _thread_id="sender-self",

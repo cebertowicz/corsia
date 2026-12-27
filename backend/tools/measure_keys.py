@@ -9,6 +9,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
 from tools.base import Tool
+from tools.delegation import read_context
 
 _ACTIONS = ("mint", "list", "revoke")
 
@@ -43,7 +44,7 @@ class MeasureKeyTool(Tool):
                 "required": ["action"]}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _context(kwargs)
+        context = await read_context(kwargs, _context)
         if isinstance(context, str):
             return context
         thread_id, _ = context

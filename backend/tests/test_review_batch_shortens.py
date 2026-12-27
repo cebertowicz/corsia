@@ -23,14 +23,13 @@ WINDOW = 262_144
 
 
 @pytest.fixture
-def due(tmp_path, monkeypatch):
+def due(tmp_path, monkeypatch, use_database):
     """Open a checkpoint with one due fact per given text, oldest first; return their ids."""
     path, db, *_ = _review_setup(tmp_path, monkeypatch)
     db.execute("DELETE FROM checkpoints")
     db.execute("DELETE FROM continuity_entries")
     db.commit()
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
+    use_database(path)
 
     def open_with(texts: list[str]) -> list[int]:
         ids = [_add(db, "facts", _lesson(text)) for text in texts]

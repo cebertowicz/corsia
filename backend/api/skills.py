@@ -20,6 +20,7 @@ from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_project_id
+from infra.thread_confinement import Reader
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 
@@ -81,6 +82,26 @@ def _authorized_scope(
     return resolved_project_id
 
 
+def _scope_root(
+    *, scope: SkillScope, user_id: str, db, project_id: str | None, thread_id: str | None,
+) -> tuple[str | None, Path]:
+    """The project id and folder authorized for this skill scope, or raise."""
+    resolved_project_id = _authorized_scope(
+        scope=scope, user_id=user_id, db=db, project_id=project_id, thread_id=thread_id)
+    root = skill_scope_root(
+        scope=scope, workspace=config.WORKSPACE, db=db, project_id=resolved_project_id, thread_id=thread_id)
+    if root is None:
+        raise HTTPException(404, "Scope not found")
+    return resolved_project_id, root
+
+
+def new_skill_path(body: CreateSkillBody, user_id: str, db) -> tuple[str | None, Path]:
+    """The project id and file a new skill gets, or raise."""
+    project_id, root = _scope_root(
+        scope=body.scope, user_id=user_id, db=db, project_id=body.project_id, thread_id=body.thread_id)
+    return project_id, root / "skills" / validate_skill_dir_name(body.name) / "SKILL.md"
+
+
 @router.get("")
 async def list_skills(
     token: str,
@@ -97,31 +118,27 @@ async def list_skills(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
+    reader = Reader.from_user(user)
+    # An agent that can't be identified reads as one with no chat, never as the person.
+    reader_id = None if reader.is_person else reader.thread_id or "unidentified"
+
     def _list():
         db = get_db()
         try:
-            resolved_project_id = _authorized_scope(
+            resolved_project_id, root = _scope_root(
                 scope=normalized_scope,
                 user_id=user["id"],
                 db=db,
                 project_id=project_id,
                 thread_id=thread_id,
             )
-            root = skill_scope_root(
-                scope=normalized_scope,
-                workspace=config.WORKSPACE,
-                db=db,
-                project_id=resolved_project_id,
-                thread_id=thread_id,
-            )
-            if root is None:
-                raise HTTPException(404, "Scope not found")
             rows = local_skill_inventory(
                 scope=normalized_scope,
                 workspace=config.WORKSPACE,
                 db=db,
                 project_id=resolved_project_id,
                 thread_id=thread_id,
+                reader_id=reader_id,
             )
             return {
                 "scope": normalized_scope,
@@ -149,23 +166,8 @@ async def create_skill(token: str, body: CreateSkillBody):
     def _create():
         db = get_db()
         try:
-            resolved_project_id = _authorized_scope(
-                scope=body.scope,
-                user_id=user["id"],
-                db=db,
-                project_id=body.project_id,
-                thread_id=body.thread_id,
-            )
-            root = skill_scope_root(
-                scope=body.scope,
-                workspace=config.WORKSPACE,
-                db=db,
-                project_id=resolved_project_id,
-                thread_id=body.thread_id,
-            )
-            if root is None:
-                raise HTTPException(404, "Scope not found")
-            name = validate_skill_dir_name(body.name)
+            resolved_project_id, path = new_skill_path(body, user["id"], db)
+            name = path.parent.name
             content = skill_template(name, body.description)
             local = local_skill_inventory(
                 scope=body.scope,
@@ -176,7 +178,6 @@ async def create_skill(token: str, body: CreateSkillBody):
             )
             if any(row.name == name and row.status != "error" for row in local):
                 raise HTTPException(409, f"Skill already exists in this scope: {name}")
-            path = root / "skills" / name / "SKILL.md"
             if path.exists():
                 raise HTTPException(409, f"Skill already exists in this scope: {name}")
             path.parent.mkdir(parents=True, exist_ok=True)

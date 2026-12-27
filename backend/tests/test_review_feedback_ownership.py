@@ -164,7 +164,7 @@ def test_fork_submit_with_failed_final_delivery_says_it_will_be_retried(review_e
     fork_comment(db, aid, row["id"])
     monkeypatch.setattr(feedback_delivery, "recipient_problem", lambda *args: "owner_unavailable")
     with write_transaction(db, scope="failed_final_delivery"):
-        _pending, _woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
+        _woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
     assert len(failures) == 1
     assert stored(db, row["id"])["state"] == "submitted"
     receipt = _receipt_text(db)
@@ -248,8 +248,8 @@ def test_submitted_fork_failure_is_noticed_and_retry_delivers_ordinary_batch(rev
     original = feedback_delivery.recipient_problem
     monkeypatch.setattr(feedback_delivery, "recipient_problem", lambda *args: "owner_unavailable")
     with write_transaction(db, scope="test_submit_delivery_failure"):
-        pending, woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
-    assert pending and failures and not woken
+        woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
+    assert failures and not woken
     assert stored(db, row["id"])["state"] == "submitted"
     batch = db.execute("SELECT * FROM doc_feedback_batches").fetchone()
     assert batch["state"] == "undelivered"

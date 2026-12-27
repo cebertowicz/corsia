@@ -8,13 +8,19 @@ project boundaries. Turning it on or off writes it down the family (``spawned_by
 
 from __future__ import annotations
 
+import functools
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import ParamSpec, TypeVar
 
 from infra.model_switch_inputs import next_input_model
 from llm.locality import locality_refusal
 from llm.locality import cloud_off_project_ids, locality_cause, project_cloud_models_off
-from prompts.cloud_off import thread_local_only_text
+from prompts.cloud_off import local_only_text
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 LOCAL_ONLY_REFUSAL_CODE = "local_only_requires_local_model"
 _ANCESTOR_DEPTH = 64
@@ -34,18 +40,20 @@ class LocalityRefused(Exception):
     """A model binding the thread's Local only setting refuses.
 
     Not a ``ValueError``: no layer's generic error handling may reinterpret it.
-    Each audience renders its own text from these fields.
+    Each audience renders its own text from these fields. It is raised inside a write,
+    and ``names_ready_models`` adds the ready local models once that write has ended.
     """
 
     cause: str
     selector: str
-    ready_local_selectors: tuple[str, ...]
+    ready_local_selectors: tuple[str, ...] = ()
     spawn: bool = False
 
     code = LOCAL_ONLY_REFUSAL_CODE
 
     def __str__(self) -> str:
-        return thread_local_only_text(self.selector, list(self.ready_local_selectors), spawn=self.spawn)
+        return local_only_text(
+            self.selector, list(self.ready_local_selectors), cause=self.cause, spawn=self.spawn)
 
 
 def _is_cloud(selector: str, *, db: sqlite3.Connection) -> bool:
@@ -67,37 +75,61 @@ def _ready_local_selectors() -> tuple[str, ...]:
     }))
 
 
+def names_ready_models(write: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Wrap the function that owns a write, so its refusal names the ready local models.
+
+    They are read after the write has ended: building the model list inside it would hold the
+    database's one write lock, and would close the pooled connection the write is running on.
+    """
+    @functools.wraps(write)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return write(*args, **kwargs)
+        except LocalityRefused as refused:
+            refused.ready_local_selectors = _ready_local_selectors()
+            raise
+
+    return run
+
+
 def require_local_only_model(
     model: str | None,
     *,
     thread_local_only: bool,
+    cloud_off: bool = False,
     db: sqlite3.Connection,
     spawn: bool = False,
     thread_id: str | None = None,
 ) -> None:
-    """Raise ``LocalityRefused`` when a Local-only thread would bind a cloud model."""
-    if not thread_local_only or not isinstance(model, str) or not model.strip():
+    """Raise ``LocalityRefused`` when a thread held to local models would bind a cloud model.
+
+    ``cloud_off`` says a new thread is held by the project it was started from.
+    """
+    cause = locality_cause(thread_local_only=thread_local_only, cloud_off=cloud_off)
+    if cause is None or not isinstance(model, str) or not model.strip():
         return
     selector = model.strip()
     if not _is_cloud(selector, db=db):
         return
-    refusal = LocalityRefused("thread_local_only", selector, _ready_local_selectors(), spawn)
-    _emit("local_only.refused", thread_id, {"cause": refusal.cause, "spawn": spawn})
-    raise refusal
+    _emit("local_only.refused", thread_id, {"cause": cause, "spawn": spawn})
+    raise LocalityRefused(cause, selector, spawn=spawn)
 
 
-def inherited_local_only(ids: tuple[str | None, ...], *, project_id: str | None, db: sqlite3.Connection) -> bool:
-    """Inherit thread restrictions and cloud-off policy across project boundaries."""
+def inherited_cause(ids: tuple[str | None, ...], *, project_id: str | None, db: sqlite3.Connection) -> str | None:
+    """Why a new thread in ``project_id`` started from these threads runs local models only, else None.
+
+    It takes each thread's own setting, and the cloud-off policy of a project it leaves. The one
+    answer for creating the thread and for the model check before it (``account_catalog``).
+    """
     found = [thread_id for thread_id in dict.fromkeys(ids) if thread_id]
     if not found:
-        return False
+        return None
     row = db.execute(
-        "SELECT MAX(CASE WHEN t.local_only OR "
-        "(t.project_id IS NOT ? AND COALESCE(p.cloud_models_off, 0)) THEN 1 ELSE 0 END) "
+        "SELECT MAX(t.local_only), MAX(t.project_id IS NOT ? AND COALESCE(p.cloud_models_off, 0)) "
         "FROM threads t LEFT JOIN project_inference_policies p ON p.project_id = t.project_id "
         f"WHERE t.id IN ({','.join('?' * len(found))})", (project_id, *found),
     ).fetchone()
-    return bool(row[0])
+    return locality_cause(thread_local_only=bool(row[0]), cloud_off=bool(row[1]))
 
 
 def local_only_sources(
@@ -213,14 +245,18 @@ def reads_on_cloud(reader: dict | None, *, db: sqlite3.Connection) -> bool:
     return any(not model or _is_cloud(model, db=db) for model in models)
 
 
+def send_held_reason(name: str) -> str:
+    """Why Local only stopped a send to ``name``: the one wording every surface gives."""
+    return f"{name} is cloud-bound or has no model selected, and Local only applies to this chat or project"
+
+
 def send_held_text(name: str, what: str, alternative: str) -> str:
     """What a surface says when Local only stopped one of its sends to ``name``.
 
     One reason sentence everywhere a Local only send is refused; each surface names its own
     ``what`` and the ``alternative`` that can still reach the recipient.
     """
-    return (f"{name} is cloud-bound or has no model selected, and Local only applies to this chat or project, "
-            f"so the {what} wasn't delivered. {alternative}")
+    return f"{send_held_reason(name)}, so the {what} wasn't delivered. {alternative}"
 
 
 def _emit(action: str, thread_id: str | None, properties: dict) -> None:

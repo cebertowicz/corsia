@@ -223,7 +223,7 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
     A refusal of a document the person can see carries its current ownership view as a third item, so the
     picker can show what may be picked now instead of the list that led to the refusal.
     """
-    from registry.document_supervisor import is_multi_person, ownership
+    from registry.document_supervisor import ownership
     from registry.shared_principals import artifact_owner
 
     # Read once, before the write transaction: the file's allowed agents for the view, and the verdict on an
@@ -243,10 +243,8 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
         ):
             return (404, NOT_FOUND_REFUSAL), None
         current = artifact_owner(artifact_id, db=db)
-        multi_person = is_multi_person(db)
-        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person,
-                         owner_agents=owner_agents)
-        refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, owner_agents=owner_agents)
+        refusal = _refusal_for(body, current, {choice["id"] for choice in view["choices"]})
         if refusal is None and judged and body.owner != current:
             if check.moved(artifact.get("path")):
                 return (404, NOT_FOUND_REFUSAL), None
@@ -255,7 +253,7 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
             return (*refusal, view), None
         changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
         return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
-                                         multi_person=multi_person, owner_agents=owner_agents), events)
+                                         owner_agents=owner_agents), events)
 
 
 @router.put("/artifacts/{artifact_id}/ownership")

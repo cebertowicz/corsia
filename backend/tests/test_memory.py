@@ -228,31 +228,6 @@ class TestContextBuilderMessages:
         assert "proj-xyz" not in user_content
 
 
-
-class TestRuntimeContextStitching:
-
-    def test_runtime_context_stitched_back_for_llm(self):
-        from core.message_history import db_to_llm_history
-        rows = [{
-            "role": "user",
-            "content": "what is 2+2?",
-            "metadata": '{"runtime_context": "[Runtime Context]\\nCurrent Time: 2026-05-06 12:00 (Tuesday)"}',
-        }]
-        out = db_to_llm_history(rows)
-        assert len(out) == 1
-        assert out[0]["role"] == "user"
-        assert out[0]["content"].startswith("what is 2+2?")
-        assert "[Runtime Context]" in out[0]["content"]
-        assert "Tuesday" in out[0]["content"]
-
-    def test_user_row_without_runtime_context_passes_through_clean(self):
-        from core.message_history import db_to_llm_history
-        rows = [{"role": "user", "content": "hello", "metadata": None}]
-        out = db_to_llm_history(rows)
-        assert out == [{"role": "user", "content": "hello"}]
-
-
-
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))

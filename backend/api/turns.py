@@ -7,6 +7,8 @@ from fastapi import APIRouter, HTTPException
 from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
+from infra.project_fence import HistoryFence
+from infra.thread_confinement import Reader
 
 router = APIRouter(prefix="/api", tags=["turns"])
 
@@ -15,7 +17,7 @@ _TURN_SELECT = (
     "(SELECT substr(m.content,1,200) FROM messages m "
     "WHERE m.active_turn_id=t.id AND m.role IN ('user','system') "
     "ORDER BY m.input_order LIMIT 1) AS user_content_preview,"
-    "t.status,t.started_at,t.ended_at,t.error "
+    "t.status,t.started_at,t.ended_at,t.error,s.project_id,s.local_only_cut_seq "
 )
 
 
@@ -35,15 +37,14 @@ async def get_active_turns(token: str):
             "ORDER BY t.started_at DESC",
             (user["id"],),
         ).fetchall()
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
         db.close()
 
         turns = []
-        for r in rows:
-            turns.append({
-                "id": r[0], "thread_id": r[1], "model": r[2],
-                "user_content_preview": r[3], "status": r[4], "started_at": r[5],
-                "ended_at": r[6], "error": r[7],
-            })
+        for row in rows:
+            turn = fence.without_words(dict(row), "user_content_preview", "error")
+            del turn["project_id"], turn["local_only_cut_seq"]
+            turns.append(turn)
         return turns
 
     turns = await run_in_db(_query)

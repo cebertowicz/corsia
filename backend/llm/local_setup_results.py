@@ -83,6 +83,10 @@ class LoadFailed(RuntimeError):
     """The model failed to load; detail is logged with the setup reference."""
 
 
+class NameHeldByAnother(LoadFailed):
+    """oMLX's name for the download points at another repository's model, so nothing is saved or loaded under it."""
+
+
 def failure_message(exc: Exception) -> str:
     """A cause the CLI and sources panel can show for any setup failure."""
     if isinstance(exc, LoadFailed):

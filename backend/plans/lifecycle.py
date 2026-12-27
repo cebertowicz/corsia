@@ -200,7 +200,7 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
     for row in below:
         children[row["parent_plan_id"]].append(row)
     carried_before = (
-        _cascade_paused(db, [row["id"] for row in below if row["state"] == "paused"])
+        cascade_paused(db, [row["id"] for row in below if row["state"] == "paused"])
         if target_state == "active" else {}
     )
     carried: list = []
@@ -218,7 +218,7 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
     return carried, {plan for plan, quiet in carried_before.items() if quiet}
 
 
-def _cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
+def cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
     """Map the plans among these whose latest pause a cascade carried to quietness.
 
     Quiet means the worker was not working when paused and nothing was set

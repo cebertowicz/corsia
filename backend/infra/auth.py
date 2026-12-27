@@ -13,6 +13,8 @@ resource's owning thread (``threads.user_id``) decides *what they may touch*.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import Depends, Header, HTTPException, Query
 
 from infra.accounts import resolve_token
@@ -24,9 +26,8 @@ def _sign_in_step(token: str | None) -> tuple[dict | None, str | None]:
     Returns ``(user, None)`` when the request already carries an in-process
     internal identity, ``(None, None)`` when there is no token to look up, and
     ``(None, token)`` when the caller must still resolve the token. The
-    internal identity is a context variable, and a worker thread does not
-    inherit context variables: the lookup that moves off the loop must never
-    take this step with it.
+    internal identity is a context variable of the request, so this step stays
+    on the loop with it: only the lookup moves off.
     """
     from infra.internal_principal import current_internal_user
 
@@ -81,6 +82,20 @@ def token_from_request(token: str | None, authorization: str | None) -> str | No
     if authorization and authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
     return None
+
+
+async def request_token(
+    token: str | None = Query(None), authorization: str | None = Header(None),
+) -> str:
+    """FastAPI dependency: the request's credential, from the address or the header, for a handler that signs in itself.
+
+    ``async`` so that it runs on the event loop: FastAPI runs a plain function on the
+    worker threads page reads use, and a restart's own calls must not wait behind those.
+    """
+    return token_from_request(token, authorization) or ""
+
+
+RequestToken = Annotated[str, Depends(request_token)]
 
 
 def narrow_to_listener(ws, user: dict | None) -> dict | None:

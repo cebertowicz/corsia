@@ -1,4 +1,4 @@
-"""Contract tests for the clean Turn & Delivery state model."""
+"""Contract tests for the clean turn and delivery state model."""
 
 from __future__ import annotations
 

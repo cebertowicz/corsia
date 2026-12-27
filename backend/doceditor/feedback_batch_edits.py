@@ -22,8 +22,8 @@ def record_reopen(
 ) -> tuple[str, ...]:
     """Queue a user's resolved-comment re-open to the document's recipients, in the lane the person chose.
 
-    It reaches the same agents a new comment on the document would. A re-opened image-region comment is
-    image-held whatever lane was named, as when it was created.
+    It reaches the same agents a new comment on the document would. A re-opened image-region comment queues
+    as a new one does (``person_comment_lane``).
     """
     if not user_id:
         return ()

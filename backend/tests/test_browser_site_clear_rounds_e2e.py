@@ -5,7 +5,8 @@ One round is what a grant end does to a live session: the agent's page shows the
 
 The cause of #3776: the clear opened a page of its own and closed it again, and when that close landed while the
 daemon was still attaching to the page, Chrome dropped the daemon's pending reply and the daemon waited on it for
-good. This test forces that timing every round, so it fails on any clear that still opens and closes a page.
+good. This test forces that timing every round, so it fails on any clear that opens and closes a page the daemon
+attaches to. Chrome's settings page, which the clear opens and closes to read Chrome's list, must not be one.
 """
 import asyncio
 import os
@@ -81,11 +82,12 @@ async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monk
         for _ in range(FORCED_ROUNDS):
             await _register_worker(owner, name)
             framed = await _open_framed(endpoint, server.server_port)
-            # A page opened from outside the daemon, which the daemon may take as its current page, then the clear
-            # at once, with no gap between them.
+            # A page opened from outside the daemon, which the daemon may take as its current page, then the clear.
             async with browser_cdp.CdpClient(endpoint) as browser:
                 await browser.call("Target.createTarget", url="about:blank")
-            await browser_site_clear.clear(endpoint, site)
+            # Read before each clear, as the product does on Linux: a grant's end asks the daemon for the browser's address.
+            endpoint = await browser_session_commands.browser_endpoint(owner, name)
+            assert await browser_site_clear.clear(endpoint, site, ask_chrome=True) is True
             assert framed not in await _open_pages(endpoint)
             await owner.run(name, ("open", site), session="existing")
         report = browser_cdp_proxy.report(tmp_path)

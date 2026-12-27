@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
-import { imageBarSend, sendByKeyboard } from '../support/heldComments';
+import { holdDocumentComments, imageBarSend, sendByKeyboard } from '../support/heldComments';
 import { expectCommentsShown } from '../support/commentDrawer';
 import {
 	at, commentButton, composer, drag, drawer, frame, isolatedDb, newRevision, openThread, overlap, pill, postComment, rest, seedImage,
@@ -27,6 +27,8 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.setTimeout(180_000);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-1440');
 		try {
 			await openThread(page, seeded.threadTitle, 1440);
@@ -218,6 +220,8 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-wide', 1200);
 		try {
 			await openThread(page, seeded.threadTitle, 1440);
@@ -262,6 +266,8 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width: 393, height: 852 });
 		await page.emulateMedia({ colorScheme: 'dark' });
+		// The viewer bar's Send is for held comments: "Deliver immediately" is off.
+		await holdDocumentComments(request);
 		const seeded = await seedImage(page, request, 'region-393');
 		try {
 			await openThread(page, seeded.threadTitle, 393);

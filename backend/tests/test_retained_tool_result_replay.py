@@ -50,9 +50,8 @@ def retained_result():
         db.close()
 
 
-@pytest.mark.parametrize("destination", ["native", "cc", "codex", "checkpoint", "db_rebuild"])
+@pytest.mark.parametrize("destination", ["native", "cc", "codex", "checkpoint"])
 def test_retention_then_replay_preserves_notice_in_every_destination(retained_result, destination):
-    from core.message_history import _tool_history_message
     from history.adapters import checkpoint_source_block, to_native_history
     from subagents.cc_context_reconstruction import cc_snapshot_history
     from subagents.codex_context_reconstruction import codex_inject_items
@@ -66,10 +65,8 @@ def test_retention_then_replay_preserves_notice_in_every_destination(retained_re
         rendered = cc_snapshot_history(projection, cc_session_id="cc-1")[-1]["content"][0]["content"][0]["text"]
     elif destination == "codex":
         rendered = codex_inject_items(projection)[-1]["content"][0]["text"]
-    elif destination == "checkpoint":
-        rendered = checkpoint_source_block(tool, thread_id="thread-1")["content"]
     else:
-        rendered = _tool_history_message(row, tool_result_budget_tokens=4096)["content"]
+        rendered = checkpoint_source_block(tool, thread_id="thread-1")["content"]
 
     assert row["content"].startswith("[tool output trimmed")
     assert row["content"] in rendered

@@ -349,3 +349,31 @@ def test_supervisor_spawn_record_survives_a_new_identity_read(monkeypatch, tmp_p
     assert supervisor.is_corsia_process(os.getpid())
     supervisor._clear_pid("managed")
     assert not supervisor.is_corsia_process(os.getpid())
+
+
+@pytest.mark.asyncio
+async def test_a_launch_saves_a_missing_key_for_corsias_own_server_only(isolated_db, monkeypatch, tmp_path) -> None:
+    from infra.key_store import KeyStoreError
+    from infra.key_store_servers import remove_server_key, resolve_server
+    from llm import network_discovery as discovery
+    from llm.local_setup_runtime import register_managed_server
+    from llm.providers.omlx_supervisor_config import resolve_settings
+
+    own, key = await register_managed_server(port=8211, base_path=str(tmp_path), model_dir=str(tmp_path / "models"))
+    persons = discovery.upsert_server(
+        provider="omlx", instance_id="studio", instance_name="Studio", host="127.0.0.1", port=8000, status="offline",
+    )
+    assert resolve_settings({"server_id": own})["api_key"] == key
+
+    remove_server_key(own)
+    saved = resolve_settings({"server_id": own})["api_key"]
+    assert saved == resolve_server(own) != key
+    assert resolve_settings({"server_id": own})["api_key"] == saved
+    assert "api_key" not in resolve_settings({"server_id": persons}) and resolve_server(persons) is None
+
+    def unreadable(*_args, **_kwargs):
+        raise KeyStoreError("The key store file could not be read.")
+
+    monkeypatch.setattr("infra.key_store_servers.resolve_server", unreadable)
+    monkeypatch.setattr("infra.key_store_servers.set_server_key", lambda *_args: pytest.fail("replaced a key it could not read"))
+    assert resolve_settings({"server_id": own}) == {}

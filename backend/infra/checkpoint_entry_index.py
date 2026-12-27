@@ -16,6 +16,7 @@ from core.continuity_render import (
     ContinuitySnapshotUnreadable,
     read_continuity_snapshot,
 )
+from infra.checkpoint_sizes import delete_thread_sizes
 
 #: One hundred rows use 800 bind parameters, well under SQLite's supported limit.
 ENTRY_INDEX_BATCH_ROWS = 100
@@ -110,7 +111,8 @@ def delete_thread_entry_index(conn: sqlite3.Connection, thread_id: str) -> None:
 
 
 def delete_thread_checkpoints(conn: sqlite3.Connection, thread_id: str) -> None:
-    """Drop a thread's checkpoints, staged edits, and derived index."""
+    """Drop a thread's checkpoints, staged edits, saved sizes, and derived index."""
+    delete_thread_sizes(conn, thread_id)
     conn.execute(
         "DELETE FROM checkpoint_staged_edits WHERE checkpoint_id IN "
         "(SELECT id FROM checkpoints WHERE thread_id = ?)",

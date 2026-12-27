@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from doceditor import feedback_delivery
+from doceditor import feedback_delivery, feedback_withheld
 from doceditor.review_lifecycle import settle_for_batch
 
 
@@ -57,4 +57,5 @@ def claim_and_deliver(
         # Delivery may have re-keyed the batch to its document's live identity, where its review request now sits.
         batch = db.execute("SELECT * FROM doc_feedback_batches WHERE id=?", (batch_id,)).fetchone()
         review_woken = settle_for_batch(db, batch)
+    feedback_withheld.record(delivered.outcome, delivered.left_out)
     return True, delivered.woken_threads + review_woken

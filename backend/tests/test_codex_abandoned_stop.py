@@ -21,10 +21,11 @@ def owned():
     from codex_runtime_fixtures import _reset_runtime
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     def own(session):
         codex_runtime._APP_SESSIONS[THREAD] = session
-        codex_runtime._LIVE.put(THREAD, codex_runtime._LiveCodex(
+        codex_runtime._LIVE.put(THREAD, codex_runtime_state._LiveCodex(
             codex_thread_id="provider", session=session, parent_thread_id=None, name="codex",
             corsia_turn=TurnIdentity(TURN, 1),
         ))

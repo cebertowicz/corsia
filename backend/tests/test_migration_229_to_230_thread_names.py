@@ -329,7 +329,8 @@ def test_messages_the_retention_stub_reads_seek_their_partial_index_after_the_up
     assert len(stub_reads) == 2
     for sql in stub_reads:
         detail = " ".join(str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + sql))
-        assert "USING INDEX idx_messages_retention_stub (thread_id=?" in detail, detail
+        # SQLite 3.55 labels the same seek COVERING; a scan names no column.
+        assert "INDEX idx_messages_retention_stub (thread_id=?" in detail, detail
 
 
 def test_messages_the_reads_that_force_an_index_refuse_the_old_name_and_seek_the_new_one() -> None:

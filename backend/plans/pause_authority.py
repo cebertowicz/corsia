@@ -74,6 +74,54 @@ def reaches_paused_agent(row) -> bool:
     )
 
 
+def waits_on_resume(db, plan, projected) -> bool:
+    """Whether a paused worker's stop is not news for its parent; ``projected`` holds its open steps.
+
+    Paused together, a worker left with only work it set aside has stopped, and
+    its parent reads that in its next digest (#5025). One that still has work it
+    can do has not stopped: the resume restarts it, unless it was idle when the
+    pause arrived (#5104). Nor has one whose step waits on
+    a helper this pause stopped too, as it would with nothing paused. A pause on
+    the worker alone is not lifted by its parent, and the news would start a
+    Turn of a parent still running, so that parent is not told, then or at the
+    resume (#5105).
+    """
+    from plans import projections
+
+    if plan["state"] != "paused":
+        return False
+    parent = db.execute(
+        "SELECT 1 FROM plans WHERE id=? AND state='paused'", (plan["parent_plan_id"],),
+    ).fetchone()
+    if parent is None:
+        return True
+    actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
+    return bool(actionable) or _with_a_helper(db, plan, projected)
+
+
+def _with_a_helper(db, plan, projected) -> bool:
+    """Whether a step is with a helper that a pause above it stopped, not one of its own.
+
+    That helper counts when the step would wait on it with nothing paused, or
+    when it has finished: its return is taken after the resume, which wakes the
+    worker. One left with only the user's work does neither, so the worker has
+    stopped.
+    """
+    from plans import projections, wait_causes
+    from plans.lifecycle import cascade_paused
+
+    steps = [
+        ({"id": node_id}, plan) for node_id, projection in projected.items()
+        if any(cause["reason_key"] == wait_causes.DELEGATED_CHILD_PAUSED for cause in projection["causes"])
+    ]
+    helpers = {str(fact["child_plan_id"]): fact for fact in wait_causes.delegation_facts(steps, db=db).values()}
+    return any(
+        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db)
+        or projections.delegated_work_returned(db, plan_id)
+        for plan_id in cascade_paused(db, sorted(helpers))
+    )
+
+
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:
     """Move a paused agent's automatic inputs into its digest; True if no Turn starts.
 
@@ -131,10 +179,13 @@ def _one_line(db, row) -> str:
 
     A worker's completion names the worker, the first line of its result and
     where the whole result is: its row is cancelled, so this line is all the
-    agent gets of it (#1971 review).
+    agent gets of it (#1971 review). Plan news is kept whole for the same reason.
     """
     metadata = json.loads(row["metadata"] or "{}")
     metadata = metadata if isinstance(metadata, dict) else {}
+    news = _plan_news(metadata, str(row["content"] or ""))
+    if news is not None:
+        return news
     lines = [line.strip() for line in str(row["content"] or "").splitlines() if line.strip()]
     if metadata.get("completion") and metadata.get("from_thread"):
         from infra.thread_driver import PARENT_COMPLETION_HEADING
@@ -150,6 +201,46 @@ def _one_line(db, row) -> str:
         return (f"worker {name} finished: {result[:160]}"
                 f" (whole result: delegate_status(thread_id='{worker}'))")
     return (str(metadata.get("summary") or "").strip() or (lines or [""])[0])[:200]
+
+
+def _plan_news(metadata: dict, content: str) -> str | None:
+    """What a held plan wake told the agent, uncut, or ``None`` for any other input (#4487).
+
+    The wake is the agent's sentence, then most often one line of plan facts
+    (``plan_wake.with_next``). Its next task is out of date by the time the agent
+    reads this, so it goes. News of a worker or a review keeps the rest, which is
+    what the worker or reviewer said; other news keeps the reason a task closed. The
+    person's transcript line stands in for a sentence another plan's rule withheld.
+    The task is named by id where nothing else names it.
+    """
+    from plans import plan_wake, wake_currency
+    from prompts.plan_wakes import WAKE_ASK_RELEASED
+
+    kind = str(metadata.get("event_type") or "").removeprefix("plan.")
+    said = wake_currency.is_worker_news(kind) or kind in {
+        plan_wake.REVIEW_PASSED, plan_wake.REVIEW_FAILED, plan_wake.REVIEW_MOVED_ON,
+    }
+    if not said and kind not in {
+        plan_wake.ASK_RELEASED, plan_wake.CONDUCTOR_TASK_SETTLED, plan_wake.INTENT_REVISED,
+        plan_wake.PREREQUISITE_SETTLED, plan_wake.TASK_CLOSED,
+    }:
+        return None
+    sentence, _, tail = content.rpartition("\n")
+    try:
+        facts = json.loads(tail)
+    except ValueError:  # a settle script's missing result is the sentence alone
+        sentence, facts = content, {}
+    facts.pop("next", None)
+    prefix = WAKE_ASK_RELEASED.format(summary="")
+    line = sentence.removeprefix(prefix) if sentence.startswith(prefix) else str(metadata["summary"])
+    if said and facts:
+        line += f" {json.dumps(facts, sort_keys=True)}"
+    # Facts that name the step come with a subject that is the worker's Turn, not a node.
+    if not (said and "node_id" in facts) and str(metadata["node_id"]) not in line:
+        line += f" (node {metadata['node_id']})"
+    if not said and facts.get("reason"):
+        line += f" Reason: {facts['reason']}"
+    return " ".join(line.split())
 
 
 def require(operation: str, params, actor, *, provenance: str) -> None:

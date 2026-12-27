@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
-import { focusStillOurs, focusTrap } from './focusTrap';
+import { focusableElements, focusStillOurs, focusTrap } from './focusTrap';
 
 let outside: HTMLButtonElement;
 let node: HTMLElement;
@@ -28,6 +28,22 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	document.body.innerHTML = '';
+});
+
+describe('focusableElements', () => {
+	it('stops at the heading of a collapsed group, and at its controls only while it is open', () => {
+		node.innerHTML = `
+			<details id="outer"><summary id="outer-heading"><button id="in-heading">h</button></summary>
+				<button id="row">r</button>
+				<details id="inner" open><summary id="inner-heading">i</summary><button id="inner-row">r</button></details>
+			</details>`;
+		const stops = () => focusableElements(node).map((element) => element.id);
+		expect(stops()).toEqual(['outer-heading', 'in-heading']);
+		node.querySelector<HTMLDetailsElement>('#outer')!.open = true;
+		expect(stops()).toEqual(['outer-heading', 'in-heading', 'row', 'inner-heading', 'inner-row']);
+		node.querySelector<HTMLDetailsElement>('#inner')!.open = false;
+		expect(stops()).toEqual(['outer-heading', 'in-heading', 'row', 'inner-heading']);
+	});
 });
 
 describe('focusTrap', () => {

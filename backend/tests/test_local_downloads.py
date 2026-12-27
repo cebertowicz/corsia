@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from llm import local_downloads, local_setup, local_sources
@@ -77,6 +79,12 @@ def test_a_download_past_its_bytes_projects_as_finishing(monkeypatch) -> None:
 
 
 # --- the flight after the bytes land ---------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _the_name_is_the_downloads_own(monkeypatch):
+    """No other model has this one's name; test_local_model_names.py covers one that does."""
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
+
 
 def _flight_world(monkeypatch, tmp_path, *, server_status: str):
     """A real server row in the test DB, a fake download that ends at once, and a fake oMLX listing."""

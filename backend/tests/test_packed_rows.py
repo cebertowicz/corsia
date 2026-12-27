@@ -224,8 +224,7 @@ def test_a_zero_real_arrives_unsigned_where_the_plain_fetch_keeps_a_negative_zer
     assert math.copysign(1.0, plain) == -1.0
     assert math.copysign(1.0, packed) == 1.0
     assert plain == packed == 0.0
-    # REAL affinity stores a negative zero as 0.0, so a cost column never holds one.
+    # A REAL column keeps the sign from SQLite 3.55 on and drops it before; packed, the zero is unsigned either way.
     db.execute("CREATE TABLE c (y REAL)")
     db.execute("INSERT INTO c VALUES (-0.0)")
-    assert math.copysign(1.0, db.execute("SELECT y FROM c").fetchall()[0][0]) == 1.0
     assert math.copysign(1.0, fetch_all(db, "SELECT y FROM c")[0][0]) == 1.0

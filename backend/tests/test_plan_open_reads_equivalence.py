@@ -54,7 +54,7 @@ def _verdicts(world: World, node_id: str) -> tuple:
 def _walked_verdicts(world: World, node_id: str) -> tuple:
     node = service._node_row(world.db, node_id)
     open_children = archival._walk_open_children(world.db, node_id)
-    return bool(open_children), review_verification._walk_unsettled(world.db, node)
+    return bool(open_children), bool(review_verification._walk_unsettled(world.db, node))
 
 
 def test_open_reads_equal_the_full_reads_after_every_operation() -> None:

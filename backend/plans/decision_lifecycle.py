@@ -14,7 +14,9 @@ So exactly one rule decides survival:
 * the **source task** closing withdraws it too: a closed task has left the
   work every decision operation authorizes against, so the question could
   otherwise never change again (#2651). An accepted or failed task is still
-  work, and its question stays answerable.
+  work, and its question stays answerable. A task sent back for changes closes
+  too, but its work goes on in its revision, so its open questions move there
+  first (``move_open_to_revision``, #3966).
 
 Withdrawal reuses the existing terminal state (``invalidated``): attention
 cleared, review node closed (a withdrawn question is not a failure, #2589), one
@@ -40,11 +42,11 @@ from registry import attention, models
 #: Decisions in these states hold a place in the user's queue, or are about to.
 _OPEN = ("draft", "parent_reviewed", "raised")
 
-_ACTIVE_DECISIONS_SQL = """
+_DECISIONS_SQL = """
     SELECT i.id AS artifact_id, i.external_id, i.metadata, i.created_at,
            l.node_id, n.plan_id
       FROM plan_node_artifact_links l
-      JOIN artifact_identities i ON i.id = l.artifact_id
+      JOIN artifact_identities i {index} ON i.id = l.artifact_id
       JOIN plan_nodes n ON n.id = l.node_id
       JOIN plans p ON p.id = n.plan_id
      WHERE l.role = 'attention'
@@ -52,6 +54,7 @@ _ACTIVE_DECISIONS_SQL = """
        AND i.type = ?
        AND i.state = 'active'
 """
+_ACTIVE_DECISIONS_SQL = _DECISIONS_SQL.format(index="")
 
 #: A plan whose owner thread is no longer live cannot be read, so its decisions
 #: can never be settled. Mirrors ``intake._authorize_thread_plan``.
@@ -60,8 +63,14 @@ _OWNED_BY_THREAD_SQL = _ACTIVE_DECISIONS_SQL + """
        AND p.owner_id = ?
 """
 
-#: The questions drafted from one task, which always share its plan.
-_FROM_SOURCE_SQL = _ACTIVE_DECISIONS_SQL + """
+#: The questions drafted from one task, which always share its plan. Every close
+#: and send-back runs this inside its write, so it reads that task's decisions and
+#: never every decision ever raised: it pins the source-task index, whose own
+#: conditions it repeats, as ``decision_projection`` does.
+_FROM_SOURCE_SQL = _DECISIONS_SQL.format(
+    index="INDEXED BY idx_artifact_identities_decision_source",
+) + """
+       AND i.type = 'plan-decision' AND json_valid(i.metadata)
        AND n.plan_id = ?
        AND json_extract(i.metadata, '$.plan_decision.source_node_id') = ?
 """
@@ -186,6 +195,34 @@ def withdraw_for_review_node(db, node_id: str, *, actor_id: str, provenance: str
         _withdraw(db, row, reason=USER_DROPPED, actor_id=actor_id, provenance=provenance)
         for row in rows
     )
+
+
+def move_open_to_revision(
+    db, from_node_id: str, to_node_id: str, *, actor_id: str | None, provenance: str,
+) -> None:
+    """Point the open questions drafted from a sent-back task at its revision.
+
+    Runs before the close that would withdraw them, in the send-back's own
+    write, as ``dependencies.move_dependents`` does for the tasks that waited.
+    The question itself does not change, so its revision stays: a card the
+    person already has open can still be answered. The sent-back task keeps
+    the move as its own event: the time the person owed an answer while the
+    question was on it is still cut out of its waiting (``plans.node_waiting``).
+    """
+    plan_id = service._node_row(db, from_node_id)["plan_id"]
+    for row in db.execute(
+        _FROM_SOURCE_SQL, (decision_projection.DECISION_TYPE, plan_id, from_node_id),
+    ).fetchall():
+        body = decision_projection._body(row)
+        if body is not None and body["state"] in _OPEN:
+            models.update_metadata(
+                "local", decision_projection.DECISION_TYPE, row["external_id"],
+                {"plan_decision": {**body, "source_node_id": to_node_id}}, db=db,
+            )
+            service._event(
+                db, from_node_id, "decision_moved", actor_id=actor_id, provenance=provenance,
+                payload={"review_node_id": body["node_id"], "to_node_id": to_node_id},
+            )
 
 
 def withdraw_for_closed_source(

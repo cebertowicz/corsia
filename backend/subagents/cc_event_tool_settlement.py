@@ -244,7 +244,6 @@ async def settle_committed_tool_result(
 ) -> bool:
     """Release one exact CC tool debt once its canonical row is durable."""
     from core._tool_result_delivery_support import ToolResultBindingError
-    from infra.database import get_db
 
     tool_id = canonical.provider_tool_call_id
     if not isinstance(tool_id, str) or not tool_id:
@@ -286,17 +285,13 @@ async def settle_committed_tool_result(
         SettledResult.from_result(canonical), canonical.content[:8000],
     )))
     if step_settled:
-        db = get_db()
-        try:
-            await emit_finalized_step(
-                child_id=child_id,
-                step_id=step_id,
-                identity=identity,
-                bcast=bcast,
-                db=db,
-            )
-        finally:
-            db.close()
+        await emit_finalized_step(
+            child_id=child_id,
+            step_id=step_id,
+            identity=identity,
+            bcast=bcast,
+            db=None,
+        )
     return all_settled
 
 

@@ -145,10 +145,11 @@ def _active_live(thread_id: str, session: object, *, pending_tool: bool = True):
     """One registered Codex handle owning one durable active Turn."""
     from shared_send_fixtures import _insert_thread
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,

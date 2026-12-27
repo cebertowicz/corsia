@@ -27,7 +27,7 @@ from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup help
 )
 from tests.test_document_calls_project_fence import _call, _corsia_agent, _document, _records
 from tools.artifacts import ArtifactRegisterTool, ArtifactResolveTool
-from tools.conductor_api_documents import SETUP_CALLS, holds_to_project
+from tools.conductor_api_projects import SETUP_CALLS, holds_to_project
 from tools.conductor_api_policy import registered_routes, route_class
 from tools.document_reviews import create_request
 
@@ -262,7 +262,7 @@ def _names_a_file(field: str) -> bool:
 
 def _undeclared_body(route) -> bool:
     """Whether the route reads a body whose fields its signature doesn't name."""
-    if (route.methods or set()) <= {"GET", "HEAD"}:
+    if (getattr(route, "methods", None) or set()) <= {"GET", "HEAD"}:  # a websocket has none, and no body
         return False
     declared = route.dependant.body_params
     return any(not hasattr(field.field_info.annotation, "model_fields") for field in declared) or (
@@ -273,7 +273,6 @@ def _undeclared_body(route) -> bool:
 #: document or comment the body names. An upload carries the file's bytes. ``/api/google/connect`` reads a Google
 #: client file to start the person's sign-in, and its answer has nothing from the file.
 READ_BY_HAND = frozenset({
-    "PATCH /api/agents/{thread_id}",
     "POST /api/browser/{thread_id}/file-chooser/{chooser_id}",
     "PUT /api/credential-scope/{kind}/{credential_id}",
     "POST /api/delegation/threads",
@@ -326,7 +325,6 @@ READ_BY_HAND = frozenset({
     "PUT /api/system/update-schedule",
     "POST /api/threads",
     "PUT /api/threads/{thread_id}/local-only",
-    "POST /api/threads/{thread_id}/system-message",
     "POST /api/upload",
 })
 
@@ -344,8 +342,8 @@ def test_every_route_that_takes_a_file_document_or_comment_asks_the_project_ques
         for field in dependant.body_params:
             names |= set(getattr(field.field_info.annotation, "model_fields", {}))
         named = sorted(filter(_names_a_file, names))
-        sets_up = {(method, route.path) for method in getattr(route, "methods", None) or ()} <= SETUP_CALLS
-        if sets_up or holds_to_project(route.path) or route.path.startswith("/api/delegation/docs/"):
+        held = any(holds_to_project(method, route.path) for method in getattr(route, "methods", None) or ())
+        if held or route.path.startswith("/api/delegation/docs/"):
             continue
         if named:
             uncovered[route.path] = named

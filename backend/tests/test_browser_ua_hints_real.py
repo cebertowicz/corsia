@@ -168,14 +168,20 @@ async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_pa
     assert chrome.keeper is None
 
 
+@pytest.mark.parametrize('watched', [False, True])
 @pytest.mark.parametrize('details', [True, False])
-async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details):
+async def test_every_kind_of_worker_a_page_starts_runs(tmp_path, details, watched):
+    """``watched``: the agents' browser tool also takes all that opens under the page, as it does on every page."""
     chrome = await _launch(tmp_path, details=details, site_profile=None if details else str(tmp_path / 'chrome-profile'))
     try:
         assert chrome.keeper is not None
         with _worker_site() as (origin, ran):
             async with browser_cdp.CdpClient(chrome.endpoint) as agent:
-                await agent.call('Target.createTarget', url=f'{origin}/workers')
+                page = (await agent.call('Target.createTarget', url='about:blank'))['targetId']
+                session = (await agent.call('Target.attachToTarget', targetId=page, flatten=True))['sessionId']
+                if watched:
+                    await agent.call_in(session, 'Target.setAutoAttach', autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
+                await agent.call_in(session, 'Page.navigate', url=f'{origin}/workers')
                 await _until(lambda: ran >= KINDS)
         assert ran == KINDS, sorted(KINDS - ran)
     finally:
@@ -207,7 +213,11 @@ async def test_a_held_frame_is_released_when_its_keeper_goes(tmp_path, monkeypat
 
 
 async def test_a_frame_loads_when_another_connection_starts_watching_its_page(tmp_path, monkeypatch):
-    """The agents' browser tool does so while the keeper holds the frame; Chrome then refuses the keeper's release."""
+    """The agents' browser tool does so while the keeper holds the frame; Chrome then refuses the keeper's release.
+
+    Now and then Chrome takes the release after all. So a fresh page is opened until it has refused one, and every
+    page has to load all its frames either way.
+    """
     fill, held, watched, refused = PageKeeper._fill, asyncio.Event(), asyncio.Event(), []
 
     async def late(self, target, parent=None):
@@ -222,13 +232,19 @@ async def test_a_frame_loads_when_another_connection_starts_watching_its_page(tm
         assert chrome.keeper is not None
         with _site() as (origin, reports, _headers):
             async with browser_cdp.CdpClient(chrome.endpoint) as agent:
-                page = (await agent.call('Target.createTarget', url=f'{origin}/outer'))['targetId']
-                session = (await agent.call('Target.attachToTarget', targetId=page, flatten=True))['sessionId']
-                await asyncio.wait_for(held.wait(), 15)
-                await agent.call_in(session, 'Target.setAutoAttach', autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
-                watched.set()
-                await _until(lambda: {'outer', 'left', 'right', 'nested'} <= reports.keys())
+                for _ in range(5):
+                    page = (await agent.call('Target.createTarget', url=f'{origin}/outer'))['targetId']
+                    session = (await agent.call('Target.attachToTarget', targetId=page, flatten=True))['sessionId']
+                    await asyncio.wait_for(held.wait(), 15)
+                    await agent.call_in(session, 'Target.setAutoAttach', autoAttach=True, waitForDebuggerOnStart=False, flatten=True)
+                    watched.set()
+                    await _until(lambda: {'outer', 'left', 'right', 'nested'} <= reports.keys())
+                    assert {'outer', 'left', 'right', 'nested'} <= reports.keys(), sorted(reports)
+                    if -32001 in refused:
+                        break
+                    await agent.call('Target.closeTarget', targetId=page)
+                    for used in (held, watched, reports):
+                        used.clear()
         assert -32001 in refused  # the case this test is for: the keeper's release came too late
-        assert {'outer', 'left', 'right', 'nested'} <= reports.keys(), sorted(reports)
     finally:
         await chrome.close()

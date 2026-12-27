@@ -7,7 +7,7 @@ What CORSIA listens on, who can reach it, how phones and other devices connect, 
 | Listener | Address | Port | Who can use it | Source |
 |---|---|---|---|---|
 | CORSIA server (web app and API) | `127.0.0.1` in a local setup; all interfaces (`0.0.0.0`) in a server setup | 1956 by default for a source install; the desktop app uses 47895 or another free port | Anyone who can reach the address; API calls need a signed-in session or token, except the routes listed below | `backend/infra/bind_host.py`, `backend/infra/auth.py` |
-| Local model server (oMLX), when CORSIA manages one | Follows the CORSIA server's choice | Its own port | Requests need oMLX's own key | `backend/llm/providers/omlx_supervisor_config.py` |
+| Local model server (oMLX), when CORSIA manages one | `127.0.0.1`, unless oMLX's own settings name another address | Its own port | Requests other than its health check need oMLX's own key. If oMLX was already set to answer model requests without a key, those requests, `/v1/models`, and its tool (`/v1/mcp`) and web search (`/v1/web`) routes need none; its status, loading or unloading a model, and its admin routes still do | `backend/llm/providers/omlx_supervisor_config.py` |
 | Devices listener, off unless you turn it on | All interfaces | 47901, or the next free one up to 47910 | Signed-in person sessions only, from private network addresses unless you configure an outside address | `backend/infra/devices_listener.py` |
 | Connected app sign-in callback | `127.0.0.1` | Chosen at sign-in | The sign-in flow that opened it | `backend/tools/mcp_oauth_listener.py` |
 | Measurement intake (OpenTelemetry logs over HTTP) | `127.0.0.1` | 47921, or the next free one up to 47930; `CORSIA_OTLP_PORT` sets one port | Programs on this computer that send a measure key (a key that lets an outside tool send measurements for one agent); anything else is refused before the body is read | `backend/infra/otlp_listener.py`, `backend/infra/otlp_receiver.py` |
@@ -36,7 +36,7 @@ What CORSIA listens on, who can reach it, how phones and other devices connect, 
 
 ## Outbound
 
-Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, the shared browser and connected apps can connect to any address: the internet, your local network (printers, routers, other machines' admin pages) and services on the same machine. Nothing inspects or filters what is sent.
+Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, the shared browser and connected apps can connect to any address: the internet, your local network (printers, routers, other machines' admin pages) and services on the same machine. Nothing inspects or filters what is sent. `web_fetch` refuses the few ports CORSIA keeps for its shared browser (`backend/host_access/browser_ports.py`), on any address.
 
 On Linux the sandbox has no network namespace, so the same is true there.
 

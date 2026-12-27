@@ -287,6 +287,8 @@ def unfit(spec: Mapping[str, Any]) -> str | None:
     missing = [field for field in ("num", "min_n", *_FORMULAS[formula][1]) if not _has(spec, field)]
     if missing:
         return f"formula {formula} needs {', '.join(missing)}; add {'it' if len(missing) == 1 else 'them'}"
+    if "den" in spec and not isinstance(spec["den"], Mapping):
+        return "den is empty or not a mapping; give it an event or a builtin, or remove it"
     return _cost_of_problem(spec)
 
 

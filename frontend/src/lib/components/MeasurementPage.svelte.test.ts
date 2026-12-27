@@ -182,7 +182,8 @@ describe('MeasurementPage headlines', () => {
 		measurementScope.set({ project: 'prj-atlas', agent: null });
 		component = mount(MeasurementPage, { target: host });
 		await vi.waitFor(() => expect(urls.some((url) => url.includes('/api/measurement/where-to-look'))).toBe(true));
-		const measurement = urls.filter((url) => url.includes('/api/measurement/'));
+		// Mistakes you corrected counts from the first day CORSIA asked an agent to sort one and says that day, so it has no days or weeks to ask for.
+		const measurement = urls.filter((url) => url.includes('/api/measurement/') && !url.includes('/api/measurement/corrected-mistakes'));
 		expect(measurement.length).toBeGreaterThan(4);
 		for (const url of measurement) {
 			const query = new URL(url, 'http:' + '//x').searchParams;

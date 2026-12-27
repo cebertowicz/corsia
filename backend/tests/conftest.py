@@ -279,6 +279,7 @@ def use_database(monkeypatch):
 def isolated_db(tmp_path, monkeypatch):
     import infra.database as db_mod
     from auth_fixtures import seed_test_accounts
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "test.db"
 
@@ -290,7 +291,7 @@ def isolated_db(tmp_path, monkeypatch):
         # test would otherwise flush into the next test's fresh database.
         monkeypatch.setattr("plans.tool_dispatches._UNATTRIBUTED_COUNTS", {})
 
-        from infra.schema import SCHEMA_SQL
+        new_database(db_path)
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         # Match what startup does: WAL is a persistent, database-level property, so
@@ -299,8 +300,6 @@ def isolated_db(tmp_path, monkeypatch):
         # waits out, so a worker opening its first connection during another
         # thread's write would fail instantly with "database is locked".
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA_SQL)
-        conn.commit()
         # Startup's step after the schema (``init_db``): the per-node usage groups' triggers.
         from core.node_usage_groups import ensure as ensure_node_usage_groups
         ensure_node_usage_groups(conn)
@@ -412,16 +411,15 @@ class _NoClose:
 def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     from auth_fixtures import seed_test_accounts
     from vendor_account_fixtures import seed_signed_in_defaults
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "m.db"
+    new_database(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     # See the note in the isolated_db fixture: WAL here, so a pooled connection
     # opened during another thread's write never converts the file.
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA_SQL)
-    conn.commit()
     from core.node_usage_groups import ensure as ensure_node_usage_groups
     ensure_node_usage_groups(conn)
     _seed_model_profiles(conn)
@@ -536,6 +534,7 @@ def _imported_bindings_bound_before_any_patch():
     import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401
+    import subagents.cc_destination  # noqa: F401
     import subagents.cc_spawn  # noqa: F401
     yield
 

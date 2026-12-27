@@ -16,6 +16,7 @@ Every field is read from the module that owns the fact, so a correction to one r
 | how a task was created (coverage by origin) | the ``provenance`` its plan writer stamped on its ``node_created`` event, and ``plan_nodes.follow_up_of`` |
 | a run's end, its steps and their rounds | ``plans.run_end.records`` (the ``workflow_run_ended`` record) |
 | working time | ``plans.node_cost_scoped.working_seconds``, the plan-node cost rollup's own rolled ``execution.seconds`` |
+| who is shown as a workflow's owner | ``api.measurement_workflow_owners.shown_owners``: the owner its verdicts go to, else its skill's |
 | a step's title, an agent's label | the plan node's ``title``, the thread's ``title`` (as ``/agents`` labels it) |
 | the runs never compared, and where the comparison stands | ``core.workflow_verdict_read.read_snapshot`` (``WorkflowHistory.excluded``) and ``workflow_verdict_rules.compute``; a reached verdict from its own record via ``workflow_verdict_evaluator.reached_detail`` |
 
@@ -49,7 +50,8 @@ from fastapi import APIRouter, Depends, Query
 
 from api.measurement_queries import outcome_ctes
 from api.measurement_workflow_copy import summary as _summary
-from api.measurement_workflow_threads import agents as _agents, labels as _labels, plan_targets as _plan_targets
+from api.measurement_workflow_owners import shown_owners
+from api.measurement_workflow_threads import agents as _agents, plan_targets as _plan_targets
 from api.measurement_scope import resolve_grain, validate_scope
 from api.measurement_workflow_engine import priced_scope_runs, verdicts as _verdicts
 from api.measurement_workflow_rows import change_requests as _change_requests, run_row as _run_row
@@ -146,21 +148,21 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     opened = frozenset(str(row["id"]) for row in roots if str(row["workflow_ref"]) == workflow)
     if not (opened if workflow else root_ids):
         return ({**body, **_history_page([], frozenset(), offset, limit)} if workflow
-                else {**body, **_table(db, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
+                else {**body, **_table(db, user_id, None, root_ids, frozenset(), grain, offset=offset, limit=limit)})
     # Every workflow the scope ran is read, even for one opened workflow: a run of another workflow nested in
     # one of its runs is its own run, so its corrections and its cost stay out of the opened run's figures.
     full = read_snapshot(db, now=now or datetime.now(timezone.utc),
                          workflow_refs=sorted({str(row["workflow_ref"]) for row in roots}))
     if workflow is None:
         in_window = _started_in_window(db, root_ids, grain, window)
-        return {**body, **_table(db, full, root_ids, in_window, grain, offset=offset, limit=limit)}
+        return {**body, **_table(db, user_id, full, root_ids, in_window, grain, offset=offset, limit=limit)}
     in_window = _started_in_window(db, opened, grain, window)
     one = replace(full, workflows=tuple(history for history in full.workflows if history.ref == workflow))
     scoped = priced_scope_runs(db, one, opened, full, root_ids)
     windowed = replace(scoped, workflows=tuple(
         replace(history, runs=tuple(run for run in history.runs if run.run_id in in_window))
         for history in scoped.workflows))
-    return {**body, **_history_page(_entries(db, windowed, one, grain, scoped), in_window, offset, limit)}
+    return {**body, **_history_page(_entries(db, user_id, windowed, one, grain, scoped), in_window, offset, limit)}
 
 
 def _history_page(entries: list[dict[str, Any]], in_window: frozenset[str], offset: int,
@@ -234,7 +236,7 @@ def _started_in_window(db: sqlite3.Connection, run_ids: frozenset[str], grain: G
     return frozenset(str(row["id"]) for row in rows)
 
 
-def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: Grain,
+def _entries(db: sqlite3.Connection, user_id: str, windowed: Snapshot, full: Snapshot, grain: Grain,
              scoped: Snapshot) -> list[dict[str, Any]]:
     """One entry per workflow, biggest first, each with its whole run history in start order.
 
@@ -252,8 +254,6 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
                                for step in record["steps"] for node_id in step["node_ids"]})
     agents = _agents(db, ids)
     targets = _plan_targets(db, ids)
-    owners = {history.owner for history in full.workflows if history.owner}
-    labels = _labels(db, {agent["id"] for agent in agents.values() if agent} | owners)
     working = _working_seconds(db, ids)
     verdicts, calls = _verdicts(db, full)
     by_ref = {history.ref: history for history in full.workflows}
@@ -263,13 +263,16 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
     for run_id, row in rows.items():
         row["plan_target"] = targets.get(run_id)
     history_by_ref = {history.ref: history for history in scoped.workflows}
+    ran = {ref: sorted(history.runs, key=lambda run: (parse_ts(run.started_at), run.run_id))
+           for ref, history in history_by_ref.items() if history.runs}
+    owners = shown_owners(db, user_id, ((ref, by_ref[ref].owner, runs[-1].run_id) for ref, runs in ran.items()))
     entries = []
     for history in windowed.workflows:
-        all_runs = history_by_ref[history.ref].runs
+        all_runs = ran.get(history.ref)
         if not all_runs:
             continue
-        entry = _entry(history, rows, labels, by_ref[history.ref], verdicts.get(history.ref))
-        entry["history"] = [rows[run.run_id] for run in sorted(all_runs, key=lambda run: (parse_ts(run.started_at), run.run_id))]
+        entry = _entry(history, rows, owners[history.ref], by_ref[history.ref], verdicts.get(history.ref))
+        entry["history"] = [rows[run.run_id] for run in all_runs]
         entry["weekly"] = _weekly(entry["history"], resolve_grain("weeks", grain.zone))
         entry["measures"] = _measures(entry["runs"])
         entry["versions"] = _version_summaries(entry["history"], by_ref[history.ref], parse_zone(grain.zone))
@@ -277,7 +280,8 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
         current = versions[-1] if versions else None
         entry["test_start"] = (parse_ts(by_ref[history.ref].first_use(current)).astimezone(parse_zone(grain.zone)).date().isoformat()
                                if current and len(versions) > 1 else None)
-        entry["summary"] = _summary(entry["verdict"], entry["excluded"], entry["owner"] is not None,
+        # Only the owner a verdict wakes is told of a result, so an owner known from the file alone promises nothing.
+        entry["summary"] = _summary(entry["verdict"], entry["excluded"], by_ref[history.ref].owner is not None,
                                     calls.get(history.ref, []))
         entry["agent_measures"] = {agent_id: _measures([row for row in entry["runs"] if (row["agent"] or {}).get("id", "") == agent_id])
                                    for agent_id in {(row["agent"] or {}).get("id", "") for row in entry["runs"]}}
@@ -287,7 +291,7 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
     return sorted(entries, key=lambda entry: (-len(entry["runs"]), entry["ref"]))
 
 
-def _entry(history: WorkflowHistory, rows: Mapping[str, dict[str, Any]], labels: Mapping[str, str | None],
+def _entry(history: WorkflowHistory, rows: Mapping[str, dict[str, Any]], owner: dict[str, Any] | None,
            full_history: WorkflowHistory, verdict: dict[str, Any] | None) -> dict[str, Any]:
     """One workflow: its reference, its owner, its runs from first started to last, and its comparison state.
 
@@ -298,7 +302,7 @@ def _entry(history: WorkflowHistory, rows: Mapping[str, dict[str, Any]], labels:
         "ref": history.ref,
         # No source on dev for a human name: see this module's note; the reference is the identity.
         "name": None,
-        "owner": None if history.owner is None else {"id": history.owner, "label": labels.get(history.owner)},
+        "owner": owner,
         "runs": [rows[run.run_id] for run in sorted(history.runs, key=lambda run: (parse_ts(run.started_at), run.run_id))],
         "excluded": dict(full_history.excluded),
         "verdict": verdict,

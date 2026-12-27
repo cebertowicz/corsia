@@ -653,11 +653,14 @@ def test_each_raised_question_holds_a_node_of_its_own_on_the_tasks_plan(db):
         ).result["decision"]
     db.commit()
 
-    rows = db.execute(
-        decision_lifecycle._FROM_SOURCE_SQL,
-        ("plan-decision", first["plan_id"], first["source_node_id"]),
-    ).fetchall()
+    looked_up = ("plan-decision", first["plan_id"], first["source_node_id"])
+    rows = db.execute(decision_lifecycle._FROM_SOURCE_SQL, looked_up).fetchall()
 
+    # It reads this task's decisions, never every decision on the install.
+    read = [row[3] for row in db.execute(
+        "EXPLAIN QUERY PLAN " + decision_lifecycle._FROM_SOURCE_SQL, looked_up,
+    )]
+    assert any("SEARCH i USING INDEX idx_artifact_identities_decision_source" in line for line in read), read
     assert len(rows) == 2
     nodes = {row["node_id"] for row in rows}
     assert len(nodes) == 2 and first["source_node_id"] not in nodes

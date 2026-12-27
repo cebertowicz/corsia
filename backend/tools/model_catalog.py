@@ -38,30 +38,16 @@ def _runnable(row: dict) -> dict:
     return row.get("runnable") or row
 
 
-def _turn_state(row: dict) -> dict[str, Any]:
-    """Whether a worker started on this row now would run, by the two checks a start passes.
-
-    First ``effective_status``, its account's answer. Then the local-only policy, which refuses a
-    cloud worker as its thread is created: there the account still reads ready and only
-    ``runnable`` carries the refusal.
-    """
-    from llm.account_catalog import effective_status, turn_entry
-
-    if effective_status(row)[0] == "ready" and _runnable(row)["status"] != "ready":
-        return _entry_state(_runnable(row))
-    return _entry_state(turn_entry(row) or row)
-
-
 def _model_line(row: dict) -> dict[str, Any]:
     """One model, with only what choosing it needs.
 
     A model no permitted account can run starts no worker, so it says only what it is and why not.
     """
-    from llm.account_catalog import turn_entry
+    from llm.account_catalog import answering_state, turn_entry
     from llm.locality import row_server_id
 
     identity = row.get("resolved_identity")
-    line = {"selector": row["selector"], **_turn_state(row),
+    line = {"selector": row["selector"], **_entry_state(answering_state(row)),
             "resolved_identity": None if row["selector"].endswith(f"/{identity}") else identity}
     if _runnable(row)["status"] != "ready":
         return _known(line)

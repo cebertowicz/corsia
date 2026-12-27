@@ -7,6 +7,7 @@ import sqlite3
 from core.checkpoint_types import CheckpointRecord
 from infra.checkpoint_entry_index import index_checkpoint_entries
 from infra.checkpoint_install_preflight import InstallPreflight, finish_preflight
+from infra.checkpoint_sizes import add_unsaved_row
 from infra.continuity_staging import merge_staged_edits
 
 
@@ -40,7 +41,7 @@ def write_install(
         connection, record.thread_id, thread_row=thread_row,
         artifact_snapshot_json=artifact_json, plan_status_json=plan_status_json,
     )
-    connection.execute(
+    installed = connection.execute(
         "UPDATE checkpoints SET status='installed',"
         "continuity_snapshot_json=?,artifact_snapshot_json=?,"
         "plan_status_snapshot_json=?,through_at=?,installed_at=?,ended_at=? "
@@ -50,6 +51,8 @@ def write_install(
             through_at, installed_at, installed_at, record.id,
         ),
     )
+    if installed.rowcount == 1:
+        add_unsaved_row(connection, record.generation_order, record.thread_id, installed_at)
     index_checkpoint_entries(connection, record.id)
     finish_preflight(preflight, record, thread_row, installed_at, connection)
     release_checkpoint_inputs(
