@@ -153,7 +153,8 @@ def test_an_agent_is_told_a_setting_is_the_persons_before_oMLX(client, omlx, bod
 @pytest.mark.parametrize(("path", "body", "told"), [
     (f"{BASE}/settings", {"model_fallback": True}, ("model_fallback", "signed-in person", "max_concurrent_requests")),
     (f"{BASE}/settings", {"caf\u00e9\r\nx-other: 1": True}, ("caf\u00e9\r\nx-other: 1", "signed-in person")),
-    (f"{BASE}/models/m/settings", {"trust_remote_code": True}, ("signed-in person", "run its own code")),
+    (f"{BASE}/models/m/settings", {"trust_remote_code": True},
+     ("signed-in person", "run its own code", "server they run themselves", "oMLX's own settings")),
 ])
 async def test_the_agents_api_tool_says_why_and_the_attempt_is_logged(client, omlx, service_log, path, body, told):  # noqa: F811
     """Agents reach these routes through ``corsia_api``, which drops an error's body."""
