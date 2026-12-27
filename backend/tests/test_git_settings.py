@@ -25,7 +25,7 @@ from infra import https_context, update_status
 from tools import controlled_git_sandbox, worktrees
 
 BACKEND = Path(__file__).resolve().parents[1]
-NAMES = ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
+NAMES = ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "CURL_SSL_BACKEND",
          "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
 
 
@@ -96,7 +96,7 @@ def clone_from(tmp_path):
 
 def _reached(returncode: int, errors: str) -> bool:
     """Whether git got through; when it didn't, the certificate was the reason."""
-    assert returncode == 0 or "certificate" in errors.lower(), errors
+    assert returncode == 0 or any(words in errors for words in ("certificate", "peer not verified")), errors
     return returncode == 0
 
 
@@ -120,7 +120,7 @@ def _new_worktree(clone: Path, _tmp_path, _monkeypatch) -> bool:
 
 
 def _fast_forward(clone: Path, _tmp_path, monkeypatch) -> bool:
-    """The command the sandbox is given, run without the sandbox; the rule it needs is checked."""
+    """The command the sandbox is given, run without the sandbox; the rules it needs are checked."""
     use_mac_shell(monkeypatch)
     profile, argv = controlled_git_sandbox.envelope(
         clone, ["fetch", "--", "origin"], policy=None, operation="fetch", policies=[], agent_account=None,
@@ -128,9 +128,14 @@ def _fast_forward(clone: Path, _tmp_path, monkeypatch) -> bool:
         build_argv=lambda *_args, **_kwargs: ["safehouse", "--", "/bin/bash"])
     rules = profile.read_text()
     profile.unlink()
-    listed = [option.partition("=")[2] for option in argv if option.startswith("http.sslCAInfo=")]
-    assert rules == "(version 1)" + "".join(f'\n(allow file-read* (literal "{path}"))\n' for path in listed)
-    result = subprocess.run(argv[argv.index("--") + 1:], cwd=clone, capture_output=True, text=True, check=False)
+    given = dict(setting.split("=", 1) for setting in argv if setting.startswith("GIT_SSL_"))
+    assert rules == "(version 1)" + "".join(
+        f'\n(allow file-read* ({kind} "{given[name]}"))\n'
+        for name, kind in (("GIT_SSL_CAINFO", "literal"), ("GIT_SSL_CAPATH", "subpath")) if name in given)
+    # Safehouse passes on neither name, so only the command itself can carry them.
+    passed_on = {name: value for name, value in os.environ.items() if not name.startswith("GIT_SSL_")}
+    result = subprocess.run(
+        argv[argv.index("--") + 1:], cwd=clone, env=passed_on, capture_output=True, text=True, check=False)
     return _reached(result.returncode, result.stderr)
 
 
@@ -178,6 +183,14 @@ def test_a_list_the_person_gave_git_wins(reaches, shipped, clone_from, tmp_path,
     assert not reaches(clone_from(shipped), tmp_path, monkeypatch)
 
 
+@every_command
+def test_a_list_the_person_gave_git_in_the_environment_wins(reaches, shipped, clone_from, tmp_path, monkeypatch):
+    own = _authority(tmp_path, "own")
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(own.ca_file))
+    assert reaches(clone_from(own), tmp_path, monkeypatch)
+    assert not reaches(clone_from(shipped), tmp_path, monkeypatch)
+
+
 def _address(clone: Path) -> str:
     return _git(clone, "remote", "get-url", "origin")
 
@@ -191,9 +204,12 @@ CHOICES = {
     "folder for this address": lambda clone, own, _env: _git(
         clone, "config", "--global", f"http.{_address(clone)}/.sslCAPath", str(Path(own).parent)),
     "list in this repository": lambda clone, own, _env: _git(clone, "config", "http.sslCAInfo", own),
-    "list in the environment": lambda _clone, own, env: env("GIT_SSL_CAINFO", own),
-    "folder in the environment": lambda _clone, own, env: env("GIT_SSL_CAPATH", str(Path(own).parent)),
     "list for every program": lambda _clone, own, env: env("SSL_CERT_FILE", own),
+    "keychain for every address": lambda clone, _own, _env: _git(
+        clone, "config", "--global", "http.sslBackend", "secure-transport"),
+    "keychain for this address": lambda clone, _own, _env: _git(
+        clone, "config", "--global", f"http.{_address(clone)}/.sslBackend", "secure-transport"),
+    "keychain in the environment": lambda _clone, _own, env: env("CURL_SSL_BACKEND", "secure-transport"),
 }
 
 
@@ -203,6 +219,19 @@ def test_each_way_of_choosing_a_list_leaves_git_alone(choose, shipped, clone_fro
     assert https_context.git_settings(clone, "origin")
     choose(clone, str(_authority(tmp_path, "own").ca_file), monkeypatch.setenv)
     assert https_context.git_settings(clone, "origin") == {}
+
+
+def test_a_repository_cannot_choose_the_keychain(shipped, clone_from):
+    clone = clone_from(shipped)
+    given = https_context.git_settings(clone, "origin")
+    _git(clone, "config", "http.sslBackend", "secure-transport")
+    assert given and https_context.git_settings(clone, "origin") == given
+
+
+@pytest.mark.parametrize("name", ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH"])
+def test_what_the_person_gave_git_in_the_environment_is_all_it_gets(name, shipped, clone_from, monkeypatch):
+    monkeypatch.setenv(name, "/own")
+    assert https_context.git_settings(clone_from(shipped), "origin") == {name: "/own"}
 
 
 def test_a_choice_for_another_address_does_not_count(shipped, clone_from, tmp_path, monkeypatch):

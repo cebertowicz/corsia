@@ -1109,7 +1109,9 @@ prepare_redeploy_locked() {
         fail "Redeploy refused: a validated frontend update is already awaiting restart at $stage"
         return "$UPDATE_PREPARE_AWAITING_RESTART"
     fi
-    if ! git_settings="$(redeploy_git_settings "$checkout")"; then
+    # An install cut short can leave the venv without the package that holds the list. The lock already here restores it.
+    if ! git_settings="$(redeploy_git_settings "$checkout")" &&
+        ! { redeploy_sync_python_dependencies "$checkout" && git_settings="$(redeploy_git_settings "$checkout")"; }; then
         # Not fetch-failed: no download was tried. 1 is reported as "Couldn't prepare the update".
         fail "Redeploy refused: $PYTHON could not read the certificate settings for the pull — checkout left untouched"
         return 1
