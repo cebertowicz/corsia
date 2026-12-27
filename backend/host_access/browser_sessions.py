@@ -317,9 +317,8 @@ class BrowserSessionOwner(BrowserSessionIO):
     async def _record_failure(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError:
         settlement = runtime.attempt.settlement if runtime.attempt else None
         close = runtime.close_task
-        acknowledged = close is not None and close.done() and not close.cancelled() and close.exception() is None
-        draining = acknowledged and (isinstance(exc, asyncio.TimeoutError) or
-                                    isinstance(exc, BrowserSessionCleanupError) and exc.recovery == "pending")
+        draining = runtime.close_acknowledged and (isinstance(exc, asyncio.TimeoutError) or
+                                                   isinstance(exc, BrowserSessionCleanupError) and exc.recovery == "pending")
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:

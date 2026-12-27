@@ -63,6 +63,12 @@ class BrowserRuntime:
     # Set when a failed close's leftovers were not all confirmed gone; the site-clear fence then stays up.
     leftover: bool = False
 
+    @property
+    def close_acknowledged(self) -> bool:
+        """Whether the daemon answered this session's close; it may still be exiting."""
+        close = self.close_task
+        return close is not None and close.done() and not close.cancelled() and close.exception() is None
+
 
 class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
