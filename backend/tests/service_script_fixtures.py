@@ -46,8 +46,11 @@ def fake_checkout(root: Path, *, python: Path | None = None) -> Path:
 
 
 def run_bash(script: str, *, env: dict[str, str] | None = None):
-    """Run one service-script test against the repository checkout."""
-    merged_env = os.environ.copy()
+    """Run one service-script test against the repository checkout.
+
+    ``PYTHON`` is set because ``scripts/corsia`` always sets it before it loads these files.
+    """
+    merged_env = {**os.environ, "PYTHON": sys.executable}
     if env:
         merged_env.update(env)
     return subprocess.run(
