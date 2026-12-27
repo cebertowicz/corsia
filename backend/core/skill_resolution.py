@@ -134,40 +134,37 @@ def local_skill_inventory(
     db,
     project_id: str | None = None,
     thread_id: str | None = None,
+    reader_id: str | None = None,
 ) -> list[SkillRow]:
-    """Return only skills physically present at one requested scope."""
+    """Return only skills physically present at one requested scope.
+
+    ``reader_id`` is the agent the list is for; None is the person, who sees every row.
+    """
     if scope == "system":
         root = system_skills_root(workspace)
         return scan_scope(root, "system", SYSTEM_VERSION) if root else []
     if scope == "workspace":
         from core.workspace_layout import resolve_workspace_root
 
-        return mark_duplicate_scope_errors(
-            scan_scope(resolve_workspace_root(workspace), "workspace", "workspace")
-        )
+        root = resolve_workspace_root(workspace)
+        return _scan_for_thread(root, "workspace", "workspace", thread_id=reader_id, db=db)
     if scope == "project":
         resolved_project_dir = project_dir(project_id, workspace, db)
-        return mark_duplicate_scope_errors(
-            scan_scope(resolved_project_dir, "project", project_id or "project")
-            if resolved_project_dir
-            else []
-        )
+        if resolved_project_dir is None:
+            return []
+        return _scan_for_thread(
+            resolved_project_dir, "project", project_id or "project", thread_id=reader_id, db=db)
     if not thread_id:
         return []
     resolved_project_dir = project_dir(project_id, workspace, db)
     if project_id and resolved_project_dir is None:
         return []
-    return mark_duplicate_scope_errors(
-        scan_scope(
-            thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace),
-            "thread",
-            thread_id,
-        )
-    )
+    root = thread_dir(thread_id, project_dir=resolved_project_dir, workspace=workspace)
+    return _scan_for_thread(root, "thread", thread_id, thread_id=reader_id, db=db)
 
 
 def _scan_for_thread(
-    root: Path, scope: SkillScope, scope_id: str, *, thread_id: str, db, role=None,
+    root: Path, scope: SkillScope, scope_id: str, *, thread_id: str | None, db, role=None,
 ) -> list[SkillRow]:
     """Scan one root as ``thread_id`` may read it: a skill linked to a file closed to it is left out."""
     rows = scan_scope(root, scope, scope_id, role=role)

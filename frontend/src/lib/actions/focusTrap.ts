@@ -1,10 +1,17 @@
 import { tick } from 'svelte';
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), '
-	+ 'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+	+ 'textarea:not(:disabled), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])';
+
+/** A collapsed `<details>` shows its heading alone; focus sent to anything else in it goes nowhere. */
+function inCollapsedGroup(element: Element): boolean {
+	const group = element.parentElement?.closest('details:not([open])');
+	if (!group) return false;
+	return !group.querySelector(':scope > summary')?.contains(element) || inCollapsedGroup(group);
+}
 
 export function focusableElements(root: HTMLElement): HTMLElement[] {
-	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) => !inCollapsedGroup(element));
 }
 
 /**
@@ -28,8 +35,9 @@ export interface FocusTrapOptions {
  * previously focused element on unmount.
  *
  * Extracted from `Modal.svelte` so the bottom sheet gets exactly the same
- * keyboard behavior instead of a second, weaker implementation — the existing
- * anchored action-sheet pattern has no trap at all.
+ * keyboard behavior instead of a second, weaker implementation. The composer's
+ * sheets keep focus on the control that opened them, so they have their own rule
+ * (`inputBarSheetKeys.ts`).
  */
 export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 	let opts = options;

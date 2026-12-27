@@ -15,12 +15,13 @@ from unittest.mock import AsyncMock
 import psutil
 import pytest
 
-from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_owner_lock,
-                         browser_ports, browser_session_launch)
+from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_orphan,
+                         browser_owner_lock, browser_ports, browser_session_launch)
 from host_access.browser_identity import BrowserPidAbsent
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionRecord
 from tools.host_path_policy import ProtectedHostPathPolicy
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
+from tests.browser_restricted_ports_fixture import waiting_port
 
 
 def test_ports_are_distinct_reserved_and_free_checked(monkeypatch):
@@ -77,6 +78,33 @@ def test_reservation_skips_busy_ports(monkeypatch):
         occupied.close()
 
 
+def test_ports_closed_browsers_left_waiting_are_taken_only_when_too_few_are_free(monkeypatch):
+    waiting = (waiting_port(), waiting_port())
+    free = _free_port_pair()
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (*waiting, *free))
+    pairs = []
+    try:
+        for expected in (free, waiting):
+            pairs.append(browser_ports.reserve_pair())
+            assert tuple(listener.getsockname()[1] for listener in pairs[-1]) == expected
+        # Every port is held now, and a held one is never given out again. The server log says so by name.
+        with pytest.raises(RuntimeError, match='listener ports are unavailable') as failure:
+            browser_ports.reserve_pair()
+        assert browser_orphan.startup_message(failure.value) == browser_ports.PORTS_UNAVAILABLE
+    finally:
+        for listener in (listener for pair in pairs for listener in pair):
+            listener.close()
+
+
+@pytest.mark.parametrize('address', ['0.0.0.0', '::'])
+def test_a_port_another_program_has_on_every_address_is_not_taken(monkeypatch, address):
+    with socket.create_server((address, 0), family=socket.AF_INET6 if address == '::' else socket.AF_INET,
+                              dualstack_ipv6=address == '::') as other:  # it sets SO_REUSEADDR, as most servers do
+        monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (other.getsockname()[1], waiting_port()))
+        with pytest.raises(RuntimeError, match='listener ports are unavailable'):
+            browser_ports.reserve_pair()
+
+
 @pytest.mark.parametrize('platform', ['linux', 'darwin'])
 def test_normal_launch_flags_and_stealth_have_one_owner(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(sys, 'platform', platform)
@@ -117,6 +145,7 @@ async def test_protection_overrides_are_refused_before_spawn(tmp_path, monkeypat
     from host_access.browser_identity import BrowserIdentityError
     monkeypatch.setenv('AGENT_BROWSER_ARGS', '--no-sandbox\n' + override)
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     spawn = AsyncMock()
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
     # Public admission rejects it even before pinning the binaries or creating a session.
@@ -220,6 +249,7 @@ async def test_stream_mismatch_closes_daemon_and_chrome_before_reuse(synthetic_b
 
 async def test_cancellation_during_spawn_reaps_the_eventual_owned_child(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     actual_spawn = asyncio.create_subprocess_exec
     created, release = asyncio.Event(), asyncio.Event()
     children = []
@@ -259,6 +289,7 @@ def test_a_foreign_listener_is_not_accepted(monkeypatch):
 
 async def test_failed_chrome_start_releases_ports_and_temporary_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', AsyncMock(side_effect=OSError('fixture spawn failure')))
     before = set(tmp_path.iterdir())
     with pytest.raises(OSError, match='fixture spawn failure'):
@@ -278,13 +309,11 @@ RECORDED_SESSION = 'session123456'
 
 def _free_port_pair():
     """Two loopback ports this sandbox will let the test hold, standing in for the inventory."""
-    ports = []
-    for _ in range(2):
-        probe = socket.socket()
-        probe.bind(('127.0.0.1', 0))
-        ports.append(probe.getsockname()[1])
-        probe.close()
-    return tuple(ports)
+    # Both are held at once: a port let go before the second is asked for could be given out again.
+    with socket.socket() as first, socket.socket() as second:
+        for probe in (first, second):
+            probe.bind(('127.0.0.1', 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def _start_chrome_with(tmp_path, monkeypatch, code, listener):

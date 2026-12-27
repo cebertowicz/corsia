@@ -79,10 +79,11 @@ def waits_on_resume(db, plan, projected) -> bool:
 
     Paused together, a worker left with only work it set aside has stopped, and
     its parent reads that in its next digest (#5025). One that still has work it
-    can do has not stopped: the resume restarts it. Nor has one whose step is with
-    a helper this pause stopped too. A pause on the worker alone is not lifted by
-    its parent, and the news would start a Turn of a parent still running, so that
-    parent is not told, then or at the resume (#5105).
+    can do has not stopped: the resume restarts it. Nor has one whose step waits
+    on a helper this pause stopped too, as it would with nothing paused. A pause
+    on the worker alone is not lifted by its parent, and the news would start a
+    Turn of a parent still running, so that parent is not told, then or at the
+    resume (#5105).
     """
     from plans import projections
 
@@ -94,27 +95,30 @@ def waits_on_resume(db, plan, projected) -> bool:
     if parent is None:
         return True
     actionable, _projected = projections.actionable_leaves(db, {**dict(plan), "state": "active"})
-    return bool(actionable) or _helper_resumes(db, projected)
+    return bool(actionable) or _with_a_helper(db, plan, projected)
 
 
-def _helper_resumes(db, projected) -> bool:
-    """Whether a step is with a helper that a pause above it stopped, not one of its own."""
+def _with_a_helper(db, plan, projected) -> bool:
+    """Whether a step is with a helper that a pause above it stopped, not one of its own.
+
+    That helper counts when the step would wait on it with nothing paused, or
+    when it has finished: its return is taken after the resume, which wakes the
+    worker. One left with only the user's work does neither, so the worker has
+    stopped.
+    """
+    from plans import projections, wait_causes
     from plans.lifecycle import cascade_paused
-    from plans.wait_causes import DELEGATED_CHILD_PAUSED
 
-    helpers = sorted({
-        cause["child_thread_id"]
-        for projection in projected.values()
-        for cause in projection["causes"]
-        if cause["reason_key"] == DELEGATED_CHILD_PAUSED
-    })
-    if not helpers:
-        return False
-    marks = ",".join("?" for _ in helpers)
-    rows = db.execute(
-        f"SELECT id FROM plans WHERE owner_kind='thread' AND owner_id IN ({marks})", helpers,
-    ).fetchall()
-    return bool(cascade_paused(db, [str(row["id"]) for row in rows]))
+    steps = [
+        ({"id": node_id}, plan) for node_id, projection in projected.items()
+        if any(cause["reason_key"] == wait_causes.DELEGATED_CHILD_PAUSED for cause in projection["causes"])
+    ]
+    helpers = {str(fact["child_plan_id"]): fact for fact in wait_causes.delegation_facts(steps, db=db).values()}
+    return any(
+        wait_causes.waits_unpaused(helpers[plan_id], plan=plan, db=db)
+        or projections.delegated_work_returned(db, plan_id)
+        for plan_id in cascade_paused(db, sorted(helpers))
+    )
 
 
 def set_aside_while_paused(db, thread_id: str, rows) -> bool:

@@ -212,6 +212,20 @@ def test_a_login_already_saved_with_this_password_gets_no_offer(sessions):
     assert offers.pending_offer(key).update is True
 
 
+def test_an_out_of_date_login_is_offered_with_the_same_password_and_saving_clears_it(sessions):
+    """A site's reply can be misread as a refusal, so the saved password may have been right all along."""
+    key, same = _key(sessions), "pw one 1"
+    login_id = saved_logins.save_login(site=SITE, username="me", password=same, saved_by=OWNER_USER)
+    saved_logins.mark_out_of_date(login_id)
+    assert offers.offer_login(key, SITE, "me", same) is True
+    offers.confirm_offer(key)
+    assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "me", True)
+    assert saved_logins.get_login(login_id).status == saved_logins.STATUS_OUT_OF_DATE  # only the person's Update clears it
+    assert offers.save_offer(key, _shown_id(key), saved_by=OWNER_USER) == login_id
+    assert saved_logins.get_login(login_id).status == saved_logins.STATUS_OK
+    assert offers.offer_login(key, SITE, "me", same) is False
+
+
 def test_drop_offer_drops_either_state(sessions):
     key = _key(sessions)
     offers.offer_login(key, SITE, "me", "pw one 1")

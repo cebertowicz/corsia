@@ -133,15 +133,21 @@ def compare(current: dict, baseline: dict) -> Verdict:
     return Verdict(status, findings)
 
 
-def new_baseline(current: dict, reason: str, ceilings: dict | None = None) -> dict:
-    """A baseline recording every measured route; routes already over a ceiling are grandfathered."""
-    ceilings = ceilings or CEILINGS
+def new_baseline(current: dict, reason: str, old: dict | None = None) -> dict:
+    """A baseline recording every measured route.
+
+    A first write grandfathers every route over a ceiling. A re-record keeps the ``old`` file's ceilings and only
+    those of its grandfathered routes that are still over one: it never adds a route, so exempting one stays a
+    separate edit of the file that shows in the diff.
+    """
+    ceilings = (old or {}).get("ceilings") or CEILINGS
     routes = {route: {metric: cost[metric] for metric in METRICS} for route, cost in sorted(measured(current).items())}
     custom_ceilings = {route: ROUTE_CEILINGS[route] for route in routes if route in ROUTE_CEILINGS}
+    over = [route for route, cost in routes.items() if over_ceiling(cost, ceilings)]
     return {
         "sqlite_version": current["sqlite_version"], "progress_every": current["progress_every"],
         "ceilings": ceilings, "route_ceilings": custom_ceilings, "reason": reason, "routes": routes,
-        "grandfathered": [route for route, cost in routes.items() if over_ceiling(cost, ceilings)],
+        "grandfathered": over if old is None else [route for route in over if route in old.get("grandfathered", ())],
     }
 
 

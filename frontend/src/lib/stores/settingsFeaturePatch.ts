@@ -39,20 +39,28 @@ export function confirmsFeaturePatch(patch: SettingsPatch, updated: { features?:
 	return Object.entries(patch.features ?? {}).every(([key, value]) => updated.features?.[key as keyof FeatureSettings] === value);
 }
 
+/**
+ * Which settings reads may still be shown: those begun after the newest one shown and after the last save.
+ * A later read alone does not rule out an earlier one, or a server slower than the refresh would never be heard.
+ */
 export class SettingsSnapshotGate {
-	private latestRead = 0;
-	private featureEpoch = 0;
+	private begun = 0;
+	private settled = 0;
 
-	beginRead(): readonly [number, number] {
-		return [++this.latestRead, this.featureEpoch];
+	beginRead(): number {
+		return ++this.begun;
 	}
 
-	acceptsRead(ticket: readonly [number, number]): boolean {
-		return ticket[0] === this.latestRead && ticket[1] === this.featureEpoch;
+	acceptsRead(read: number): boolean {
+		return read > this.settled;
 	}
 
-	acceptFeatureTruth(): void {
-		this.featureEpoch += 1;
-		this.latestRead += 1;
+	showed(read: number): void {
+		this.settled = read;
+	}
+
+	/** Every read begun so far may hold the values from before the save. */
+	saved(): void {
+		this.settled = this.begun;
 	}
 }

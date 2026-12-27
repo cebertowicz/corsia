@@ -251,10 +251,10 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 
 
 @pytest.mark.asyncio
-async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
+async def test_the_document_and_session_are_marked_once_the_value_is_read_and_before_it_is_typed(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
+    assert world.steps[-6:] == ["may_fill", "read", "may_fill", "mark", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")
@@ -274,13 +274,17 @@ async def test_missing_password_does_not_ask_type_submit_or_record(world, monkey
     assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
                     'Ask the person to save it again in Settings › Credentials.')
     assert not world.typed and 'submit' not in world.steps and results == []
+    assert not browser_saved_fills.saved_fill_session(THREAD, 's1')  # nothing was filled, so nothing is limited
 
 
 @pytest.mark.asyncio
-async def test_an_approval_that_ends_before_typing_types_nothing(world, caplog):
-    world.grants = [True, False]
+@pytest.mark.parametrize("grants, read", [([True, False], False), ([True, True, False], True)],
+                         ids=["before the read", "during the read"])
+async def test_an_approval_that_ends_before_typing_types_nothing_and_limits_nothing(world, grants, read):
+    world.grants = grants
     text = await fill.fill_saved_login(THREAD, world.login_id)
-    assert text == fill.REFUSED["no_grant"].format(site=SITE) and "read" not in world.steps and not world.typed
+    assert text == fill.REFUSED["no_grant"].format(site=SITE) and not world.typed
+    assert ("read" in world.steps) is read and not browser_saved_fills.saved_fill_session(THREAD, "s1")
 
 
 @pytest.mark.asyncio

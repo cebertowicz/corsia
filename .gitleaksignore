@@ -3,3 +3,6 @@
 
 # An import of two names, not a key: the constant _KEYS_DDL followed by the function migrate_167_to_168.
 bba20e27f5e33ec46fce37cdbcc09eb7f36978da:backend/tests/test_doc_feedback_migration_transaction.py:generic-api-key:34
+
+# Two folder names in a test, not a key: the word "credentials" followed by the name of a made-up folder.
+371c56993dcab9ac43ee494bfd7d42c036da5303:backend/tests/test_host_path_system_names.py:generic-api-key:279

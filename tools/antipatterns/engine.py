@@ -13,7 +13,7 @@ from .config import (
     rule_settings,
     test_path_globs,
 )
-from .findings import Finding
+from .findings import SEVERITY_ERROR, Finding
 from .rules import discover_rules
 from .rules._base import Rule, RuleContext
 
@@ -33,10 +33,10 @@ class Engine:
         repo_root: Path | str | None = None,
         rules: Sequence[Rule] | None = None,
     ) -> "Engine":
-        """Build an engine with merged config and the standard rule set.
+        """Build an engine with the loaded config and the standard rule set.
 
         Args:
-            config: Merged config dict (see `config.load_config`).
+            config: Config dict (see `config.load_config`).
             repo_root: Path to repo root for relativizing file paths.
             rules: Optional override of the rule list (used by tests).
         """
@@ -110,11 +110,11 @@ class Engine:
                                 extra=finding.extra,
                             )
                         findings.append(finding)
-                except Exception as exc:  # noqa: BLE001 — engine must not crash on rule errors
+                except Exception as exc:  # noqa: BLE001 — report it and run the other rules
                     findings.append(
                         Finding(
                             rule_id=rule.id,
-                            severity="warning",
+                            severity=SEVERITY_ERROR,
                             file=rel_str,
                             line=1,
                             col=None,
@@ -152,24 +152,22 @@ class Engine:
 
 
 def _matches_any(path: str, globs: Iterable[str]) -> bool:
-    """Return True if `path` matches any of the given globs.
+    """Return True if `path`, or its file name alone, matches any of the globs.
 
-    Supports recursive globs plus basename fallbacks.
+    `*` also crosses folders, and each `**/` matches any number of folders,
+    none included. The answer is the same on every Python version.
     """
-    from pathlib import PurePosixPath
-
-    pure = PurePosixPath(path)
     basename = path.rsplit("/", 1)[-1]
-    for g in globs:
-        try:
-            if pure.full_match(g):  # py3.13+
-                return True
-        except (AttributeError, ValueError):
-            if g.startswith("**/") and fnmatch.fnmatch(path, g[3:]):
-                return True
-            simplified = g.replace("**/", "*/").replace("/**", "/*")
-            if fnmatch.fnmatch(path, simplified):
-                return True
-        if fnmatch.fnmatch(path, g) or fnmatch.fnmatch(basename, g):
-            return True
-    return False
+    return any(
+        fnmatch.fnmatch(path, form) or fnmatch.fnmatch(basename, form)
+        for g in globs
+        for form in _with_and_without_folders(g)
+    )
+
+
+def _with_and_without_folders(glob: str) -> list[str]:
+    """Return `glob` with each `**/` both kept and dropped; fnmatch needs a folder for a kept one."""
+    head, recursive, tail = glob.partition("**/")
+    if not recursive:
+        return [glob]
+    return [head + kept + rest for rest in _with_and_without_folders(tail) for kept in (recursive, "")]

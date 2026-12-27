@@ -139,6 +139,7 @@ async def test_four_held_reads_keep_pending_and_clear_memory(monkeypatch, caplog
     assert not agg._tasks and not agg._facts
     kept = [r for r in caplog.records if "kept for restart after retries" in r.message]
     assert len(kept) == 1 and kept[0].levelno == logging.WARNING
+    assert kept[0].getMessage().endswith("o/r@abc: budget_exhausted")
     assert [entry["head_sha"] for entry in await checks.pending.pending()] == ["abc"]
     await checks.pending.forget("o/r", "abc")
 

@@ -101,8 +101,6 @@ allow_calls = [
     ["backend/infra/process_group.py", "OwnedProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"],
-    ["backend/tools/delegation.py", "DelegateCreateThreadTool.execute", "_require_context"],  # both tool methods
-    ["backend/tools/delegation.py", "DelegateStatusTool.execute", "_require_context"],  # both tool methods
     ["backend/tools/tool_results.py", "ReadToolResultTool.execute", "get_db"],
     ["backend/ws/browser_stream.py", "browser_stream_endpoint", "_user_owns_thread"],
 ]
@@ -118,7 +116,7 @@ severity = "error"
 [rules.file-io-in-write-transaction]
 enabled = true
 severity = "error"
-include_globs = ["backend/*.py", "backend/**/*.py"]
+include_globs = ["backend/**/*.py"]
 
 [rules.hardcoded-path-or-id]
 enabled = true

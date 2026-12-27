@@ -17,23 +17,49 @@ RESERVED_PORTS = (
     6665, 6666, 6667, 6668, 6669, 6697, 10080,
 )
 SOCKET_ROOT = Path(f"/tmp/corsia-ab-{os.getuid()}")
+PORTS_UNAVAILABLE = "managed browser listener ports are unavailable; close an unused browser and retry"
+
+
+def _hold(port: int, *, waiting: bool) -> socket.socket | None:
+    """Hold loopback ``port``, or None if it is taken; ``waiting`` also accepts one a closed browser has just used.
+
+    The system keeps a port waiting for a while after its server closed a connection first, as Chrome does when it
+    exits, and refuses it to a plain bind. SO_REUSEADDR takes such a port, but macOS then also binds loopback over a
+    program that has the port on every address, and Linux lets two sockets that both set it hold one port until one
+    listens. So the port is first tried on every address, without listening there, and a held one listens.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if waiting:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as every_address:
+                every_address.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                every_address.bind(("0.0.0.0", port))  # nosec B104 - closed at once, never listens
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        if waiting:
+            listener.listen()
+    except OSError:
+        listener.close()
+        return None
+    return listener
 
 
 def reserve_pair() -> tuple[socket.socket, socket.socket]:
-    """Hold two distinct unused loopback listeners until their producers start."""
+    """Hold two distinct unused loopback listeners until their producers start.
+
+    Ports that closed browsers left waiting are taken only when too few others are free.
+    """
     held: list[socket.socket] = []
     try:
-        for port in RESERVED_PORTS:
-            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                listener.bind(("127.0.0.1", port))
-            except OSError:
-                listener.close()
-                continue
-            held.append(listener)
-            if len(held) == 2:
-                return held[0], held[1]
-        raise RuntimeError("managed browser listener ports are unavailable; close an unused browser and retry")
+        for waiting in (False, True):
+            for port in RESERVED_PORTS:
+                listener = _hold(port, waiting=waiting)
+                if listener is None:
+                    continue
+                held.append(listener)
+                if len(held) == 2:
+                    return held[0], held[1]
+        raise RuntimeError(PORTS_UNAVAILABLE)
     except BaseException:
         for listener in held:
             listener.close()

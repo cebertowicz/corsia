@@ -1073,6 +1073,33 @@ async def test_a_pr_read_that_fails_another_way_is_asked_next_sweep(gh, wakes, p
     assert gh.reads == ["repos/o/r/pulls/34"] * 2
 
 
+@pytest.mark.asyncio
+async def test_a_failed_read_is_logged_with_what_gh_reported(gh, wakes, parked, monkeypatch, caplog):
+    """The log names the cause on one line, the status keeps the short class, and the next PR is still read."""
+    caplog.set_level(logging.WARNING, logger=watch.__name__)
+    _webhook()
+    _owner(53)
+    _owner(52)  # The newest is read first, so the failure comes before the other read.
+    gh.pr(53)
+    gh.runs(H, run("success"))
+    _received(H)
+    broken, pulls = f"repos/{REPO}/pulls/52", []
+
+    def runner(args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
+        if "/pulls/" in args[-1]:
+            pulls.append(args[-1])
+        if args[-1] == broken:
+            return subprocess.CompletedProcess(args, 1, "", "error connecting to api.github.com\ncheck your connection\n")
+        return gh(args, timeout)
+
+    await _sweep(runner, T0, monkeypatch)
+    assert [r.getMessage() for r in caplog.records if r.name == watch.__name__] == [
+        "pr-quiet-watch: o/r#52 failed: gh_error: error connecting to api.github.com check your connection",
+    ]
+    assert watch._status["last_error"] == "gh_error"
+    assert pulls == [broken, f"repos/{REPO}/pulls/53"]
+
+
 # -- Test 9: one health report per 6 h, however many PRs --
 
 

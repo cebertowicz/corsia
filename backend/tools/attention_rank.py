@@ -13,7 +13,7 @@ from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
 from plans.public import withhold_for_activity
 from tools.base import Tool
-from tools.delegation import _require_context
+from tools.delegation import _require_context, read_context
 from tools.withheld_documents import document_words
 
 
@@ -118,7 +118,7 @@ class AttentionRankTool(Tool):
         }, 'required': ['operation']}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         thread_id, actor = context

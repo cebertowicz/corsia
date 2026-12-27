@@ -24,7 +24,7 @@ def test_scoped_delegation_keeps_the_api_label_after_an_earlier_removal(monkeypa
     from llm.delegation_model import _account_label
 
     account = {
-        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/default",
+        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/example",
         "state": "signed_in", "is_default": True,
         "identity": {"plan": "Plus"},
     }

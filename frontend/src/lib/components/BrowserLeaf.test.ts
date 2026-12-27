@@ -384,6 +384,17 @@ describe('BrowserLeaf clipboard shortcuts', () => {
   canvas.dispatchEvent(pointer('pointerup', 90, 65, pointerType));
   expect(document.activeElement).toBe(canvas);
  });
+ it.each([['touch', 'canvas'], ['pen', 'canvas'], ['mouse', 'typing field']])('with no page open, a %s press leaves the focus on the %s', (pointerType, focused) => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  component = mount(BrowserLeaf, { target: host, props: { threadId: 'thread' } });
+  flushSync();
+  const canvas = host.querySelector<HTMLCanvasElement>('canvas')!;
+  canvas.dispatchEvent(pointer('pointerdown', 50, 50, pointerType));
+  // A real browser focuses the pressed canvas by itself; this DOM doesn't.
+  canvas.focus();
+  expect(document.activeElement).toBe(focused === 'canvas' ? canvas : host.querySelector('.pane-keys'));
+ });
 });
 
 describe('BrowserLeaf navigation metadata', () => {
@@ -534,7 +545,7 @@ describe('BrowserLeaf agent presence', () => {
 	const marker = () => host.querySelector<HTMLElement>('.agent-field-marker');
 
 	beforeEach(() => {
-		threads.set([{ id: 'thread', title: 'Documents & Artifacts' } as Thread]);
+		threads.set([{ id: 'thread', title: 'Drawings & Archivists' } as Thread]);
 	});
 
 	afterEach(() => threads.set([]));
@@ -546,7 +557,7 @@ describe('BrowserLeaf agent presence', () => {
 		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });
 		flushSync();
 		expect([ring(), seam()]).toEqual([true, true]);
-		expect(host.querySelector('.agent-seam button')!.getAttribute('aria-label')).toBe('Documents & Artifacts');
+		expect(host.querySelector('.agent-seam button')!.getAttribute('aria-label')).toBe('Drawings & Archivists');
 
 		socket.receive({ type: 'browser_password_page', visible: true });
 		flushSync();
@@ -577,8 +588,8 @@ describe('BrowserLeaf agent presence', () => {
 		expect(marker()!.classList.contains('shown')).toBe(true);
 		expect(marker()!.classList.contains('above')).toBe(false);
 		expect([marker()!.style.left, marker()!.style.top]).toEqual(['46px', '35px']);
-		expect(marker()!.getAttribute('aria-label')).toBe('Documents & Artifacts is filling this field');
-		expect(marker()!.getAttribute('title')).toBe('Documents & Artifacts is filling this field');
+		expect(marker()!.getAttribute('aria-label')).toBe('Drawings & Archivists is filling this field');
+		expect(marker()!.getAttribute('title')).toBe('Drawings & Archivists is filling this field');
 		expect(marker()!.textContent!.trim()).toBe('D');
 
 		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });

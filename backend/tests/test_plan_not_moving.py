@@ -394,7 +394,7 @@ def test_the_digest_does_not_count_set_aside_work_that_something_else_also_holds
     assert display["not_moving"]["set_aside"] == 0
 
 
-# --- overdue waits (Product Experience AS6) ---------------------------------------------
+# --- overdue waits (AS6) ---------------------------------------------
 
 
 def _ago(delta: timedelta) -> str:

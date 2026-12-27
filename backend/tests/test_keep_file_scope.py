@@ -157,8 +157,8 @@ async def test_an_unreadable_work_area_says_so_rather_than_denying(
     path = _file(workspace, caller)
     db.execute(
         "INSERT INTO projects (id, name, path, status, created_at, updated_at)"
-        " VALUES (?, ?, NULL, 'active', 't', 't')",
-        ("broken", "Broken"),
+        " VALUES (?, ?, ?, 'active', 't', 't')",
+        ("broken", "Broken", "/nowhere/projects/broken"),
     )
     db.commit()
 
