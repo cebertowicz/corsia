@@ -1,11 +1,19 @@
 """A close the daemon acknowledged but was slow to finish: the thread's next command goes on once it is gone (#5245)."""
 import asyncio
+from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_identity as identity, browser_session_commands as commands, browser_session_reap as reap
-from host_access import browser_sessions as sessions
+from host_access import browser_grant_cleanup, browser_grant_records as records, browser_identity as identity, browser_launch
+from host_access import browser_session_commands as commands, browser_session_reap as reap, browser_sessions as sessions
 from tests.browser_process_fixture import EXIT_TIMEOUT, synthetic_browser  # noqa: F401
+
+
+@pytest.fixture
+def saved_profile(tmp_path, monkeypatch):
+    """Every chat belongs to one person, so all of them open on the same saved profile; each test has its own."""
+    monkeypatch.setattr(browser_launch, '_owner_key', lambda _thread_id: tmp_path.name)
+    return str(browser_launch.profile_dir('thread'))
 
 
 @pytest.fixture
@@ -85,14 +93,37 @@ async def test_a_close_the_daemon_never_acknowledged_is_not_finished_for_it(synt
     assert refused.value.recovery == 'pending' and fake.owner._sessions['thread'] is old
 
 
-@pytest.mark.parametrize('exited', [True, False])
-async def test_another_chat_drops_a_slow_close_only_once_it_has_finished(synthetic_browser, slow_close, exited):
-    """The way a chat opening on the same saved profile looks at the browsers that still hold it."""
+@pytest.mark.parametrize('clear_pending', [False, True])
+async def test_another_chat_opens_on_the_saved_profile_once_a_slow_close_has_finished(
+        synthetic_browser, saved_profile, slow_close, clear_pending, monkeypatch):
     fake, old = synthetic_browser, slow_close
-    if exited:
-        _exit(fake, old)
-    assert await reap.reap_ended(fake.owner, old) is exited
-    assert ('thread' in fake.owner._sessions) is not exited
+    assert old.record.profile == saved_profile
+    cleared = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_grant_cleanup, '_clear_site', cleared)  # The synthetic Chrome has no sites to clear.
+    if clear_pending:
+        records.end(saved_profile, 'https://example.com')
+        assert records.fenced(saved_profile)
+    _exit(fake, old)
+
+    answer = await fake.owner.run('other', ['snapshot'])
+
+    other = fake.owner._sessions['other'].record
+    assert 'thread' not in fake.owner._sessions and old.record.terminal_state == 'closed' and not old.leftover
+    assert other.profile == saved_profile and other.copy_of is None and other.terminal_state == 'running'
+    assert "Saved sign-in wasn't used" not in answer and commands.SESSION_RESTARTED not in answer
+    # A site still owed its clear is cleared by the fresh browser's launch, before the command runs.
+    assert cleared.await_count == clear_pending and not records.fenced(saved_profile)
+    # The chat whose browser it was is the one told, when it comes back.
+    assert fake.owner._restart_notices == {'thread': commands.SESSION_RESTARTED}
+
+
+async def test_another_chat_leaves_a_slow_close_that_is_still_ending(synthetic_browser, saved_profile, slow_close):
+    fake, old = synthetic_browser, slow_close
+    await fake.owner.run('other', ['snapshot'])
+    other = fake.owner._sessions['other'].record
+    assert other.profile is None and other.copy_of == 'thread'  # The profile is still held.
+    assert fake.owner._sessions['thread'] is old and old.record.terminal_state == 'resetting'
+    assert fake.children[old.record.session].poll() is None and not fake.owner._restart_notices
 
 
 async def test_a_browser_still_ending_is_left_without_waiting_for_a_close_under_way(synthetic_browser, slow_close):
@@ -107,8 +138,9 @@ async def test_a_close_that_finishes_first_leaves_nothing_to_drop(synthetic_brow
     _exit(fake, old)
     async with old.command_lock:
         waiting = asyncio.create_task(reap.reap_ended(fake.owner, old))
-        while not old.command_lock._waiters:  # Past its look at the process, waiting for the close under way.
-            await asyncio.sleep(0)
+        async with asyncio.timeout(EXIT_TIMEOUT):
+            while not old.command_lock._waiters:  # Past its look at the process, waiting for the close under way.
+                await asyncio.sleep(0)
         await fake.owner._remove_runtime(old)
     assert await asyncio.wait_for(waiting, EXIT_TIMEOUT) is True
     assert not fake.owner._restart_notices and fake.owner.live_count() == 0

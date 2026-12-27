@@ -181,6 +181,14 @@ async def reap_ended(owner: Any, runtime: Any) -> bool:
     return await reap_unverified(owner, runtime) or await _reap_finished(owner, runtime)
 
 
+async def free_profile(owner: Any, profile: str | None) -> None:
+    """Before a new session is given ``profile``: drop a holder that finished its close late, or the new one starts as
+    a copy of a browser that is gone."""
+    for holder in tuple(owner._sessions.values()):
+        if profile is not None and holder.record.profile == profile:
+            await _reap_finished(owner, holder)
+
+
 async def admit(owner: Any, thread_id: str, **kwargs: Any) -> Any:
     """The thread's runtime for its next action: a fresh one when the old one's close failed or finished late."""
     runtime = await owner._admit(thread_id, **kwargs)

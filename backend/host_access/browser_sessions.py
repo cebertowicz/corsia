@@ -167,6 +167,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         while True:
             if session != "existing" and thread_id not in self._sessions:
                 opening = await launch.session_profiles(self, thread_id)
+                await browser_session_reap.free_profile(self, opening[0])
             async with self._owner_lock:
                 if self._shutting_down or lease_id in self._closed_leases:
                     raise BrowserSessionError("browser session admission is closed")
