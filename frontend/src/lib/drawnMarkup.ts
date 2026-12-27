@@ -53,7 +53,7 @@ const LABEL = new Map([
 
 function labelStyle(style: string): string | null {
 	return style.split(';').map((declaration) => declaration.trim()).filter((declaration) => {
-		const parts = /^([a-z-]+)\s*:\s*(.+)$/i.exec(declaration);
+		const parts = /^([a-z-]+)\s*:\s*(\S.*)$/i.exec(declaration);
 		return parts !== null && LABEL.get(parts[1].toLowerCase())?.test(parts[2]);
 	}).join(';') || null;
 }
@@ -195,7 +195,7 @@ function cleaner(inComment: boolean): (html: string) => string {
 		});
 		own.addHook('afterSanitizeAttributes', (element) => {
 			// A page opened in its own tab gets no handle on this one, whatever the text says.
-			if (element.nodeName === 'A' && element.getAttribute('target') === '_blank') element.setAttribute('rel', 'noopener noreferrer');
+			if (element.nodeName === 'A' && element.hasAttribute('target')) element.setAttribute('rel', 'noopener noreferrer');
 			if (element.nodeName === 'INPUT') element.setAttribute('disabled', '');
 		});
 		return own;
