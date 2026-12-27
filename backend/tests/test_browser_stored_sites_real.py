@@ -35,14 +35,19 @@ SAVE = "localStorage.setItem('mark', 'yes')"
 SAVE_DATABASE = """new Promise((done, failed) => { const asked = indexedDB.open('mark', 1); asked.onerror = failed;
     asked.onsuccess = () => { asked.result.close(); done('yes') } })"""
 NEVER = "new Promise(() => {})"
-HANG_GUARD = 30  # seconds. test_browser_stored_sites has what a clear does when Chrome takes too long.
+# Seconds a browser call may take in the cases about what Chrome's list gives. A machine of the macOS job once took longer
+# than a clear waits, by how much isn't known. What bounds the number is that job's time: it may take 35 minutes, takes
+# about 21, and stops at its first failure, so a passing run waits this long once and a page that never answers adds one
+# more. The native browser job has no such room and keeps the product's limit.
+# What a clear does when Chrome takes too long is in test_browser_stored_sites.
+ANSWER_LIMIT = 30 if MAC_JOB else browser_cdp.BROWSER_CALL_TIMEOUT
 READ_DATABASE = "indexedDB.databases().then(all => all.length ? 'yes' : 'null')"
 
 
 @pytest.fixture
 def time_to_answer(monkeypatch):
-    """For a case about what Chrome's list gives: a busy machine can take longer to give it than a clear waits."""
-    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", HANG_GUARD)
+    """For a case about what Chrome's list gives, not how fast: every browser call of its clears may take ANSWER_LIMIT."""
+    monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", ANSWER_LIMIT)
 
 
 @contextmanager
@@ -230,7 +235,7 @@ async def test_no_reader_of_the_page_list_ever_gets_chromes_page(tmp_path, reset
     read, raw, given = browser_stored_sites.read, {}, set()
 
     async def later(*args):
-        assert await asyncio.to_thread(seen.wait, HANG_GUARD), "Chrome's list never showed the page"
+        assert await asyncio.to_thread(seen.wait, ANSWER_LIMIT), "Chrome's list never showed the page"
         return await read(*args)
     monkeypatch.setattr(browser_stored_sites, "read", later)
 
@@ -282,7 +287,7 @@ async def test_the_agents_tabs_and_the_pane_stay_as_they_were(monkeypatch, pane,
         monkeypatch.setattr(browser_stored_sites, "_LOAD_DATABASES", NEVER)
         monkeypatch.setattr(browser_stored_sites, "_LIST", NEVER)
     else:
-        monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", HANG_GUARD)
+        monkeypatch.setattr(browser_cdp, "BROWSER_CALL_TIMEOUT", ANSWER_LIMIT)
     with _pages() as port:
         around = f"http://localhost:{port}"
         async with running_browser() as (endpoint, command), browser_cdp.CdpClient(endpoint) as browser:
