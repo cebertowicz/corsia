@@ -318,6 +318,24 @@ class TestCreateThread:
                            "Local workers run one at a time.",
             }
 
+    def test_create_route_names_a_local_only_caller_before_its_projects_setting(self, client, deleg_db, monkeypatch):
+        import infra.local_only as local_only
+
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',1)")
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,local_only,title,created_at,updated_at) "
+                         "VALUES ('held','u-test','p',1,'Caller','t','t')")
+        deleg_db.commit()
+        monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kwargs: True)
+        monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ("omlx@local/qwen",))
+
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN}, json={
+            "title": "Started here", "model": "claude-code/sonnet", "project_id": "p", "from_thread_id": "held"})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["message"].startswith(
+            "local_only_requires_local_model: claude-code/sonnet can't run here: ")
+
     def test_create_refuses_a_caller_thread_the_user_does_not_own(self, client, deleg_db):
         response = client.post(
             "/api/delegation/threads",
