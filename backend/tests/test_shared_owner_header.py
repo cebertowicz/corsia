@@ -20,22 +20,22 @@ def header_scope(isolated_db):
         title: make_thread(db, project_id="project-alpha", title=title, prefix=prefix)
         for title, prefix in (
             ("Context & Memory", "memory"),
-            ("Documents & Artifacts", "documents"),
-            ("CORSIA Conductor II", "conductor"),
+            ("Drawings & Archivists", "documents"),
+            ("Concert Curators II", "conductor"),
         )
     }
     worker = make_thread(db, project_id="project-alpha", title="Worker", prefix="worker")
-    lanes["Agent Substrate"] = make_thread(
-        db, project_id="project-alpha", title="Agent Substrate", prefix="substrate",
+    lanes["Agent Schedules"] = make_thread(
+        db, project_id="project-alpha", title="Agent Schedules", prefix="schedules",
     )
-    db.execute("UPDATE threads SET id='b96b3847' WHERE id=?", (lanes["Agent Substrate"],))
-    lanes["Agent Substrate"] = "b96b3847"
+    db.execute("UPDATE threads SET id='d14f7206' WHERE id=?", (lanes["Agent Schedules"],))
+    lanes["Agent Schedules"] = "d14f7206"
     db.execute(
         "UPDATE threads SET agent_enabled=1 WHERE id IN (?,?,?,?)", tuple(lanes.values()),
     )
     db.execute(
         "UPDATE projects SET conductor_thread_id=? WHERE id='project-alpha'",
-        (lanes["CORSIA Conductor II"],),
+        (lanes["Concert Curators II"],),
     )
     db.commit()
     return {"db": db, "worker": worker, **lanes}
@@ -49,8 +49,8 @@ def _resolve(scope, value: str) -> str | None:
 
 def test_header_shapes_written_in_the_workspace_resolve_to_one_lane(header_scope):
     memory = header_scope["Context & Memory"]
-    documents = header_scope["Documents & Artifacts"]
-    conductor = header_scope["CORSIA Conductor II"]
+    documents = header_scope["Drawings & Archivists"]
+    conductor = header_scope["Concert Curators II"]
     worker = header_scope["worker"]
     cases = {
         f"Context & Memory ({memory})": memory,
@@ -60,23 +60,23 @@ def test_header_shapes_written_in_the_workspace_resolve_to_one_lane(header_scope
         f"Context & Memory ({memory}); written by temporary research worker {worker}": memory,
         f"Context & Memory (`{memory}`), plan node c9e96d2d": memory,
         "Context & Memory (audit by temporary worker dbf2e9ed)": memory,
-        "Documents & Artifacts. Product Experience accepts the shell parts.": documents,
-        f"CORSIA Conductor II (`{conductor}`). **Status:** current.": conductor,
+        "Drawings & Archivists. Picture Exhibition accepts the shell parts.": documents,
+        f"Concert Curators II (`{conductor}`). **Status:** current.": conductor,
         "conductor": conductor,
         f"Plans repair thread `{memory}`": memory,
-        "Substrate lane b96b3847": "b96b3847",
+        "Schedules lane d14f7206": "d14f7206",
     }
     assert {value: _resolve(header_scope, value) for value in cases} == cases
 
 
 def test_header_naming_no_or_several_lanes_resolves_to_none(header_scope):
     memory = header_scope["Context & Memory"]
-    documents = header_scope["Documents & Artifacts"]
+    documents = header_scope["Drawings & Archivists"]
     for value in (
         "DESIGN",
         "<agent or thread>",
         "Claude (this plan, its execution, and its delivery)",
-        f"Context & Memory ({memory}) and Documents & Artifacts ({documents})",
+        f"Context & Memory ({memory}) and Drawings & Archivists ({documents})",
     ):
         assert _resolve(header_scope, value) is None, value
 

@@ -13,7 +13,7 @@ _STATUS_FIELD = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 # Headers are hand-written: "Lane (id)", "Lane (`id`)", "Lane (`id`); worker `w`",
-# "Lane b96b3847", "Lane. Other lane accepts ...". IDs are tried first, then the leading name.
+# "Lane d14f7206", "Lane. Other lane accepts ...". IDs are tried first, then the leading name.
 _ID_TOKEN = re.compile(r"[(`]\s*`?([^()`\s;,]+)`?\s*[)`]|\b([0-9a-f]{8})\b")
 _LEADING_NAME = re.compile(r"^\s*(.+?)\s*(?:[(`;,]|\.(?:\s|$)|$)")
 _TEXT_SUFFIXES = {".md", ".txt"}

@@ -526,7 +526,7 @@ def _seed_terminal_turn_with_lost_result(db: sqlite3.Connection) -> None:
     """One completed Turn whose second declared call never got a result row.
 
     This is the exact durable shape a mid-batch provider death leaves behind
-    (thread af204877, 2026-08-13): the Assistant Step declares the batch, some
+    (seen on 2026-08-13): the Assistant Step declares the batch, some
     results landed, the process died before the rest, and no repair row exists.
     """
     _turn(db, "turn-1", "completed")
@@ -605,7 +605,7 @@ def test_every_lost_call_is_counted_not_collapsed_by_step() -> None:
 
     Stubs anchor at their Assistant Step's seq, so deduplicating by seq would
     tell the model one result was lost when twelve were — the exact shape of
-    the af204877 batches.
+    those batches.
     """
     from history.projection import render_portable_history
 
