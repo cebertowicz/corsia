@@ -693,14 +693,21 @@ def _foreign_key_violations(conn: sqlite3.Connection) -> Counter[ForeignKeyViola
     )
 
 
-def _backup_foreign_key_violations(
-    backup_path: Path, tables: set[str],
-) -> Counter[ForeignKeyViolation]:
-    """Read old violations only for tables with violations after migration."""
+def _open_backup(backup_path: Path) -> sqlite3.Connection:
+    """Open the pre-migration backup to read what was already there."""
     # Both backup writers close a self-contained snapshot before returning it.
     # Immutable avoids creating WAL/SHM files beside that snapshot on read.
     uri = backup_path.resolve().as_uri() + "?mode=ro&immutable=1"
     backup = sqlite3.connect(uri, uri=True)
+    startup_progress.watch(backup)
+    return backup
+
+
+def _backup_foreign_key_violations(
+    backup_path: Path, tables: set[str],
+) -> Counter[ForeignKeyViolation]:
+    """Read old violations only for tables with violations after migration."""
+    backup = _open_backup(backup_path)
     try:
         old_tables = {
             row[0] for row in backup.execute("SELECT name FROM sqlite_schema WHERE type='table'")
@@ -715,6 +722,55 @@ def _backup_foreign_key_violations(
         return violations
     finally:
         backup.close()
+
+
+#: ``PRAGMA integrity_check`` stops after this many messages, so an answer this long may be cut short.
+_INTEGRITY_MESSAGE_CAP = 100
+
+
+def _integrity_messages(conn: sqlite3.Connection, table: str) -> list[str]:
+    """Everything ``integrity_check`` says about one table; ``["ok"]`` when it is sound."""
+    quoted_table = table.replace('"', '""')
+    return [row[0] for row in conn.execute(f'PRAGMA integrity_check("{quoted_table}")')]
+
+
+def _partial_index_surplus_messages(conn: sqlite3.Connection, table: str) -> set[str]:
+    """The exact message SQLite gives for surplus entries, for each partial index of ``table``.
+
+    An ordinary index gets the same sentence, so only the index's own definition
+    tells the two apart.
+    """
+    quoted_table = table.replace('"', '""')
+    return {
+        f"wrong # of entries in index {name}"
+        for _seq, name, _unique, _origin, partial in conn.execute(f'PRAGMA index_list("{quoted_table}")')
+        if partial
+    }
+
+
+def _only_old_partial_index_surplus(
+    conn: sqlite3.Connection, table: str, messages: list[str], backup_path: Path | None,
+) -> bool:
+    """Whether ``messages`` name only surplus partial-index entries the backup already had.
+
+    SQLite reports these from 3.55.0 on; earlier versions answered ``ok`` and
+    updates went on over them. The message carries no count, so entries added to
+    an index that already had some are not seen.
+    """
+    if backup_path is None or len(messages) >= _INTEGRITY_MESSAGE_CAP:
+        return False
+    found = set(messages)
+    if not found <= _partial_index_surplus_messages(conn, table):
+        return False
+    backup = _open_backup(backup_path)
+    try:
+        # A table or index the backup lacks has no message here, so it fails.
+        if not found <= _partial_index_surplus_messages(backup, table):
+            return False
+        old_messages = _integrity_messages(backup, table)
+    finally:
+        backup.close()
+    return len(old_messages) < _INTEGRITY_MESSAGE_CAP and found <= set(old_messages)
 
 
 @span("validate")
@@ -743,6 +799,11 @@ def _validate(
     from the table's rows in this transaction. Checking the whole table for one
     new index reads every row against every index: minutes on a table of
     millions of rows, enough to pass the startup ceiling and roll the update back.
+
+    One kind of old damage does not fail that check: surplus entries in a partial
+    index, which SQLite only reports from 3.55.0 on. The backup's copy of the
+    table is checked too, a second pass of the same cost, but only once the
+    migrated table has failed with nothing except that message.
 
     No whole-database ``quick_check``: its b-tree walk is one VM operation, so
     on a 25 GB database it ran 61 s without a progress callback, past the
@@ -774,14 +835,18 @@ def _validate(
             violations_before.total(), sorted(violations_before, key=repr)[:5],
         )
     for table in changed_tables:
-        quoted_table = table.replace('"', '""')
-        integrity = conn.execute(
-            f'PRAGMA integrity_check("{quoted_table}")'
-        ).fetchone()[0]
-        if integrity != "ok":
+        messages = _integrity_messages(conn, table)
+        if messages == ["ok"]:
+            continue
+        if not _only_old_partial_index_surplus(conn, table, messages, backup_path):
             raise MigrationError(
-                f"integrity_check({table}) failed after migration: {integrity}"
+                f"integrity_check({table}) failed after migration: {messages[0]}"
             )
+        log.warning(
+            "Migration kept surplus entries that predate it in %d partial index(es) of %s"
+            " (how many entries is not known), e.g. %s",
+            len(messages), table, messages[:5],
+        )
 
 
 def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> MigrationResult:
