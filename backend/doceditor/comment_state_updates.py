@@ -135,17 +135,17 @@ def _pair_anchor_patch(connection, before: dict, row: dict, text: str | None, en
     comment_snapshots.collect_candidates(connection, [before.get('snapshot_id')])
     moved = store.get_comment(row['id'], db=connection)
     if entry is not None:
-        after_commit(connection, partial(_follow_on_page, entry.live, moved, entry.live.moves.trying(moved)))
+        count = connection.execute('SELECT anchor_moves FROM doc_comments WHERE id=?', (row['id'],)).fetchone()[0]
+        after_commit(connection, partial(_follow_on_page, entry.live, moved, count))
     return moved
 
 
-def _follow_on_page(live, row: dict, number: int) -> None:
-    """Hand a committed move to the loop that owns the open document's ranges."""
+def _follow_on_page(live, row: dict, count: int) -> None:
+    """Hand a committed move, the comment's ``count``-th, to the loop that owns the open document's ranges."""
     from doceditor.live_comments import follow_move
 
-    live.moves.landed(row["id"], number)
     try:
-        app_loop.submit(follow_move(live, row, number))
+        app_loop.submit(follow_move(live, row, count))
     except app_loop.AppLoopUnavailable:
         # The app is stopping, so the open document is going away; the stored row holds the move.
         log.info("comment %s moved while the app was stopping; its stored place stands", row["id"])
@@ -174,7 +174,7 @@ def update_comment(
     if moves:
         text, entry = _document_now(connection, before['artifact_id'])
         fields = _fitted(before, fields, text)
-    row = store.update(comment_id, fields, db=connection) if fields else before
+    row = store.update(comment_id, fields, moved=bool(moves), db=connection) if fields else before
     if row is None:
         return None
     if moves:

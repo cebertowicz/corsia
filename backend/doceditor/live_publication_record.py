@@ -37,7 +37,7 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
-    #: The last comment move each of ``ranges`` shows (``CommentMoves.held``), so a later move is not undone by it.
+    #: For each moved comment, the last move ``ranges`` shows (``LiveDocument.moves``), so a later one is not undone.
     moves: dict[str, int] | None = None
 
     @staticmethod

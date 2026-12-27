@@ -19,6 +19,8 @@ from infra.schema import SCHEMA_VERSION
 _COMMENT = ("INSERT INTO doc_comments (id,artifact_id,author,author_kind,body,anchor_text,"
             "from_off,to_off,review,resolved,created_at,updated_at)"
             " VALUES ('c1','a1','me','user','b','target',7,13,0,0,'t','t')")
+#: The comments columns this step and the later ones append, last first.
+_ADDED = ('anchor_moves', 'snapshot_id')
 
 
 def _fresh() -> sqlite3.Connection:
@@ -32,7 +34,7 @@ def _installed_at_207() -> sqlite3.Connection:
 
     SQLite will not drop the column on its own here (it re-parses the table's own DDL
     afterwards and refuses), so the comments table is rebuilt from the DDL it was created
-    with, minus its last definition, and its other indexes are re-created from the
+    with, minus the definitions added since, and its other indexes are re-created from the
     definitions they were created with. No part of the 207 shape is hand-written.
     """
     db = _fresh()
@@ -41,13 +43,15 @@ def _installed_at_207() -> sqlite3.Connection:
         "SELECT sql FROM sqlite_master WHERE tbl_name='doc_comments' AND type='index' AND sql IS NOT NULL"
         " AND name NOT IN ('idx_doc_comments_snapshot','snapshots_digest')"
     )]
-    without_column = _ddl_without_last_definition(table_sql, 'snapshot_id')
-    columns = [row[1] for row in db.execute('PRAGMA table_info(doc_comments)') if row[1] != 'snapshot_id']
+    without_column = table_sql
+    for column in _ADDED:
+        without_column = _ddl_without_last_definition(without_column, column)
+    columns = [row[1] for row in db.execute('PRAGMA table_info(doc_comments)') if row[1] not in _ADDED]
     with closing(db.execute('SELECT * FROM doc_comments')) as cursor:
         names = [description[0] for description in cursor.description]
-        rows = [tuple(value for name, value in zip(names, row) if name != 'snapshot_id')
+        rows = [tuple(value for name, value in zip(names, row) if name not in _ADDED)
                 for row in cursor.fetchall()]
-    assert names[-1] == 'snapshot_id'
+    assert tuple(names[:-3:-1]) == _ADDED
 
     db.execute('DROP INDEX idx_doc_comments_snapshot')
     db.execute('DROP INDEX snapshots_digest')
@@ -95,7 +99,7 @@ def _snapshot_objects(db: sqlite3.Connection) -> list[tuple[str, str]]:
 
 
 def test_the_step_is_registered_at_207() -> None:
-    assert SCHEMA_VERSION == 236
+    assert SCHEMA_VERSION == 237
     assert MIGRATIONS[207] is migrate_207_to_208
 
 
@@ -122,7 +126,7 @@ def test_upgrade_from_207_keeps_suggestion_history_and_adds_snapshots() -> None:
                    ('event', 'artifact', '{}', 'before', 'after'))
         db.commit()
         result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.from_version, result.to_version) == (207, 236)
+        assert (result.from_version, result.to_version) == (207, 237)
         assert db.execute('SELECT event_id FROM doc_suggestion_history').fetchone() == ('event',)
         assert _snapshot_objects(db)
 
@@ -138,9 +142,9 @@ def test_the_step_gives_an_older_database_the_fresh_shapes_and_runs_twice() -> N
         # The step appends the column, which is where a fresh schema declares it, so the two
         # agree column by column in order as well as by name and definition.
         assert _snapshot_objects(db) == _snapshot_objects(fresh)
-        assert _columns(db) == _columns(fresh)
-        assert [row[1] for row in db.execute('PRAGMA table_info(doc_comments)')] == \
-               [row[1] for row in fresh.execute('PRAGMA table_info(doc_comments)')]
+        # The later step's column, declared after this one, is left out.
+        later, *_ = _ADDED
+        assert list(_columns(db).items()) == [item for item in _columns(fresh).items() if item[0] != later]
 
 
 def test_an_existing_comment_starts_with_no_snapshot_and_keeps_its_anchor() -> None:

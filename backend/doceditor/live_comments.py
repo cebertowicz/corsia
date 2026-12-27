@@ -41,7 +41,7 @@ def candidate_ranges(live, fork) -> dict[str, tuple[int, int]]:
 
 def candidate_places(live, fork) -> dict[str, Any]:
     """What a save records about its comments: their ranges in the candidate, and the last move each range shows."""
-    return {"ranges": candidate_ranges(live, fork), "moves": live.moves.held()}
+    return {"ranges": candidate_ranges(live, fork), "moves": dict(live.moves)}
 
 
 async def outside_write_judgement(
@@ -69,8 +69,8 @@ async def outside_write_judgement(
                if start < end and utf16_slice(now, start, end) != utf16_slice(text, *ranges[identifier])}
     if not touched:
         return None
-    held = live.moves.held()
-    rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+    held = dict(live.moves)
+    rows, _, versions = await run_in_db(_rows_and_versions, artifact_id)
     # A decided suggestion is never text gone on the closed path; where it can't be placed there it keeps its stored
     # offsets, which belong to an older text. So it is not asked and follows the diff, as before.
     asked = [row for row in rows if row["id"] in touched and not row["parent_id"] and not row["review"]
@@ -107,7 +107,7 @@ def carried_places(
         log.warning("The page changed differently while comments were judged against an outside write; they follow its diff")
         return None
     return {identifier: span for identifier, span in zip(ids, spans)
-            if identifier in live.ranges and not live.moves.later(held, identifier)}
+            if identifier in live.ranges and live.moves.get(identifier, 0) == held.get(identifier, 0)}
 
 
 async def judge_outside_write(live, fork, artifact_id: str | None):
@@ -147,46 +147,49 @@ def settle_places(live, judgement) -> bool:
     return False
 
 
-async def follow_move(live, row: dict[str, Any], number: int) -> None:
-    """Follow a comment at the place it was just moved to, not the one it was moved from.
+async def follow_move(live, row: dict[str, Any], count: int) -> None:
+    """Follow a comment at the place its ``count``-th move gave it, not the one it was moved from.
 
     Every read and save prefers the tracked range to the stored row, so the old range would undo the move. The
     place is looked up in the text held now, which may have changed since the move was checked. Where it isn't
     found, nothing is tracked and the comment reads as it would on a closed document. Two moves can arrive in the
-    other order; the earlier one is then already replaced.
+    other order, and a read can take the new place first; there is then nothing left to follow.
     """
-    if live.moves.held().get(row["id"], 0) > number:
+    if live.moves.get(row["id"], 0) >= count:
         return
     live.forget_range(row["id"])
+    live.moves[row["id"]] = count
     placed = dict(row)
     resolve_threads([placed], live.text)
     if placed.get("anchor_text") and not placed.get("orphaned") and live.fits(placed["from_off"], placed["to_off"]):
         live.track_range(row["id"], placed["from_off"], placed["to_off"])
-    live.moves.follow(row["id"], number)
 
 
 def _rows_and_versions(artifact_id: str):
     """Read rows and versions consistently under SQLite write admission."""
     from infra.database import write_transaction
     with write_transaction(None, scope='comment_versions_read') as db:
-        rows = comments.list_for_artifact(artifact_id, db=db)
+        rows, moves = comments.list_with_moves(artifact_id, db=db)
         versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in rows if row.get('snapshot_id') is not None))
-        return rows, versions
+        return rows, moves, versions
 
 
 async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
     """Resolve and capture ranges, digest and vector together without yielding.
 
-    The rows are read off the loop, and a comment can be moved meanwhile. Its row here may be the old one, so its
-    range stays with ``follow_move``.
+    The rows are read off the loop, and a comment can be moved meanwhile. A row older than the range followed here
+    leaves it alone; a row newer than it replaces it.
     """
     live = entry.live
-    held = live.moves.held()
     if reload:
-        rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+        rows, moves, versions = await run_in_db(_rows_and_versions, artifact_id)
     else:
-        rows = await run_in_db(comments.list_for_artifact, artifact_id)
-    moved = {row["id"] for row in rows if live.moves.later(held, row["id"])}
+        rows, moves = await run_in_db(comments.list_with_moves, artifact_id)
+    moved = {identifier for identifier, count in live.moves.items() if count > moves.get(identifier, 0)}
+    for identifier, count in moves.items():
+        if count > live.moves.get(identifier, 0):
+            live.forget_range(identifier)
+            live.moves[identifier] = count
     if reload:
         # These frames draw the cards, so a detached comment gets a nearby place for its
         # card. A list response leaves the stored offsets alone; that is what an agent reads.

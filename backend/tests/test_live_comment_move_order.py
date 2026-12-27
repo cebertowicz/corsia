@@ -3,10 +3,11 @@ import asyncio
 
 import pytest
 
-from doceditor import comment_state_updates, comments, live_comments
+from doceditor import comment_state_updates, comments, live_comments, live_publisher, live_runtime
 from doceditor.live_lane import Operation
-from doceditor.live_moves import CommentMoves
 from doceditor.live_publication_record import Publication, WriteActor
+from doceditor.live_runtime import LiveDocuments
+from doceditor.live_store import LiveStore
 from infra import app_loop
 from infra.database import get_db, write_transaction
 from tests.test_document_live_file_tools import opened
@@ -33,10 +34,13 @@ class Page:
 
     async def tell_comments(self):
         self.publish()
-        async def published():
-            while await asyncio.to_thread(self.entry.live.store.next_publication):
+        await self.published()
+
+    async def published(self):
+        async def drained():
+            while await asyncio.to_thread(self.entry.publisher.store.next_publication):
                 await asyncio.sleep(0.01)
-        await asyncio.wait_for(published(), 5)
+        await asyncio.wait_for(drained(), 5)
 
     def stored(self):
         return tuple(self.scope["db"].execute(
@@ -47,11 +51,12 @@ class Page:
 async def page(ownership_scope, tmp_path, monkeypatch):
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     app_loop.capture(asyncio.get_running_loop())
+    opened_page = Page(ownership_scope, manager, entry)
     try:
         await commented(ownership_scope, entry)
-        yield Page(ownership_scope, manager, entry)
+        yield opened_page
     finally:
-        await manager.close()
+        await opened_page.manager.close()
         app_loop.clear()
 
 
@@ -167,17 +172,19 @@ async def test_two_moves_that_arrive_in_the_wrong_order_end_at_the_later_one(pag
     assert place(await listed(page.scope, page.entry)) == ("a b", 0, 3)
 
 
-@pytest.mark.asyncio
-async def test_a_move_that_rolled_back_leaves_the_comment_followed_as_before(page):
+def rolled_back_move(page, fields):
     db = get_db()
     try:
         with pytest.raises(RuntimeError), write_transaction(db, scope="patch_agent_comment") as connection:
-            comment_state_updates.update_comment(
-                connection, "moved", {"anchor_text": "eco", "from_off": 5, "to_off": 8},
-                actor_thread_id=page.scope["owner"])
+            comment_state_updates.update_comment(connection, "moved", fields, actor_thread_id=page.scope["owner"])
             raise RuntimeError("the call failed after the move")
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_rolled_back_leaves_the_comment_followed_as_before(page):
+    rolled_back_move(page, {"anchor_text": "eco", "from_off": 5, "to_off": 8})
     typing(page.entry, 6, insert="XX")  # only the tracked range knows "seXXcond" is the same words
     assert place(await listed(page.scope, page.entry)) == ("seXXcond", 4, 12)
     await page.save()
@@ -190,7 +197,7 @@ async def test_a_rolled_back_move_does_not_hide_the_real_one_before_it(page):
     typing(page.entry, 0, insert="NEW ")
     await page.save()
     await move(page.scope, "eco", 9, 12)
-    page.entry.live.moves.trying({"id": "moved", "anchor_text": "a b", "from_off": 4, "to_off": 7})
+    rolled_back_move(page, {"anchor_text": "a b", "from_off": 4, "to_off": 7})
     await page.tell_comments()
     assert page.stored() == ("eco", 9, 12)
 
@@ -209,13 +216,75 @@ async def test_a_save_still_owed_from_an_earlier_opening_does_not_undo_the_move(
     assert place(await listed(page.scope, page.entry)) == ("eco", 9, 12)
 
 
-def test_a_move_after_a_restart_is_later_than_any_a_save_recorded_before_it():
-    row = {"id": "c", "snapshot_id": 1, "from_off": 0, "to_off": 1, "anchor_text": "a"}
-    before, after = CommentMoves(), CommentMoves()
-    before.follow("c", max(before.trying(row) for _ in range(3)))
-    after.landed("c", after.trying(row))
-    assert after.later(before.held(), "c")
-    assert not CommentMoves().later(before.held(), "c")
+async def restarted(page, monkeypatch):
+    """The app stops with the last save still owed to the comments, and comes back with nothing in memory."""
+    entry, manager = page.entry, page.manager
+    entry.publisher.stop()
+    await manager.close()
+    page.manager = LiveDocuments(manager.root, workspace=page.scope["workspace"], db_path=manager.db_path)
+    monkeypatch.setattr(live_runtime, "_manager", page.manager)
+    return entry.artifact_id, entry.live.path, entry.live.store.path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "after"])
+async def test_a_move_either_side_of_a_restart_outlives_a_save_owed_from_before_it(page, monkeypatch, when):
+    typing(page.entry, 0, insert="NEW ")
+    await page.save()
+    if when == "before":
+        await move(page.scope, "eco", 9, 12)
+    artifact_id, path, state = await restarted(page, monkeypatch)
+    if when == "after":
+        await move(page.scope, "eco", 9, 12)  # the document is closed now
+    store = LiveStore(state)
+    owed = store.next_publication()
+    assert owed is not None and owed.publication.ranges == {"moved": [8, 14]}  # taken before the move
+    live_publisher.publish_one(store, owed)
+    assert page.stored() == ("eco", 9, 12)
+    page.entry = await page.manager.open(artifact_id, path)
+    assert place(await listed(page.scope, page.entry)) == ("eco", 9, 12)
+    typing(page.entry, 0, insert="MORE ")
+    await page.save()
+    await page.published()
+    assert page.stored() == ("eco", 14, 17)
+
+
+@pytest.mark.asyncio
+async def test_a_move_on_the_closed_document_outlives_a_save_still_owed(page):
+    typing(page.entry, 0, insert="NEW ")
+    await page.save()
+    await page.manager.evict(page.entry.artifact_id, page.entry, can_evict=lambda: True)
+    await move(page.scope, "eco", 9, 12)
+    await page.tell_comments()
+    assert page.stored() == ("eco", 9, 12)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reload", [True, False])
+async def test_a_page_opened_before_the_move_is_followed_is_given_the_new_place(page, held_back, reload):
+    await move(page.scope, "eco", 5, 8)
+    answer = await live_comments.positions(page.entry, page.entry.artifact_id, reload=reload)
+    assert answer["ranges"] == [{"id": "moved", "from_off": 5, "to_off": 8}]
+    typing(page.entry, 0, insert="NEW ")
+    await held_back.pop()  # nothing is left to follow, and the place already followed is kept
+    assert page.entry.live.ranges["moved"] == (9, 12)
+    await page.save()
+    await page.tell_comments()
+    assert page.stored() == ("eco", 9, 12)
+
+
+@pytest.mark.asyncio
+async def test_only_a_move_is_counted_and_the_count_is_not_shown(page):
+    def count():
+        return page.scope["db"].execute("SELECT anchor_moves FROM doc_comments WHERE id='moved'").fetchone()[0]
+    typing(page.entry, 0, insert="NEW ")
+    await page.save()
+    await page.tell_comments()
+    await DocCommentUpdateTool().execute("moved", _thread_id=page.scope["owner"], body="other words")
+    assert page.stored() == ("second", 8, 14) and count() == 0
+    answer = await move(page.scope, "eco", 9, 12)
+    assert count() == 1
+    assert "anchor_moves" not in {*answer, *await listed(page.scope, page.entry)}
 
 
 def test_a_saved_record_names_moves_only_when_a_range_shows_one():

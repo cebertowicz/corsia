@@ -8,7 +8,6 @@ import logging
 
 from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor
 from doceditor.feedback_edit_discard import discard_new_edit_item
-from doceditor.live_moves import CommentMoves
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
 from doceditor.live_failure_budget import FailureBudget
@@ -28,16 +27,10 @@ _STAMP = "live_publication"
 PUBLICATION_ATTEMPTS = 3
 
 
-def _unplaced_sources(db, artifact_id: str, before: str, after: str,
-                      moved_since: Callable[[dict], bool]) -> tuple[dict[str, tuple], set[str]]:
-    """Capture anchor state and find sources whose text does not survive publication.
-
-    A comment moved since the save took its places is left out, so this publication leaves its row as the move
-    stored it, and the next save places it.
-    """
-    rows = [row for row in map(dict, db.execute(
-        'SELECT * FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,)))
-        if not moved_since(row)]
+def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[dict[str, tuple], set[str]]:
+    """Capture anchor state and find sources whose text does not survive publication."""
+    rows = [dict(row) for row in db.execute(
+        'SELECT * FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,))]
     versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in rows if row.get('snapshot_id') is not None))
     versions[-1] = before
     candidates = []
@@ -77,7 +70,7 @@ def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
             != (row.get("from_off"), row.get("to_off"))}
 
 
-def publish_one(store: LiveStore, row: OwedPublication, *, db=None, moves: CommentMoves | None = None,
+def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
                 stopped: Callable[[], bool] = lambda: False) -> None:
     """Commit registration, exact owner events and stamp before deleting evidence."""
     if stopped():
@@ -86,8 +79,7 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None, moves: Comme
     try:
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
-                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
-                             moves=moves or CommentMoves())
+                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -96,12 +88,11 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None, moves: Comme
 
 
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db, moves: CommentMoves) -> None:
+                         stamp: dict | None, db) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
 
     With a store stamp, a row this store already published is skipped. With
-    none (a damaged store's one save), the registration always runs. ``moves``
-    knows the comments moved since ``publication`` took their places.
+    none (a damaged store's one save), the registration always runs.
     """
     path = publication.target_path()
     shared = publication.shared_target()
@@ -115,10 +106,7 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
-    def moved_since(row: dict) -> bool:
-        return moves.later(publication.moves, row["id"], row)
-    expected, unplaced = _unplaced_sources(
-        db, artifact['id'], before.decode('utf-8'), text, moved_since) if artifact else ({}, set())
+    expected, unplaced = _unplaced_sources(db, artifact['id'], before.decode('utf-8'), text) if artifact else ({}, set())
     positions = comment_anchoring.prepare_positions(artifact["id"], text, db,
                                                     ranges=publication.ranges) if artifact else []
     authority = publication.authority()
@@ -136,10 +124,13 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 actor_thread_id=publication.actor,
                 metadata={"last_written_sha256": result_hash, **({_STAMP: stamp} if stamp else {})},
             )
-            current_rows = {row[0]: tuple(row[1:]) for row in db.execute(
-                f"SELECT id, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
+            # A comment moved after this save took its places keeps the place the move gave it, and the next
+            # save places it. Read under this transaction's write lock, so no move can land before the writes.
+            shown = publication.moves or {}
+            current_rows = {row[0]: tuple(row[2:]) for row in db.execute(
+                f"SELECT id, anchor_moves, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
                 'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact['id'],),
-            )}
+            ) if row[1] <= shown.get(row[0], 0)}
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
             preserved = unplaced & eligible
             comment_snapshots.adopt_legacy(db, artifact["id"], before.decode("utf-8"), eligible=eligible)
@@ -178,7 +169,6 @@ class DocumentPublisher:
 
     def __init__(self, store: LiveStore):
         self.store = store
-        self.moves = CommentMoves()
         self.task: asyncio.Task | None = None
         self.retry: asyncio.TimerHandle | None = None
         self.delay = 1.0
@@ -244,7 +234,7 @@ class DocumentPublisher:
                     return
                 if self.closed:
                     return
-                await asyncio.to_thread(publish_one, self.store, row, moves=self.moves, stopped=lambda: self.closed)
+                await asyncio.to_thread(publish_one, self.store, row, stopped=lambda: self.closed)
                 if self.closed:
                     return
                 self._signal()

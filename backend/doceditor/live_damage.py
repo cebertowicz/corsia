@@ -113,13 +113,13 @@ class DamageSave:
         if publication is None:
             publication = Publication(actor.thread_id, actor.origin, actor.description, prior.state,
                                       Publication.decision_for(path, None))
-        held = self.entry.live.moves.held()
-        return replace(publication, ranges=dict(self.entry.live.ranges), moves=held)
+        return replace(publication, ranges=dict(self.entry.live.ranges), moves=dict(self.entry.live.moves))
 
-    def _register(self, publication: Publication, text: str, result_hash: str) -> None:
+    @staticmethod
+    def _register(publication: Publication, text: str, result_hash: str) -> None:
         db = get_db()
         try:
-            register_publication(publication, text, result_hash, stamp=None, db=db, moves=self.entry.live.moves)
+            register_publication(publication, text, result_hash, stamp=None, db=db)
         finally:
             db.close()
 

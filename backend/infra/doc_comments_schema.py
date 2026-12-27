@@ -97,9 +97,12 @@ DOC_COMMENTS_SCHEMA_SQL = """
         closed_by_agreement INTEGER NOT NULL DEFAULT 0,
         -- The document text these offsets count from (doceditor.comment_snapshots).
         -- NULL for comments written before snapshots were kept, which are placed as before.
+        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id),
+        -- How many times someone moved this comment to other words. A save or a page that took the
+        -- comment's place before the last of them never puts it back (doceditor.live_publisher).
         -- Kept last, because an upgrade appends it here and a fresh schema and a migrated
         -- database are compared column by column in order.
-        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id)
+        anchor_moves INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_doc_comments_artifact
         ON doc_comments(artifact_id, created_at);
