@@ -5,7 +5,7 @@ import { beginChatReplyAttentionRead, setChatReplyAttention } from '$lib/stores/
 import type { CommentReplyItem } from '$lib/api/attentionQueue';
 import { on } from '$lib/ws';
 import { apiFetch } from '$lib/api/request';
-import { adoptPageComments } from '$lib/chatCommentTypes';
+import { adoptPageComments, type ChatComment } from '$lib/chatCommentTypes';
 import { itemRows } from '$lib/commentSource';
 
 /**
@@ -23,6 +23,18 @@ export function adoptCommentThreads(threadId: string, fresh: Message[]): void {
 		const next = row.thread_id === threadId ? byId.get(row.id) : undefined;
 		return next ? { ...row, chat_comments: adoptPageComments(row.chat_comments ?? undefined, next.chat_comments ?? []) ?? [] } : row;
 	}));
+}
+
+/** The words each unread agent answer in `fresh` landed on, for the answers not among `shown`: the replies to announce. */
+export function newReplyQuotes(shown: ChatComment[], fresh: { chat_comments?: ChatComment[] | null }[]): string[] {
+	const existing = new Set(shown.flatMap(comment => comment.answers.filter(answer => answer.author_kind === 'agent').map(answer => `${comment.id}:${answer.assistant_message_id}:${answer.cid}`)));
+	const quotes: string[] = [];
+	for (const row of fresh) for (const comment of row.chat_comments ?? []) for (const answer of comment.answers) {
+		if (answer.author_kind !== 'agent' || !answer.unread) continue;
+		const key = `${comment.id}:${answer.assistant_message_id}:${answer.cid}`;
+		if (!existing.has(key)) { existing.add(key); quotes.push(comment.quote); }
+	}
+	return quotes;
 }
 
 /** Ask the server what landed on a comment, then refresh only the rows it names as touched. */
@@ -67,15 +79,7 @@ export function watchChatCommentThreads(pageSize: number, announce: (quote: stri
 			const targetIds = [...new Set([...knownTargets.map(row => row.id), ...namedTargets])];
 			const targetRows = await read(threadId, targetIds);
 			if (current !== generation || get(activeThreadId) !== threadId) return;
-			if (!comments.length) {
-				const existing = new Set(rows.flatMap(row =>
-					(row.chat_comments ?? []).flatMap(comment => comment.answers.filter(answer => answer.author_kind === 'agent').map(answer => `${comment.id}:${answer.assistant_message_id}:${answer.cid}`))));
-				for (const row of targetRows.rows) for (const comment of row.chat_comments ?? []) for (const answer of comment.answers) {
-					if (answer.author_kind !== 'agent' || !answer.unread) continue;
-					const key = `${comment.id}:${answer.assistant_message_id}:${answer.cid}`;
-					if (!existing.has(key)) { existing.add(key); announce(comment.quote); }
-				}
-			}
+			if (!comments.length) for (const quote of newReplyQuotes(rows.flatMap(row => row.chat_comments ?? []), targetRows.rows)) announce(quote);
 			adoptCommentThreads(threadId, [...answers.rows, ...targetRows.rows]);
 			const replies = targetRows.replies ?? answers.replies;
 			if (replies !== null) setChatReplyAttention(threadId, replies, sequence);

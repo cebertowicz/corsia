@@ -40,6 +40,11 @@ let threads: Record<string, ChatComment[]> = {};
 let closed: Record<string, unknown> = {};
 let posts: Record<string, any>[] = [], reads: Record<string, any>[] = [];
 let queueReads = 0, threadReads = 0, viewedPosts = 0;
+/** How the next threads reads go: refused with this body, or held open until released. */
+let refuse: { status: number; body: unknown } | null = null, hold: Promise<void> | null = null;
+let signals: (AbortSignal | undefined)[] = [];
+/** How the one-item read is refused, if it is. */
+let itemFailure: { status: number; body: unknown } | null = null;
 
 const respond = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body }) as Response;
 function comment(item: string, quote: string, text: string, over: Partial<ChatComment> = {}): ChatComment {
@@ -95,7 +100,7 @@ async function submit() { document.querySelector<HTMLButtonElement>('[role="dial
 beforeEach(() => {
 	host = document.createElement('div'); document.body.append(host);
 	served = activityFrameItems(); notes = []; threads = {}; closed = {}; posts = []; reads = [];
-	queueReads = 0; threadReads = 0; viewedPosts = 0;
+	queueReads = 0; threadReads = 0; viewedPosts = 0; refuse = null; hold = null; signals = []; itemFailure = null;
 	heard.clear(); mutate.mockReset(); answerDecision.mockReset(); follow.mockReset(); follow.mockReturnValue(() => {});
 	connectionState.set('connected');
 	vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
@@ -107,7 +112,9 @@ beforeEach(() => {
 		const url = String(input), sent = init?.body ? JSON.parse(String(init.body)) : {};
 		if (url.includes('/api/attention/queue')) { queueReads += 1; return respond(200, activityQueueBody(served, notes)); }
 		if (url.includes('/chat-comment-threads')) {
-			threadReads += 1;
+			threadReads += 1; signals.push(init?.signal ?? undefined);
+			if (hold) await hold;
+			if (refuse) return respond(refuse.status, refuse.body);
 			return respond(200, { messages: sent.message_ids.map((id: string) => ({ id, thread_id: url.split('/')[3], chat_comments: threads[id] ?? [] })), chat_reply_items: [] });
 		}
 		if (url.endsWith('/chat-comments')) {
@@ -119,6 +126,7 @@ beforeEach(() => {
 		if (url.endsWith('/viewed')) { viewedPosts += 1; return respond(200, {}); }
 		if (url.includes('/notifications/read')) { reads.push(sent); notes = []; return respond(200, { read: 1 }); }
 		const key = /\/api\/attention\/items\/(.+)$/.exec(url)?.[1];
+		if (key && itemFailure) return respond(itemFailure.status, itemFailure.body);
 		if (key && closed[decodeURIComponent(key)]) return respond(200, closed[decodeURIComponent(key)]);
 		return respond(404, {});
 	}));
@@ -182,27 +190,106 @@ describe('hearing about an answer', () => {
 		expect(highlight()?.textContent).toBe('Apple ID');
 	}
 
-	it.each([['thread_updates_changed', { thread_ids: [SOURCE] }], ['turn_complete', { thread_id: SOURCE }]])('%s from its agent shows it on the words and on the row', async (event, frame) => {
+	const landed = { thread_id: SOURCE, target_seqs: [], target_items: [TASK] };
+	const queuedComment = (over: Partial<ChatComment> = {}) => { threads[TASK] = [comment(TASK, 'Apple ID', text(), { delivery_state: 'queued', ...over })]; };
+
+	it('a notice naming the item shows it on the words and on the row', async () => {
 		await openWithComment();
 		threads[TASK] = [{ ...threads[TASK][0], answers: answered() }];
 		change(TASK, (item) => ({ ...item, detail: { ...item.detail, unread_replies: 1 } as ActivityQueueItem['detail'] }));
-		await tell(event, frame);
+		await tell('chat_comments_changed', landed);
 		expect(highlight()?.hasAttribute('data-unread')).toBe(true);
 		expect(row(TASK)?.textContent).toContain('1 unread reply');
 	});
 
-	it('an update from an agent with no listed item reads nothing again', async () => {
-		await open(TASK);
+	it('its agent’s updates and finished turns read nothing again while no comment here is queued', async () => {
+		await openWithComment();
 		const before = [queueReads, threadReads];
-		await tell('thread_updates_changed', { thread_ids: ['thread-elsewhere'] });
-		await tell('turn_complete', { thread_id: 'thread-elsewhere' });
+		await tell('thread_updates_changed', { thread_ids: [SOURCE] });
+		await tell('turn_complete', { thread_id: SOURCE });
 		expect([queueReads, threadReads]).toEqual(before);
+	});
+
+	it('an answer on another item of the same agent leaves this one’s threads alone', async () => {
+		await openWithComment();
+		const before = threadReads;
+		await tell('chat_comments_changed', { ...landed, target_items: ['task:another'] });
+		expect(threadReads).toBe(before);
+	});
+
+	it('an answer on an item that has closed brings its row at once', async () => {
+		await open(TASK);
+		const key = 'replies:task:closed-one';
+		notes = [activityItem({
+			key, kind: 'replies', title: 'Book the hall', source: activitySource('Packaging & Onboarding', SOURCE), external_id: key,
+			detail: { item: 'task:closed-one', unread: 1, latest_answer_id: 'answer-9', agents: ['Packaging & Onboarding'] },
+		})];
+		await tell('chat_comments_changed', { ...landed, target_items: ['task:closed-one'] });
+		expect(buttonNamed('Notifications, 1')).toBeDefined();
+	});
+
+	it.each(['comment', 'reply'])('a queued %s held when its agent’s turn ends says when it sends', async (what) => {
+		await open(TASK);
+		const held = { delivery_state: 'queued', delivery_error: null, delivering_reason: null } as const;
+		const reply = [{ author_kind: 'user', user_message_id: 'input-2', cid: 'c2.1', text: 'And the code?', unread: false, created_at: '2026-11-24T04:40:00Z', ...held }] as unknown as ChatComment['answers'];
+		if (what === 'comment') queuedComment(); else queuedComment({ delivery_state: 'delivered', answers: reply });
+		await tell('chat_comments_changed', landed);
+		const before = threadReads;
+		await tell('turn_complete', { thread_id: 'thread-elsewhere' });
+		expect(threadReads).toBe(before);
+		// The hold: still queued, with the server's proof that nothing was sent and what it waits on.
+		const hold_ = { delivery_error: 'account_signed_out', write_outcome: 'proved_no_write' } as const;
+		if (what === 'comment') queuedComment(hold_);
+		else threads[TASK] = [{ ...threads[TASK][0], answers: [{ ...reply[0], ...hold_ }] as unknown as ChatComment['answers'] }];
+		await tell('turn_complete', { thread_id: SOURCE });
+		expect(threadReads).toBe(before + 1);
+		highlight()!.click(); await settle();
+		expect(document.querySelector('[role="dialog"]')?.innerHTML).toContain(`This ${what} sends when the account is available.`);
+	});
+
+	it('changes during a read become one more read after it, a queued comment’s turn end among them', async () => {
+		await open(TASK);
+		queuedComment();
+		await tell('chat_comments_changed', landed);
+		let release = () => {};
+		hold = new Promise<void>((resolve) => { release = resolve; });
+		const before = threadReads;
+		await tell('chat_comments_changed', landed);
+		await tell('turn_complete', { thread_id: SOURCE });
+		await tell('chat_comments_changed', landed);
+		expect(threadReads).toBe(before + 1);
+		hold = null; release(); await settle();
+		expect(threadReads).toBe(before + 2);
+	});
+
+	it('leaving the item cancels the read still open', async () => {
+		await open(TASK);
+		hold = new Promise<void>(() => {});
+		await tell('chat_comments_changed', landed);
+		const open_ = signals.at(-1);
+		expect(open_?.aborted).toBe(false);
+		row(DECISION)!.querySelector<HTMLButtonElement>('[data-activity-row]')!.click(); await settle();
+		expect(open_?.aborted).toBe(true);
+	});
+
+	it('tells screen readers of a new answer in chat’s words, once, and not what was there when it opened', async () => {
+		const said = () => [...pane().querySelectorAll('.reply-announcements > div')].map((node) => node.textContent);
+		await openWithComment();
+		threads[TASK] = [{ ...threads[TASK][0], answers: answered() }];
+		await tell('chat_comments_changed', landed);
+		expect(said()).toEqual(['New reply on “Apple ID”']);
+		await tell('chat_comments_changed', landed);
+		expect(said()).toEqual(['New reply on “Apple ID”']);
+		row(DECISION)!.querySelector<HTMLButtonElement>('[data-activity-row]')!.click(); await settle();
+		row(TASK)!.querySelector<HTMLButtonElement>('[data-activity-row]')!.click(); await settle();
+		expect(highlight()?.hasAttribute('data-unread')).toBe(true);
+		expect(said()).toEqual([]);
 	});
 
 	it('opening the answer marks it read and reads the list again', async () => {
 		await openWithComment();
 		threads[TASK] = [{ ...threads[TASK][0], answers: answered() }];
-		await tell('turn_complete', { thread_id: SOURCE });
+		await tell('chat_comments_changed', landed);
 		const before = queueReads;
 		highlight()!.click(); await settle(); await settle();
 		expect(viewedPosts).toBe(1);
@@ -237,6 +324,40 @@ describe('hearing about an answer', () => {
 		await settle();
 		expect(document.getSelection()!.toString()).toBe('The bank answers today.');
 		chat.remove();
+	});
+});
+
+describe('threads that can’t be read', () => {
+	const line = () => [...pane().querySelectorAll('[role="status"]')].find((node) => node.textContent?.includes('load comments'));
+	const LINE = 'Couldn’t load comments. Check the connection and retry.';
+	beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
+
+	it('says so under the text with the server’s reference, until Retry succeeds', async () => {
+		refuse = { status: 500, body: { detail: 'secret detail', reference: 'K7M2QX' } };
+		await open(TASK);
+		expect(line()?.textContent).toContain(LINE);
+		expect(line()?.textContent).toContain('Reference: K7M2QX');
+		expect(pane().textContent).not.toContain('secret detail');
+		expect(body().compareDocumentPosition(line()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		// It is not among the words that can be commented on.
+		expect(body().contains(line()!)).toBe(false);
+		refuse = null; threads[TASK] = [comment(TASK, 'Apple ID', body().textContent!)];
+		buttonNamed('Retry')!.click(); await settle();
+		expect(line()).toBeUndefined();
+		expect(highlight()?.textContent).toBe('Apple ID');
+	});
+
+	it('a failed re-read keeps the threads on screen and still says so', async () => {
+		await open(TASK);
+		threads[TASK] = [comment(TASK, 'Apple ID', body().textContent!)];
+		await tell('chat_comments_changed', { thread_id: SOURCE, target_items: [TASK] });
+		refuse = { status: 503, body: null };
+		await tell('connected');
+		expect(line()?.textContent).toContain(LINE);
+		expect(line()?.textContent).not.toContain('Reference');
+		expect(highlight()?.textContent).toBe('Apple ID');
+		refuse = null; await tell('connected');
+		expect(line()).toBeUndefined();
 	});
 });
 
@@ -300,9 +421,15 @@ describe('an unsent comment when the item closes', () => {
 		if (!stays) { expect(openKey()).not.toBe(row(TASK)?.id ?? 'left'); expect(body()?.textContent ?? '').not.toContain('Apple ID'); return; }
 		expect(box()?.value).toBe(text);
 		expect(body().textContent).toContain('Apple ID');
-		for (const close of ['Done', 'Won’t do']) expect(buttonNamed(close)?.disabled).toBe(true);
+		const over = () => {
+			for (const close of ['Done', 'Won’t do']) expect(buttonNamed(close)).toBeUndefined();
+			expect(pane().querySelector('[data-ask-card]')).toBeNull();
+			expect(pane().textContent).toContain('No longer waiting on you.');
+		};
+		over();
 		await submit();
 		expect(posts[0].comment).toMatchObject({ item: TASK, note: text });
+		over();
 	});
 
 	it.each([[true], [false]])('answering the decision with a comment half written (%s) keeps it, else moves on', async (half) => {
@@ -312,8 +439,32 @@ describe('an unsent comment when the item closes', () => {
 		answerDecision.mockImplementation(async () => { gone(DECISION); return { status: 'ok' }; });
 		buttonNamed('Answer')!.click(); await settle(); await settle();
 		expect(answerDecision).toHaveBeenCalledTimes(1);
-		if (half) { expect(box()?.value).toBe('And if one objects?'); expect(buttonNamed('Answer')?.disabled).toBe(true); }
-		else expect(pane().textContent).not.toContain('without their review');
+		if (!half) { expect(pane().textContent).not.toContain('without their review'); return; }
+		expect(box()?.value).toBe('And if one objects?');
+		const chosen = pane().querySelector('input[value="ship"]')!.closest('label')!.querySelector('b')!.textContent;
+		const receipt = () => {
+			expect(pane().querySelector('[data-ask-card]')?.getAttribute('aria-label')).toBe('Decision answered');
+			expect(pane().querySelector('[data-ask-card]')?.textContent).toContain(`Answered: ${chosen}.`);
+			expect(pane().textContent).not.toContain('Waiting for your answer');
+			expect(buttonNamed('Answer')).toBeUndefined();
+		};
+		receipt();
+		await submit();
+		expect(posts[0].comment).toMatchObject({ item: DECISION, note: 'And if one objects?' });
+		receipt();
+	});
+
+	it('a pick-any decision’s receipt names everything picked', async () => {
+		change(DECISION, (item) => ({ ...item, detail: { ...item.detail, pick: 'any', recommendation: [] } as ActivityQueueItem['detail'] }));
+		await open(DECISION);
+		await write('without their review', 'And if one objects?');
+		const picks = [...pane().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+		for (const pick of picks) { pick.click(); await settle(); }
+		answerDecision.mockImplementation(async () => { gone(DECISION); return { status: 'ok' }; });
+		buttonNamed('Answer')!.click(); await settle(); await settle();
+		const labels = picks.map((pick) => pick.closest('label')!.querySelector('b')!.textContent);
+		expect(labels.length).toBeGreaterThan(1);
+		expect(pane().querySelector('[data-ask-card]')?.textContent).toContain(`Answered: ${labels.join(', ')}.`);
 	});
 });
 
@@ -367,6 +518,25 @@ describe('a closed item with an unread answer', () => {
 		notes = []; await tell('connected');
 		expect(row(key)?.textContent).toContain('All replies read');
 		expect(body().textContent).toContain(words);
+	});
+
+	it('a failed read shows the server’s reference, and Retry opens it', async () => {
+		itemFailure = { status: 500, body: { detail: 'secret detail', reference: 'K7M2QX' } };
+		await open(key);
+		expect(pane().textContent).toContain('This task couldn’t load. Try again.');
+		expect(pane().textContent).toContain('Reference: K7M2QX');
+		expect(pane().textContent).not.toContain('secret detail');
+		itemFailure = null;
+		buttonNamed('Retry')!.click(); await settle();
+		expect(body().textContent).toContain(words);
+	});
+
+	it('says when its threads can’t be read', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		refuse = { status: 500, body: { reference: 'K7M2QX' } };
+		await open(key);
+		expect(pane().textContent).toContain('Couldn’t load comments. Check the connection and retry.');
+		expect(pane().textContent).toContain('Reference: K7M2QX');
 	});
 
 	it('says so plainly when it is no longer there', async () => {

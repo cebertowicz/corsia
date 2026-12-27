@@ -6,9 +6,12 @@
 	import { updateRestarting } from '$lib/update/store';
 	import ChatCommentSelection from '$lib/components/ChatCommentSelection.svelte';
 	import ChatCommentThreads from '$lib/components/ChatCommentThreads.svelte';
+	import ReplyAnnouncements from '$lib/components/ReplyAnnouncements.svelte';
+	import { Button } from '$lib/components/ui';
+	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import { chatCommentPlacement } from '$lib/components/chatCommentPlacement.svelte';
 	import { postChatComment } from '$lib/components/composerSend';
-	import { showItemThreads } from './itemThreads';
+	import { showItemThreads, type ThreadsFailure } from './itemThreads';
 
 	/**
 	 * A task's or a decision's own words, which the person comments on as they do on a chat message: the same button, box
@@ -27,9 +30,14 @@
 
 	const [key, chat] = untrack(() => [item, threadId]);
 	let row = $state<HTMLElement>();
+	let failure = $state.raw<ThreadsFailure | null>(null);
+	let announcements = $state<ReplyAnnouncements>();
+	let readThreads = () => {};
 	if (chat) {
 		provideComments(itemComments({ item: key, root: () => row?.closest<HTMLElement>('[data-notice-scroll]') ?? null, onRead: () => onRead() }));
-		onDestroy(showItemThreads(key, chat));
+		const threads = showItemThreads(key, chat, { onFailure: (found) => { failure = found; }, onReply: (quote) => announcements?.announce(quote) });
+		readThreads = threads.read;
+		onDestroy(threads.stop);
 	}
 	const unplaced = $derived(chatCommentPlacement.unplacedIds(key));
 	const detached = $derived(($itemRows.find((entry) => entry.id === key)?.chat_comments ?? []).filter((comment) => unplaced.includes(comment.id)));
@@ -40,8 +48,15 @@
 	<div data-comment-row data-message-id={key} bind:this={row}>
 		<div data-comment-body>{@render children()}</div>
 		{#if detached.length}<ChatCommentThreads messageId={key} threadId={chat} comments={detached} detached />{/if}
+		{#if failure}<div class="threads-failed" role="status"><div>Couldn’t load comments. Check the connection and retry.<ErrorReference reference={failure.reference} /></div><Button size="sm" onclick={() => readThreads()}>Retry</Button></div>{/if}
 	</div>
+	<ReplyAnnouncements bind:this={announcements} />
 	<ChatCommentSelection threadId={chat} onSendReply={send} />
 {:else}
 	{@render children()}
 {/if}
+
+<style>
+	/* As a document says it: Retry on its own row under the sentence, so it never touches the end of a wrapped line. */
+	.threads-failed { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin: var(--space-3) 0 0; color: var(--text-secondary); font-size: var(--text-footnote); }
+</style>

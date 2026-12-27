@@ -187,6 +187,18 @@ describe('SubagentConversationLeaf', () => {
 		visibility.mockRestore();
 	});
 
+	it('reloads for a comment on its own messages, not for one on a task or a decision', async () => {
+		component = mount(SubagentConversationLeaf, { target: host, props: { threadId: 'child-comments' } });
+		flushSync();
+		await vi.waitFor(() => expect(historyCalls(fetch)).toBe(1));
+		const notice = wsMocks.listeners.get('chat_comments_changed')!;
+		notice({ thread_id: 'child-comments', target_seqs: [], target_items: ['task:sign'] });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(historyCalls(fetch)).toBe(1);
+		notice({ thread_id: 'child-comments', target_seqs: [4], target_items: ['task:sign'] });
+		await vi.waitFor(() => expect(historyCalls(fetch)).toBe(2));
+	});
+
 	it('keeps unmarked rows visible when a terminal refresh fails', async () => {
 		activeThreadId.set('parent-thread');
 		const history = vi.fn()
