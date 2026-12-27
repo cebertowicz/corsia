@@ -92,7 +92,7 @@ def test_node_link_provenance_framing_counts_and_idempotency(isolated_db):
     db = get_db()
     try:
         seed_thread(db, "owner")
-        seed_thread(db, "author", title="Product Experience")
+        seed_thread(db, "author", title="Picture Exhibition")
         artifact_id = seed_document(db, "owner", name="DRAFT-PRD.md")
         add_comment(db, artifact_id)
         add_comment(db, artifact_id, replacement="replacement text")
@@ -101,7 +101,7 @@ def test_node_link_provenance_framing_counts_and_idempotency(isolated_db):
         delivered = batches(db)[0]
         node = service.get_node(delivered["delivered_node_id"], db=db)
 
-        assert node.title == "Product Experi… left 1 comment and 1 suggestion on DRAFT-PRD"
+        assert node.title == "Picture Exhibi… left 1 comment and 1 suggestion on DRAFT-PRD"
         assert len(node.title) == service.MAX_NODE_TITLE
         assert node.description.startswith(AGENT_FRAMING)
         assert "Comment " in node.description and "Suggested replacement: replacement text" in node.description

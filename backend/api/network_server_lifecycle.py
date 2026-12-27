@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
 from pydantic import BaseModel
 
+from infra.auth import is_person_session, require_user
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
 from infra.product_events import emit_product_event
@@ -16,6 +19,22 @@ from llm.providers import for_provider
 
 router = APIRouter(tags=["network-servers"])
 log = logging.getLogger(__name__)
+
+
+def _require_person_for(refused: tuple[str, str] | None, user: dict, server_id: str) -> None:
+    """Refuse an agent's write of a setting that is the signed-in person's, and log the attempt without its value.
+
+    The name comes from the caller, so the log quotes and escapes it and the header percent-encodes it.
+    ``corsia_api`` drops an error's body and shows an agent this header instead.
+    """
+    if refused is None or is_person_session(user):
+        return
+    name, reason = refused
+    logger.warning(
+        "model server setting refused: server={!r} name={!r} token_kind={} thread={}",
+        server_id, name, user.get("token_kind") or "unknown", user.get("thread_id") or "none",
+    )
+    raise HTTPException(403, detail=reason, headers={"X-Corsia-Agent-Remedy": quote(reason)})
 
 
 def _remember_managed_choice(server: dict, running: bool) -> None:
@@ -144,14 +163,17 @@ async def read_daemon_model_download(server_id: str, task_id: str):
 
 
 @router.put("/{server_id}/settings")
-async def update_daemon_settings(server_id: str, body: dict):
+async def update_daemon_settings(server_id: str, body: dict, user: dict = Depends(require_user)):
     """Change server-wide settings (flat JSON); read them back with GET settings.
 
     Only CORSIA's managed server. Change a server-wide setting only while it has no active
     requests (read it first). A cache change unloads every loaded model before oMLX answers
     (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
     request. A 504 means oMLX got the change but did not answer: read the settings back
-    before sending it again. Keys, tokens, passwords, host and port are refused.
+    before sending it again. Keys, tokens, passwords, host, port, TLS and oMLX's sign-in
+    switches are refused. An agent can turn the cache on or off and size it, and change request,
+    memory and sampling settings; a refusal lists the names. Every other setting is the
+    person's to change, the cache folder included.
     """
     server = await _managed_server(server_id)
     if not body:
@@ -159,6 +181,7 @@ async def update_daemon_settings(server_id: str, body: dict):
     module = for_provider(server["provider"])
     if (reason := module.refused_setting(body)) is not None:
         raise HTTPException(400, detail=reason)
+    _require_person_for(module.person_only_setting(body), user, server_id)
     result = await module.save_global_settings({"server_id": server_id}, body)
     emit_product_event(
         "model", "agent_settings", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
@@ -206,7 +229,7 @@ async def get_daemon_model_settings(server_id: str, model_id: str):
 
 @router.put("/{server_id}/models/{model_id:path}/settings")
 async def update_daemon_model_settings(
-    server_id: str, model_id: str, body: dict,
+    server_id: str, model_id: str, body: dict, user: dict = Depends(require_user),
 ):
     server = await run_in_db(nd.get_server, server_id)
     if not server:
@@ -215,6 +238,7 @@ async def update_daemon_model_settings(
         raise HTTPException(400, detail="Body must be a non-empty JSON object")
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
+    _require_person_for(provider_module.person_only_model_setting(body), user, server_id)
     result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)
