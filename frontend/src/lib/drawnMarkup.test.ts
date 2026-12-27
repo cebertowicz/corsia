@@ -20,19 +20,26 @@ const ADDRESS = 'http://127.0.0.1:9/x';
 
 describe('drawn text: tags', () => {
 	it.each([
-		['style', 'before\n\n<style>p{color:red}</style>\n\nafter', 'style', ['before', 'after']],
 		['form', `<form action="${ADDRESS}">Name <input type="password" name="p"><button>Send</button></form>`, 'form, input, button', ['Name', 'Send']],
-		['video', `a <video src="${ADDRESS}" autoplay></video> b`, 'video', ['a', 'b']],
-		['audio', `a <audio src="${ADDRESS}" controls></audio> b`, 'audio', ['a', 'b']],
 		['dialog', '<dialog open>Words</dialog>', 'dialog', ['Words']],
 		['select', '<select><option>One</option></select>', 'select, option', ['One']],
 		['textarea', '<textarea>Words</textarea>', 'textarea', ['Words']],
-		['math', 'a <math><mi>x</mi></math> b', 'math, mi', ['a', 'b']],
 		['section', '<section>Words</section>', 'section', ['Words']],
 	])('has no %s, and keeps the text around and inside it', (_tag, text, selector, words) => {
 		const root = drawn(text);
 		expect(root.querySelector(selector)).toBeNull();
 		for (const word of words) expect(root.textContent).toContain(word);
+	});
+
+	it.each([
+		['style', 'before <style>p{color:red}</style> after', 'style'],
+		['video', `before <video src="${ADDRESS}" autoplay>inside</video> after`, 'video'],
+		['audio', `before <audio src="${ADDRESS}" controls>inside</audio> after`, 'audio'],
+		['math', 'before <math><mi>x</mi></math> after', 'math, mi'],
+	])('has no %s and nothing that was inside it, and keeps the text around it', (_tag, text, selector) => {
+		const root = drawn(text);
+		expect(root.querySelector(selector)).toBeNull();
+		expect(root.textContent?.trim()).toBe('before  after');
 	});
 
 	it('has a picture only as a plain img', () => {
