@@ -71,6 +71,17 @@ def _authorize_switch(thread_id: str, sender_id: str, user_id: str):
         db.close()
 
 
+def _eligible_model(thread_id: str, model: str, account_id: str | None) -> str:
+    """Return the ready catalog id the switch uses, or answer as ``delegate_set_model`` does."""
+    from llm.delegation_model import eligible_delegation_model
+
+    # Read on the account the target thread runs on, or the one it is moving to.
+    selected, refusal = eligible_delegation_model(model, thread_id=thread_id, account_id=account_id)
+    if refusal or selected is None:
+        raise HTTPException(422, refusal or f"model {model!r} cannot be selected.")
+    return selected
+
+
 def _pending_response(thread_id: str, model: str, checkpoint_override, result):
     from infra.model_switch_types import SwitchRequest
 
@@ -132,6 +143,7 @@ async def set_thread_model(thread_id: str, token: str, body: dict):
         )
     if authorization == "not_found":
         raise HTTPException(404, "Thread not found")
+    new_model = await run_in_db(_eligible_model, thread_id, new_model, body.get("account_id"))
     try:
         result = await switch_model(
             thread_id,

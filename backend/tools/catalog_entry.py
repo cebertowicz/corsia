@@ -46,6 +46,8 @@ class ToolCatalogEntry:
     ``tools_load`` index and reached through ``tools_load``/``tool_call``.
     An ``account_bound`` tool is only counted in its pack's index line: it
     serves a connected account, so naming it costs everyone else tokens.
+    The index is the same for every caller on purpose: a tool only one role
+    may use is listed to all, and refuses any other caller itself.
     """
 
     category: ToolCategory
