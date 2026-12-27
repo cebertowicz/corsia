@@ -132,11 +132,34 @@ def test_a_finished_copy_being_refreshed_to_a_new_index_is_kept(monkeypatch, mod
     assert all((folder / shard).exists() for shard in SHARDS)
 
 
+def test_a_finished_copy_in_a_folder_chosen_mid_download_is_kept(monkeypatch, models, tmp_path):
+    """What this download wrote goes, from the folder it was judged in."""
+    finished = _write(tmp_path / "second" / MODEL.repository, *SHARDS)
+    current = models
+
+    async def download_dir(_server_id):
+        return current
+
+    def begin_then_choose_another_folder():
+        nonlocal current
+        _write(models / MODEL.repository, SHARDS[0])
+        current = tmp_path / "second"
+
+    monkeypatch.setattr(local_setup_download, "download_dir", download_dir)
+    _stop(monkeypatch, delete_files=True, on_start=begin_then_choose_another_folder)
+    assert all((finished / shard).exists() for shard in SHARDS)
+    assert not (models / MODEL.repository).exists()
+
+
 @pytest.mark.parametrize("names, index, whole", [
     ((), False, False),
     ((SHARDS[0],), False, False),
     ((SHARDS[0],), True, False),
     (SHARDS, True, True),
+    (SHARDS, False, True),  # oMLX loads every part and never needs the index
+    (("model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors"), False, False),
+    (("model-00001-of-00001.safetensors",), True, True),  # an index that names other parts
+    (("model.safetensors",), True, True),
     (("model.safetensors",), False, True),
     (("model-Q4.gguf",), False, True),
 ])
@@ -146,11 +169,18 @@ def test_what_counts_as_a_whole_model(tmp_path, names, index, whole):
 
 
 def test_a_restart_keeps_the_note_and_an_older_record_never_allows_a_delete(models):
-    for noted, kept in ((True, True), (False, False), (None, False)):
+    for noted, kept in ((str(models), str(models)), ("", ""), (None, "")):
         operation = local_setup_operation.Operation.for_model(MODEL, "setup", "task-1")
-        local_setup_operation.write(replace(operation, own_download=noted))
+        local_setup_operation.write(replace(operation, delete_from=noted))
         local_setup._record_model(MODEL)
-        assert local_setup_operation.read().own_download is kept
+        assert local_setup_operation.read().delete_from == kept
+
+
+def test_a_note_about_one_model_says_nothing_about_another(models):
+    operation = local_setup_operation.Operation.for_model(MODEL, "setup", "task-1")
+    local_setup_operation.write(replace(operation, delete_from=str(models)))
+    local_setup._record_model(LocalModel("someone/another-model", 1_000, 262_144))
+    assert local_setup_operation.read().delete_from is None
 
 
 def test_a_folder_whose_weights_cannot_be_read_is_kept(monkeypatch, models):

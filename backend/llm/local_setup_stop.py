@@ -19,14 +19,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from infra.failure_reference import new_reference
-from llm import local_setup_download, local_setup_operation
+from llm import local_setup_operation
 
 log = logging.getLogger(__name__)
 
 WRITER_WAIT_SECONDS = 30.0
 STAYS_GONE_SECONDS = 1.0
 POLL_SECONDS = 0.25
-_NUMBERED_PART = re.compile(r"-\d+-of-\d+\.safetensors$")
+_NUMBERED_PART = re.compile(r"-(\d+)-of-(\d+)\.safetensors$")
 
 
 def _own_folder(model_dir: Path | None, repository: str) -> Path | None:
@@ -43,35 +43,43 @@ def _own_folder(model_dir: Path | None, repository: str) -> Path | None:
 def _holds_whole_model(folder: Path) -> bool:
     """Whether a model someone could be using is already here; True when that can't be told.
 
-    Read from the files, not their size: an older copy can be smaller than the download.
+    Read from the files, not their size: an older copy can be smaller than the download. The index
+    alone can't say no: oMLX loads the weight files that are there, whatever the index names.
     """
     try:
         names = {path.name for path in folder.iterdir()}
         index = folder / "model.safetensors.index.json"
         if index.name in names:
-            return set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()) <= names
+            named = json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()
+            if all((folder / name).is_file() for name in named):
+                return True
     except FileNotFoundError:
         return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         log.warning("couldn't tell whether %s holds a whole model", folder, exc_info=True)
         return True
-    # Without an index, numbered parts are a download that had just begun; any other weight file is a model.
-    weights = [name for name in names if name.endswith((".safetensors", ".gguf"))]
-    return any(not _NUMBERED_PART.search(name) for name in weights)
+    parts: dict[tuple[str, int], set[int]] = {}
+    for name in names:
+        if numbered := _NUMBERED_PART.search(name):
+            parts.setdefault((name[:numbered.start()], int(numbered[2])), set()).add(int(numbered[1]))
+        elif name.endswith((".safetensors", ".gguf")):
+            return True
+    return any(len(present) >= total for (_, total), present in parts.items())
 
 
 async def note_own_download(model_dir: Path | None, repository: str) -> None:
-    """Before a download is requested, record whether its folder is free to delete if the person stops.
+    """Before a download is requested, record where its files may be deleted if the person stops.
 
     It can't be judged at the stop: a refresh of someone's finished copy can bring a new index
-    before the files it names, and that copy then looks unfinished.
+    before the files it names, and that copy then looks unfinished. The person can also point oMLX
+    at another model folder meanwhile, one that already holds this model.
     """
     operation = local_setup_operation.read()
-    if operation is None or operation.repository != repository or operation.own_download is not None:
+    if operation is None or operation.repository != repository or operation.delete_from is not None:
         return
     folder = _own_folder(model_dir, repository)
     own = folder is not None and not await asyncio.to_thread(_holds_whole_model, folder)
-    local_setup_operation.write(replace(operation, own_download=own))
+    local_setup_operation.write(replace(operation, delete_from=str(model_dir) if own else ""))
 
 
 def _being_written(folder: Path) -> bool:
@@ -104,17 +112,17 @@ def _remove_unless_written(folder: Path) -> None:
         log.info("couldn't remove %s yet: %s", folder, error)
 
 
-async def delete_stopped_download(server_id: str) -> None:
+async def delete_stopped_download() -> None:
     """Remove the folder a stopped download wrote. The stop has already happened, so a failure is only logged."""
     operation = local_setup_operation.read()
     repository = operation.repository if operation else None
     if operation is None or repository is None:
         return  # it stopped before a model was picked
-    if operation.own_download is not True:
+    if not operation.delete_from:
         log.info("kept %s after a stop: a model may have been there before the download", repository)
         return
     try:
-        folder = _own_folder(await local_setup_download.download_dir(server_id), repository)
+        folder = _own_folder(Path(operation.delete_from), repository)
         if folder is None:
             log.warning("kept the files of stopped download %s: its folder isn't certain", repository)
             return

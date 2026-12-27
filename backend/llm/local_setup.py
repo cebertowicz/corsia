@@ -81,9 +81,11 @@ def _record_model(model: LocalModel) -> None:
     """Persist the pick before any request to download it."""
     operation = local_setup_operation.read()
     picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
-    if operation is not None:  # one already requested without the note can't be judged now
-        own = False if operation.task_id and operation.own_download is None else operation.own_download
-        picked = replace(picked, flight_id=operation.flight_id, own_download=own)
+    if operation is not None:
+        picked = replace(picked, flight_id=operation.flight_id)
+        if operation.repository == model.repository:  # one already requested without the note can't be judged now
+            unjudged = operation.task_id and operation.delete_from is None
+            picked = replace(picked, delete_from="" if unjudged else operation.delete_from)
     local_setup_operation.write(picked)
     _flight.model = model
 
@@ -361,8 +363,8 @@ def _stopped_following(model: LocalModel | None, events: list[str]) -> dict:
 async def end_stopped_flight() -> None:
     """End a cancelled setup flight. It keeps the operation until the files are gone, so no new download can start there."""
     try:
-        if _flight.delete_files and _flight.server_id and not _flight.downloaded:
-            await local_setup_stop.delete_stopped_download(_flight.server_id)
+        if _flight.delete_files and not _flight.downloaded:
+            await local_setup_stop.delete_stopped_download()
     finally:
         _release_operation_lock()
 
