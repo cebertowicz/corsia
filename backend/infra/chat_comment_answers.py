@@ -138,7 +138,10 @@ def chat_not_drawn_sql(column: str = "metadata") -> str:
 
 
 def saved_answer_fields(db: sqlite3.Connection, thread_id: str, message_ids: list[str]) -> dict[str, dict]:
-    """The chat text saved for each answering message, and the cids its comment threads show."""
+    """The chat text saved for each answering message, and the cids chat's own comment threads show.
+
+    An answer on a task or a decision shows with that item, not in chat, so its cid is left out.
+    """
     fields = {
         message_id: {
             "chat_answer_cids": [], "chat_visible_content": content, **({"chat_drawn": False} if not drawn else {}),
@@ -153,7 +156,8 @@ def saved_answer_fields(db: sqlite3.Connection, thread_id: str, message_ids: lis
     if fields:
         for message_id, cid in db.execute(
             f"SELECT a.assistant_message_id,a.cid {SHOWN_ANSWERS_FROM} "
-            "WHERE a.thread_id=? AND a.assistant_message_id IN (SELECT value FROM json_each(?))",
+            "WHERE a.thread_id=? AND a.assistant_message_id IN (SELECT value FROM json_each(?)) "
+            f"AND NOT {item_target_sql('c.target_message_id')}",
             (thread_id, json.dumps(list(fields))),
         ):
             fields[message_id]["chat_answer_cids"].append(cid)
@@ -242,6 +246,9 @@ def place_answers(
                 "UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.chat_drawn',json('false')) WHERE id=?",
                 (message_id,),
             )
+        from infra.item_comment_replies import announce_answers
+
+        announce_answers(db, thread_id, message_id)
 
 
 def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:

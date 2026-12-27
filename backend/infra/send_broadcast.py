@@ -249,6 +249,11 @@ def chat_comments_changed_payload(thread_id: str, rows: list[InputBroadcastRow])
     ]
     seqs = sorted({comment["seq"] for comment in comments if isinstance(comment.get("seq"), int)})
     items = sorted({comment["item"] for comment in comments if is_item_key(comment.get("item"))})
+    return comment_targets_changed(thread_id, seqs, items)
+
+
+def comment_targets_changed(thread_id: str, seqs: list[int], items: list[str]) -> dict:
+    """The notice naming what has changed comments: messages by seq, tasks and decisions by Activity key."""
     return {"type": "chat_comments_changed", "thread_id": thread_id, "target_seqs": seqs,
             **({"target_items": items} if items else {})}
 

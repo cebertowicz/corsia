@@ -1,4 +1,4 @@
-"""Unread answers to the person's comments on tasks and decisions: the count, and marking them read.
+"""Answers to the person's comments on tasks and decisions: announcing them, the unread count, and marking them read.
 
 An item is named by its Activity key, which is also what its comments are indexed under
 (``chat_comment_ids.is_item_key``).
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from infra.auth import owns_thread
 from infra.chat_comment_answers import UNREAD_FROM, UNREAD_WHERE
-from infra.chat_comment_ids import ITEM_PREFIXES
+from infra.chat_comment_ids import ITEM_PREFIXES, item_target_sql
 
 
 @dataclass(slots=True)
@@ -27,9 +27,10 @@ class ItemReplies:
 def unread_sql() -> str:
     """Every unread answer on an item, newest first. Binds the person's id twice.
 
-    It starts from the comments made on items, found through ``idx_chat_comments_target``: each chat
-    that holds a comment, then the two ranges its item keys fall in. So its cost follows the person's
-    comments on items, never all answers or all chats, and it reads nothing when there are none.
+    It finds the comments made on items through ``idx_chat_comments_target``, which starts with the chat:
+    it steps through every chat that holds any chat comment, anyone's, and looks up the two ranges its
+    item keys fall in. So its cost follows the number of commented chats plus the comments on items,
+    never all answers or all chats, and those steps are taken even when no comment is on an item.
     """
     ranges = ",".join(f"('{prefix}','{prefix[:-1]};')" for prefix in ITEM_PREFIXES)  # ';' follows ':'
     return f"""WITH RECURSIVE commented(thread_id) AS (
@@ -48,6 +49,27 @@ def unread_sql() -> str:
      WHERE (a.thread_id,a.user_message_id,a.cid) IN (SELECT thread_id,user_message_id,cid FROM on_items)
        AND {UNREAD_WHERE}
      ORDER BY a.answered_at DESC,a.assistant_message_id DESC"""
+
+
+def announce_answers(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:
+    """Name the items this saved step answered to their owner, once it has committed.
+
+    It goes to every page the person has open: Activity lists items without following their agents' chats.
+    """
+    rows = db.execute(
+        "SELECT DISTINCT c.target_message_id,t.user_id FROM chat_comment_answers a "
+        "JOIN chat_comments c ON c.thread_id=a.thread_id AND c.user_message_id=a.user_message_id AND c.cid=a.cid "
+        "JOIN threads t ON t.id=a.thread_id "
+        f"WHERE a.assistant_message_id=? AND a.thread_id=? AND {item_target_sql('c.target_message_id')} ORDER BY 1",
+        (message_id, thread_id),
+    ).fetchall()
+    if not rows:
+        return
+    from infra import state, write_effects
+    from infra.send_broadcast import comment_targets_changed
+
+    user_id, notice = str(rows[0][1]), comment_targets_changed(thread_id, [], [str(row[0]) for row in rows])
+    write_effects.after_commit(db, lambda: state.broadcast_to_user(user_id, notice))
 
 
 def unread_replies(db: sqlite3.Connection, user_id: str) -> dict[str, ItemReplies]:
