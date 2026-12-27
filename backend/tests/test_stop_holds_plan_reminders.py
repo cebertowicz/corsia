@@ -27,12 +27,14 @@ REMINDER, WATCHDOG = "plan.liveness_wake", "plan.watchdog_wake"
 
 
 @pytest.fixture
-def working(isolated_db):
+def working(isolated_db, monkeypatch):
     """An agent mid-Turn on its own active task, with its reminder armed."""
     from automation import plan_liveness
     from infra.database import get_db
     from plans import admission, service
 
+    # Another file's Stop can end with its test's loop and leave its mark in this process.
+    monkeypatch.setattr(stop_causes, "_USER_STOPS", set())
     db = get_db()
     identity = _seed_thread(db)
     plan = service.ensure_plan("thread", SID, db=db)
@@ -217,7 +219,7 @@ async def test_a_stop_of_a_turn_that_finishes_first_changes_nothing(working, mon
 
     assert receipt.outcome == "already_terminal"
     assert _turn(working.db) == ending
-    assert stop_causes._USER_STOPS == set()
+    assert working.identity.turn_id not in stop_causes._USER_STOPS
     assert (await _wakes(working.db, minutes=(61,)))[0] == [REMINDER, WATCHDOG]
 
 
@@ -231,7 +233,7 @@ async def test_a_stop_of_a_turn_that_has_already_ended_leaves_no_mark(working):
     receipt = await ws._do_stop(USER, SID, None, None, working.identity.turn_id)
 
     assert receipt.outcome == "already_terminal"
-    assert stop_causes._USER_STOPS == set()
+    assert working.identity.turn_id not in stop_causes._USER_STOPS
     assert (await _wakes(working.db, minutes=(61,)))[0] == [REMINDER, WATCHDOG]
 
 
@@ -263,7 +265,7 @@ async def test_a_plan_limit_stop_keeps_its_own_reason_and_its_continue_input(
         (continue_message_id(working.identity.turn_id),),
     ).fetchone()
     assert cause == PLAN_LIMIT_REASON
-    assert stop_causes._USER_STOPS == set()
+    assert working.identity.turn_id not in stop_causes._USER_STOPS
 
 
 @pytest.mark.asyncio
@@ -329,7 +331,7 @@ async def test_a_stop_whose_save_fails_is_remembered_until_the_turn_ends(
     working.db.commit()
 
     assert _turn(working.db) == (ending, stored)
-    assert stop_causes._USER_STOPS == set()
+    assert working.identity.turn_id not in stop_causes._USER_STOPS
     assert (await _wakes(working.db, minutes=(61,)))[0] == wakes
 
 
