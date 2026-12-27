@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -1232,6 +1233,41 @@ class TestLoudFailure:
         assert _write_outcome(main_db, turn_id) == "accepted"
         live = rt._LIVE.get("main-1")
         assert live.session.session_id != cc_sid
+        await rt.retire("main-1")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_resume_sends_the_attached_image_again(
+        self, main_db, fake_claude_reject_resume_once, tmp_path, monkeypatch
+    ):
+        """The refused process read nothing, so the second write must carry the whole input."""
+        import subagents.cc_runtime as rt
+        from core.media_projection import ValidatedImage, ValidatedMediaProjection
+        from subagents.cc_stream import CCStreamSession
+
+        _seed_native_resume(main_db, tmp_path, monkeypatch)
+        data = b"image bytes"
+        digest = hashlib.sha256(data).hexdigest()
+        media = ValidatedMediaProjection(
+            (ValidatedImage("att-1", "image/png", data, digest, len(data)),), (digest,),
+        )
+        hold_path = tmp_path / "fake_claude_reject_resume_once.hold"
+        hold_path.touch()  # Claude refuses only once the first write is out.
+        original = CCStreamSession.feed
+        written = []
+
+        async def record(session, *args, **kwargs):
+            written.append(kwargs.get("media_projection"))
+            await original(session, *args, **kwargs)
+            hold_path.unlink(missing_ok=True)
+
+        monkeypatch.setattr(CCStreamSession, "feed", record)
+        await _feed_main(
+            "main-1", "what is in this picture", binary=fake_claude_reject_resume_once,
+            claude_dir=str(tmp_path / "claude"), broadcast=lambda sid, m: None,
+            turn_id=str(uuid.uuid4()), media_projection=media,
+        )
+
+        assert written == [media, media]
         await rt.retire("main-1")
 
     @pytest.mark.asyncio
