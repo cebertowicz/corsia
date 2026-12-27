@@ -12,7 +12,9 @@ import pytest
 from automation import plan_liveness
 from plans import admission, boundary, delegation, service
 from plans.boundary import PlanActor
-from tests.child_parent_notice_helpers import db, delegated
+from tests.child_parent_notice_helpers import (
+    begin_worker_turn, db, delegated, end_worker_turn, wakes, worker_actor,
+)
 
 __all__ = ["db"]
 
@@ -32,6 +34,11 @@ def _change(db, thread_id: str, operation: str) -> dict:
 def _wake(db, thread_id: str) -> str | None:
     row = plan_liveness.wake_for(thread_id, db)
     return None if row is None else row["status"]
+
+
+def _queued(db, thread_id: str) -> list[str]:
+    """The kinds of plan wake waiting to start this agent, oldest first."""
+    return [str(row["id"]).split(":")[1] for row in wakes(db, thread_id) if row["delivery_state"] == "queued"]
 
 
 def _return_to_judge(db):
@@ -68,6 +75,35 @@ def test_a_resume_restarts_an_agent_with_a_return_to_judge(db, paused):
     assert _wake(db, "worker") != "armed"
 
 
+@pytest.mark.parametrize("paused", ["parent", "grandparent"])
+@pytest.mark.parametrize("ended,said", [("mark_done", {"evidence": "Checked"}), ("fail", {})])
+def test_a_return_that_landed_during_the_pause_is_told_once(db, paused, ended, said):
+    """The worker's own notice says it; the resume doesn't first call the step the agent's work."""
+    service.ensure_plan("thread", "grandparent", db=db)
+    step, plan, node = delegated(db)
+    service.transition_node(node.id, "active", actor_id="worker", db=db)
+    begin_worker_turn(db)
+    boundary.mutate(
+        plan.id, ended,
+        {"node_id": node.id, "expected_revision": service.get_node(node.id, db=db).revision, **said},
+        actor=worker_actor(), provenance="tool.plans", mutation_id="end-1", db=db,
+    )
+    _change(db, paused, "pause")
+    # The running Turn takes the pause's notice before it ends; left queued, the worker would read as at work.
+    db.execute("UPDATE messages SET delivery_state='delivered' WHERE delivery_state='queued'")
+    db.execute("UPDATE active_turns SET status='completed' WHERE thread_id='worker'")
+    end_worker_turn(db)
+    db.commit()
+    assert service.get_node(step.id, db=db).state == "active"
+    _change(db, paused, "resume")
+    assert _queued(db, "parent") == []
+
+    assert delegation.harvest_ready_children(
+        db=db, drives=[], changed_plan_ids=[],
+    ) == [step.id]
+    assert _queued(db, "parent") == ["child_returned"]
+
+
 def test_a_resume_selects_a_step_whose_worker_has_nothing_left_on_it(db):
     """The step is its owner's own work again, so the resume picks it as before the pause."""
     service.ensure_plan("thread", "grandparent", db=db)
@@ -82,3 +118,6 @@ def test_a_resume_selects_a_step_whose_worker_has_nothing_left_on_it(db):
 
     assert service.ensure_plan("thread", "worker", db=db).id == plan.id
     assert admission.project(step.id, db=db)["selection"] is not None
+    # Told once, like any task of its own that a resume selects, and its wake is armed.
+    assert _queued(db, "parent") == ["work_selected"]
+    assert _wake(db, "parent") == "armed"
