@@ -35,6 +35,7 @@ from events.connectors import github_pr_quiet_unfound as unfound
 from events.connectors import github_notifications_feed as feed
 from events.connectors.github_read_budget import budget_of
 from infra.db_async import run_in_db
+from infra.queries import get_thread
 from registry import pr_lifecycle
 
 log = logging.getLogger(__name__)
@@ -214,9 +215,8 @@ async def _wake(
     expire, as for refused continuation wakes).
     """
     marker = reasons.fired_marker(reason, ci)
-    claimed, thread_row = await run_in_db(
-        rows.claim_fired, candidate.external_id, view.head, marker, candidate.thread_id)
-    if not claimed:
+    thread_row = await run_in_db(get_thread, candidate.thread_id)  # read first: no await may follow the claim
+    if not await run_in_db(rows.update_head_state, candidate.external_id, view.head, fired=marker):
         return False
     details = {
         "reason": reason, "head_sha": view.head, "conclusion": ci.conclusion or "none",

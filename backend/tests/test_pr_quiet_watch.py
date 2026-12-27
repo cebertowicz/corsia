@@ -1691,64 +1691,58 @@ def test_signed_out_gh_disables_the_sweep(gh, monkeypatch):
     assert watch.disabled_reason(gh) == "config_off"
 
 
-def test_claim_job_reads_the_thread_row_before_it_claims(monkeypatch):
-    """One pool job reads the owner chat's row, then claims; a read that raises claims nothing."""
+def _wake_for_owner_77():
+    owner = _owner(77)
+    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
+    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
+    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
+    return owner, watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+
+
+@pytest.mark.asyncio
+async def test_wake_cancelled_during_the_row_read_claims_nothing(isolated_db, monkeypatch):
+    """The owner chat's row is read before the claim, so a cancelled read leaves no marker."""
     order: list[str] = []
-    row = {"id": "owner-77"}
 
-    def record_claim(external_id, head, *, fired):
-        order.append(f"claim:{fired}")
-        return True
+    async def held_read(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        await asyncio.get_running_loop().create_future()  # never resolves
 
-    monkeypatch.setattr(rows, "update_head_state", record_claim)
-    monkeypatch.setattr("infra.queries.get_thread", lambda thread_id, db=None: order.append("read") or row)
-    assert rows.claim_fired(f"{REPO}#77", H, "ci_cancelled", "owner-77") == (True, row)
-    assert order == ["read", "claim:ci_cancelled"]
-
-    def failing_read(thread_id, db=None):
-        raise RuntimeError("database is closed")
-
-    order.clear()
-    monkeypatch.setattr("infra.queries.get_thread", failing_read)
-    with pytest.raises(RuntimeError):
-        rows.claim_fired(f"{REPO}#77", H, "ci_cancelled", "owner-77")
-    assert order == [], "a failed read still claimed the marker"
+    monkeypatch.setattr(watch, "run_in_db", held_read)
+    _, coro = _wake_for_owner_77()
+    coro.send(None)  # runs to the first pool call and suspends there
+    with pytest.raises(asyncio.CancelledError):
+        coro.throw(asyncio.CancelledError())
+    assert order == ["get_thread"], order
 
 
 @pytest.mark.asyncio
 async def test_wake_reaches_the_send_without_suspending_after_the_claim(isolated_db, monkeypatch):
     """Nothing suspends between the claim job returning and the send.
 
-    A cancellation can land only where the wake suspends. With the pool call
-    run inline, the wake is driven by hand: it must reach ``send_thread_input``
-    on that one drive, with the row the claim job read and no read of its own,
-    so the marker is never recorded with no wake sent.
+    With the pool calls run inline, the wake is driven by hand: it must reach
+    ``send_thread_input`` on that one drive, with the row it read before the
+    claim and no read inside delivery. This does not cover a caller cancelled
+    while the claim job itself is queued or running: that job still commits.
     """
-    owner = _owner(77)
     order: list[str] = []
 
     async def inline(fn, *args, **kwargs):
+        order.append(fn.__name__)
         return fn(*args, **kwargs)
-
-    def record_claim(external_id, head, *, fired):
-        order.append("claim")
-        return True
 
     async def record_send(thread_id, thread_row, content, **_kwargs):
         order.append(f"send:{thread_row['id']}")
         await asyncio.get_running_loop().create_future()  # never resolves
 
     monkeypatch.setattr(watch, "run_in_db", inline)
-    monkeypatch.setattr(rows, "update_head_state", record_claim)
+    monkeypatch.setattr(rows, "update_head_state", lambda *args, **kwargs: True)
     monkeypatch.setattr(delivery, "get_thread", lambda *args, **kwargs: order.append("delivery read"))
     monkeypatch.setattr(delivery, "send_thread_input", record_send)
 
-    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
-    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
-    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
-    coro = watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+    owner, coro = _wake_for_owner_77()
     try:
         coro.send(None)  # the synchronous drive: no loop scheduling in between
-        assert order == ["claim", f"send:{owner}"], order
+        assert order == ["get_thread", "<lambda>", f"send:{owner}"], order
     finally:
         coro.close()
