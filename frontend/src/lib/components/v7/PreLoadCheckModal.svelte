@@ -17,17 +17,11 @@
 		onConfirm, onCancel,
 	}: Props = $props();
 
-	function onKeydown(e: KeyboardEvent) {
-		if (e.key === 'Enter') onConfirm();
-	}
-
 	const overflows = $derived(afterLoadGb < safeReserveGb);
 	// Past zero the load needs more memory than is free, so "tight" would understate it.
 	const exceeds = $derived(afterLoadGb < 0);
 	const usedPct = $derived(freeGb > 0 ? Math.min(100, Math.max(0, ((freeGb - estimatedGb) / freeGb) * 100)) : 100);
 </script>
-
-<svelte:window onkeydown={onKeydown} />
 
 <Modal
 	title={exceeds ? 'Not enough memory' : 'Tight on memory'}

@@ -301,10 +301,12 @@ async def test_all_delegation_tools_refuse_limited_selector(deleg_db, monkeypatc
     from tools.delegation import DelegateCreateThreadTool
     from tools.delegation_model import DelegateSetModelTool
 
-    monkeypatch.setattr(status, "get_model_status_rows", lambda: [
-        _row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
-        _row("anthropic/claude-3-5-opus", "ready"),
-    ])
+    def rows(**_scope):
+        return [_row("anthropic/claude-3-5-sonnet", "unavailable", status_reason="usage_limited"),
+                _row("anthropic/claude-3-5-opus", "ready")]
+
+    monkeypatch.setattr(status, "get_model_status_rows", rows)
+    monkeypatch.setattr(status, "scoped_status_rows", rows)
 
     create = await DelegateCreateThreadTool().execute(
         model="anthropic/claude-3-5-sonnet", _thread_id="sender-self",

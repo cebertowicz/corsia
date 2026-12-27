@@ -1,6 +1,6 @@
 """Cold checkpoint input is counted by its writer's tokenizer family (D1).
 
-Calibration evidence: Turn & Delivery fold-floor work, D1 calibration. Claude 5
+Calibration evidence: fold-floor work, D1 calibration. Claude 5
 cold rows measured 1.281-1.663 provider tokens per o200k token; byte-level BPE
 never exceeds one token per UTF-8 byte.
 """

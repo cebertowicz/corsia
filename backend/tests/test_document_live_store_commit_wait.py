@@ -10,6 +10,7 @@ import types
 import pytest
 
 from doceditor import live_store_journal
+from doceditor.live_document import LiveDocument
 from doceditor.live_store import LiveStore
 
 
@@ -252,3 +253,43 @@ def test_connection_does_not_wait_for_commit_in_flight(tmp_path, operation):
     reader.join(10)
     assert finished, "a connection blocked behind a commit in flight"
     assert not isinstance(outcome[0], Exception), outcome[0]
+
+
+async def test_an_existing_document_opens_while_another_connection_commits(tmp_path):
+    """#5142: an open with nothing to write takes no write lock, so a slow commit elsewhere can't refuse it."""
+    path = tmp_path / "doc.md"
+    path.write_text("hello")
+    first = await LiveDocument.open(path, tmp_path / "state.sqlite")
+    store_id = first.store.store_id
+    first.close()
+    held, release = threading.Event(), threading.Event()
+    writer = threading.Thread(target=_hold_commit, args=(first.store.path, held, release))
+    writer.start()
+    try:
+        assert held.wait(5)
+        reopened = await LiveDocument.open(path, first.store.path)  # refused here after 1 s before the fix
+    finally:
+        release.set()
+        writer.join(10)
+    assert reopened.text == "hello" and reopened.store.store_id == store_id
+    reopened.close()
+
+
+@pytest.mark.parametrize("step", ["identity", "first text"])
+def test_a_rival_first_open_between_the_read_and_the_write_wins(tmp_path, monkeypatch, step):
+    """The read that finds nothing to write is only a shortcut: the write itself still checks."""
+    path = tmp_path / "state.sqlite"
+    store = LiveStore(path) if step == "first text" else None
+    transaction, rivals = LiveStore._transaction, []
+
+    def after_a_rival(self, action):
+        monkeypatch.setattr(LiveStore, "_transaction", transaction)
+        rivals.append(LiveStore(path))
+        rivals[0].initialize(b"rival", "rival hash")
+        return transaction(self, action)
+
+    monkeypatch.setattr(LiveStore, "_transaction", after_a_rival)
+    store = store or LiveStore(path)
+    store.initialize(b"mine", "my hash")
+    assert store.store_id == rivals[0].store_id
+    assert store.load_updates() == (b"rival",) and store.mirror().file_hash == "rival hash"

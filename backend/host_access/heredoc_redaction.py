@@ -7,19 +7,21 @@ line, and builds the view that shows each body as written.
 
 from __future__ import annotations
 
-from typing import Callable, Sequence
+from itertools import chain
+from typing import Callable, Iterable, Sequence
 
-from host_access.shell_credential_positions import plain_word_indices
+from host_access.shell_credential_positions import header_word_count, plain_word_indices
 from host_access.shell_view import ShellCommandRedaction, heredoc_view
 from host_access.shell_view import shell_words, split_heredocs
 
 TokenRedactor = Callable[
     [Sequence[str], "frozenset[int] | None"], ShellCommandRedaction
 ]
+_LineWords = tuple[tuple[str, ...], frozenset[int]]
 _QUOTE_MARKS = "'\"`"
 
 
-def _line_words(line: str) -> tuple[tuple[str, ...], frozenset[int]]:
+def _line_words(line: str) -> _LineWords:
     """A body line's shell words, or its whitespace words if shlex cannot split it.
 
     A body is data, so prose with an unbalanced quote (``it's``) must not
@@ -36,31 +38,61 @@ def _line_words(line: str) -> tuple[tuple[str, ...], frozenset[int]]:
     return words, plain_word_indices(line, words)
 
 
-def redact_body(
-    body: str, redact: TokenRedactor
+def _body_lines(body: str) -> Iterable[_LineWords]:
+    return map(_line_words, body.split("\n"))
+
+
+def _awaiting_value(
+    words: tuple[str, ...], plain: frozenset[int], redact: TokenRedactor
+) -> tuple[str, ...]:
+    """The header words that end ``words`` with their value still to come, if any."""
+    for start in range(max(len(words) - 2, 0), len(words)):
+        if header_word_count(words, start) == len(words) - start:
+            # Only the redactor knows: after ``-H`` such a word is the whole header, and no value follows.
+            follows = redact((*words, "next"), plain).tokens[-1] != "next"
+            return words[start:] if follows else ()
+    return ()
+
+
+def _redact_lines(
+    lines: Iterable[_LineWords | None], redact: TokenRedactor
 ) -> tuple[tuple[str, ...], ShellCommandRedaction]:
-    """Return a body's raw words and their redaction, scanned line by line."""
+    """Return the raw words of ``lines`` and their redaction, scanned line by line.
+
+    A header word can end one line with its value on the next, so it leads the next line's scan.
+    ``None`` between lines means the text before it ends there and awaits nothing.
+    """
     raw: list[str] = []
     safe: list[str] = []
     redactions = literals = 0
-    for line in body.split("\n"):
-        words, plain = _line_words(line)
-        if not words:
+    awaiting: tuple[str, ...] = ()
+    for entry in lines:
+        if entry is None:
+            awaiting = ()
             continue
-        item = redact(words, plain)
-        raw.extend(words)
-        safe.extend(item.tokens)
+        words, plain = line, _ = entry
+        if not line:
+            continue
+        lead, item = 0, redact(line, plain)
+        if awaiting and not item.literal_credentials:  # Else it is refused already, with its own value hidden.
+            lead = len(awaiting)
+            words = (*awaiting, *line)
+            plain = frozenset(index + lead for index in plain)
+            item = redact(words, plain)
+        awaiting = _awaiting_value(words, plain, redact)
+        raw.extend(line)
+        safe.extend(item.tokens[lead:])
         redactions += item.redactions
         literals += item.literal_credentials
     return tuple(raw), ShellCommandRedaction(tuple(safe), redactions, literals)
 
 
-def redacted_body(
-    body: str, redact: TokenRedactor
+def redacted_bodies(
+    bodies: Iterable[str], redact: TokenRedactor
 ) -> ShellCommandRedaction | None:
-    """Redact a body's words, or ``None`` if it cannot be."""
+    """Redact the words of ``bodies``, read in order as one text, or ``None`` if they cannot be."""
     try:
-        return redact_body(body, redact)[1]
+        return _redact_lines(chain.from_iterable(map(_body_lines, bodies)), redact)[1]
     except ValueError:
         return None
 
@@ -96,12 +128,10 @@ def verbatim_heredocs(
     shell_text, heredocs, hidden = view
     bodies = [item.body for item in heredocs]
     shell = redacted_words(shell_text, redact)
-    shown = [redacted_body(body, redact) for body in bodies]
-    clean = [item for item in shown if item is not None and not item.redactions]
-    if shell is None or len(clean) != len(shown):
+    shown = redacted_bodies(bodies, redact)
+    if shell is None or shown is None or shown.redactions:
         return redacted
-    words = [word for item in clean for word in item.tokens]
-    texts = [*shell.tokens, *words, *bodies]
+    texts = [*shell.tokens, *shown.tokens, *bodies]
     if any(value in text for value in hidden for text in texts):
         return redacted
     return ShellCommandRedaction(
@@ -132,14 +162,10 @@ def redact_split_command(
         tokens = shell_words(shell_text)
     except ValueError:
         return None
-    shell = redact(tokens, plain_word_indices(shell_text, tokens))
-    raw, safe = list(tokens), list(shell.tokens)
-    redactions, literals = shell.redactions, shell.literal_credentials
-    for heredoc in heredocs:
-        words, body = redact_body(heredoc.body, redact)
-        raw.extend(words)
-        safe.extend(body.tokens)
-        redactions += body.redactions
-        literals += body.literal_credentials
-    classified = ShellCommandRedaction(tuple(safe), redactions, literals)
+    shell: list[_LineWords | None] = [(tokens, plain_word_indices(shell_text, tokens))]
+    last_line = command.rstrip().rpartition("\n")[2]
+    if last_line.strip() != heredocs[-1].delimiter.strip():
+        shell.append(None)  # Shell text follows the bodies, so no body follows its last word.
+    bodies = chain.from_iterable(_body_lines(heredoc.body) for heredoc in heredocs)
+    raw, classified = _redact_lines(chain(shell, bodies), redact)
     return verbatim_heredocs(command, raw, classified, redact, marker)

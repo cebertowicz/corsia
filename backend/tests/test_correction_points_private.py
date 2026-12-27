@@ -111,6 +111,21 @@ def test_a_local_only_task_and_file_lose_their_names_in_an_ordinary_row(db):
     assert item["instruction_file"] == {"path": None, "name": None, "private": True}
 
 
+@pytest.mark.parametrize("folder,private", [("home", False), ("sealed", True)])
+def test_a_file_that_became_a_looping_link_is_judged_by_the_folder_the_loop_is_in(db, tmp_path, folder, private):
+    for name in ("home", "sealed"):
+        (tmp_path / "projects" / name).mkdir(parents=True, exist_ok=True)
+    loop = tmp_path / "projects" / folder / "loop.md"
+    loop.symlink_to(loop)
+    (tmp_path / "projects" / "home" / "notes.md").symlink_to(loop)
+    subject = seed.message(db, "m1", "agent")
+    seed.sort(db, subject)
+    seed.close(db, subject, outcome="instruction", instruction_file="projects/home/notes.md")
+
+    (item,) = listed(db, "sorted")["items"]
+    assert item["instruction_file"]["private"] is private
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)

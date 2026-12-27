@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import sqlite3
 import threading
 
 import pytest
@@ -25,12 +24,10 @@ def _isolated_db(tmp_path, monkeypatch):
     db_mod._thread_local = threading.local()
     db_mod._all_connections.clear()
 
-    from infra.schema import SCHEMA_SQL
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA_SQL)
-    conn.commit()
-    conn.close()
+    from tests.schema_template import new_database
+
+    # The schema comes from the process template; tests open the file through get_db.
+    new_database(db_path)
 
     yield db_path
 

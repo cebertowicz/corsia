@@ -17,7 +17,7 @@ from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_register_ops import register_for_tool
 from tools.artifact_update import apply_artifact_update
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_target import document_refusal
 from tools.artifact_tool_helpers import (
     artifact_file,
@@ -69,7 +69,7 @@ class ArtifactResolveTool(Tool):
         })
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -127,7 +127,7 @@ class ArtifactRegisterTool(Tool):
         })
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -190,7 +190,7 @@ class ArtifactUpdateTool(Tool):
         }, ["artifact_id"])
 
     async def execute(self, artifact_id: str, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -238,7 +238,7 @@ class ArtifactReconcileTool(Tool):
         })
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
@@ -294,7 +294,7 @@ class ArtifactRelocateTool(Tool):
         }, ["artifact_id", "target_path"])
 
     async def execute(self, artifact_id: str, target_path: str, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context

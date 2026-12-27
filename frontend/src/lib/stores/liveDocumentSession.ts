@@ -7,10 +7,10 @@ import type { DeviceDocument } from './deviceDocument';
 import type { DeviceRecovery } from './deviceRecovery';
 import { liveUpdateAuthor, withLiveUpdateAuthor } from './liveUpdateAuthor';
 import { decodeUpdate, encodeUpdate, type DocumentFrame, type HeldDocument, type PositionReservation } from './documentWire';
-
 import { publicFailureMessage, LiveOperationError, type BlockingFailure } from './documentFailures';
 import { DocumentFailureLedger } from './documentFailureLedger';
 import { DeviceSaveWatch } from './deviceSaveWatch';
+import { versionRecorded } from './recordedVersions';
 
 const SERVER = Symbol('server-document-update');
 type Send = (frame: Record<string, unknown>) => boolean;
@@ -188,6 +188,7 @@ export class LiveDocumentSession {
 		}
 		if (['doc_opened', 'doc_saved', 'doc_pending'].includes(frame.type)) {
 			this.pending = frame.pending === true;
+			if (frame.version_path) versionRecorded(frame.version_path);
 			this.held = frame.held ?? null;
 			if (!this.pending && this.storeError === 'Written, not stored; retry to finish saving') this.storeError = '';
 		}

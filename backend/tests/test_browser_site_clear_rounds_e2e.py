@@ -82,10 +82,11 @@ async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monk
         for _ in range(FORCED_ROUNDS):
             await _register_worker(owner, name)
             framed = await _open_framed(endpoint, server.server_port)
-            # A page opened from outside the daemon, which the daemon may take as its current page, then the clear
-            # at once, with no gap between them.
+            # A page opened from outside the daemon, which the daemon may take as its current page, then the clear.
             async with browser_cdp.CdpClient(endpoint) as browser:
                 await browser.call("Target.createTarget", url="about:blank")
+            # Read before each clear, as the product does on Linux: a grant's end asks the daemon for the browser's address.
+            endpoint = await browser_session_commands.browser_endpoint(owner, name)
             assert await browser_site_clear.clear(endpoint, site, ask_chrome=True) is True
             assert framed not in await _open_pages(endpoint)
             await owner.run(name, ("open", site), session="existing")

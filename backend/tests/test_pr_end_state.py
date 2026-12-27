@@ -173,7 +173,7 @@ class TestConnectorClassifier:
 
     @pytest.mark.parametrize("case", UNCLASSIFIED_CLOSES)
     def test_a_close_we_cannot_read_raises_instead_of_guessing(self, case):
-        """Agent Substrate's binding amendment: an unclassified close has no class."""
+        """The binding amendment: an unclassified close has no class."""
         payload, _state = BY_CASE[case]
         with pytest.raises(MalformedEventError):
             MANIFEST.classify(payload)

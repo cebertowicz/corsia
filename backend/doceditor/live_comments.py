@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from doceditor import comment_snapshots, comments, snapshot_reanchor
+from doceditor import comment_snapshots, comments, snapshot_reanchor, typed_places
 from doceditor.comment_anchoring import resolve_threads
 from infra.db_async import run_in_db
 from doceditor.live_text import clone, follow_spans, utf16_slice
@@ -62,7 +62,7 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
                if start < end and utf16_slice(now, start, end) != utf16_slice(text, *ranges[identifier])}
     if not touched:
         return None
-    rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+    rows, versions, places = await run_in_db(_rows_and_versions, artifact_id)
     # A decided suggestion is never text gone on the closed path; where it can't be placed there it keeps its stored
     # offsets, which belong to an older text. So it is not asked and follows the diff, as before.
     asked = [row for row in rows if row["id"] in touched and not row["parent_id"] and not row["review"]
@@ -70,6 +70,7 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
     if not asked:
         return None
     snapshot_reanchor.resolve_versioned(asked, text, versions=versions)
+    typed_places.stand_in(asked, places, text, versions)
     return projection, {row["id"]: ((row["from_off"], row["to_off"]) if not row.get("orphaned") else (ranges[row["id"]][0],) * 2)
                         for row in asked}
 
@@ -137,18 +138,20 @@ def settle_places(live, judgement) -> bool:
 
 
 def _rows_and_versions(artifact_id: str):
-    """Read rows and versions consistently under SQLite write admission."""
+    """Read rows, typed places and the versions of both consistently under SQLite write admission."""
     from infra.database import write_transaction
     with write_transaction(None, scope='comment_versions_read') as db:
         rows = comments.list_for_artifact(artifact_id, db=db)
-        versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in rows if row.get('snapshot_id') is not None))
-        return rows, versions
+        places = typed_places.read(db, artifact_id)
+        versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*rows, *places.values()]
+                                                    if row.get('snapshot_id') is not None))
+        return rows, versions, places
 
 
 async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
     """Resolve and capture ranges, digest and vector together without yielding."""
     if reload:
-        rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+        rows, versions, places = await run_in_db(_rows_and_versions, artifact_id)
     else:
         rows = await run_in_db(comments.list_for_artifact, artifact_id)
     live = entry.live
@@ -156,6 +159,7 @@ async def positions(entry, artifact_id: str, *, reload: bool = False) -> dict:
         # These frames draw the cards, so a detached comment gets a nearby place for its
         # card. A list response leaves the stored offsets alone; that is what an agent reads.
         snapshot_reanchor.resolve_versioned(rows, live.text, versions=versions, detached_point=True)
+        typed_places.stand_in(rows, places, live.text, versions)
     else:
         resolve_threads(rows, live.text, ranges=live.ranges)
     # A decided suggestion that lost its place keeps its last offsets, which a
