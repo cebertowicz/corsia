@@ -27,10 +27,7 @@ async def shutdown_owned_tasks(
 
     owned_tasks = [
         *((label, getattr(state, attr, None)) for label, attr in RUNTIME_LOOP_TASKS),
-        (
-            "GitHub ownership login refresh",
-            getattr(state, "_github_ownership_login_task", None),
-        ),
+        ("GitHub ownership login refresh", getattr(state, "_github_ownership_login_task", None)),
         ("local model setup", flight_task()),
         *(("stopped download delete", task) for task in delete_tasks()),
         ("local model pick", prepare_task()),
