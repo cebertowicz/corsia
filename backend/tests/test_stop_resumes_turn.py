@@ -495,16 +495,12 @@ async def test_a_first_message_refused_by_a_closing_session(
 async def test_a_shutdown_retires_a_turn_bound_while_its_frame_waits(
     thread, drained, monkeypatch,
 ):
-    """The shutdown finalizes a Turn whose frame has not fed yet (#5359).
+    """A Turn bound while the close waits for the exit is its feed's to end (#5359).
 
     The window is between the bind and the frame: the Turn is bound and active, the frame has
-    not taken ``event_lock``, and the close has already waited out the process's exit. What this
-    change delivers there is the retirement: the shutdown reads the identity again, retires the
-    live, raises nothing and writes no frame.
-
-    The input is not claimed again in this window, and #4418 covers why: the runtime's shutdown
-    settles a fenced, unwritten input before the driving task has said whether anything was
-    sent. So this asserts at most one claim, never that the input is claimed.
+    not taken ``event_lock``, and the close has already waited out the process's exit. The
+    shutdown retires the live and leaves the Turn alone. The feed then meets the closing
+    session, nothing is written, and the next startup claims the input.
 
     The hold is at the Stop boundary production passes between those two points (``cc_feed``),
     so the bind, the close and the finalize are all the real ones.
@@ -609,5 +605,7 @@ async def test_a_shutdown_retires_a_turn_bound_while_its_frame_waits(
     assert provider.stdin.written == [], f"a frame reached the process: {observed}"
     assert shutdown_error is None, f"the shutdown raised: {observed}"
     assert _LIVE.ids() == (), f"the shutdown kept the live: {observed}"
+    assert turns == [("running",)], observed
+    assert inputs == [("queued", None, None)], observed
     claimed = _claimed_by_next_startup()
-    assert len(claimed) <= 1, f"the next startup claimed the input {len(claimed)} times: {observed}"
+    assert claimed == ["first"], f"the next startup claimed {claimed}: {observed}"
