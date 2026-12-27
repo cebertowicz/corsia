@@ -13,7 +13,7 @@ from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
 from host_access.command_substitutions import CommandRedactionError
 from host_access.command_substitutions import validate_credential_expansions
 from host_access.credential_text import has_literal_key_value, redact_url_text
-from host_access.heredoc_redaction import redact_split_command, redacted_body
+from host_access.heredoc_redaction import redact_split_command, redacted_bodies
 from host_access.heredoc_redaction import verbatim_heredocs
 from host_access.shell_view import ShellCommandRedaction, descriptor_heredocs
 from host_access.shell_view import MAX_COMMAND_WORDS, shell_words
@@ -634,12 +634,11 @@ def validate_shell_command_descriptor(value: object) -> None:
     observed_markers = sum(text.count(REDACTED) for text in [*tokens, *bodies])
     if observed_markers != redactions:
         raise CommandRedactionError("command descriptor redactions are invalid")
-    for body in bodies:
-        shown = redacted_body(body, _redact_shell_tokens)
-        if shown is None or shown.redactions:
-            raise CommandRedactionError(
-                "command descriptor here-document is not redacted"
-            )
+    shown = redacted_bodies(bodies, _redact_shell_tokens)
+    if shown is None or shown.redactions:
+        raise CommandRedactionError(
+            "command descriptor here-document is not redacted"
+        )
     # Descriptor words have lost their quoting, so the quoting check in
     # short_u_is_switch cannot run; redact_shell_command already ran it.
     normalized = _redact_shell_tokens(tokens, None)

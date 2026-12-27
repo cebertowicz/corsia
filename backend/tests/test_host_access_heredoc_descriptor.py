@@ -346,6 +346,19 @@ def test_value_on_the_line_after_a_header_word_is_hidden_and_refused(command: st
         validate_shell_command_descriptor(descriptor)
 
 
+@pytest.mark.parametrize("header", ["authorization:", "authorization="])
+def test_value_in_the_next_body_stays_hidden_when_a_quote_spans_both_bodies(header: str) -> None:
+    """The quote lets the command split as shell, so its bodies reach the verbatim view."""
+    from host_access.heredoc_redaction import redacted_bodies
+    from host_access.redaction import _redact_shell_tokens, redact_shell_command
+
+    first, second = f'say "\n{header}', 'fake-hd-96 "'
+    descriptor = redact_shell_command(f"cat <<A <<B\n{first}\nA\n{second}\nB").descriptor()
+
+    assert "fake-hd-96" not in json.dumps(descriptor)
+    assert redacted_bodies([first, second], _redact_shell_tokens).redactions == 1
+
+
 @pytest.mark.parametrize("header", _HEADER_ENDINGS)
 @pytest.mark.parametrize(
     "command",

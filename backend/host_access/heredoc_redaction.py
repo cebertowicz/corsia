@@ -87,12 +87,12 @@ def _redact_lines(
     return tuple(raw), ShellCommandRedaction(tuple(safe), redactions, literals)
 
 
-def redacted_body(
-    body: str, redact: TokenRedactor
+def redacted_bodies(
+    bodies: Iterable[str], redact: TokenRedactor
 ) -> ShellCommandRedaction | None:
-    """Redact a body's words, or ``None`` if it cannot be."""
+    """Redact the words of ``bodies``, read in order as one text, or ``None`` if they cannot be."""
     try:
-        return _redact_lines(_body_lines(body), redact)[1]
+        return _redact_lines(chain.from_iterable(map(_body_lines, bodies)), redact)[1]
     except ValueError:
         return None
 
@@ -128,12 +128,10 @@ def verbatim_heredocs(
     shell_text, heredocs, hidden = view
     bodies = [item.body for item in heredocs]
     shell = redacted_words(shell_text, redact)
-    shown = [redacted_body(body, redact) for body in bodies]
-    clean = [item for item in shown if item is not None and not item.redactions]
-    if shell is None or len(clean) != len(shown):
+    shown = redacted_bodies(bodies, redact)
+    if shell is None or shown is None or shown.redactions:
         return redacted
-    words = [word for item in clean for word in item.tokens]
-    texts = [*shell.tokens, *words, *bodies]
+    texts = [*shell.tokens, *shown.tokens, *bodies]
     if any(value in text for value in hidden for text in texts):
         return redacted
     return ShellCommandRedaction(
