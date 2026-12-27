@@ -3,8 +3,8 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import DocViewerEditorSurface from '$lib/components/DocViewerEditorSurface.svelte';
-import { headerLayout } from '$lib/emailDraft';
-import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
+import { headerLayout, type EmailDraftInfo } from '$lib/emailDraft';
+import { emailDraftHeaders, noteDocumentLoad } from '$lib/stores/emailDraftHeaders';
 
 /**
  * Send now and Don't send belong to the draft they were pressed on. The pane keeps one document surface and swaps the
@@ -13,6 +13,7 @@ import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 vi.mock('$lib/api/request', () => ({ apiFetch }));
 
+const UNCONFIRMED = 'Couldn\u2019t confirm the email left. Check your Sent mail. If it isn\u2019t there, ask the agent for a new draft.';
 const TEXT_A = 'To: dana@example.com\nSubject: Re: Sign-ups\n\nEight so far.\n';
 const TEXT_B = 'To: sam@example.com\nSubject: Re: Chairs\n\nNot finished yet\n';
 const header = (text: string) => ({ text: headerLayout(text.split('\n')).text, recipients: [] });
@@ -26,6 +27,10 @@ let answer: (response: unknown) => void;
 let serverState: Record<string, string>;
 const press = (name: string) => { [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === name)!.click(); flushSync(); };
 const actions = () => apiFetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => ({ url, body: init.body ? JSON.parse(init.body) : null }));
+const bar = () => host.querySelector('.email-send-bar')!;
+const line = () => bar().querySelector('.bar-text')!.textContent!.trim();
+/** What a document load does with the draft's state it read (docViewerApplyContent). */
+const load = (id: string, state: string) => { noteDocumentLoad(id, { ...get(emailDraftHeaders)[id], state } as EmailDraftInfo); flushSync(); };
 const states = () => { const all = get(emailDraftHeaders); return { a: all.a.state, b: all.b.state }; };
 
 async function openA(onFlush: () => Promise<boolean> = async () => true) {
@@ -134,6 +139,96 @@ describe('an email draft action when another draft is opened before it finishes'
 		const bar = host.querySelector('.email-send-bar')!;
 		expect(bar.textContent).toContain(line);
 		expect(bar.textContent).not.toContain('Send now');
+	});
+
+	// A load while the send is under way reads the draft as claimed; the server opens it again when the send fails.
+	it.each([['before', true], ['after', false]])('says the email didn\u2019t leave when the send fails %s the bar read it as under way', async (_when, answeredFirst) => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		await toB();
+		load('a', 'sending');
+		if (answeredFirst) { answer(reply({ state: 'failed' })); await settle(); }
+		await toA();
+		if (!answeredFirst) {
+			expect(bar().textContent).toContain('Couldn\u2019t confirm the email left.');
+			answer(reply({ state: 'failed' }));
+			await settle();
+			expect(bar().textContent).toContain('Couldn\u2019t send. The email didn\u2019t leave, and the draft is kept.');
+			expect(bar().textContent).toContain('Retry');
+		} else expect(bar().textContent).toContain('Send now');
+		expect(states()).toEqual({ a: 'open', b: 'open' });
+	});
+
+	it('offers the send again when a load after no answer at all finds the draft open', async () => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		await toB();
+		delete serverState.a;
+		answer(reply({}, 500));
+		await settle();
+		await toA();
+		expect(bar().textContent).toContain('Couldn\u2019t confirm the email left.');
+		load('a', 'open');
+		await settle();
+		expect(bar().textContent).toContain('Couldn\u2019t send. The email didn\u2019t leave, and the draft is kept.');
+		expect(bar().textContent).toContain('Retry');
+	});
+
+	it.each([['sent', 'Sent'], ['discarded', 'Not sent. This draft is marked as not to send.']])('keeps a draft the server said is %s when an earlier send then gets no answer', async (known, shown) => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		await toB();
+		load('a', known);
+		await toA();
+		expect(line()).toBe(shown);
+		delete serverState.a;
+		answer(reply({}, 500));
+		await settle();
+		expect(states()).toEqual({ a: known, b: 'open' });
+		expect(line()).toBe(shown);
+	});
+
+	it.each([['no answer', {}, 500], ['a failure', { state: 'failed' }, 200]])('shows Sent on a bar that never left when its own send gets %s after a load read it as sent', async (_what, body, status) => {
+		await openA();
+		press('Send now');
+		await settle();
+		load('a', 'sent');
+		delete serverState.a;
+		answer(reply(body, status));
+		await settle();
+		expect(states()).toEqual({ a: 'sent', b: 'open' });
+		expect(line()).toBe('Sent');
+	});
+
+	it.each([['sent', 'failed', 'Sent'], ['failed', 'sent', 'Sent'], ['failed', 'unconfirmed', UNCONFIRMED]])('ends on what the server holds when the first of two sends answers %s and the second %s', async (first, second, shown) => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		const answerFirst = answer;
+		await toB();
+		await toA();
+		press('Send now');
+		await settle();
+		answerFirst(reply({ state: first }));
+		await settle();
+		answer(reply({ state: second }));
+		await settle();
+		expect(line()).toBe(shown);
+		expect(bar().textContent).not.toContain('Send now');
+	});
+
+	it('keeps saying Sent when a later load reads the draft as still under way', async () => {
+		await openA();
+		press('Send now');
+		await settle();
+		answer(reply({ state: 'sent' }));
+		await settle();
+		load('a', 'sending');
+		await settle();
+		expect(line()).toBe('Sent');
 	});
 
 	it('records Don\u2019t send on its own draft', async () => {
