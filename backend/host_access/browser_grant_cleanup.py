@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, Sequence
 
 from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records
 from host_access import browser_launch, browser_site_clear
@@ -240,6 +240,26 @@ async def _tabs_shown(runtime: Any, profile: str, domain: str) -> frozenset[str]
     return shown if (await asyncio.to_thread(records.frames, profile, domain))[1] else None
 
 
+class _Holder(NamedTuple):
+    """What the clear came to in one of the browsers holding the site."""
+    cleared: bool  # False too when no browser was running
+    whole: bool = False  # whether all the site's frames saved in it was known
+    closed: bool | None = None  # after a clear that failed, whether the browser was confirmed closed
+
+
+async def _clear_holder(owner: Any, runtime: Any, profile: str, domain: str, cause: str, sites: list[str],
+                        origins: tuple[str, ...], keys: tuple[str, ...]) -> _Holder:
+    tabs = partial(_tabs_shown, runtime, profile, domain) if runtime.chrome and runtime.chrome.frames else None
+    try:
+        cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys, tabs)
+        # A frame seen while it was cleared is recorded before complete, which then keeps the record.
+        return _Holder(cleared, cleared and await _frames_written(runtime, domain) and listed)
+    except Exception as exc:
+        log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
+        await _emit("clear_failed", cause)
+        return _Holder(False, closed=await _close_failed(owner, runtime, cause))
+
+
 async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> bool:
     """Clear every running holder; keep the record unless all were cleared. False keeps the fence."""
     for runtime in await _holders(owner, profile):
@@ -251,24 +271,16 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
     origins = tuple(await asyncio.to_thread(records.origins, profile, domain))
     keys, _ = await asyncio.to_thread(records.frames, profile, domain)
     await asyncio.to_thread(browser_grant_copy.drop, profile, domain)
-    known: list[bool] = []  # for each browser cleared, whether all the site's frames saved in it was
-    confirmed = True
-    holder_cleared = False
-    for runtime in await _holders(owner, profile):
-        tabs = partial(_tabs_shown, runtime, profile, domain) if runtime.chrome and runtime.chrome.frames else None
-        try:
-            cleared, listed = await _clear_runtime(owner, runtime, sites, origins, keys, tabs)
-            holder_cleared |= cleared and runtime.record.profile == profile
-            if cleared:  # A frame seen while it was cleared is recorded before complete, which then keeps the record.
-                known.append(await _frames_written(runtime, domain) and listed)
-        except Exception as exc:
-            log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
-            await _emit("clear_failed", cause)
-            confirmed = False
-            if not await _close_failed(owner, runtime, cause):
-                return False
-    if not confirmed:
-        return True  # The record stays for the next launch; every failed browser was closed.
+    holders = await _holders(owner, profile)
+    async with asyncio.TaskGroup() as group:  # side by side, so the wait inside each clear is spent once
+        tasks = [group.create_task(_clear_holder(owner, runtime, profile, domain, cause, sites, origins, keys))
+                 for runtime in holders]
+    results = [task.result() for task in tasks]
+    if failed := [result for result in results if result.closed is not None]:
+        return all(result.closed for result in failed)  # The record stays for the next launch.
+    holder_cleared = any(result.cleared and runtime.record.profile == profile
+                         for runtime, result in zip(holders, results, strict=True))
+    known = [result.whole for result in results if result.cleared]
     if not holder_cleared and browser_grant_effects.saved_profile_used():
         await _emit("deferred", cause)  # No saved-profile browser is running; its next launch clears.
         return True

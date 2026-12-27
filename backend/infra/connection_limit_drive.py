@@ -172,7 +172,7 @@ def _write_marker(
 
     return write_release(
         due.subject, due.resets_at, state, at=_now(), error=error,
-        owner_thread_id=owner_thread_id,
+        owner_thread_id=owner_thread_id, owned_only=owner_thread_id is not None,
     )
 
 
@@ -180,7 +180,8 @@ async def drive_scope_release(due: DueRelease, *, source: str = "sweep") -> Prob
     """Drive one due scope: probe it, or settle its heads once its release is exhausted.
 
     ``NoEligibleHead`` and ``Failed`` are recorded on the marker; ``Held``
-    writes nothing, because the refusal it proves records a fresh verdict.
+    writes nothing, because the refusal it proves records a fresh verdict. A
+    probe whose Turn already ended was counted by that end, so it is not again.
     """
     if due.exhausted:
         await settle_exhausted_release(due)

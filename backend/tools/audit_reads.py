@@ -68,7 +68,8 @@ _CACHE_GAPS = (
     "than on the 5-minute one: calls by gap since the previous call, their tokens and cache-hit "
     "shares. Its answer opens with how_to_read, which defines every field. Read one day at a time: "
     "at today's volume a cold full-day read can pass the 1.5-second deadline and be refused, so on "
-    "a timeout split the day into shorter windows. "
+    "a timeout split the day into shorter windows. A window that reaches back before checkpoint "
+    "install times were saved is refused with the earliest start it can answer. "
 )
 
 #: What each ``cache_gaps`` field means. It comes with that answer, where it is needed, so the
