@@ -145,6 +145,21 @@ async def test_a_browser_whose_clear_fails_leaves_the_others_clear_to_finish(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("open_still", [{"saved"}, {"copy"}, set()], ids=["saved-open", "copy-open", "both-closed"])
+async def test_agents_stay_out_until_every_browser_whose_clear_failed_is_closed(tmp_path, monkeypatch, reset_records, open_still):
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, saved, copy = _two_browsers(profile)
+    saved.leftover, copy.leftover = "saved" in open_still, "copy" in open_still
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", AsyncMock(side_effect=ConnectionError))
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert parent._close_one.await_count == 2
+    assert "example.com" in records.pending(profile)
+    assert records.fenced(profile) is bool(open_still)
+    assert sorted(outcomes(reset_records)) == ["browser_closed"] * (2 - len(open_still)) + ["clear_failed"] * 2
+
+
+@pytest.mark.asyncio
 async def test_oversized_cookie_reply_retains_record_and_fence_when_close_unconfirmed(tmp_path, monkeypatch, reset_records):
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
