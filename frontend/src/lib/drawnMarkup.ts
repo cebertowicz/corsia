@@ -3,9 +3,10 @@ import DOMPurify, { type Config } from 'dompurify';
 /**
  * What drawn text may carry: the one list behind `renderMarkdown` and `renderMentions`.
  *
- * Drawn text carries formatting. It doesn't style the page, stand in for the app's controls, take input, or load
- * anything but a plain picture. A tag that isn't listed is removed and the text inside it stays, except in the tags the
- * library drops whole (`style`, `script` and their like). An attribute that isn't listed for its tag is removed.
+ * Drawn text carries formatting, coloured labels included. It doesn't style the page, stand in for the app's controls,
+ * take input, or load anything but a plain picture. A tag that isn't listed is removed and the text inside it stays,
+ * except in the tags the library drops whole (`style`, `script` and their like). An attribute that isn't listed for its
+ * tag is removed.
  */
 
 const words = (list: string) => new Set(list.toLowerCase().split(' '));
@@ -15,13 +16,14 @@ const table = (...rows: [tags: string, attributes: string][]) =>
 	new Map(rows.flatMap(([tags, attributes]) => [...words(tags)].map((tag) => [tag, words(attributes)] as const)));
 
 const TEXT = table(
-	['p br hr h1 h2 h3 h4 h5 h6 strong b em i u s del mark sub sup kbd small blockquote ul li pre summary table thead tbody tfoot tr', ''],
+	['p br hr h1 h2 h3 h4 h5 h6 strong b em i u s del ins mark sub sup kbd small blockquote ul li dl dt dd pre summary table caption thead tbody tfoot tr', ''],
 	['ol', 'start'],
 	['details', 'open'],
 	['a', 'href title target rel'],
 	['img', 'src alt title width height'],
 	['th td', 'colspan rowspan style'],
-	['div span code', 'class'],
+	['div code', 'class'],
+	['span', 'class style'],
 	['button', 'class type aria-label'],
 	['input', 'type checked disabled'],
 );
@@ -34,8 +36,27 @@ const CLASSES: Record<string, RegExp> = {
 	button: /^copy-btn$/,
 };
 
-/** The whole of the one style there is: a table cell's alignment, as the renderer writes it. */
+/** The whole of a table cell's style: its alignment, as the renderer writes it. */
 const ALIGNMENT = /^text-align:(left|center|right)$/;
+
+/** One colour and nothing beside it. */
+const COLOUR = /^(?:[a-z]+|#[\da-f]+|(?:rgb|hsl)a?\([\d\s.,%/]+\))$/i;
+
+/** The style of a coloured label, a `span`: these declarations, each with a whole value that matches. */
+const LABEL = new Map([
+	['background', COLOUR],
+	['color', COLOUR],
+	['white-space', /^nowrap$/i],
+	['padding', /^(?:0|[0-2]px)\s+(?:0|[0-8]px)$/i],
+	['border-radius', /^(?:0|\d{1,2}px)$/i],
+]);
+
+function labelStyle(style: string): string | null {
+	return style.split(';').map((declaration) => declaration.trim()).filter((declaration) => {
+		const parts = /^([a-z-]+)\s*:\s*(.+)$/i.exec(declaration);
+		return parts !== null && LABEL.get(parts[1].toLowerCase())?.test(parts[2]);
+	}).join(';') || null;
+}
 
 const GRADIENT = 'x1 y1 x2 y2 cx cy r fx fy offset stop-color stop-opacity gradientUnits gradientTransform spreadMethod';
 
@@ -53,9 +74,11 @@ const DRAWING = table(
 	['marker clipPath', 'viewBox refX refY markerWidth markerHeight markerUnits orient preserveAspectRatio clipPathUnits id'],
 );
 
-// A drawing's values are matched against what they may be. None of these patterns takes a backslash.
+/** Parts of a drawing that go with everything inside: their shapes are never drawn by themselves. */
+const UNDRAWN = words('mask pattern symbol');
+
+// A drawing's values are matched against what they may be. None of these patterns, nor `COLOUR`, takes a backslash.
 const PLAIN = /^[a-z\d\s.,%+-]*$/i;
-const COLOUR = /^(?:[a-z]+|#[\da-f]+|(?:rgb|hsl)a?\([\d\s.,%/]+\))$/i;
 const TRANSFORM = /^(?:(?:translate|scale|rotate|skewX|skewY|matrix)\s*\([\d\s.,eE+-]+\)[\s,]*)+$/;
 const NAME = /^[\w-]+$/;
 const POINTER = /^url\(#([\w-]+)\)$/;
@@ -68,6 +91,7 @@ function mayHold(name: string, value: string): boolean {
 	if (POINTING.has(name) && POINTER.test(value)) return true;
 	if (name === 'id') return NAME.test(value);
 	if (name === 'role') return value === 'img';
+	if (name === 'aria-label') return true; // read aloud, never read as a style
 	if (name === 'transform' || name === 'gradienttransform') return TRANSFORM.test(value);
 	return (COLOURED.has(name) ? COLOUR : PLAIN).test(value);
 }
@@ -97,8 +121,15 @@ function keptValue(element: Element, name: string, value: string, inComment: boo
 	if (name === 'class') {
 		return value.split(/\s+/).filter((word) => CLASSES[tag].test(word) || (commentTag && word === 'comment-mention')).join(' ') || null;
 	}
-	if (name === 'style') return ALIGNMENT.test(value) ? value : null;
+	if (name === 'style') return tag === 'span' ? labelStyle(value) : ALIGNMENT.test(value) ? value : null;
 	return value;
+}
+
+/** Takes the style off a label that is inside a link or holds one, which would look like a button of the app's. */
+function plainLinks(root: Element) {
+	for (const span of root.querySelectorAll('span[style]')) {
+		if (span.closest('a') || span.querySelector('a')) span.removeAttribute('style');
+	}
 }
 
 let drawings = 0;
@@ -152,7 +183,9 @@ function cleaner(inComment: boolean): (html: string) => string {
 		const own = DOMPurify(window);
 		own.addHook('uponSanitizeElement', (node, data) => {
 			if (node.nodeType !== Node.ELEMENT_NODE || node.nodeName === 'BODY') return;
-			data.allowedTags[data.tagName] = mayStand(node as Element);
+			const element = node as Element;
+			if (element.namespaceURI === SVG && UNDRAWN.has(element.localName)) element.replaceChildren();
+			data.allowedTags[data.tagName] = mayStand(element);
 		});
 		own.addHook('uponSanitizeAttribute', (element, data) => {
 			const kept = keptValue(element, data.attrName, data.attrValue, inComment);
@@ -169,6 +202,7 @@ function cleaner(inComment: boolean): (html: string) => string {
 	return (html) => {
 		purifier ??= create();
 		const root = purifier.sanitize(html, { ...CONFIG, RETURN_DOM: true }) as HTMLElement;
+		plainLinks(root);
 		nameParts(root);
 		return root.innerHTML;
 	};
