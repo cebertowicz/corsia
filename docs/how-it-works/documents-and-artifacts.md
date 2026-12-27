@@ -36,7 +36,7 @@ Ownership moves in two ways:
 - **On request.** The current owner can hand an artifact to another thread, and the CORSIA agent or a project conductor can rehome or release one, each under a named authority.
 - **When the owner goes away.** When an owning thread is archived or deleted, or its agent is disabled, its durable artifacts move to another owner where the code finds one. For a shared document that is the project conductor or, when a temporary thread ends, the agent that started it, with the person as the last fallback. For any other artifact it is the nearest live thread that started this one. If there is none, ownership is released, except on delete, which drops the owner row. Ephemeral artifacts and files inside the thread's own folder are not moved.
 
-Who may change an owned document follows ownership. The owner, the owner's temporary subagents, the conductor of the scope that holds the document and its temporary subagents, and the person can edit it. Any other agent that can reach the document can only suggest a change. An agent can't find, comment on or suggest a change to the shared documents of a project it is fenced from, unless it was asked to review the document. It can still answer in some comment threads it is part of ([Agent sandbox](../security/agent-sandbox.md#projects)).
+Who may change an owned document follows ownership. The owner, the owner's temporary subagents, the conductor of the scope that holds the document and its temporary subagents, and the person can edit it. Any other agent that can reach the document can only suggest a change. An agent can't find, comment on or suggest a change to the shared documents of a project it is fenced from, unless it was asked to review the document, and then only until that review ends. The agent can still list, hand over and release the documents it owns there, and answer in some comment threads it is part of ([Agent sandbox](../security/agent-sandbox.md#projects)).
 
 ### Leaving the working set
 
@@ -120,4 +120,4 @@ flowchart LR
 | Feedback batches and delivery | `backend/doceditor/feedback_batches.py`, `backend/doceditor/feedback_delivery.py`, `backend/plans/feedback_nodes.py` |
 | Comment and artifact tables | [Documents and artifacts data model](../reference/data-model/documents-and-artifacts.md) |
 
-Checked against the code at `b33de1c7f`.
+Checked against the code at `b33de1c7f`. The sentences in Ownership on projects an agent is fenced from were checked at `fec9fb97a`.
