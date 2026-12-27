@@ -245,7 +245,15 @@ def test_loop_thread_wait_uses_the_loop_bound(pooled, monkeypatch) -> None:
 
 def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monkeypatch) -> None:
     bounds = {"impatient": 0.01, "patient": 10.0}
-    monkeypatch.setattr(write_admission, "_wait_bound", lambda: bounds[threading.current_thread().name])
+    let_impatient_go = threading.Event()
+
+    def wait_bound() -> float:
+        name = threading.current_thread().name
+        if name == "impatient":
+            let_impatient_go.wait(timeout=10)  # queued already; its bound has not started
+        return bounds[name]
+
+    monkeypatch.setattr(write_admission, "_wait_bound", wait_bound)
     holder = pooled()
     ticket = _ticket(holder)
     ready, release = threading.Event(), threading.Event()
@@ -262,14 +270,21 @@ def test_a_waiter_that_times_out_leaves_the_queue_behind_it_intact(pooled, monke
 
     impatient = threading.Thread(target=write, args=("impatient",), name="impatient")
     patient = threading.Thread(target=write, args=("patient",), name="patient")
-    impatient.start()
-    _wait_until(lambda: len(ticket._waiters) == 1)
-    patient.start()
-    impatient.join(timeout=10)
-    _wait_until(lambda: [w.scope for w in ticket._waiters] == ["patient"])
-    release.set()
-    for thread in (holding, patient):
-        thread.join(timeout=10)
+    try:
+        impatient.start()
+        _wait_until(lambda: len(ticket._waiters) == 1)
+        patient.start()
+        _wait_until(lambda: len(ticket._waiters) == 2, timeout=10)
+        assert [w.scope for w in ticket._waiters] == ["impatient", "patient"]
+        let_impatient_go.set()
+        impatient.join(timeout=10)
+        _wait_until(lambda: [w.scope for w in ticket._waiters] == ["patient"])
+    finally:
+        let_impatient_go.set()
+        release.set()
+        for thread in (holding, impatient, patient):
+            if thread.ident is not None:  # joining a thread that never started raises
+                thread.join(timeout=10)
     assert "database is locked" in outcomes["impatient"]
     assert outcomes["patient"] == "written"
     assert _rows(holder) == ["patient"]
