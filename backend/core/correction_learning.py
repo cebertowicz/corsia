@@ -94,6 +94,7 @@ def serious_proposed(db: sqlite3.Connection, thread_id: str, subject_key: str) -
 
     The scope is the corrected task: tool messages from the last person message
     before the correction through the current turn, not just the triage turn.
+    It walks every message in that stretch, so call it before a write opens.
     """
     from core.corrections_recording import CORRECTION_EVENT
     from infra.turn_provenance import TurnProvenanceError, turn_provenance
@@ -173,13 +174,14 @@ def record_triage(
     db: sqlite3.Connection, *, thread_id: str, subject_key: str, tier: object, cause: object = None,
     new_work: object = None, new_work_signal: object = None, target_file: object = None,
     serious_lowered_reason: object = None, point: object = None, went_wrong: object = None,
-    about: object = None,
+    about: object = None, proposed_serious: bool,
 ) -> dict[str, Any]:
     """Write the one immutable, receipt-backed triage fact for one point of a correction.
 
     Follows the triage in skill ``memory-placement``: a not-a-correction gets nothing
     but its tier, a Miss or Serious answers its cause, and the file it changed is
     named only when one was loaded. A Note, Miss or Serious says what went wrong.
+    ``proposed_serious`` is ``serious_proposed``'s answer, read before this write opened.
     """
     point_number = read_point(point)
     tier_value = _require(tier, TIERS, "tier")
@@ -203,7 +205,6 @@ def record_triage(
             signal = None
         target = _loaded_target(db, thread_id, target_file)
         said = read_said(db, thread_id, tier_value, went_wrong, about)
-    proposed_serious = tier_value != "not_correction" and serious_proposed(db, thread_id, subject_key)
     lowered = serious_lowered_reason.strip() if isinstance(serious_lowered_reason, str) else None
     if serious_lowered_reason is not None and not lowered:
         raise ValueError("serious_lowered_reason must state why Serious was lowered")
