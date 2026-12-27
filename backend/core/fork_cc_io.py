@@ -12,6 +12,7 @@ from core.fork_types import (
     ProviderForkRejected,
     WarmForkUnusable,
 )
+from infra.db_async import run_in_db
 from infra.provider_usage import from_anthropic, unmeasured_ledger_row
 
 _PROCESS_EXIT_TIMEOUT = 5.0
@@ -186,7 +187,9 @@ async def _exchange(
             raise WarmForkUnusable("Claude fork initial input exceeds selected context window")
     from core.fork_account import require_fork_write
 
-    require_fork_write(request)
+    await run_in_db(require_fork_write, request)
+    if cancel_event.is_set():
+        raise asyncio.CancelledError
     try:
         process.stdin.write(payload)
         await process.stdin.drain()

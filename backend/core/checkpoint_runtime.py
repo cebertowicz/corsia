@@ -154,7 +154,9 @@ async def _execute(
         if provider_request.target.harness in {'claude-code', 'codex'}:
             from core.fork_account import admit_fork
 
-            provider_request = admit_fork(provider_request)
+            provider_request = await run_in_db(admit_fork, provider_request)
+            if cancel_event.is_set():
+                raise asyncio.CancelledError
         result = await invoke_with_cold_correction(
             provider_request, cancel_event, _invoke,
         )
