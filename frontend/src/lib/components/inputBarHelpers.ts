@@ -131,6 +131,12 @@ export function insertTextAtCaret(inputEl: HTMLDivElement | undefined, text: str
 	sel.addRange(range);
 }
 
+/** Deleting everything makes a browser leave one line break, as a <br> or a newline, which keeps the placeholder away (#4890). */
+export function clearLeftoverBreak(el: HTMLElement) {
+	const held = el.textContent + '\n'.repeat(el.querySelectorAll('br').length);
+	if (held === '\n') el.replaceChildren();
+}
+
 export function placeCaretAtEnd(el: HTMLElement) {
 	el.focus();
 	const range = document.createRange();

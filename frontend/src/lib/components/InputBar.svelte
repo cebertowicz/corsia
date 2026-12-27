@@ -14,6 +14,7 @@
 	import {
 		type Attachment,
 		type SheetView,
+		clearLeftoverBreak,
 		insertTextAtCaret,
 		placeCaretAtEnd,
 		resizeInputBar,
@@ -238,6 +239,7 @@
 
 		function handleInput() {
 			if (isComposing) return;
+			if (inputEl) clearLeftoverBreak(inputEl);
 			inputText = inputEl?.textContent ?? '';
 			if (inputEl) autoResize(inputEl);
 			onTriggerWarm?.();
