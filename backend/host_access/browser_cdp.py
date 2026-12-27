@@ -328,10 +328,8 @@ async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitab
 
 
 async def page_endpoint(run: RunCommand) -> str:
-    """The one resolver of a session's shared page target, for agent commands, probes and the pane.
-
-    Every tab, then agent-browser, is asked which document it shows, twice at most: the one tab with its answer is the page.
-    """
+    """The one resolver of a session's shared page target, for agent commands, probes and the pane: every tab, then
+    agent-browser, is asked which document it shows, twice at most, and the one tab with its answer is the page."""
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
     asking: list[asyncio.Task[None]] = []
     answers: list[tuple[str, object]] = []
@@ -351,6 +349,7 @@ async def page_endpoint(run: RunCommand) -> str:
         for task in asking:
             task.cancel()
         await asyncio.gather(*asking, return_exceptions=True)
+    log.warning("browser page lookup refused: %d of %d tabs matched, %d answers from agent-browser", len(own), len(tabs), len(said - {None}))
     raise BrowserSessionError("This page couldn't be checked")
 
 

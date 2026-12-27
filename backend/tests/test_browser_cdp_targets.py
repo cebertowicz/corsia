@@ -165,20 +165,22 @@ async def test_a_question_lost_to_a_page_changing_documents_is_answered_by_the_n
 @pytest.mark.asyncio
 @pytest.mark.parametrize("last", [None, "never answers"], ids=["last-unread", "last-never-answers"])
 @pytest.mark.parametrize("said", ["https://one.test 1.5", None], ids=["no-tab-says-so", "unread"])
-async def test_another_tab_is_never_returned_for_a_page_that_cannot_be_named(monkeypatch, pages, said, last):
+async def test_another_tab_is_never_returned_for_a_page_that_cannot_be_named(monkeypatch, pages, caplog, said, last):
     _tabs(monkeypatch, other="https://one.test/", last="https://two.test/")
     pages.update(other="https://one.test 2.5", last=last)
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
         await _resolve(said)
     assert browser_cdp.CdpClient.connected == []
+    assert caplog.messages == [f"browser page lookup refused: 0 of 2 tabs matched, {int(said is not None)} answers from agent-browser"]
 
 
 @pytest.mark.asyncio
-async def test_two_tabs_that_give_the_same_answer_are_refused(monkeypatch, pages):
+async def test_two_tabs_that_give_the_same_answer_are_refused(monkeypatch, pages, caplog):
     _tabs(monkeypatch, other="https://one.test/", own="https://one.test/")
     pages.update(other="https://one.test 1.5", own="https://one.test 1.5")
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
         await _resolve("https://one.test 1.5")
+    assert caplog.messages == ["browser page lookup refused: 2 of 2 tabs matched, 1 answers from agent-browser"]
     # One of the two that can't be read the second time doesn't leave the other as the only match.
     with pytest.raises(BrowserSessionError, match="This page couldn't be checked"):
         await _resolve("https://one.test 1.5", before=lambda: pages.update(own=None))
