@@ -13,6 +13,7 @@
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
 	import { emitProductEvent } from '$lib/product_events';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import ActivityList from './ActivityList.svelte';
 	import ActivityItemPane from './ActivityItemPane.svelte';
 	import { documentDetailOf, documentOf, followerOf, keepInPlace, matchingDocumentRows, paneLine, settledArtifact, tabOf, type ActivityTab, type DecisionDraft } from './activityItems';
@@ -39,7 +40,7 @@
 		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
 		onHeaderInset?: (width: number | null) => void;
 		/** Shows an attachment pressed in one of the chat's agent tabs. */
-		onOpenLightbox?: (url: string) => void;
+		onOpenLightbox?: OpenLightbox;
 	} = $props();
 
 	let paneWidth = $state(0);

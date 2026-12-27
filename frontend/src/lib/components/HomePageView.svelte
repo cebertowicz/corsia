@@ -16,6 +16,7 @@
 	import { fetchSetupProgress } from '$lib/setupProgress';
 	import { finishSetupWindow } from '$lib/setupWindow';
 	import { setupMode } from '$lib/stores/setupMode';
+	import type { LightboxFile, OpenLightbox } from '$lib/lightbox';
 
 	let {
 		isAuthenticated,
@@ -27,8 +28,7 @@
 		systemStatus,
 		isDraggingOver,
 		paneConfig,
-		lightboxUrl = $bindable(''),
-		lightboxOpen = $bindable(false),
+		lightbox = $bindable(null),
 		deleteConfirmId,
 		onNewChat,
 		onActivity,
@@ -64,8 +64,7 @@
 		systemStatus: { memory?: any; cpu?: any; llama_server?: any };
 		isDraggingOver: boolean;
 		paneConfig: any;
-		lightboxUrl: string;
-		lightboxOpen: boolean;
+		lightbox: LightboxFile | null;
 		deleteConfirmId: string | null;
 		onNewChat: () => void;
 		onActivity: () => void;
@@ -81,7 +80,7 @@
 		onCloseMeasurement: () => void;
 		onToggleSidebar: () => void;
 		onTogglePane: () => void;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
 		onPickProject: (project: ProjectPick) => void;
 		onPickProjectAndClosePane: (project: ProjectPick) => void;
@@ -186,8 +185,7 @@
 {/if}
 
 <HomeOverlays
-	bind:lightboxUrl
-	bind:lightboxOpen
+	bind:lightbox
 	{deleteConfirmId}
 	onPickProject={onPickProject}
 	onPickConversation={onPickConversation}

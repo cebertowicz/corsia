@@ -14,6 +14,7 @@
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
 	import { connectionState } from '$lib/stores/connection';
 	import { unreadReplyCount } from '$lib/docUnread';
@@ -54,7 +55,7 @@
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
 		onKeep: () => void;
 		onOpenChat: (threadId: string) => void;
-		onOpenLightbox?: (url: string) => void;
+		onOpenLightbox?: OpenLightbox;
 	} = $props();
 
 	// Every band here, the document's own review band included, names the agent asking at rest.

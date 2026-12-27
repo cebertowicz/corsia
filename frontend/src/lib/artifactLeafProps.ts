@@ -1,5 +1,6 @@
 import type { Snippet } from 'svelte';
 import type { ArtifactTab } from '$lib/artifactTabTypes';
+import type { OpenLightbox } from '$lib/lightbox';
 
 /** The tabs a host lists in place of its leaf's own chat's, when they come from more than one chat (Activity). */
 export interface ArtifactLeafStrip {
@@ -27,5 +28,5 @@ export interface ArtifactLeafProps {
 	/** Compact only: Escape hands the canvas back to chat. */
 	escapeCloses?: boolean;
 	onEscapeClose?: () => void;
-	onOpenLightbox?: (url: string) => void;
+	onOpenLightbox?: OpenLightbox;
 }

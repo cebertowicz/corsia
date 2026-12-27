@@ -8,6 +8,7 @@ import logging
 from dataclasses import dataclass
 
 from automation.turn_end_effects import TurnEndEffects, deliver_turn_end_after
+from infra.shutdown_claims import closing_refusal, shutting_down
 from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
 
 log = logging.getLogger(__name__)
@@ -122,6 +123,10 @@ def observe_terminal_event(session, task: asyncio.Task[object | None]) -> None:
 def require_running(session) -> None:
     """Refuse a frame the exited process can no longer read."""
     if session._proc.returncode is not None:
+        if session._closing and shutting_down():
+            # This process ended it, so nothing was written and no exit is coming to wait for:
+            # the input is a cancellation, not a dead process's failure.
+            raise closing_refusal("CCStreamSession terminated before provider write")
         if session._reader_error is not None:
             raise RuntimeError(str(session._reader_error)) from session._reader_error
         raise CCProcessExitedBeforeWrite(f"feed to dead CC process (returncode={session._proc.returncode})")
@@ -138,7 +143,7 @@ async def require_frame_write(session) -> None:
 
     await run_in_db(require_session_write, session, "claude-code")
     if session._closing:
-        raise RuntimeError("CCStreamSession terminated before provider write")
+        raise closing_refusal("CCStreamSession terminated before provider write")
     require_running(session)
 
 

@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityQueueItem } from '$lib/api/activityQueue';
+import type { OpenLightbox } from '$lib/lightbox';
 import { activityDocument, activityItem, activityQueueBody, activitySource } from '$lib/__tests__/fixtures/attentionQueue';
 
 const { mobile } = vi.hoisted(() => ({
@@ -91,7 +92,7 @@ const tabs = (thread = CHAT) => get(threadWorkspaces)[thread]?.tabs ?? [];
 const artifacts = (thread = CHAT) => tabs(thread).map((tab) => tab.artifactId);
 const inFront = (thread = CHAT) => tabs(thread).find((tab) => tab.instanceId === get(threadWorkspaces)[thread]?.activeTabId);
 
-async function render(props: { projectId?: string | null; onOpenLightbox?: (url: string) => void } = {}) {
+async function render(props: { projectId?: string | null; onOpenLightbox?: OpenLightbox } = {}) {
 	component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn(), ...props } });
 	await settle();
 }
@@ -431,7 +432,7 @@ describe('Activity opens a document where its chat keeps it', () => {
 		openSubagentConversationTab(CHAT, { threadId: 'agent-1', title: 'Agent' });
 		await vi.waitFor(() => expect(pane().querySelector('.bubble-img-link')).not.toBeNull());
 		pane().querySelector<HTMLElement>('.bubble-img-link')!.click();
-		expect(onOpenLightbox).toHaveBeenCalledWith(expect.stringContaining('/api/uploads/f1'));
+		expect(onOpenLightbox).toHaveBeenCalledWith({ url: expect.stringContaining('/api/uploads/f1'), kind: 'image' });
 	});
 
 	it('marks a project chat’s changed file from the workspace’s Activity', async () => {

@@ -18,6 +18,7 @@
 	import { tabDocumentImage } from '$lib/stores/tabViewState';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { releaseDisplayedDocument, updateDocumentOpenCapability } from '$lib/ws/presence';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		threadId,
@@ -30,7 +31,7 @@
 		threadId: string | null;
 		chatPanelRef?: ChatPanel;
 		isDraggingOver: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
 		onArtifactHeaderInset?: (width: number | null) => void;
 	} = $props();
