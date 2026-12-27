@@ -135,8 +135,9 @@ function plainLinks(root: Element) {
 let drawings = 0;
 
 /**
- * Gives every name in a drawing a prefix no other drawing has, and the values that point at it the same one, so a drawing
- * uses its own parts and takes no name the app uses. A value that points at no name in its drawing is removed. This runs
+ * Gives every name in a drawing a prefix of that drawing's own, and the values that point at it the same one, so a drawing
+ * uses its own parts and takes no name the app uses. The same text drawn twice shares its names, because `renderMarkdown`
+ * keeps its result: both copies hold the same parts. A value that points at no name in its drawing is removed. This runs
  * after the cleaning, when a part defined later in the drawing is known and a part that was removed is gone.
  */
 function nameParts(root: Element) {
