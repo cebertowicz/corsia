@@ -1,6 +1,6 @@
 """Agent-facing text for a project that turned cloud models off: one source, one owner.
 
-Governance & Scopes owns this wording. Only a person can turn cloud models back on, so
+The governance owner owns this wording. Only a person can turn cloud models back on, so
 no text here tells an agent to do it.
 """
 

@@ -39,8 +39,8 @@ describe('a row’s reason and due mark', () => {
 		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem' }), TODAY, null)).toBe('Set aside by Ecosystem');
 		expect(reasonLine(row({ by: 'agent', reason: 'agent_later', note: 'Ecosystem: waits on the release' }), TODAY, null))
 			.toBe('Set aside by Ecosystem: waits on the release');
-		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.' }), TODAY, 'CORSIA Conductor'))
-			.toBe('Set aside by CORSIA Conductor: Lower than the release items.');
+		expect(reasonLine(row({ by: 'lead', reason: 'set_aside', note: 'Lower than the release items.' }), TODAY, 'Concert Curators'))
+			.toBe('Set aside by Concert Curators: Lower than the release items.');
 		expect(reasonLine(row(null), TODAY, null)).toBe('Set aside');
 	});
 	it('marks an asker’s due day once it has come, in either section, and nothing else', () => {
