@@ -12,6 +12,7 @@ from core.fork_types import (
     ProviderForkRejected,
     WarmForkUnusable,
 )
+from infra.db_async import run_in_db
 from infra.provider_usage import from_anthropic, unmeasured_ledger_row
 
 _PROCESS_EXIT_TIMEOUT = 5.0
@@ -51,6 +52,7 @@ class _ToolBoundary:
         self.process, self.context, self.cancel_event = process, context, cancel_event
         self.changed = asyncio.Event()
         self.lock = asyncio.Lock()
+        self.checking = asyncio.Lock()  # held while the account check before the input runs
         self.closed = self.truncated = False
         self.failure: str | None = None
         self.input_note = "input not sent"
@@ -186,7 +188,10 @@ async def _exchange(
             raise WarmForkUnusable("Claude fork initial input exceeds selected context window")
     from core.fork_account import require_fork_write
 
-    require_fork_write(request)
+    async with boundary.checking:
+        await run_in_db(require_fork_write, request)
+    if cancel_event.is_set():
+        raise asyncio.CancelledError
     try:
         process.stdin.write(payload)
         await process.stdin.drain()
@@ -233,6 +238,10 @@ async def communicate_fork(
     exited = asyncio.create_task(process.wait())
     try:
         await asyncio.wait({operation, stopped, exited}, return_when=asyncio.FIRST_COMPLETED)
+        if exited.done():
+            # An account check already running at the exit ends before the exit limit below starts.
+            async with boundary.checking:
+                pass
         if cancel_event.is_set():
             await _stop_process(process)
             raise asyncio.CancelledError
@@ -240,7 +249,13 @@ async def communicate_fork(
             try:
                 await asyncio.wait_for(asyncio.shield(operation), _PROCESS_EXIT_TIMEOUT)
             except TimeoutError:
-                boundary.failure = "Claude fork output drain timed out after process exit"
+                # A check the limit ran out on still ends first, so its refusal is the outcome.
+                async with boundary.checking:
+                    pass
+                if operation.done():
+                    await operation
+                else:
+                    boundary.failure = "Claude fork output drain timed out after process exit"
         elif operation.done():
             await operation
     finally:

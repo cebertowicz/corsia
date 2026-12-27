@@ -12,6 +12,7 @@ from infra.delegation_scope import (
     validate_send_target_scope,
 )
 from infra.queries import get_thread_for_user
+from infra.send_types import InboxQueuedInput
 
 
 def fetch_send_target(
@@ -100,3 +101,24 @@ def native_send_scope_error(
                 f"{role} {row.get('id')}: {gap}"
             )
     return None
+
+
+def _queued_result(thread_id: str, result: InboxQueuedInput) -> dict:
+    """Render one durable message-FIFO receipt and any admission hold."""
+    receipt = result.receipt
+    payload = {
+        "ok": True,
+        "status": "queued",
+        "queue_kind": "messages",
+        "thread_id": thread_id,
+        "duplicate": result.duplicate,
+        "queued": {
+            "message_id": receipt.message_id,
+            "queue_order": receipt.input_order,
+            "created_at": receipt.created_at,
+            "delivery_revision": receipt.delivery_revision,
+        },
+    }
+    if result.held_line is not None:
+        payload["held"] = result.held_line
+    return payload

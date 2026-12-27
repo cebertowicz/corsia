@@ -210,11 +210,15 @@ export async function deleteLocalModelDownload(repository: string): Promise<void
 	if (!response.ok) throw await localRouteError(response, "Couldn’t delete the download. Try again.");
 }
 
+/** Cancel the running local download. A failure the service logged carries its reference on the error. */
 export async function cancelLocalDownload(): Promise<{ ok: boolean; cancelled: boolean }> {
 	const response = await apiFetch('/api/providers/local/cancel', {
 		method: 'POST',
 	});
-	if (!response.ok) throw new Error(`local cancel ${response.status}`);
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw Object.assign(new Error(`local cancel ${response.status}`), { reference: typeof body?.reference === 'string' ? body.reference : undefined });
+	}
 	return response.json();
 }
 

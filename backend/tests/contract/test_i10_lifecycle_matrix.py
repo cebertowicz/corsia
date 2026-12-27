@@ -432,7 +432,6 @@ def test_every_named_scenario_has_a_driver() -> None:
     assert not missing, f"scenarios declared but never driven: {missing}"
 
 
-@pytest.mark.integration
 def test_turn_lifecycle_matrix(tmp_path) -> None:
     """Drive every cell against the isolated backend and publish the scoreboard."""
     try:

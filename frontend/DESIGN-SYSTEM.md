@@ -131,7 +131,7 @@ instance the scan can't see, is caught in review:
 
 The approved view still has members that differ from their role. They're
 recorded here so no one copies them; they're not a reason to change the
-approved look on its own. **Owner:** Product Experience. **Trigger:** each gap
+approved look on its own. **Owner:** the design system's owner. **Trigger:** each gap
 is fixed in the coherence pass of the screen that draws it (Settings is
 first), or sooner in any change that touches its component; the fix removes
 its line here.

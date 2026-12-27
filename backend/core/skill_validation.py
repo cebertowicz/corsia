@@ -348,14 +348,16 @@ def validate_skill_file(path: Path) -> SkillValidation:
             _validate(data.decode("utf-8"), bundle=True, sidecar=sidecar, problem=problem),
             raw_sha256=hashlib.sha256(data).hexdigest(), source_data=data,
         )
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        not_text = isinstance(exc, UnicodeDecodeError)
         return SkillValidation(
             ok=False,
             name=None,
             description=None,
             metadata={},
             body="",
-            errors=[f"skill file unreadable: {exc}"],
+            errors=["SKILL.md isn't saved as UTF-8 text. Save it again as UTF-8." if not_text
+                    else f"skill file unreadable: {exc}"],
         )
 
 

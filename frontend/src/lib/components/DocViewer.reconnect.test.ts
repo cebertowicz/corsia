@@ -23,7 +23,7 @@ vi.mock('$lib/stores/deviceDocument', () => ({ DeviceDocument: class {
 vi.mock('$lib/stores/deviceRecovery', () => ({ readDeviceRecovery: async () => [] }));
 const target = { instanceId: 'reconnect-viewer', path: '/documents/doc.md', name: 'doc.md', projectId: 'project', threadId: 'thread', artifactId: 'artifact' };
 const TITLE = 'Live editing is unavailable for this document.';
-// Product Experience approved these existing-session bodies (store_damaged 08:22 PDT, reasonless 12:28 PDT).
+// The design owner approved these existing-session bodies (store_damaged 08:22 PDT, reasonless 12:28 PDT).
 const DAMAGED = 'Its saved editing history could not be read. Text in this tab is kept. Copy it to keep working.';
 const NOT_LIVE = 'Text in this tab is kept. Copy it to keep working.';
 const UNAVAILABLE = "Its saved editing history can't be opened right now. Text in this tab is kept. Retry, or copy it to keep working.";

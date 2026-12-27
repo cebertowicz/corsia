@@ -53,7 +53,7 @@ def assignment_scope(isolated_db, tmp_path, monkeypatch):
         db, project_id="project-alpha", title="Existing Lane", prefix="existing",
     )
     directory = make_thread(
-        db, project_id="project-alpha", title="Documents & Artifacts",
+        db, project_id="project-alpha", title="Drawings & Archivists",
         prefix="directory",
     )
     conductor = make_thread(
@@ -76,7 +76,7 @@ def assignment_scope(isolated_db, tmp_path, monkeypatch):
     )
     (shared / "INDEX.md").write_text(
         "# Shared\n\n"
-        f"- `documents/` — Documents & Artifacts ({directory})\n",
+        f"- `documents/` — Drawings & Archivists ({directory})\n",
         encoding="utf-8",
     )
     (documents / "INDEX.md").write_text("# Documents\n", encoding="utf-8")
@@ -642,8 +642,8 @@ def test_shared_index_directory_parser_reads_parenthesized_thread_id():
     from registry.shared_category_index import directory_owner_threads
 
     assert directory_owner_threads(
-        "- `documents/` — Documents & Artifacts (6362be75)\n"
-    ) == {"documents": "6362be75"}
+        "- `documents/` — Drawings & Archivists (2033db06)\n"
+    ) == {"documents": "2033db06"}
 
 
 def test_startup_assignment_closes_its_database_connection(tmp_path, monkeypatch):
