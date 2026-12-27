@@ -48,8 +48,10 @@ async def _reply(kb, text: str, query: str) -> str:
     (f"server\n{BEGIN}\n{KEY_LINE}\n{END}\nserver", "server", [KEY_LINE[:20]]),
     (f"{LABEL}: {SHORT}\nother {LABEL}: {SHORT}Tail99 router", "router", [SHORT, "Tail99"]),
     (f"the router {LABEL}: {SHORT}", SHORT, [SHORT]),
+    *((f"token:{gap}  {LABEL}: {SHORT} router", "router", [SHORT]) for gap in ("\n", "\n\n", "\n## Router\n", "\r\n")),
 ], ids=["label_cut", "long_from_its_start", "long_from_its_end", "inside_a_key", "beside_a_key",
-        "one_starts_the_other", "the_match_itself"])
+        "one_starts_the_other", "the_match_itself",
+        "under_a_label", "under_a_label_and_a_blank_line", "under_a_label_and_a_heading", "under_a_label_crlf"])
 async def test_a_hidden_value_is_never_shown(kb, text, query, secrets):
     reply = await _reply(kb, text, query)
 
