@@ -1370,6 +1370,32 @@ async def test_a_probe_that_ends_without_completing_hands_the_window_back(isolat
     assert [item.subject for item in _due(db, later_minutes=4)] == [_subject()]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_ended", [True, False])
+async def test_a_probe_that_fails_to_start_costs_one_attempt(turn_ended, isolated_db, launched) -> None:
+    """The Turn's end hands the window back; the drive does so only for a Turn that never ended."""
+    from infra.connection_limit_drive import Failed, drive_scope_release
+
+    db = get_db()
+    _held(db, "probe", "waiting")
+    _limit(db, _at(-1))
+
+    async def fail(_admission):
+        if turn_ended:
+            turn_id = db.execute("SELECT id FROM active_turns WHERE thread_id='probe'").fetchone()["id"]
+            finish_turn(turn_id, outcome="error", ended_at=_at(0), successor_turn_id="next",
+                        boot_epoch="b", error="process closed", db=db)
+        raise RuntimeError("process closed")
+
+    launched.side_effect = fail
+    (due,) = _due(db)
+
+    assert await drive_scope_release(due) == Failed("RuntimeError: process closed", "probe")
+    marker = _marker(db)
+    assert (marker["state"], marker["attempts"]) == ("failed", 1)
+    assert [item.attempts for item in _due(db, later_minutes=4)] == [1]
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "scope"),
     [("claude-code", SONNET, "sonnet"), ("codex", "codex/gpt-5-codex", None)],

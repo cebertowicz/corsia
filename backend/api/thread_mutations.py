@@ -13,6 +13,7 @@ from api.locality_refusal import locality_refused_response
 from infra.local_only import (
     LocalityRefused,
     local_only_sources,
+    names_ready_models,
     require_local_only_model,
     write_family_local_only,
 )
@@ -211,6 +212,7 @@ def _write_metadata_patch(
         }
 
 
+@names_ready_models
 def _write_local_only(thread_id: str, user_id: str, local_only: bool) -> dict | str:
     """Write Local only on the thread and its family descendants in one transaction."""
     with write_transaction(None, scope="thread_local_only") as db:

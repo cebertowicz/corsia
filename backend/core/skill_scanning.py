@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loguru import logger
@@ -10,7 +13,10 @@ from core.context_links import LEFT_OUT
 from core.lesson_files import trial_from_validation
 from core.role_context_sources import RoleName, RoleScopeRoot
 from core.skill_registry_types import SkillRow, SkillScope
-from core.skill_validation import validate_skill_file
+from core.skill_validation import _SKILL_DIR_RE, frontmatter_span, validate_skill_file
+
+# A frontmatter ``name`` key with all of its value: the rest of its line and any blank or indented lines after it.
+_NAME_KEY = re.compile(r"""^["']?name["']?[ \t]*:(.*(?:\n(?:[ \t].*)?$)*)""", re.MULTILINE)
 
 
 def skill_files(root: Path) -> list[Path]:
@@ -25,16 +31,64 @@ def skill_files(root: Path) -> list[Path]:
     )
 
 
+def plain_name(path: Path) -> str | None:
+    """The name a ``SKILL.md`` declares in one plain ``name: word`` line, read without parsing its YAML.
+
+    None when it is written any other way (quoted, repeated, over several lines) or can't be read:
+    only :func:`validate_skill_file` can tell then.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+        span = frontmatter_span(text)
+    except (OSError, ValueError):
+        return None
+    values = _NAME_KEY.findall(text[span[0]:span[1]]) if span else []
+    value = values[0].strip() if len(values) == 1 else ""
+    return value if _SKILL_DIR_RE.fullmatch(value) else None
+
+
+@dataclass(frozen=True, slots=True)
+class WantedSkills:
+    """The few skills one agent is asked about, by the names they declare, whatever their folders are called.
+
+    Agents looked up in one request are asked about through :meth:`naming`, which shares the two dicts: a
+    root they share is read once, and the System files are checked once. Neither is kept longer than that.
+    """
+
+    names: frozenset[str] = frozenset()
+    #: Each root's files with the plain name each declares.
+    declared: dict[Path, list[tuple[Path, str | None]]] = field(default_factory=dict)
+    #: Each workspace's checked System root, or None when it isn't available.
+    system: dict[Path, Path | None] = field(default_factory=dict)
+
+    def naming(self, names: Iterable[str]) -> WantedSkills:
+        """The same request's reads, for another agent's skills."""
+        return replace(self, names=frozenset(names))
+
+    def system_root(self, workspace: Path, check: Callable[[Path], Path | None]) -> Path | None:
+        """What ``check`` finds for the workspace, which reads every System file, asked once."""
+        if workspace not in self.system:
+            self.system[workspace] = check(workspace)
+        return self.system[workspace]
+
+    def files(self, root: Path) -> list[Path]:
+        """The root's skill files that declare a wanted name, or whose name only validation can tell."""
+        if root not in self.declared:
+            self.declared[root] = [(path, plain_name(path)) for path in skill_files(root)]
+        return [path for path, name in self.declared[root] if name is None or name in self.names]
+
+
 def scan_scope(
     root: Path,
     scope: SkillScope,
     scope_id: str,
     *,
     role: RoleName | None = None,
+    wanted: WantedSkills | None = None,
 ) -> list[SkillRow]:
-    """Read and validate skills physically present at one scope root."""
+    """Read and validate skills physically present at one scope root, or only those ``wanted``."""
     rows: list[SkillRow] = []
-    for path in skill_files(root):
+    for path in wanted.files(root) if wanted else skill_files(root):
         validation = validate_skill_file(path)
         if validation.ok and validation.name and validation.description:
             rows.append(
@@ -72,7 +126,7 @@ def scan_scope(
                     found_at=path,
                 )
             )
-    return rows
+    return [row for row in rows if row.name in wanted.names] if wanted else rows
 
 
 def mark_duplicate_scope_errors(rows: list[SkillRow]) -> list[SkillRow]:

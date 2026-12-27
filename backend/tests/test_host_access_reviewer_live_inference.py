@@ -36,8 +36,8 @@ HAIKU_CATALOG_ID = "claude-code/haiku"
 HAIKU_TRANSPORT_MODEL = "haiku"
 HAIKU_EXPECTED_REPORTED_MODEL = "claude-haiku-4-5-20251001"
 
-# Exact request_host_access caller fields captured in
-# .threads/13657ab0/working/reviewer-live-failed-request.json on October 2.
+# Exact request_host_access caller fields captured from
+# a request the live reviewer refused on October 2.
 # This is not the unrecovered October 1 request or the normalized stored lease.
 # The historical candidate name and review window are retained verbatim.
 # Binding and repository-policy fields below are explicitly generated.

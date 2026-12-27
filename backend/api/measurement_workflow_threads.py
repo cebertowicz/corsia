@@ -7,13 +7,16 @@ from infra.packed_rows import fetch_all
 
 
 def agents(db: sqlite3.Connection, run_ids: Iterable[str]) -> dict[str, dict[str, Any] | None]:
-    """The thread that ran each run: the owner of its plan, as ``/agents`` names a thread."""
+    """The thread that ran each run: the owner of its plan, as ``/agents`` names a thread.
+
+    CROSS JOIN keeps the runs outermost: with no ANALYZE the planner otherwise walks every agent's plan.
+    """
     found: dict[str, dict[str, Any] | None] = {run_id: None for run_id in run_ids}
     rows = fetch_all(db, """
-        SELECT n.id AS run_id,p.owner_id AS id,t.title AS label FROM plan_nodes n
-        JOIN plans p ON p.id=n.plan_id AND p.owner_kind='thread'
+        SELECT n.id AS run_id,p.owner_id AS id,t.title AS label FROM json_each(:ids) asked
+        CROSS JOIN plan_nodes n ON n.id=asked.value
+        CROSS JOIN plans p ON p.id=n.plan_id AND p.owner_kind='thread'
         LEFT JOIN threads t ON t.id=p.owner_id
-        WHERE n.id IN (SELECT value FROM json_each(:ids))
     """, {"ids": json.dumps(sorted(run_ids))})
     found.update({str(row["run_id"]): {"id": str(row["id"]), "label": row["label"]} for row in rows})
     return found

@@ -30,7 +30,7 @@ GUARD = (
     "2.00 GB) but the prefill limit is 20.75 GB (metal_cap ceiling 22.56 GB - "
     "safety margin 1.80 GB)"
 )
-# Turn & Delivery's dev.917 pin: L 22.0, C 19.5, K 3.2 GB at P 33,270 fits 25,992
+# The dev.917 pin: L 22.0, C 19.5, K 3.2 GB at P 33,270 fits 25,992
 # tokens, under that seat's 29,075-token fixed prompt and tools.
 PINNED = ("prefill memory guard rejected this prompt: (current 19.5 GB + KV+SDPA "
           "3.2 GB) but the prefill limit is 22.0 GB")

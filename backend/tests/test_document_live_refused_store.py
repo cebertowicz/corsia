@@ -45,6 +45,14 @@ def _events(monkeypatch):
     return seen
 
 
+def _hold_store(store):
+    """Keep every other connection out until closed. In WAL, BEGIN EXCLUSIVE alone still lets readers in."""
+    holder = sqlite3.connect(store, isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("UPDATE meta SET store_id=store_id")
+    return holder
+
+
 def _damage(store):
     store.write_bytes(b"not a database " * 64)
     return store.read_bytes()
@@ -54,8 +62,7 @@ def _damage(store):
 async def test_busy_store_refuses_open_as_unavailable(ownership_scope, tmp_path, monkeypatch, caplog):
     manager, artifact_id, path, _ = await _closed(ownership_scope, tmp_path, monkeypatch)
     events = _events(monkeypatch)
-    holder = sqlite3.connect(_store_path(manager, artifact_id), isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
+    holder = _hold_store(_store_path(manager, artifact_id))
     try:
         with caplog.at_level(logging.ERROR), pytest.raises(OpenRefused) as refused:
             await manager.open(artifact_id, path)
@@ -63,7 +70,6 @@ async def test_busy_store_refuses_open_as_unavailable(ownership_scope, tmp_path,
         assert [(category, action) for category, action, _ in events] == [("documents", "store_unavailable")]
         assert any(record.levelno == logging.ERROR for record in caplog.records)
     finally:
-        holder.rollback()
         holder.close()
         await manager.close()
 
@@ -107,8 +113,7 @@ async def test_unavailable_store_refuses_legacy_save_then_agent_write(ownership_
     manager, artifact_id, path, context = await _closed(scope, tmp_path, monkeypatch)
     store = _store_path(manager, artifact_id)
     before = store.read_bytes()
-    holder = sqlite3.connect(store, isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
+    holder = _hold_store(store)
     try:
         with pytest.raises(OpenRefused):
             await manager.open(artifact_id, path)
@@ -121,7 +126,6 @@ async def test_unavailable_store_refuses_legacy_save_then_agent_write(ownership_
         assert path.read_text() == "a b\nsecond\n"
         assert store.read_bytes() == before
     finally:
-        holder.rollback()
         holder.close()
         await manager.close()
 
@@ -130,12 +134,11 @@ async def test_unavailable_store_refuses_legacy_save_then_agent_write(ownership_
 async def test_successful_open_clears_the_refusal(ownership_scope, tmp_path, monkeypatch):
     scope = ownership_scope
     manager, artifact_id, path, _ = await _closed(scope, tmp_path, monkeypatch)
-    holder = sqlite3.connect(_store_path(manager, artifact_id), isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
+    holder = _hold_store(_store_path(manager, artifact_id))
     try:
         with pytest.raises(OpenRefused):
             await manager.open(artifact_id, path)
-        holder.rollback()
+        holder.close()
         entry = await manager.open(artifact_id, path)
         await manager.evict(artifact_id, entry, can_evict=lambda: True)
         async with old_client(scope, monkeypatch) as client:

@@ -12,6 +12,7 @@ from automation import schedules, script_schedules
 from infra.database import get_db
 from infra.db_async import run_in_db
 from tools.base import Tool
+from tools.delegation import read_context
 
 
 def _require_context(kwargs: dict[str, Any]):
@@ -189,7 +190,7 @@ def _operate(thread_id, actor_row, operation: str, params: dict, reviewed=None):
 
 
 async def _execute(kwargs: dict[str, Any], operation: str) -> str:
-    context = _require_context(kwargs)
+    context = await read_context(kwargs, _require_context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
