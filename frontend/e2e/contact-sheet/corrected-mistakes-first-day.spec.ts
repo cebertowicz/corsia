@@ -752,9 +752,9 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			expect(gaps).toEqual([]);
 		});
 		/** Rows made for one step, around the finished work and the file that are really there. */
-		const serveRow = (page: Page, about: object[], file: string | null, outside = false) => page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { next_offset: null, items: [{
-			subject_key: 'made', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: seeded.writerThreadId, agent_name: 'Correspondence agent', private: false,
-			source: { kind: 'message', thread_id: seeded.writerThreadId, message_id: seeded.said[seeded.writerThreadId].id, seq: seeded.said[seeded.writerThreadId].seq },
+		const serveRow = (page: Page, about: object[], file: string | null, outside = false, agent = seeded.writerThreadId) => page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { next_offset: null, items: [{
+			subject_key: 'made', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: agent, agent_name: 'Correspondence agent', private: false,
+			source: { kind: 'message', thread_id: agent, message_id: seeded.said[seeded.writerThreadId].id, seq: seeded.said[seeded.writerThreadId].seq },
 			went_wrong: 'I opened with the name on the account.', about, instruction_file: file ? { path: file, name: path.basename(file), private: false, outside_project: outside } : null, outcome: 'fixed',
 		}] } }));
 		const named = (title: string, target: object | null) => ({ task_id: title, title, step_id: null, step_title: null, private: false, plan_target: target });
@@ -824,13 +824,24 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await shot(page, 'plan-without-it');
 			seen.push('the plan said the task is not in it');
 		});
+		await step('9g. The instruction file a subagent wrote in opens beside its parent’s chat, and coming back keeps the place', 'ideal', async (page, seen) => {
+			await serveRow(page, [], seeded.standard, false, seeded.subagentThreadId);
+			await openList(page, 'sorted');
+			await settle(page);
+			await goAndReturn(page, path.basename(seeded.standard), async () => {
+				await expect(page.getByText('Use the name the person signs with.').first()).toBeVisible({ timeout: 20_000 });
+				await page.waitForTimeout(1000);
+				await shot(page, 'instruction-file-subagent');
+			}, async () => { if (narrow(page)) await leaveDocument(page); });
+			seen.push('the file was on screen beside the parent’s chat; back: the pressed name at the same height with the focus');
+		});
 		await step('10. A name that cannot be opened says why beside itself, and the list stays', 'ideal', async (page, seen) => {
 			const status = '**/api/delegation/threads/*/status*';
 			for (const [name, file, answer, says] of [
-				['Letter', null, { status: 404, json: { detail: 'gone' } }, 'The chat that task was in was deleted.'],
+				['Letter', null, { status: 404, json: { detail: 'gone' } }, 'The chat that task was in was deleted. Its link leaves this list when it next loads.'],
 				['Letter', null, { status: 500, json: FAILURE }, `Couldn’t open it. Try again.Reference: ${FAILURE.reference}`],
 				// The server's own answer for a file that is not there.
-				['not-there.md', path.join(path.dirname(seeded.standard), 'not-there.md'), null, 'That file was moved or deleted.'],
+				['not-there.md', path.join(path.dirname(seeded.standard), 'not-there.md'), null, 'That file was moved or deleted. Ask this agent where it is.'],
 			] as const) {
 				await page.unroute('**/corrected-mistakes/list**');
 				await serveRow(page, [named('Letter', seeded.tasks['Q3 supplier letter'])], file);

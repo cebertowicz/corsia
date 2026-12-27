@@ -17,7 +17,7 @@ export const WRITER = 'Correspondence agent';
 type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
 type Said = { id: string; seq: number };
 type Target = { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null };
-export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
+export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; subagentThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said>; tasks: Record<string, Target>; standard: string; outside: string };
 /** What the person wrote to the agent: the correction a return from the chat shows. */
 export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';
 /** What the person wrote in the research chat. */
@@ -150,8 +150,9 @@ export async function seedScope(request: APIRequestContext): Promise<Seeded> {
 	}
 	const helper = await request.post('/api/threads', { params: { token: TEST_TOKEN }, data: { title: 'Source checks', project_id: project.id, model: e2eModel() } });
 	expect(helper.ok()).toBeTruthy();
-	const tasks = seedTasks(writerThreadId, threadId, (await helper.json()).thread_id);
-	return { project, threadId, writerThreadId, letter, quotes, said, tasks, standard, outside };
+	const { thread_id: subagentThreadId } = await helper.json();
+	const tasks = seedTasks(writerThreadId, threadId, subagentThreadId);
+	return { project, threadId, writerThreadId, subagentThreadId, letter, quotes, said, tasks, standard, outside };
 }
 
 // ---- the section's data ----

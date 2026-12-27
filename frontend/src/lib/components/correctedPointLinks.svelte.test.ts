@@ -3,8 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { openArtifactTab } from '$lib/stores/artifactWorkspace';
 import { measurementScope } from '$lib/stores/measurement';
-import { openSubagentRequest } from '$lib/stores/subagents';
-import { threads } from '$lib/stores/threads';
+import { openSubagentRequest, subagentMeta } from '$lib/stores/subagents';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { takeReturn } from './correctedMistakesRead';
 import type { About, Point } from './correctedPoints';
@@ -41,14 +40,13 @@ beforeEach(() => {
 	asked = []; went = [];
 	vi.clearAllMocks();
 	measurementScope.set({ project: `links-${++scopes}`, agent: null });
-	threads.set([{ id: 't1', project_id: 'home' }] as never);
 	openSubagentRequest.set(null);
 	stop = openSubagentRequest.subscribe((request) => { if (request && typeof request !== 'string') { went.push(request.threadId); request.onOpened(); } });
 });
 afterEach(() => {
 	stop();
 	openSubagentRequest.set(null);
-	threads.set([]);
+	subagentMeta.set(new Map());
 	if (component) unmount(component);
 	component = null;
 	host?.remove();
@@ -62,7 +60,7 @@ async function listed(items: Point[]) {
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
 		asked.push(url);
-		if (url.pathname.endsWith('/status')) return answer(chat, {});
+		if (url.pathname.endsWith('/status')) return answer(chat, { project_id: 'home' });
 		if (url.pathname === '/api/files/tree') return answer(200, { roots: [{ kind: 'workspace', path: '/work', label: 'Workspace' }] });
 		if (url.pathname === '/api/files/revision') return answer(file.status, file.body);
 		return answer(200, url.pathname.endsWith('/list') ? { items, next_offset: null } : COUNTS);
@@ -123,6 +121,17 @@ describe('a name under a corrected point', () => {
 		expect([read.searchParams.get('path'), read.searchParams.get('project_id')]).toEqual(['/work/context/letters.md', 'home']);
 		expect(went).toEqual(['t1']);
 	});
+	it.each([
+		['the instruction file a subagent wrote in', point(), 'context/letters.md', { artifactId: 'a9', title: 'letters.md' }],
+		['the document a subagent was corrected on', point({ source: { kind: 'doc_comment', thread_id: 't1', artifact_id: 'a9', path: '/work/context/letters.md', title: 'Letters' } }), 'on “Letters”', { artifactId: 'a9', title: 'Letters' }],
+	])('opens %s beside its parent’s chat, whose tabs are the ones on screen', async (_, item, name, tab) => {
+		subagentMeta.set(new Map([['t1', { childThreadId: 't1', parentThreadId: 'parent', name: 'Source checks', provider: '', status: 'idle' }]]));
+		await listed([item]);
+		[...host.querySelectorAll<HTMLButtonElement>('li.point button.link')].find((button) => button.textContent === name)!.click();
+		await vi.waitFor(() => expect(openArtifactTab).toHaveBeenCalledWith('parent', { ...tab, path: '/work/context/letters.md' }));
+		expect(asked.find((url) => url.pathname === '/api/files/revision')!.searchParams.get('project_id')).toBe('home');
+		expect(went).toEqual(['t1']);
+	});
 	it('takes a file outside the workspace by its whole path, whatever is in its name', async () => {
 		await listed([point({ instruction_file: { path: '/notes/50% #1.md', name: '50% #1.md', private: false } })]);
 		link('/notes/50% #1.md').click();
@@ -140,9 +149,9 @@ describe('a name under a corrected point', () => {
 	});
 
 	it.each([
-		['the chat of the task is gone', 'Welcome letters (Draft)', () => { chat = 404; }, 'The chat that task was in was deleted.'],
+		['the chat of the task is gone', 'Welcome letters (Draft)', () => { chat = 404; }, 'The chat that task was in was deleted. Its link leaves this list when it next loads.'],
 		['the server cannot be read', 'Welcome letters (Draft)', () => { chat = 503; }, 'Couldn’t open it. Try again.'],
-		['the file is gone', 'context/letters.md', () => { file = { status: 200, body: { exists: false } }; }, 'That file was moved or deleted.'],
+		['the file is gone', 'context/letters.md', () => { file = { status: 200, body: { exists: false } }; }, 'That file was moved or deleted. Ask this agent where it is.'],
 	])('says so beside the link, and stays, when %s', async (_, name, given, sentence) => {
 		await listed([point()]);
 		given();

@@ -69,11 +69,11 @@ def list_with_openings(
     ``outside_project`` says the agent's own chat may not show the instruction file, by the rule the document viewer
     refuses it with.
     """
-    page = correction_list(db, user_id, scope, name, limit=limit, offset=offset)
+    private = LocalOnly(db)
+    page = correction_list(db, user_id, scope, name, limit=limit, offset=offset, private=private)
     tasks = [task for item in page["items"] for task in item.get("about") or ()]
     rows = [_plan_row(task) for task in tasks]
     found = fetch_all(db, _SHOWN_IN_SQL, {"nodes": json.dumps(sorted({row for row in rows if row is not None}))})
-    private = LocalOnly(db)
     targets = {row["node_id"]: dict(row) for row in found if not private.thread(row["thread_id"])}
     for task, row in zip(tasks, rows, strict=True):
         task["plan_target"] = targets.get(row)

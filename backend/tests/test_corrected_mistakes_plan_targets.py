@@ -6,9 +6,11 @@ import json
 import pytest
 
 from api.measurement_corrected_mistakes import list_with_openings
+from core import correction_points_private
 from core.measurement_scope import validate_scope
+from core.thread_family import delete_thread_family
 from doceditor.document_scope import scope_bases
-from infra.database import get_db
+from infra.database import get_db, write_transaction
 from infra.project_fence import record_local_only_cut
 from plans import mutations, service
 from plans.delegation import attach_spawned_thread
@@ -154,6 +156,26 @@ def test_a_chat_that_left_a_local_only_project_is_not_named_by_its_subagents_tas
     assert reply["items"][0]["about"][0]["title"] == "Write the letter", "the task itself is not private"
     assert reply["items"][0]["about"][0]["plan_target"] is None
     assert step not in json.dumps(reply) and '"owner"' not in json.dumps(reply)
+
+
+def test_a_task_whose_chat_was_deleted_opens_nothing(db):
+    seed.add_thread(db, "other", project="home")
+    task = _task(db, "other")
+    assert _targets(db, {"task_id": task})[0]["thread_id"] == "other"
+    db.commit()
+    with write_transaction(db, scope="test_delete_chat") as connection:
+        delete_thread_family(connection, ["other"])
+
+    assert _listed_again(db) == [None]
+
+
+def test_each_chat_is_judged_once_for_the_whole_reply(db, monkeypatch):
+    judged = []
+    monkeypatch.setattr(correction_points_private, "is_local_only", lambda _db, thread: judged.append(thread) or False)
+    tasks = [_task(db, "owner"), _task(db, "agent")]
+
+    assert None not in _targets(db, *({"task_id": task} for task in tasks))
+    assert sorted(judged) == ["agent", "owner"]
 
 
 def test_a_deleted_task_opens_nothing(db):

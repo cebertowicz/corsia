@@ -6,8 +6,8 @@ import { findDocument } from '$lib/findDocument';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { openArtifactTab, openDecisionTab, setActiveSurface, setLeafVisible } from '$lib/stores/artifactWorkspace';
 import { chatMessageJump } from '$lib/stores/chatReplyJump';
-import { openSubagentRequest } from '$lib/stores/subagents';
-import { activeThreadId, threads } from '$lib/stores/threads';
+import { openSubagentRequest, resolveSubagentOpenTarget, subagentMeta } from '$lib/stores/subagents';
+import { activeThreadId } from '$lib/stores/threads';
 import { isMobile } from '$lib/stores/viewport';
 import { referenceOf } from './correctedMistakesRead';
 import type { Opens, Point } from './correctedPoints';
@@ -27,8 +27,8 @@ export const FAILED: Record<Failure, string> = {
 	unreachable: 'Couldn’t open it. Try again.',
 	chat: 'That chat was deleted. Its corrections leave this list when it next loads.',
 	document: 'That document’s file is missing. If it stays missing, its corrections leave this list.',
-	task: 'The chat that task was in was deleted.',
-	file: 'That file was moved or deleted.',
+	task: 'The chat that task was in was deleted. Its link leaves this list when it next loads.',
+	file: 'That file was moved or deleted. Ask this agent where it is.',
 };
 
 const threadOf = (item: Point) => item.source?.thread_id ?? item.agent_id;
@@ -37,14 +37,12 @@ type Doc = { path: string; title: string | null; artifactId?: string | null };
 /** What stops the press and the server's reference for it, or nothing and the document to open when it was made on one. */
 export type Found = { why: Failure; reference?: string; document?: undefined } | { why: null; document?: Doc };
 
-const projectOf = (thread: string) => get(threads).find((row) => row.id === thread)?.project_id;
-
 /** The instruction file, which the server names from the workspace's own folder whatever project the chat is in. */
-async function findFile(path: string, thread: string): Promise<Found> {
+async function findFile(path: string, project: string | null | undefined): Promise<Found> {
 	const workspace = path.startsWith('/') ? null : (await fetchRoots(null)).find((root) => root.kind === 'workspace');
 	if (workspace === undefined) return { why: 'unreachable' };
 	const full = workspace ? `${workspace.path}/${path}` : path;
-	const found = await fetchRevision(full, projectOf(thread));
+	const found = await fetchRevision(full, project);
 	return found.exists ? { why: null, document: { path: found.path ?? full, title: null, artifactId: found.artifact_id } } : { why: 'file' };
 }
 
@@ -55,7 +53,9 @@ export async function find(item: Point, opens?: Opens): Promise<Found> {
 		const chat = await apiFetch(`/api/delegation/threads/${encodeURIComponent(thread)}/status?messages=0`, { sessionInAddress: true });
 		if (chat.status === 404) return { why: opens?.kind === 'task' ? 'task' : 'chat' };
 		if (!chat.ok) return { why: 'unreachable', reference: await referenceFrom(chat) };
-		if (opens) return opens.kind === 'file' ? await findFile(opens.path, thread) : { why: null };
+		// Asked of the server, because the app's own list of chats holds no subagent's.
+		const { project_id: project } = await chat.json() as { project_id?: string | null };
+		if (opens) return opens.kind === 'file' ? await findFile(opens.path, project) : { why: null };
 		const source = item.source;
 		if (source?.kind !== 'doc_comment') return { why: null };
 		let document: Doc | null = source.path ? { path: source.path, title: source.title ?? null } : null;
@@ -68,7 +68,7 @@ export async function find(item: Point, opens?: Opens): Promise<Found> {
 		}
 		if (!document) return { why: null };
 		// The viewer's own check, so a document it would show as unavailable is caught here.
-		return (await fetchRevision(document.path, projectOf(thread), source.artifact_id ?? undefined)).exists ? { why: null, document } : { why: 'document' };
+		return (await fetchRevision(document.path, project, source.artifact_id ?? undefined)).exists ? { why: null, document } : { why: 'document' };
 	} catch (problem) {
 		return { why: 'unreachable', reference: referenceOf(problem) };
 	}
@@ -76,6 +76,8 @@ export async function find(item: Point, opens?: Opens): Promise<Found> {
 
 const nameOf = (document: Doc) => document.title ?? document.path.split('/').pop() ?? document.path;
 const goTo = (thread: string) => new Promise<void>((resolve, reject) => openSubagentRequest.set({ threadId: thread, onOpened: resolve, onError: reject }));
+/** The chat whose tabs are on screen once goTo() is done. A subagent's chat is itself a tab beside its parent's, so a document opened with it goes there too. */
+const tabsOf = (thread: string) => resolveSubagentOpenTarget(thread, get(subagentMeta))?.parentThreadId ?? thread;
 /** A phone draws the chat's last open document over it, which would hide what was asked for in the chat or its plan. */
 function uncoverChat(thread: string) {
 	if (get(isMobile)) { setLeafVisible(thread, false); setActiveSurface(thread, 'chat'); }
@@ -92,12 +94,12 @@ export async function openFound(item: Point, opens?: Opens, document?: Doc): Pro
 	await goTo(thread);
 	const source = item.source;
 	if (opens && document) {
-		openArtifactTab(thread, { artifactId: document.artifactId, path: document.path, title: nameOf(document) });
+		openArtifactTab(tabsOf(thread), { artifactId: document.artifactId, path: document.path, title: nameOf(document) });
 	} else if (source?.kind === 'doc_comment' && document) {
 		const landing = source.comment_id ? { landOn: 'new-replies' as const, landOnCommentId: source.comment_id } : {};
-		openArtifactTab(thread, { artifactId: source.artifact_id, path: document.path, title: nameOf(document), ...landing });
+		openArtifactTab(tabsOf(thread), { artifactId: source.artifact_id, path: document.path, title: nameOf(document), ...landing });
 	} else if (source?.kind === 'decision_answer' && source.external_id) {
-		openDecisionTab(thread, { externalId: source.external_id, title: source.title ?? 'Decision' });
+		openDecisionTab(tabsOf(thread), { externalId: source.external_id, title: source.title ?? 'Decision' });
 	} else {
 		uncoverChat(thread);
 		// The chat goes to the message and marks it. A worker's chat opens beside its parent's, which has no such landing.
