@@ -134,6 +134,8 @@ beforeEach(() => {
 	sendAnswer.mockReset();
 	emit.mockReset();
 	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => null, headers: { get: () => null } })));
+	// jsdom can't scroll; a kept comment's words are brought into view when its box comes back.
+	Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: () => {}, configurable: true });
 });
 
 afterEach(() => {
