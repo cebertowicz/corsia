@@ -394,7 +394,7 @@ def test_adversarial_sources_meet_the_falsification_property(source, secrets):
     _assert_falsification_property(source, safe)
 
 
-def test_only_read_and_grep_construct_the_safe_text_marker():
+def test_only_read_grep_and_knowledge_search_construct_the_safe_text_marker():
     root = Path(__file__).parents[1]
     constructors = sorted(
         path for path in root.rglob("*.py")
@@ -402,7 +402,7 @@ def test_only_read_and_grep_construct_the_safe_text_marker():
         and path.name != "credential_sanitizer.py"
         and "CredentialSafeText(" in path.read_text(encoding="utf-8")
     )
-    assert constructors == [root / "tools" / "filesystem_rw.py", root / "tools" / "grep_content.py"]
+    assert constructors == [root / "tools" / name for name in ("filesystem_rw.py", "grep_content.py", "knowledge.py")]
 
 
 # The corpus grows with the backend, so one sweep would eventually outrun the

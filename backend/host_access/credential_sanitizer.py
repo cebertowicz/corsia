@@ -108,9 +108,10 @@ _PLACEHOLDERS = frozenset(
 class CredentialSafeText(str):
     """Text already redacted by a source-aware boundary.
 
-    Only content is marked safe (read_file text, grep match lines); a failure
-    is plain "Error..." text. So safe text reports success, the verdict
-    ``infra.tool_result_errors.is_error_result`` reads.
+    Only content is marked safe (read_file text, grep match lines, the entries a
+    knowledge search found); a failure is plain "Error..." text. So safe text
+    reports success, the verdict ``infra.tool_result_errors.is_error_result``
+    reads.
     """
 
     failed = False
