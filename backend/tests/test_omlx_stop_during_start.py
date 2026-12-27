@@ -158,3 +158,22 @@ async def test_a_crash_during_the_key_call_is_still_recovered(sup, tmp_path, mon
         assert sup._life[server_id].unwatch is not None
     finally:
         starting.end()
+
+
+async def test_a_stop_while_a_crashed_server_is_being_started_again_is_kept(sup, tmp_path, monkeypatch):
+    server_id = await _own_server(tmp_path)
+    starting = Starting(sup, monkeypatch, "key call")
+    starting.go_on.set()
+    try:
+        assert (await sup.start_server({"server_id": server_id}))["ok"] is True
+        starting.go_on.clear()
+        os.kill(starting.pids[0], signal.SIGKILL)
+        await asyncio.wait_for(starting.reached.wait(), 5)
+
+        assert (await sup.stop_server({"server_id": server_id}))["ok"] is True
+        await asyncio.sleep(0.5)
+
+        assert len(starting.pids) == 2 and starting.running() == []
+        assert not sup._pid_path(server_id).exists() and not sup.is_restarting(server_id)
+    finally:
+        starting.end()
