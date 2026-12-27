@@ -138,12 +138,17 @@
 	// changes this, so a person scrolling the strip is not pulled back mid-save.
 	const tabIds = $derived(tabs.map((tab) => tab.instanceId).join('\n'));
 
+	let lastActive: string | null = null;
+
 	$effect(() => {
 		void tabIds;
 		const active = activeKey;
+		// A tab that comes or goes beside the open one moves it in the row; that is put right at once, not seen as a slide.
+		const picked = active !== lastActive;
+		lastActive = active;
 		void tick().then(() => {
 			for (const tab of stripEl?.children ?? []) observer?.observe(tab);
-			if (active) revealTab(active);
+			if (active) revealTab(active, picked);
 			else refreshScrollEdges();
 		});
 	});

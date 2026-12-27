@@ -512,7 +512,7 @@ describe('a document whose save failed as the person moved on', () => {
 	it('is listed beside the next item, which stays in front', async () => {
 		await render();
 		await moveOnUnsaved(1);
-		expect(names()).toEqual(['art-next.md', 'art-first.md']);
+		expect(names()).toEqual(['art-first.md', 'art-next.md']);
 		expect(selected()).toEqual(['art-next.md']);
 		expect(artifacts('thread-art-next')).toEqual(['art-next']);
 	});
@@ -553,7 +553,7 @@ describe('a document whose save failed as the person moved on', () => {
 		await settle();
 		await vi.waitFor(() => expect(puts()).toBe(before + 1));
 		await settle();
-		expect(names()).toEqual(['art-third.md', 'art-first.md']);
+		expect(names()).toEqual(['art-first.md', 'art-third.md']);
 	});
 
 	it('leaves the list once it is saved', async () => {
@@ -570,7 +570,7 @@ describe('a document whose save failed as the person moved on', () => {
 		openInChat('art-first');
 		await render();
 		await moveOnUnsaved(1);
-		expect(names()).toEqual(['art-next.md', 'art-first.md']);
+		expect(names()).toEqual(['art-first.md', 'art-next.md']);
 	});
 
 	it('is listed once when the next item is from the same chat', async () => {
@@ -605,7 +605,7 @@ describe('a document whose save failed as the person moved on', () => {
 		await settle();
 		openInChat('art-linked');
 		await settle();
-		expect(names()).toEqual(['art-next.md', 'art-first.md', 'art-linked.md']);
+		expect(names()).toEqual(['art-first.md', 'art-linked.md', 'art-next.md']);
 		expect(selected()).toEqual(['art-linked.md']);
 		rows()[1].click();
 		await settle();

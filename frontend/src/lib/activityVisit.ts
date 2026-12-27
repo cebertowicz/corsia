@@ -38,13 +38,13 @@ export function forgetUnsaved(place: TabPlace): void {
 	unsaved.update((all) => (all.some((entry) => isAt(entry, place)) ? all.filter((entry) => !isAt(entry, place)) : all));
 }
 
-/** Another item opened: each document left unsaved tries its save again, and its waiting comments go once that is in. */
+/** Another item opened: each document left unsaved tries its save again, and its waiting comments go once that is in. Its tab is the sign that it failed, so failing again says nothing. */
 export function retryUnsaved(openArtifactId: string | null): void {
 	for (const place of get(unsaved)) {
 		const tab = get(threadWorkspaces)[place.threadId]?.tabs.find((entry) => entry.instanceId === place.instanceId);
 		// The item's own document is open again, not left.
 		if (tab?.artifactId && tab.artifactId === openArtifactId) continue;
-		void Promise.resolve(tab ? sendCommentsOnLeaving(tab) : true).then((done) => {
+		void Promise.resolve(tab ? sendCommentsOnLeaving(tab, true) : true).then((done) => {
 			if (done) forgetUnsaved(place);
 		});
 	}

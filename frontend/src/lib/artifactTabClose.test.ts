@@ -45,7 +45,7 @@ describe('sendCommentsOnLeaving', () => {
 		mocks.sendDocFeedback.mockImplementation(async () => { order.push('sent'); });
 		await sendCommentsOnLeaving(doc);
 		expect(order).toEqual(['saved', 'sent']);
-		expect(mocks.flushDraft).toHaveBeenCalledWith({ instanceId: 'tab-1' });
+		expect(mocks.flushDraft).toHaveBeenCalledWith({ instanceId: 'tab-1' }, false);
 		expect(mocks.sendDocFeedback).toHaveBeenCalledWith('art-1');
 		expect(mocks.closeArtifactTab).not.toHaveBeenCalled();
 	});

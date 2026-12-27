@@ -8,11 +8,12 @@ import { docSaveActivities, draftSaved } from '$lib/stores/docSaveActivity';
 import { docSaveDrafts } from '$lib/stores/docSaveDrafts';
 
 /**
- * The tabs the open item's pane lists: its chat's own, then any document from another chat that the person left here and
- * that couldn't be saved. Picking one of those shows it from its own chat, in place of the item's tabs' document, until
- * the person picks a tab of the item's chat again.
+ * The tabs the open item's pane lists: its chat's own and, just before the item's, any document from another chat that the
+ * person left here and that couldn't be saved. Beside the item it is in view with it, however many files the chat has open.
+ * Picking one of those shows it from its own chat, in place of the item's tabs' document, until the person picks a tab of
+ * the item's chat again.
  */
-export function createItemStrip(thread: string | null) {
+export function createItemStrip(thread: string | null, isItem: (tab: ArtifactTab) => boolean) {
 	const workspaces = fromStore(threadWorkspaces);
 	const left = fromStore(leftUnsaved);
 	const drafts = fromStore(docSaveDrafts);
@@ -44,7 +45,11 @@ export function createItemStrip(thread: string | null) {
 		const front = getActiveTab(shownWorkspace(workspaces.current, picked.threadId));
 		return others.some(({ tab }) => tab.instanceId === front?.instanceId) ? picked.threadId : null;
 	});
-	const tabs = $derived([...own.tabs, ...others.map(({ tab }) => tab)]);
+	const tabs = $derived.by(() => {
+		const at = own.tabs.findIndex(isItem);
+		const before = at < 0 ? own.tabs.length : at;
+		return [...own.tabs.slice(0, before), ...others.map(({ tab }) => tab), ...own.tabs.slice(before)];
+	});
 	const front = $derived(getActiveTab(aside ? shownWorkspace(workspaces.current, aside) : own));
 
 	const chatOf = (instanceId: string) => others.find(({ tab }) => tab.instanceId === instanceId)?.threadId ?? thread;

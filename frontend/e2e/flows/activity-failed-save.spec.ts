@@ -74,11 +74,11 @@ for (const how of ['refused', 'dropped'] as const) test(`a save ${how} late leav
 	}
 });
 
-test('a document whose save was refused is found and saved again from the next item', async ({ page, request }) => {
+for (const names of ['short', 'long'] as const) test(`a document whose save was refused is found and saved again from the next item, ${names} names`, async ({ page, request }) => {
 	page.setDefaultTimeout(15_000);
 	await page.setViewportSize(size());
-	const { item: left } = await chatWithItem(page, request, 'walter');
-	const { item: next } = await chatWithItem(page, request, 'yolanda');
+	const { item: left } = await chatWithItem(page, request, 'walter', names === 'short');
+	const { own, item: next } = await chatWithItem(page, request, 'yolanda', names === 'short');
 	await loginByUrl(page);
 	await openActivity(page);
 	await row(page, 'Check walter').click();
@@ -88,7 +88,7 @@ test('a document whose save was refused is found and saved again from the next i
 	await backToList(page);
 	await row(page, 'Check yolanda').click();
 
-	// The next item is in front, with its chat's own file, and the one that couldn't be saved is listed after them.
+	// The next item is in front, with its chat's own file, and the one that couldn't be saved is listed just before the item.
 	const text = page.locator('.pane-col .cm-content');
 	const tabs = page.locator('.pane-col .strip');
 	const files = page.getByRole('dialog', { name: 'Open side panel items' });
@@ -99,15 +99,22 @@ test('a document whose save was refused is found and saved again from the next i
 	await expect(listed(left)).toBeVisible();
 	await expect(listed(next)).toBeVisible();
 	if (isPhone()) await expect(files.locator('.sheet-row.active')).toContainText('yolanda');
-	else await expect(tabs.getByRole('tab', { selected: true })).toContainText('yolanda');
+	else {
+		await expect(tabs.getByRole('tab', { selected: true })).toContainText('yolanda');
+		const order = await tabs.locator('.tab-close').evaluateAll((all) => all.map((one) => one.getAttribute('aria-label')));
+		expect(order).toEqual([own, left, next].map((doc) => `Close ${doc.name.split('/').pop()}`));
+		await expect(listed(next)).toBeInViewport({ ratio: 0.99 });
+		// Inside the row, not only in the page: the row scrolls. Two long names don't fit side by side.
+		if (names === 'short') await expect(listed(left)).toBeInViewport({ ratio: 0.99 });
+	}
 	await expect(text).toContainText(next.body);
-	await frame(page, 'listed');
+	await frame(page, `${names}-listed`);
 
 	await pick(left);
 	await expect(text, 'what was typed is still there').toContainText(TYPED.trim());
 	const retry = page.locator('.pane-col').getByRole('button', { name: 'Retry', exact: true });
 	await expect(retry).toBeVisible();
-	await frame(page, 'picked');
+	await frame(page, `${names}-picked`);
 
 	refuse(left, false);
 	await retry.click();
@@ -124,5 +131,44 @@ test('a document whose save was refused is found and saved again from the next i
 		await expect(listed(left)).toHaveCount(0);
 	}
 	await expect(text).toContainText(next.body);
-	await frame(page, 'saved');
+	await frame(page, `${names}-saved`);
+});
+
+test('a save refused after the next item is drawn lists its document without moving the item out of view', async ({ page, request }) => {
+	test.skip(isPhone(), 'a phone lists the open files in a sheet');
+	page.setDefaultTimeout(15_000);
+	await page.setViewportSize(size());
+	const saves = await slowSaves(page);
+	const { item: left } = await chatWithItem(page, request, 'walter', true);
+	const { item: next } = await chatWithItem(page, request, 'yolanda', true);
+	await loginByUrl(page);
+	await openActivity(page);
+	await row(page, 'Check walter').click();
+	await expect(page.locator('.pane-col .cm-content')).toContainText(left.body);
+	refuse(left, true);
+	saves.slow = true;
+	await typeInItem(page, left.body);
+	await row(page, 'Check yolanda').click();
+	await expect(page.locator('.pane-col .cm-content')).toContainText(next.body);
+	await settled(page);
+	const tab = (doc: typeof left) => page.locator('.pane-col .strip .tab-wrap').filter({ has: page.getByRole('button', { name: `Close ${doc.name.split('/').pop()}` }) });
+	await expect(tab(left)).toHaveCount(0);
+	await frame(page, 'late-before');
+	expect(saves.held.length, 'the save is still under way').toBeGreaterThan(0);
+
+	// Where the item's tab is drawn, frame by frame, while the other arrives.
+	await tab(next).evaluate((el) => {
+		const seen: number[] = [];
+		(window as unknown as { drawnAt: number[] }).drawnAt = seen;
+		const note = () => { const x = Math.round(el.getBoundingClientRect().left); if (seen.at(-1) !== x) seen.push(x); requestAnimationFrame(note); };
+		note();
+	});
+	saves.release();
+	await expect(tab(left)).toBeInViewport({ ratio: 0.99 });
+	await expect(tab(next)).toBeInViewport({ ratio: 0.99 });
+	await settled(page);
+	const drawnAt = await page.evaluate(() => (window as unknown as { drawnAt: number[] }).drawnAt);
+	console.log(`item tab drawn at x: ${drawnAt.join(', ')}`);
+	expect(drawnAt.length, 'it is put in its place at once, not slid there').toBeLessThanOrEqual(2);
+	await frame(page, 'late-after');
 });

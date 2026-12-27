@@ -58,6 +58,12 @@ describe('ArtifactTabStrip reveal', () => {
 		await tick();
 		expect(scrollIntoView).toHaveBeenCalledOnce();
 		expect(scrollIntoView, 'a tab picked while the strip is up is scrolled to').toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }));
+
+		scrollIntoView.mockClear();
+		props.tabs = [tab('d'), ...props.tabs];
+		flushSync();
+		await tick();
+		expect(scrollIntoView, 'a tab that arrives before the open one doesn’t slide it').toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
 	});
 
 	it('reveals the open tab again when the strip or a tab changes size, until the person scrolls it', async () => {

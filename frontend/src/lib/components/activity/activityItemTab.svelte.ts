@@ -29,7 +29,7 @@ interface ItemTabPort {
  */
 export function createItemTab(port: ItemTabPort) {
 	const { thread, browserThread, landing } = port;
-	const row = createItemStrip(thread);
+	const row = createItemStrip(thread, (tab) => isOwn(tab));
 	const workspaces = fromStore(threadWorkspaces);
 	const workspace = $derived(thread ? workspaces.current[thread] : undefined);
 	// Primitives: a re-read of the list hands over new item objects, and the document must not reopen for that.

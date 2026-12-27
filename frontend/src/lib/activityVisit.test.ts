@@ -15,6 +15,7 @@ import {
 	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, shownWorkspace, threadWorkspaces,
 } from '$lib/stores/artifactWorkspace';
 import { patchDraft } from '$lib/stores/docSaveDrafts';
+import { toasts } from '$lib/stores/toast';
 import { clearDraft, existingDraft, flushDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 
 const CHAT = 'thread-1';
@@ -270,12 +271,15 @@ describe('a visit from Activity to a chat’s tabs', () => {
 			vi.mocked(console.error).mockRestore();
 		});
 
-		it('stays on the list, its comments unsent, while the save is refused again', async () => {
+		it('stays on the list, its comments unsent and nothing more said, while the save is refused again', async () => {
 			writeContent.mockClear();
+			expect(get(toasts), 'said once, when it was left').toHaveLength(1);
+			toasts.dismiss(get(toasts)[0].id);
 			retryUnsaved('art-next');
 			await vi.waitFor(() => expect(writeContent).toHaveBeenCalledOnce());
 			await new Promise((resolve) => setTimeout(resolve));
 			expect(left()).toEqual([target.instanceId]);
+			expect(get(toasts)).toEqual([]);
 			expect(sendDocFeedback).not.toHaveBeenCalled();
 		});
 

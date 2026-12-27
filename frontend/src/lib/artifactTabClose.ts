@@ -19,9 +19,9 @@ async function sendWaitingComments(artifactId: string): Promise<void> {
 }
 
 /** The person is done with a tab that stays open: its pending edit saves, then its waiting comments go, as when it closes. False when the edit couldn't be saved. */
-export async function sendCommentsOnLeaving(tab: ArtifactTab): Promise<boolean> {
+export async function sendCommentsOnLeaving(tab: ArtifactTab, quiet = false): Promise<boolean> {
 	if (tab.kind !== 'document') return true;
-	if (!await flushDraft({ instanceId: tab.instanceId })) return false;
+	if (!await flushDraft({ instanceId: tab.instanceId }, quiet)) return false;
 	if (tab.artifactId) await sendWaitingComments(tab.artifactId);
 	return true;
 }

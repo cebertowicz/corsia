@@ -95,7 +95,7 @@ function waitForLiveReconnect(key: string, live: LiveDocumentSession): void {
  * edit that lands while a write is in flight is coalesced into exactly one
  * follow-up write once the current one settles.
  */
-async function runSave(key: string): Promise<boolean> {
+async function runSave(key: string, quiet = false): Promise<boolean> {
 	const current = inflight.get(key);
 	if (current) return current;
 	const draft = getDraft(key);
@@ -165,7 +165,7 @@ async function runSave(key: string): Promise<boolean> {
 			// so a person mid-choice keeps the chooser, and a save or a choice is what ends it.
 			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e), ...(stale ? { stale: true } : {}) });
 			// The tab's save bar says it when that bar is on screen; a document closed or hidden behind another tab says it here.
-			if (!docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
+			if (!quiet && !docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
 			return false;
 		}
 		return true;
@@ -177,7 +177,7 @@ async function runSave(key: string): Promise<boolean> {
 	const resave = needsResave.get(key);
 	needsResave.delete(key);
 	publishActivity(key);
-	return resave ? runSave(key) : completed;
+	return resave ? runSave(key, quiet) : completed;
 }
 
 /**
@@ -185,14 +185,15 @@ async function runSave(key: string): Promise<boolean> {
  * target — including any edit coalesced in after the flush began — then
  * reports whether it is now safe to close (no unsaved text, no error).
  * Works identically for the active tab and any inactive tab: nothing here
- * depends on which tab is currently mounted in DocViewer.
+ * depends on which tab is currently mounted in DocViewer. `quiet` tries again
+ * a save that already failed and was said to: failing again shows no message.
  */
-export async function flushDraft(target: TargetIdentity): Promise<boolean> {
+export async function flushDraft(target: TargetIdentity, quiet = false): Promise<boolean> {
 	const key = draftKey(target);
 	const timer = timers.get(key);
 	if (timer) { clearTimeout(timer); timers.delete(key); }
 	while (true) {
-		if (!await runSave(key)) return false;
+		if (!await runSave(key, quiet)) return false;
 		const draft = getDraft(key);
 		if (!draft) return true;
 		if (draft.status === 'error') return false;

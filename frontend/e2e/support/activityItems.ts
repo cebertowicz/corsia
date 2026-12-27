@@ -41,14 +41,14 @@ export async function typeInItem(page: Page, body: string) {
 	await expect(text).toContainText(TYPED.trim());
 }
 
-/** A chat with its own file open, and an item whose document it doesn't have open. */
-export async function chatWithItem(page: Page, request: APIRequestContext, name: string) {
+/** A chat with its own file open, and an item whose document it doesn't have open. `short` gives both files short names. */
+export async function chatWithItem(page: Page, request: APIRequestContext, name: string, short = false) {
 	const title = `${name}-${Date.now()}`;
 	const threadId = await createThread(request, title);
-	const own = await createDocument(request, threadId, `${title}-volunteer-route-notes.md`);
+	const own = await createDocument(request, threadId, short ? `${name}-map.md` : `${title}-volunteer-route-notes.md`);
 	// In a folder of its own, so a test can refuse writes to it alone.
 	mkdirSync(path.join(path.dirname(own.docPath), title));
-	const item = await createDocument(request, threadId, `${title}/${title}-plan.md`);
+	const item = await createDocument(request, threadId, `${title}/${short ? name : title}-plan.md`);
 	raiseAsk(threadId, item.artifactId, `Check ${name}`);
 	await page.addInitScript(([id, tab]) => {
 		const key = 'corsia:artifactWorkspace:v1';
