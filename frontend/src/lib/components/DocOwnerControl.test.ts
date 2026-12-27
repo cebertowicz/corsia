@@ -143,12 +143,13 @@ describe('DocOwnerControl', () => {
 		expect(changed).toHaveBeenCalledWith('doc', { supervisor: expect.any(String) });
 	});
 	it('shows the server’s refusal in the picker when it sent one', async () => {
-		changed.mockRejectedValue(new OwnershipChangeError(409, SHARED));
+		const REFUSED = 'Couldn’t find this document. Reload the page to see where it is.';
+		changed.mockRejectedValue(new OwnershipChangeError(404, REFUSED));
 		await render(ownership());
 		item('owner').click(); await settle();
 		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
 		item('owner').click(); await settle();
-		expect(picker()!.textContent).toContain(SHARED);
+		expect(picker()!.textContent).toContain(REFUSED);
 	});
 	it('offers what the refusal says may be picked now, keeping its sentence', async () => {
 		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';

@@ -1,12 +1,12 @@
 import path from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { loginByUrl, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
+import { TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
 import { openDetails } from '../support/documentBar';
 import { ownerItem, rolePicker } from '../support/documentOwnerSupervisor';
 
-/** The person gives an instruction file they own to its lead agent and takes it back, on an install with a leftover account row. */
+/** The person gives an instruction file they own to its lead agent and takes it back, on a new install, whose lead agent is only named as lead, with a leftover account row. */
 for (const [label, width, height, project] of [
 	['wide', 1440, 900, 'chromium-desktop'],
 	['phone', 393, 852, 'chromium-mobile'],
@@ -29,7 +29,7 @@ for (const [label, width, height, project] of [
 		await page.addInitScript(({ lead, artifact, docPath }) => {
 			localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({ threads: { [lead]: { tabs: [{ instanceId: 'garden-notes', artifactId: artifact, path: docPath, title: 'Garden notes.md', loadedRevision: null, latestRevision: null, status: 'loading' }], activeTabId: 'garden-notes', visible: true, activeSurface: 'artifact' } } }));
 		}, { lead, artifact, docPath });
-		await loginByUrl(page, { waitForComposer: false });
+		await page.goto(`/?${new URLSearchParams({ token: TEST_SESSION_TOKEN })}`);
 		await expect(page.locator('.cm-content .cm-md-h1')).toBeVisible({ timeout: 30_000 });
 		await openDetails(page);
 		await expect(ownerItem(page)).toHaveAccessibleName('Owner: You');
