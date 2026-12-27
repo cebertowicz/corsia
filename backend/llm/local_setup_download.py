@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from pathlib import Path
 from typing import Callable
@@ -12,10 +13,15 @@ from llm.local_model import LocalModel
 from llm.local_profiles import format_size
 from llm.local_setup_results import DownloadProgress, task_from_payload
 
+log = logging.getLogger(__name__)
+
 DOWNLOAD_WAIT_SECONDS = 60 * 60
 DOWNLOAD_POLL_SECONDS = 2.0
 DOWNLOAD_BACKGROUND_POLL_SECONDS = 30.0
 DOWNLOAD_FOLLOW_SECONDS = 24 * 60 * 60
+_ACTIVE = frozenset({"pending", "downloading"})
+_COMPLETED = frozenset({"completed", "complete", "success", "succeeded"})
+_ENDED_UNFINISHED = frozenset({"failed", "error", "cancelled", "canceled"})
 
 
 class StillDownloading(Exception):
@@ -75,9 +81,9 @@ async def wait_for_download(
         shown = tracker.due(downloaded, total, observed_at)
         if shown is not None:
             progress(f"Downloading {model.model} ({format_size(model.download_size_bytes)}, {shown}%)")
-        if status in {"completed", "complete", "success", "succeeded"}:
+        if status in _COMPLETED:
             return
-        if status in {"failed", "error", "cancelled", "canceled"}:
+        if status in _ENDED_UNFINISHED:
             raise RuntimeError(str(task.get("error") or "The oMLX download task failed."))
         elapsed = time.monotonic() - started
         if elapsed >= follow_seconds:
@@ -88,6 +94,28 @@ async def wait_for_download(
         await asyncio.sleep(
             background_poll_seconds if following else poll_seconds,
         )
+
+
+async def ended_unfinished(server_id: str, task_id: str) -> bool:
+    """Whether oMLX says this task ended without a finished model; False when it doesn't say."""
+    from llm.providers.omlx_endpoints import admin_request
+
+    response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
+    task = task_from_payload(response.json(), task_id) if response.status_code == 200 else None
+    return task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
+
+
+async def being_downloaded(server_id: str, repository: str) -> bool:
+    """Whether oMLX says it is downloading ``repository`` now; False when it doesn't answer."""
+    from llm.providers.omlx_endpoints import admin_request
+
+    try:
+        response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
+        tasks = response.json()["tasks"] if response.status_code == 200 else []
+        return any(task["repo_id"] == repository and task["status"] in _ACTIVE for task in tasks)
+    except Exception:  # noqa: BLE001 - a download that is writing still shows by its lock
+        log.info("oMLX didn't say what it is downloading", exc_info=True)
+        return False
 
 
 async def download_dir(server_id: str) -> Path | None:

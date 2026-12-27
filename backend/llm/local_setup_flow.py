@@ -104,7 +104,7 @@ async def _run_flight(*, model: LocalModel | None = None, retry_after_load_failu
     try:
         result = await _setup_new_omlx(report, events, model, retry_after_load_failure=retry_after_load_failure)
     except asyncio.CancelledError:
-        await ls.end_stopped_flight()
+        ls._release_operation_lock()
         raise
     except StillDownloading:
         result = {**ls._stopped_following(ls.selected_model(), events),

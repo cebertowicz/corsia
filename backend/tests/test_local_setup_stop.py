@@ -22,8 +22,9 @@ def models(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(local_setup, "_flight", local_setup._Flight())
     monkeypatch.setattr(local_setup_operation, "_state_root", lambda: tmp_path / "state")
     monkeypatch.setattr(local_setup, "_emit", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(local_setup_stop, "STAYS_GONE_SECONDS", 0.05)
-    monkeypatch.setattr(local_setup_stop, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(local_setup_download, "DOWNLOAD_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.05)
+    monkeypatch.setattr(local_setup_stop, "_deletes", {})
     root = tmp_path / "models"
     root.mkdir()
 
@@ -52,19 +53,38 @@ def _partial(folder: Path) -> Path:
     return staging
 
 
+def _writing(folder: Path):
+    """A file of this download that oMLX is writing: its partial file, and the lock held for as long as it is written."""
+    lock = (_partial(folder) / "part.lock").open("w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def _began_before(folder: Path) -> None:
+    """An earlier download of CORSIA's began in ``folder``."""
+    operation = local_setup_operation.Operation.for_model(MODEL, "setup")
+    local_setup_operation.write(replace(operation, delete_from=str(folder), result={"ok": False}))
+
+
+async def _deleted() -> None:
+    if tasks := local_setup_stop.delete_tasks():
+        await asyncio.wait_for(asyncio.wait(tasks), 5)
+
+
 def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=lambda: None,
-          downloaded: bool = False) -> list[tuple[str, str]]:
+          downloaded: bool = False, cancel_status: int = 200, ended_as: str = "cancelled",
+          stops: int = 1, others: list[dict] | None = None) -> list[tuple[str, str]]:
     """Stop a real setup download of which only oMLX's answers are faked.
 
     ``on_start`` and ``on_cancel`` are what oMLX does in the folder once asked to download and to cancel.
     """
     calls: list[tuple[str, str]] = []
+    cancelled: list[bool] = []
+    answered: list[bool] = []
 
     class Response:
-        status_code = 200
-
-        def __init__(self, body):
-            self.body = body
+        def __init__(self, body, status_code=200):
+            self.body, self.status_code = body, status_code
 
         def json(self):
             return self.body
@@ -76,9 +96,15 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
             return Response({"success": True, "task": {"task_id": "task-1"}})
         if path == "/hf/tasks":
             asked.set()
-            return Response({"tasks": [{"task_id": "task-1", "status": "completed" if downloaded else "downloading"}]})
-        on_cancel()
-        return Response({})
+            status = "completed" if downloaded else ended_as if answered else "downloading"
+            ours = {"task_id": "task-1", "repo_id": MODEL.repository, "status": status}
+            return Response({"tasks": [ours, *(others or [])]})
+        cancelled.append(True)
+        await asyncio.sleep(0.02)  # long enough for a second stop to begin
+        answered.append(True)
+        if len(cancelled) == 1:
+            on_cancel()
+        return Response({}, cancel_status)
 
     async def setup(report, _events, _model, **_kwargs):
         local_setup._record_model(MODEL)
@@ -91,7 +117,12 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
         local_setup.start_flight(local_setup_flow._run_flight(), "Installing")
         await asyncio.wait_for(asked.wait(), 5)
         await asyncio.sleep(0.01)
-        assert await local_setup.cancel_local_setup(delete_files=delete_files) == {"ok": True, "cancelled": True}
+        answers = await asyncio.gather(*(local_setup.cancel_local_setup(delete_files=delete_files and not later)
+                                         for later in range(stops)))
+        assert answers == [{"ok": True, "cancelled": True}] * stops
+        assert local_setup.setup_status()["state"] == "stopped"
+        assert not local_setup_operation.read().in_flight
+        await _deleted()
 
     asked = asyncio.Event()
     monkeypatch.setattr("llm.providers.omlx_endpoints.admin_request", admin_request)
@@ -103,22 +134,48 @@ def _stop(monkeypatch, *, delete_files: bool, on_start=lambda: None, on_cancel=l
 
 @pytest.mark.parametrize("index", [True, False], ids=["after config.json", "before config.json"])
 def test_the_finished_and_the_partial_file_are_both_gone(monkeypatch, models, index):
-    folder = _write(models / MODEL.repository, SHARDS[0], index=index)
-    staging = _partial(folder)
+    folder = models / MODEL.repository
+
+    def download():
+        _write(folder, SHARDS[0], index=index)
+        _partial(folder)
+
     # Another owner's finished model with the same last name.
     other = _write(models / "someone" / MODEL.model, *SHARDS)
 
-    calls = _stop(monkeypatch, delete_files=True, on_cancel=lambda: (staging / "part.incomplete").unlink())
+    calls = _stop(monkeypatch, delete_files=True, on_start=download)
 
-    assert calls == [("POST", "/hf/download"), ("GET", "/hf/tasks"), ("POST", "/hf/cancel/task-1")]
+    assert [path for method, path in calls if method != "GET"] == ["/hf/download", "/hf/cancel/task-1"]
     assert not folder.exists() and not folder.parent.exists()
     assert {path.name for path in other.iterdir()} == {*SHARDS, "config.json", "model.safetensors.index.json"}
 
 
 def test_a_stop_that_promised_nothing_keeps_the_files(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _stop(monkeypatch, delete_files=False)
+    folder = models / MODEL.repository
+    _stop(monkeypatch, delete_files=False, on_start=lambda: _write(folder, SHARDS[0]))
     assert (folder / SHARDS[0]).exists()
+
+
+@pytest.mark.parametrize("theirs", [SHARDS[0], "notes.txt"])
+def test_files_that_were_there_before_are_kept(monkeypatch, models, theirs):
+    """Another tool can have left an unfinished copy in the same folder."""
+    folder = _write(models / MODEL.repository, theirs, index=False)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[1]))
+    assert {theirs, SHARDS[1]} <= {path.name for path in folder.iterdir()}
+
+
+def test_what_an_earlier_try_of_ours_left_goes_too(monkeypatch, models):
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    _began_before(folder)
+    _stop(monkeypatch, delete_files=True)
+    assert not folder.exists()
+
+
+def test_a_copy_finished_since_an_earlier_try_of_ours_is_kept(monkeypatch, models):
+    folder = _write(models / MODEL.repository, *SHARDS)
+    _began_before(folder)
+    _stop(monkeypatch, delete_files=True)
+    assert all((folder / shard).exists() for shard in SHARDS)
 
 
 def test_a_finished_copy_being_refreshed_to_a_new_index_is_kept(monkeypatch, models):
@@ -164,36 +221,56 @@ def test_a_finished_copy_in_a_folder_chosen_mid_download_is_kept(monkeypatch, mo
     (("model-Q4.gguf",), False, True),
 ])
 def test_what_counts_as_a_whole_model(tmp_path, names, index, whole):
-    assert local_setup_stop._holds_whole_model(tmp_path / "absent") is False
     assert local_setup_stop._holds_whole_model(_write(tmp_path / "model", *names, index=index)) is whole
 
 
-def test_a_restart_keeps_the_note_and_an_older_record_never_allows_a_delete(models):
-    for noted, kept in ((str(models), str(models)), ("", ""), (None, "")):
-        operation = local_setup_operation.Operation.for_model(MODEL, "setup", "task-1")
-        local_setup_operation.write(replace(operation, delete_from=noted))
-        local_setup._record_model(MODEL)
-        assert local_setup_operation.read().delete_from == kept
-
-
-def test_a_note_about_one_model_says_nothing_about_another(models):
+def test_a_restart_and_a_new_try_keep_the_note(models):
+    noted = str(models / MODEL.repository)
     operation = local_setup_operation.Operation.for_model(MODEL, "setup", "task-1")
-    local_setup_operation.write(replace(operation, delete_from=str(models)))
-    local_setup._record_model(LocalModel("someone/another-model", 1_000, 262_144))
-    assert local_setup_operation.read().delete_from is None
+    local_setup_operation.write(replace(operation, delete_from=noted))
+    local_setup._record_model(MODEL)
+    assert local_setup_operation.read().delete_from == noted
+    local_setup_operation.write(replace(local_setup_operation.read(), result={"ok": False}))
+    assert local_setup._claim_operation("setup")
+    local_setup._release_operation_lock()
+    assert local_setup_operation.read().delete_from == noted
+
+
+def test_a_note_about_one_model_says_nothing_about_another(monkeypatch, models):
+    _began_before(models / "someone" / "another-model")
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    _stop(monkeypatch, delete_files=True)
+    assert (folder / SHARDS[0]).exists()
+
+
+def test_a_record_from_before_the_note_never_allows_a_delete(monkeypatch, models):
+    folder = _write(models / MODEL.repository, SHARDS[0])
+    local_setup_operation.write(local_setup_operation.Operation.for_model(MODEL, "setup", "task-1"))
+    asyncio.run(local_setup_stop.note_own_download(models, MODEL.repository))
+    local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
+    assert local_setup_stop.delete_tasks() == [] and (folder / SHARDS[0]).exists()
 
 
 def test_a_folder_whose_weights_cannot_be_read_is_kept(monkeypatch, models):
     folder = _write(models / MODEL.repository, SHARDS[0])
     (folder / "model.safetensors.index.json").write_text("not json")
+    _began_before(folder)
     _stop(monkeypatch, delete_files=True)
     assert (folder / SHARDS[0]).exists()
 
 
 def test_a_download_that_had_finished_is_kept(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _stop(monkeypatch, delete_files=True, downloaded=True)
+    folder = models / MODEL.repository
+    _stop(monkeypatch, delete_files=True, downloaded=True, on_start=lambda: _write(folder, SHARDS[0]))
     assert (folder / SHARDS[0]).exists()
+
+
+@pytest.mark.parametrize("ended_as, kept", [("completed", True), ("unknown", True), ("cancelled", False), ("failed", False)])
+def test_when_omlx_has_nothing_to_cancel_only_an_unfinished_download_goes(monkeypatch, models, ended_as, kept):
+    """It can have finished since CORSIA last looked."""
+    folder = models / MODEL.repository
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), cancel_status=404, ended_as=ended_as)
+    assert folder.exists() is kept
 
 
 @pytest.mark.parametrize("linked", ["model", "owner"])
@@ -213,85 +290,116 @@ def test_a_linked_folder_is_kept(monkeypatch, models, tmp_path, linked):
 
 @pytest.mark.parametrize("repository", ["model", "a/b/c", "../model", "owner/..", "owner/", "/model"])
 def test_a_name_that_is_not_one_owner_and_one_model_has_no_folder_to_delete(tmp_path, repository):
-    assert local_setup_stop._own_folder(tmp_path, repository) is None
+    assert local_setup_stop._download_folder(tmp_path, repository) is None
 
 
 def test_nothing_is_deleted_when_the_model_folder_is_unknown(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
+    folder = models / MODEL.repository
 
     async def unknown(_server_id):
         return None
 
     monkeypatch.setattr(local_setup_download, "download_dir", unknown)
-    _stop(monkeypatch, delete_files=True)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
     assert (folder / SHARDS[0]).exists()
 
 
 def test_it_waits_for_a_writer_that_is_still_finishing_a_file(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    staging = _partial(folder)
-    lock = (staging / "part.lock").open("w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    folder = models / MODEL.repository
     seen: list[bool] = []
+    held: list = []
 
     def finish():
         seen.append(folder.exists())
-        (staging / "part.incomplete").rename(folder / "tokenizer.json")
-        lock.close()
+        (folder / ".cache/huggingface/download/part.incomplete").rename(folder / "tokenizer.json")
+        held.pop().close()
 
-    _stop(monkeypatch, delete_files=True, on_cancel=lambda: asyncio.get_running_loop().call_later(0.1, finish))
+    _stop(monkeypatch, delete_files=True, on_start=lambda: held.append(_writing(_write(folder, SHARDS[0]))),
+          on_cancel=lambda: asyncio.get_running_loop().call_later(0.1, finish))
     assert seen == [True]
     assert not folder.exists()
 
 
-def test_a_folder_the_writer_makes_again_is_deleted_too(monkeypatch, models):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    made_again: list[bool] = []
-
-    def late_write():
-        made_again.append(not folder.exists())
-        _write(folder, "late.json", index=False)
-
-    monkeypatch.setattr(local_setup_stop, "STAYS_GONE_SECONDS", 0.3)
-    _stop(monkeypatch, delete_files=True, on_cancel=lambda: asyncio.get_running_loop().call_later(0.1, late_write))
-    assert made_again == [True]
+def test_a_partial_file_nobody_is_writing_does_not_hold_the_delete(monkeypatch, models):
+    folder = models / MODEL.repository
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _partial(folder))
     assert not folder.exists()
 
 
-def test_a_writer_that_never_ends_leaves_the_files_and_the_stop_still_succeeds(monkeypatch, models, caplog):
-    folder = _write(models / MODEL.repository, SHARDS[0])
-    _partial(folder)
-    monkeypatch.setattr(local_setup_stop, "WRITER_WAIT_SECONDS", 0.05)
-    _stop(monkeypatch, delete_files=True)
-    assert (folder / SHARDS[0]).exists()
-    assert "couldn't delete stopped download" in caplog.text and "reference=" in caplog.text
+def test_a_second_stop_during_the_first_does_not_keep_the_files(monkeypatch, models):
+    folder = models / MODEL.repository
+    published: list[dict] = []
+    finish_flight = local_setup.finish_flight
+    monkeypatch.setattr(local_setup, "finish_flight", lambda result: published.append(result) or finish_flight(result))
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), stops=2)
+    assert not folder.exists()
+    assert published == [{"ok": True, "cancelled": True}]
 
 
-def test_a_second_stop_waits_for_the_delete_and_no_download_can_start_meanwhile(monkeypatch, models):
+def test_a_file_that_begins_after_the_delete_goes_too(monkeypatch, models):
+    """oMLX's cancel misses a file whose details were still being asked for; it then downloads whole."""
+    folder = models / MODEL.repository
+    seen: list[bool] = []
+
+    def late():
+        seen.append(folder.exists())
+        _write(folder, SHARDS[1], index=False)
+
+    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]),
+          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, late))
+    assert seen == [False]
+    assert not folder.exists()
+
+
+def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch, models):
+    """An agent, or the person in oMLX itself, can ask for the same model right after the stop."""
+    folder = models / MODEL.repository
+    theirs: list[dict] = []
+
+    def begin():
+        assert not folder.exists()
+        theirs.append({"task_id": "task-2", "repo_id": MODEL.repository, "status": "downloading"})
+        _write(folder, SHARDS[1], index=False)
+
+    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), others=theirs,
+          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, begin))
+    assert (folder / SHARDS[1]).exists()
+
+
+def test_the_same_model_started_again_takes_the_folder_over(monkeypatch, models):
     folder = _write(models / MODEL.repository, SHARDS[0])
-    staging = _partial(folder)
+    writer = _writing(folder)
+    _began_before(folder)
+
+    async def nobody_else(_server_id, _repository):
+        return False
 
     async def scenario():
-        async def flight():
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                await local_setup.end_stopped_flight()
-                raise
-
+        local_setup_stop.delete_stopped_download(local_setup_operation.read(), "server")
+        (deleting,) = local_setup_stop.delete_tasks()
+        await asyncio.sleep(0.05)
         assert local_setup._claim_operation("setup", MODEL)
-        await local_setup_stop.note_own_download(models, MODEL.repository)
-        local_setup.start_flight(flight(), "Downloading")
-        local_setup._flight.server_id = "server"
-        await asyncio.sleep(0)
-        first = asyncio.create_task(local_setup.cancel_local_setup(delete_files=True))
+        await asyncio.wait_for(local_setup_stop.note_own_download(models, MODEL.repository), 5)
+        assert deleting.done()
+        writer.close()
         await asyncio.sleep(0.05)
-        second = asyncio.create_task(local_setup.cancel_local_setup())
-        await asyncio.sleep(0.05)
-        assert not first.done() and not second.done()
-        assert (await local_setup_flow.begin_local_setup())["in_progress"] is True
-        (staging / "part.incomplete").unlink()
-        assert [await first, await second] == [{"ok": True, "cancelled": True}] * 2
 
+    monkeypatch.setattr(local_setup_download, "being_downloaded", nobody_else)
     asyncio.run(scenario())
-    assert not folder.exists()
+    local_setup._release_operation_lock()
+    assert (folder / SHARDS[0]).exists()  # an unfinished file of our own, which the new download goes on from
+    assert local_setup_operation.read().delete_from == str(folder)
+
+
+def test_a_folder_that_cannot_be_removed_is_logged_and_left(monkeypatch, models, caplog):
+    folder = models / MODEL.repository
+
+    def refused(_folder):
+        raise PermissionError("not permitted")
+
+    monkeypatch.setattr(local_setup_stop.shutil, "rmtree", refused)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    assert folder.exists()
+    assert "couldn't delete stopped download" in caplog.text and "reference=" in caplog.text

@@ -42,8 +42,8 @@ class Operation:
     result: dict | None = None
     downloaded: bool = False
     notified: bool = False
-    # The model folder a stop may delete this download from, judged before it is requested:
-    # "" when a model may already be there, None until judged.
+    # The folder a stop may delete, judged before the download is requested: "" when it held files that
+    # aren't CORSIA's, None until judged. The next operation keeps it, so a retry knows its own leftovers.
     delete_from: str | None = None
     resident_bytes: int | None = None
     smarts_level: float | None = None
