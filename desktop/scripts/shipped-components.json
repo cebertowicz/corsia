@@ -45,10 +45,14 @@
             {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.7"}
           ]},
           {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
-          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]}
+          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]},
+          {"name": "libffi", "version": "3.8.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libffi/libffi", "version": "v3.8.0"}]},
+          {"name": "Itcl", "version": "4.3.8"},
+          {"name": "LibTomMath", "version": "1.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libtom/libtommath", "version": "v1.3.0"}]},
+          {"name": "Thread, the Tcl extension", "version": "3.0.6"}
         ],
         "version_not_read": [
-          "HACL*", "Itcl and Thread, with Tcl", "libffi", "LibTomMath", "mimalloc", "NanoSVG"
+          "HACL*", "libuuid", "mimalloc", "NanoSVG"
         ]
       }
     },
@@ -88,10 +92,14 @@
           {"name": "libmpdec", "version": "4.0.0"},
           {"name": "Tcl and Tk", "version": "9.0.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tcltk/tcl", "version": "core-9-0-4"}]},
           {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
-          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]}
+          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]},
+          {"name": "libffi", "version": "3.8.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libffi/libffi", "version": "v3.8.0"}]},
+          {"name": "Itcl", "version": "4.3.8"},
+          {"name": "LibTomMath", "version": "1.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/libtom/libtommath", "version": "v1.3.0"}]},
+          {"name": "Thread, the Tcl extension", "version": "3.0.6"}
         ],
         "version_not_read": [
-          "BLAKE2", "Itcl and Thread, with Tcl", "libffi", "LibTomMath", "NanoSVG"
+          "BLAKE2", "libuuid", "NanoSVG"
         ]
       }
     },
@@ -435,7 +443,8 @@
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxslt", "version": "v1.1.43"},
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxslt", "version": "v1.1.43"}
           ]},
-          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]}
+          {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]},
+          {"name": "libiconv", "version": "1.18"}
         ]
       }
     },
@@ -456,7 +465,8 @@
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxslt", "version": "v1.1.43"},
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxslt", "version": "v1.1.43"}
           ]},
-          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]}
+          {"name": "zlib", "version": "1.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.4"}]},
+          {"name": "libiconv", "version": "1.18"}
         ]
       }
     },
@@ -533,10 +543,15 @@
       ],
       "contains": {
         "libraries": [
-          {"name": "PDFium", "version": "156.0.8076.0"}
+          {"name": "PDFium", "version": "156.0.8076.0"},
+          {"name": "FreeType", "version": "2.14.3", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/freetype/freetype", "version": "VER-2-14-3"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/freetype/freetype", "version": "VER-2-14-3"}
+          ]}
         ],
         "version_not_read": [
-          "Abseil", "Anti-Grain Geometry", "FreeType", "HarfBuzz", "ICU 78, minor version not shown", "libc++",
+          "Abseil", "Anti-Grain Geometry", "HarfBuzz", "ICU 78, minor version not shown", "libc++",
           "libjpeg-turbo", "Little CMS", "OpenJPEG", "zlib"
         ]
       }
@@ -549,10 +564,15 @@
       ],
       "contains": {
         "libraries": [
-          {"name": "PDFium", "version": "161.0.8216.0"}
+          {"name": "PDFium", "version": "161.0.8216.0"},
+          {"name": "FreeType", "version": "2.15.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/freetype/freetype", "version": "VER-2-15-0"},
+            {"ecosystem": "GIT", "name": "https://gitlab.com/freetype/freetype", "version": "VER-2-15-0"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/freetype/freetype", "version": "VER-2-15-0"}
+          ]}
         ],
         "version_not_read": [
-          "Abseil", "Anti-Grain Geometry", "Brotli", "FreeType", "HarfBuzz", "Highway",
+          "Abseil", "Anti-Grain Geometry", "Brotli", "HarfBuzz", "Highway",
           "ICU 78, minor version not shown", "libc++", "libjpeg-turbo", "libyuv", "Little CMS", "OpenJPEG", "zlib"
         ]
       }
@@ -734,11 +754,14 @@
           {"name": "Zstandard", "version": "1.5.7", "osv": [
             {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.7"},
             {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.7"}
-          ]}
+          ]},
+          {"name": "cJSON", "version": "1.7.19", "osv": [{"ecosystem": "GIT", "name": "https://github.com/davegamble/cjson", "version": "v1.7.19"}]},
+          {"name": "mimalloc", "version": "3.4.1"},
+          {"name": "ORC", "version": "2.2.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/apache/orc", "version": "v2.2.2"}]}
         ],
         "version_not_read": [
-          "aws-checksums", "Azure SDK for C++, Core and Storage Common", "c-ares", "cJSON", "crc32c", "date",
-          "double-conversion", "fast_float", "FlatBuffers", "mimalloc", "numpydoc", "ORC", "packaging", "PCG", "RE2",
+          "aws-checksums", "Azure SDK for C++, Core and Storage Common", "c-ares", "crc32c", "date",
+          "double-conversion", "fast_float", "FlatBuffers", "numpydoc", "packaging", "PCG", "RE2",
           "simdjson", "Snappy", "Substrait", "Thrift", "TinyXML-2", "uriparser", "UTF8-CPP", "xxHash"
         ]
       }
