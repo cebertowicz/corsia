@@ -113,6 +113,7 @@ def test_initial_comment_precedes_reopen_even_in_batch_opened_later(db):
 def test_contiguous_edit_snapshots_match_runtime_coalescing(db, source_earlier):
     from pathlib import Path
     from doceditor.feedback_edits import record_edit_item
+    from doceditor.feedback_edit_preparation import prepare_edit
     _batch(db, 'old', 'project:p')
     _batch(db, 'target', 'conductor')
     early, late = ('old', 'target') if source_earlier else ('target', 'old')
@@ -124,7 +125,14 @@ def test_contiguous_edit_snapshots_match_runtime_coalescing(db, source_earlier):
     expected.row_factory = sqlite3.Row
     expected.executescript(DOC_FEEDBACK_SCHEMA_SQL)
     _edit(expected, 'oracle', 'zero\n', 'one\n', '1', '2', saves=4)
-    record_edit_item(expected, batch_id='oracle', actor_display='Person', path=Path('a'), before=b'one\n', after=b'two\n', now='4')
+    expected.execute("""INSERT INTO doc_feedback_batches
+        (id,artifact_id,author_kind,author_id,recipient_id,delivery_policy,state,
+         opened_at,last_item_at,closes_at,item_count,created_at,updated_at)
+        VALUES ('oracle','a','agent','Person','conductor','immediate','open','1','2','3',4,'1','2')""")
+    record_edit_item(expected, batch_id='oracle', now='4',
+                     prepared=prepare_edit(expected, artifact_id='a', recipient_id='conductor',
+                                           author_kind='agent', author_id='Person', actor_display='Person',
+                                           path=Path('a'), before=b'one\n', after=b'two\n'))
     actual = db.execute('SELECT * FROM doc_feedback_edit_items').fetchone()[1:]
     oracle = tuple(expected.execute('SELECT * FROM doc_feedback_edit_items').fetchone())[1:]
     assert actual == oracle
