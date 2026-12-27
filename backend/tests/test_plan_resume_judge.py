@@ -75,12 +75,20 @@ def test_a_resume_restarts_an_agent_with_a_return_to_judge(db, paused):
     assert _wake(db, "worker") != "armed"
 
 
-@pytest.mark.parametrize("paused", ["parent", "grandparent"])
-@pytest.mark.parametrize("ended,said", [("mark_done", {"evidence": "Checked"}), ("fail", {})])
-def test_a_return_that_landed_during_the_pause_is_told_once(db, paused, ended, said):
-    """The worker's own notice says it; the resume doesn't first call the step the agent's work."""
+def _return_during_a_pause(
+    db, paused: str, ended: str = "mark_done", *, own_task: bool = False, worker_resumed: bool = False,
+):
+    """A worker settles its only step in a Turn that ends once the pause has begun."""
+    said = {"evidence": "Checked"} if ended == "mark_done" else {}
     service.ensure_plan("thread", "grandparent", db=db)
     step, plan, node = delegated(db)
+    own = None
+    if own_task:
+        parent_plan = service.get_node(step.id, db=db).plan_id
+        own = service.add_node(
+            parent_plan, kind="task", title="Own work", acceptance_criteria="Done", db=db,
+        )
+        service.transition_node(own.id, "active", db=db)
     service.transition_node(node.id, "active", actor_id="worker", db=db)
     begin_worker_turn(db)
     boundary.mutate(
@@ -89,19 +97,46 @@ def test_a_return_that_landed_during_the_pause_is_told_once(db, paused, ended, s
         actor=worker_actor(), provenance="tool.plans", mutation_id="end-1", db=db,
     )
     _change(db, paused, "pause")
+    if worker_resumed:
+        _change(db, "worker", "resume")
     # The running Turn takes the pause's notice before it ends; left queued, the worker would read as at work.
     db.execute("UPDATE messages SET delivery_state='delivered' WHERE delivery_state='queued'")
     db.execute("UPDATE active_turns SET status='completed' WHERE thread_id='worker'")
     end_worker_turn(db)
     db.commit()
     assert service.get_node(step.id, db=db).state == "active"
-    _change(db, paused, "resume")
     assert _queued(db, "parent") == []
+    return step, own
 
-    assert delegation.harvest_ready_children(
-        db=db, drives=[], changed_plan_ids=[],
-    ) == [step.id]
+
+@pytest.mark.parametrize("paused", ["parent", "grandparent"])
+@pytest.mark.parametrize("ended", ["mark_done", "fail"])
+@pytest.mark.parametrize("worker_resumed", [False, True])
+def test_a_return_that_landed_during_the_pause_is_told_at_the_resume(db, paused, ended, worker_resumed):
+    """The resume hands the return over; it never calls the finished step the agent's work.
+
+    So too when the worker had been resumed on its own, which this resume doesn't bring back.
+    """
+    step, _own = _return_during_a_pause(db, paused, ended, worker_resumed=worker_resumed)
+
+    _change(db, paused, "resume")
+
+    assert service.get_node(step.id, db=db).state == "review_requested"
     assert _queued(db, "parent") == ["child_returned"]
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == []
+    assert _queued(db, "parent") == ["child_returned"]
+
+
+@pytest.mark.parametrize("paused", ["parent", "grandparent"])
+def test_a_return_does_not_take_the_place_of_the_agents_own_task(db, paused):
+    """The finished step comes first in plan order, but the agent's own task is what starts."""
+    step, own = _return_during_a_pause(db, paused, own_task=True)
+
+    _change(db, paused, "resume")
+
+    assert admission.project(step.id, db=db)["selection"] is None
+    assert admission.project(own.id, db=db)["selection"] is not None
+    assert sorted(_queued(db, "parent")) == ["child_returned", "work_selected"]
 
 
 def test_a_resume_selects_a_step_whose_worker_has_nothing_left_on_it(db):
@@ -109,8 +144,12 @@ def test_a_resume_selects_a_step_whose_worker_has_nothing_left_on_it(db):
     service.ensure_plan("thread", "grandparent", db=db)
     step, plan, _node = delegated(db, with_worker_node=False)
     parent_plan = service.get_node(step.id, db=db).plan_id
-    admission.reconcile_plan(parent_plan, actor_id="parent", provenance="test", db=db)
+    # The agent's own write selects the step, so it hasn't been told before the resume.
+    admission.reconcile_plan(
+        parent_plan, actor_id="parent", provenance="test", causing_executor="parent", db=db,
+    )
     assert admission.project(step.id, db=db)["selection"] is not None
+    assert _queued(db, "parent") == []
 
     _change(db, "parent", "pause")
     assert admission.project(step.id, db=db)["selection"] is None
@@ -118,6 +157,6 @@ def test_a_resume_selects_a_step_whose_worker_has_nothing_left_on_it(db):
 
     assert service.ensure_plan("thread", "worker", db=db).id == plan.id
     assert admission.project(step.id, db=db)["selection"] is not None
-    # Told once, like any task of its own that a resume selects, and its wake is armed.
+    # The resume tells it, like any task of its own that a resume selects, and arms its wake.
     assert _queued(db, "parent") == ["work_selected"]
     assert _wake(db, "parent") == "armed"

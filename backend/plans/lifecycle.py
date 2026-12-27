@@ -9,8 +9,9 @@ directions: pausing above it claims nothing beneath it, and resuming above it
 does not undo it.
 
 What a plan can do depends on the plans it delegated to: a step whose worker is
-paused is not work its owner can do. So a resume brings back every plan first
-and only then decides what each one starts (#5168).
+paused is not work its owner can do. So a resume brings back every plan first,
+then collects what workers returned while a plan could not be told, and only
+then decides what each one starts (#5168).
 
 Resuming restores what the pause stopped, not more (#2325). A worker that was
 not working when the cascade paused it (no running Turn, no liveness wake
@@ -31,6 +32,7 @@ import json
 from automation import plan_liveness
 from automation.continuation import triggers
 import plans.admission as admission
+import plans.delegation as delegation
 import plans.errors as errors
 import plans.hierarchy as hierarchy
 import plans.plan_events as plan_events
@@ -85,6 +87,11 @@ def transition(
             cascade_root=plan_id, **common,
         )
     if target_state == "active":
+        # The write this runs in reports the plans and threads the harvest touched.
+        delegation.harvest_ready_children(
+            db=db, drives=[], changed_plan_ids=[],
+            plan_ids=[plan_id, *(str(row["id"]) for row in carried)],
+        )
         _restart(plan, provenance=provenance, **common)
         for row in carried:
             if str(row["id"]) not in quiet_ids:

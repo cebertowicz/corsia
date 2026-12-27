@@ -62,16 +62,11 @@ def told_elsewhere(db, executor: str, node, *, from_worker: bool) -> bool:
     True when the worker's side selected a step still delegated: the worker's
     news is the matrix's to tell. Also true when the parent has that worker's
     news about the step still queued (the worker ended, F3, and the step came
-    back to it), or is about to: a return that landed while the parent was
-    paused is harvested after the resume that selects the step, and says so
-    then. Any other selection, such as a third party freeing the parent's
-    slot after the news was heard, is news only this wake carries.
+    back to it). Any other selection, such as a third party freeing the
+    parent's slot after the news was heard, is news only this wake carries.
     """
-    from plans import delegation_harvest, wake_currency
+    from plans import wake_currency
 
     if from_worker and node["spawned_thread_id"]:
         return True
-    return (
-        wake_currency.step_news_queued(db, executor, str(node["id"]))
-        or delegation_harvest._ready_return(node, db) is not None
-    )
+    return wake_currency.step_news_queued(db, executor, str(node["id"]))
