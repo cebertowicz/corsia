@@ -75,7 +75,7 @@
 	let userActionBusy = $state(false);
 	let decisionBusy = $state(false);
 	let paneRoot = $state<HTMLElement>();
-	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot, () => query.lastFreshAt);
+	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot, () => query.readStartedAt);
 	const decisionCount = $derived(decisionNote.count(query.payload?.attention.awaiting_count ?? 0));
 	const countShown = $derived(decisionCount > decisionNote.counted || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);

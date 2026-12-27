@@ -150,6 +150,7 @@ export interface QueryHandle<P> {
 	readonly payload: P | null;
 	readonly errorMessage: string | null;
 	readonly lastFreshAt: number | null;
+	readonly readStartedAt: number | null;
 	retry(): void;
 }
 
@@ -201,6 +202,7 @@ function queryHandle<K extends PlanKey, P>(
 		get payload() { return entry.payload; },
 		get errorMessage() { return entry.errorMessage; },
 		get lastFreshAt() { return entry.lastFreshAt; },
+		get readStartedAt() { return entry.readStartedAt; },
 		retry() {
 			const key = getKey();
 			if (key) void refresh(key);

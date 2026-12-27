@@ -1145,6 +1145,43 @@ describe("ThreadPlanPane", () => {
     __reset();
   });
 
+  it("never counts the gone decision when a plan read asked for during the press still includes it", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const only = decisionItem({ id: "only", title: "Only decision", source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" } });
+    const plan = (awaiting: number, etag: string) => ok({ ...envelope("t1"), attention: { awaiting_count: awaiting } }, etag);
+    const plans: ((response: unknown) => void)[] = [];
+    const queues: ((response: unknown) => void)[] = [];
+    let planReads = 0;
+    let queueReads = 0;
+    routedFetch({
+      "/api/plans/operator": () => (planReads += 1) === 1 ? plan(1, '"r1"') : new Promise((resolve) => plans.push(resolve)),
+      "/api/attention/queue": () => (queueReads += 1) === 1 ? ok(queueBody(only, 1, [only])) : new Promise((resolve) => queues.push(resolve)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    // The plan is asked for after the press began, and its total is taken before the decision goes.
+    host.querySelector<HTMLButtonElement>(".decision-row")!.click();
+    await settle();
+    wsListeners.get("plans_changed")?.(planEvent);
+    await settle();
+    queues[0](ok(queueBody(null, 0)));
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you."]);
+    plans[0](plan(1, '"r2"'));
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you."]);
+
+    // The read the note asked for fails: the older total stays, and still isn't shown as a waiting decision.
+    expect(plans).toHaveLength(2);
+    plans[1]({ ok: false, status: 500, json: async () => null, headers: { get: () => null } });
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you."]);
+    __reset();
+  });
+
   it("keeps the pressed count in its place when the plan's count drops during the press", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
