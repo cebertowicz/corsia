@@ -1,12 +1,12 @@
-"""The certificate authorities CORSIA's own connections to the internet trust.
+"""The certificate authorities trusted by the connections that use this module.
 
 macOS keeps the list Python and ``curl`` read in ``/etc/ssl/cert.pem``, and it changes only with an
 operating system update. So on a Mac CORSIA uses the copy of Mozilla's list it ships (certifi), plus
 the authorities a person added to ``/etc/ssl/certs``. Linux distributions maintain their list, so
 there it stays in use. A list the person names in ``SSL_CERT_FILE`` wins on both.
 
-Pass ``client_context`` to every connection that leaves this machine, and add ``curl_settings`` to the
-environment of a ``curl`` CORSIA starts.
+A connection Python opens takes ``client_context``; a ``curl`` CORSIA starts takes ``curl_settings`` in
+its environment.
 """
 
 from __future__ import annotations
