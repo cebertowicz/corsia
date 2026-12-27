@@ -648,6 +648,25 @@ async def test_the_responses_parsers_see_only_calls_with_no_api_base(
     assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.001))
 
 
+@pytest.mark.parametrize(("model", "variable", "other", "cost"), [
+    ("openai/gpt-5.4", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", 0.001),
+    ("anthropic/claude-sonnet-5-6", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", 0.0007),
+])
+def test_an_address_set_for_the_whole_server_leaves_that_vendors_calls_unpriced(
+    monkeypatch, model, variable, other, cost,
+):
+    """The vendor's SDK takes its address from this variable when a call names none."""
+    from llm.pricing import calculate_cost
+
+    usage = {"prompt_tokens": 100, "completion_tokens": 50,
+             "cache_creation_tokens": 0, "cache_read_tokens": 0}
+    monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv(other, "http://127.0.0.1:8000/v1")
+    assert calculate_cost(model, usage) == pytest.approx(cost)
+    monkeypatch.setenv(variable, "http://127.0.0.1:8000/v1")
+    assert calculate_cost(model, usage) is None
+
+
 def _measured(rows: dict[str, tuple[str, int, int, int, int]]) -> dict[str, tuple[str, float | None]]:
     """Each row's Measurement outcome and dollars, through the real grouped read.
 

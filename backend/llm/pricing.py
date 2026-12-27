@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from infra.cache_write_split import nonnegative_count
 from llm.list_prices import price_buckets
 from llm.own_key_prices import own_key_price
@@ -69,6 +71,15 @@ def recorded_cost(
     return 0.0 if is_local_model(model) else usage.get("cost_usd")
 
 
+def _server_redirects(model: str) -> bool:
+    """Whether this server sends the vendor's calls to another address.
+
+    Each vendor's SDK reads ``OPENAI_BASE_URL`` or ``ANTHROPIC_BASE_URL``
+    when a call names no address of its own.
+    """
+    return bool(os.environ.get(f"{model.partition('/')[0].upper()}_BASE_URL"))
+
+
 def calculate_cost(
     model: str,
     usage: dict,
@@ -79,11 +90,12 @@ def calculate_cost(
     rates through ``llm.own_key_prices``, with no database, file or network
     work; any other cloud model has no published per-call rate, so its
     charge stays unknown. The amount is either right or unknown: never zero
-    for a used count that has no rate.
+    for a used count that has no rate, and no amount when the server sends
+    the vendor's calls to another address.
     """
     if is_local_model(model):
         return 0.0
-    if is_external_model(model):
+    if is_external_model(model) or _server_redirects(model):
         return None
     buckets = (
         "prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens",
