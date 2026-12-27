@@ -65,7 +65,7 @@ export function dueMark(item: ActivityQueueItem): string | null {
 
 /**
  * A Later row's reason, under its title: "Set aside by you", "Set aside by you until Monday", "Due Monday",
- * "Set aside by Ecosystem: waiting on the release", "Set aside by CORSIA Conductor: <the lead's reason>".
+ * "Set aside by Ecosystem: waiting on the release", "Set aside by Concert Curators: <the lead's reason>".
  * The lead's name is the list's ranker; its reason is whole here, and the row clips it to two lines.
  */
 export function reasonLine(item: ActivityQueueItem, today: string, ranker: string | null): string {
