@@ -1,6 +1,6 @@
 import { Decoration, type DecorationSet, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { Facet, Prec, RangeSet, StateEffect, StateField, type EditorState, type Range, type Text } from '@codemirror/state';
+import { Facet, Prec, RangeSet, StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import { imageContentUrl } from '$lib/artifactImage';
 import { placeTop } from '$lib/documentReadingPlace';
@@ -25,8 +25,6 @@ export interface ImageContext {
 export const imageContext = Facet.define<() => ImageContext | null, () => ImageContext | null>({
 	combine: (providers) => providers[0] ?? (() => null),
 });
-
-
 
 export function renderableImage(state: EditorState, node: SyntaxNode): boolean {
 	const context = state.facet(imageContext)();

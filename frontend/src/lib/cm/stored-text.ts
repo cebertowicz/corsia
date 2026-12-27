@@ -82,9 +82,10 @@ function after(endings: Endings, pos: number): number {
 const of = (state: EditorState): Endings => state.field(endingsField, false) ?? NONE;
 /** How much longer the stored text is before ending `index` than the editor's is. */
 const extraBefore = (endings: Endings, index: number) => index ? endings[index - 1].extra + endings[index - 1].text.length - 1 : 0;
+/** An editor position as the place the stored text holds it. */
 const stored = (endings: Endings, pos: number) => pos + extraBefore(endings, after(endings, pos));
 
-/** An editor position as the place the stored text holds it. */
+/** A stored position as the place the editor shows it. */
 function shown(endings: Endings, pos: number): number {
 	let low = 0, high = endings.length;
 	while (low < high) {
@@ -95,7 +96,7 @@ function shown(endings: Endings, pos: number): number {
 	// Between the `\r` and the `\n` of one ending is the end of its line.
 	return low ? Math.max(endings[low - 1].at, pos - extraBefore(endings, low)) : pos;
 }
-/** Whether an editor position falls between the two characters of one stored ending. */
+/** Whether a stored position falls between the two characters of one ending. */
 const insideEnding = (endings: Endings, pos: number) => stored(endings, shown(endings, pos)) !== pos;
 
 /** An editor position as the place the file holds it. */

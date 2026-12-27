@@ -1,5 +1,5 @@
 // Requirements 1 to 5, written against what a person sees (line and column), so any direction can be put under them.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import * as Y from 'yjs';
@@ -15,6 +15,9 @@ import { trackOverlaySheet } from '$lib/cm/visible-region';
 type Props = Record<string, unknown>;
 type Opened = { view: EditorView; host: HTMLElement; stored: () => string; text: Y.Text | null; props: Props; component: object; swap: (next: Y.Text | null) => void };
 let close: (() => void)[] = [];
+// CodeMirror stops an edit's own parse after a few milliseconds and finishes later, so on a busy machine a file and its
+// twin would stop at different places. With the clock held, every edit is parsed to the end.
+beforeEach(() => { const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now); return () => clock.mockRestore(); });
 afterEach(() => { close.forEach((stop) => stop()); close = []; });
 
 function open(raw: string, live: boolean, extra: Props = {}): Opened {
