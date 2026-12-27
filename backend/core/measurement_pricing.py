@@ -277,6 +277,20 @@ def is_unpriced(model: str, listings: Mapping[str, str]) -> bool:
     return is_not_api_priced(model, endpoint_listing(model, listings))
 
 
+def _refusal(row: Mapping[str, Any], model: str, listing: str | None,
+             model_map: Mapping[str, Any]) -> str | None:
+    """Why a grouped shape can't be priced, before any rate is applied, or None."""
+    if price_identity(model, listing, model_map) is None:
+        return "no_list_price"
+    if row["admission"] != "ok":
+        return row["admission"]
+    if writes_may_hide_in_prompt(model, model_map):
+        return "contract_unproven"
+    if _above_long_context_bound(str(row["input_tier"]), model, listing, model_map):
+        return "context_tier_unproven"
+    return None
+
+
 def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str]) -> list[dict[str, Any]]:
     """Attach dollars, or the reason there are none, to each grouped ledger shape.
 
@@ -293,12 +307,7 @@ def classify_usage_rows(rows: list[dict[str, Any]], listings: Mapping[str, str])
             classified.append({**row, "outcome": "not_api_priced", "dollars": None})
             continue
         listing = endpoint_listing(model, listings)
-        reason = "no_list_price" if price_identity(model, listing, model_map) is None else (
-            None if row["admission"] == "ok" else row["admission"])
-        if reason is None and writes_may_hide_in_prompt(model, model_map):
-            reason = "contract_unproven"
-        if reason is None and _above_long_context_bound(str(row["input_tier"]), model, listing, model_map):
-            reason = "context_tier_unproven"
+        reason = _refusal(row, model, listing, model_map)
         idle_hours = bool(row.get("idle_hours"))
         buckets = tuple(int(row[bucket]) for bucket in TOKEN_BUCKETS)
         dollars = None if reason else api_equivalent(
