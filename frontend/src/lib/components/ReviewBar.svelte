@@ -77,6 +77,7 @@
 	$effect(() => {
 		if (bar.setTarget(artifactId)) void bar.load();
 	});
+	$effect(() => bar.sayFailure());
 	$effect(() => {
 		void artifactId;
 		personReceipt = null;
@@ -121,10 +122,12 @@
 	/** The answer closes the user's feedback batch on the server; the viewer's pending-batch state re-reads it. */
 	async function settle(verdict: 'approved' | 'changes_requested', pressed = bar.pressed()) {
 		if (!pressed) return;
+		/** The asks the send names: one pressed on may have ended since, and its card must not say it was answered. */
+		let named: string[] = [];
 		const outcome = await bar.answer(
 			verdict,
-			() => answerSubmitted(pressed.holdIds, { state: verdict, feedback: pressed.feedback }),
-			(sent) => answerSubmitted(pressed.holdIds, { state: sent.verdict, feedback: sent.feedback_counts }),
+			(ask) => { named = ask.holdIds; answerSubmitted(named, { state: verdict, feedback: pressed.feedback }); },
+			(sent) => answerSubmitted(named, { state: sent.verdict, feedback: sent.feedback_counts }),
 			pressed,
 		);
 		const shown = bar.artifactId === pressed.artifactId;
@@ -132,7 +135,7 @@
 			if (shown) answered();
 			return;
 		}
-		if (outcome === 'failed') answerSubmissionFailed(pressed.holdIds);
+		if (outcome === 'failed') answerSubmissionFailed(named);
 		if (outcome === 'ignored' || !shown) return;
 		// A failed send that came back without a receipt leaves focus on the control that sent it.
 		await tick();

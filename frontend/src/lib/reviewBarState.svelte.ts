@@ -1,3 +1,4 @@
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
 	answerReview, fetchReviewBar, ReviewRefusal,
 	type FeedbackCounts, type ReviewAnswer, type ReviewBarRead, type ReviewVerdict,
@@ -21,17 +22,26 @@ export const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
 export const NOTE_NEEDED = 'Say what should change.';
 export const DRAFT_OPEN = 'Finish or discard your comment first';
 
+// Kept for the page, by document: an accept and the send after it run on when their bar is gone or shows another document.
+/** The documents whose Approve is still accepting suggestions. */
+const acceptingFor = new SvelteSet<string>();
+/** Each document's last failure, until a bar on screen says it. */
+const failedFor = new SvelteMap<string, string>();
+export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
+
 /**
  * One artifact's review ask. Every asynchronous result belongs to the artifact generation that
  * started it, and the receipt is client state: it is shown only once the server has confirmed the
  * answer, and it stays until the artifact changes or a different ask is raised.
  */
 export function createReviewBarState() {
-	let artifactId: string | null = null;
+	let artifactId = $state<string | null>(null);
 	let generation = 0;
 	let loadSequence = 0;
 	const retry = createReviewBarRetry(() => void load(true));
-	function deactivate() { loadSequence += 1; retry.reset(); }
+	/** The bar is off screen, until its document is set again. */
+	let closed = false;
+	function deactivate() { closed = true; loadSequence += 1; retry.reset(); }
 	/** The ask the receipt or the replaced notice belongs to. */
 	let settled: PressedAsk | null = null;
 	let read = $state<ReviewBarRead | null>(null);
@@ -39,12 +49,7 @@ export function createReviewBarState() {
 	/** The layout a send came from: the sending bar keeps it, so nothing remounts under the user's hands. */
 	let sendingFrom = $state<'ask' | 'noting'>('ask');
 	let note = $state('');
-	/** The documents whose Approve is still accepting suggestions; the bar is busy only while it shows one of them. */
-	const acceptingFor = new Set<string>();
-	let accepting = $state(false);
 	let failure = $state('');
-	/** Failures of documents that were not on screen, each kept until its document is shown again. */
-	const failedFor = new Map<string, string>();
 	/** The server refused a verdict without a note: the note stays required for this ask whatever the local count says. */
 	let noteDemanded = $state(false);
 	let receipt = $state<ReviewReceipt | null>(null);
@@ -53,11 +58,17 @@ export function createReviewBarState() {
 	const noteRequired = () => noteDemanded || (read?.round_feedback_count ?? 0) === 0;
 	const visible = () => phase === 'answered' || phase === 'stale' || phase === 'sending' || Boolean(read?.ask_raised);
 
-	/** A failure belongs to its own document: said on this bar while it shows that one, and otherwise when it next does. */
+	/** A failure belongs to its own document, whose bar says it: at once if it is on screen, and otherwise when it next is. */
 	function fail(id: string, message: string, error: unknown) {
 		console.error('[review bar] an answer or the accept before it failed', error);
-		if (artifactId === id) failure = message;
-		else failedFor.set(id, message);
+		failedFor.set(id, message);
+	}
+	/** Says the shown document's failure, once. Only a mounted bar calls this, so one that is gone can't use it up. */
+	function sayFailure() {
+		const id = artifactId, kept = id === null ? undefined : failedFor.get(id);
+		if (id === null || kept === undefined) return;
+		failure = kept;
+		failedFor.delete(id);
 	}
 	/** Whether a read shows an ask the settled answer did not end: a newer one, or, after a refusal, a different set still open. */
 	function askLeft(next: ReviewBarRead): boolean {
@@ -68,13 +79,11 @@ export function createReviewBarState() {
 	}
 
 	function setTarget(id: string | null): boolean {
+		closed = false;
 		if (id === artifactId) return false;
 		retry.reset();
 		artifactId = id; generation += 1; loadSequence += 1; settled = null;
-		read = null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false;
-		accepting = id !== null && acceptingFor.has(id);
-		failure = (id !== null && failedFor.get(id)) || '';
-		if (id !== null) failedFor.delete(id);
+		read = null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = '';
 		return true;
 	}
 	function pressed(): PressedAsk | null {
@@ -91,7 +100,8 @@ export function createReviewBarState() {
 			read = next;
 			if ((phase === 'answered' || phase === 'stale') && askLeft(next)) {
 				// A request this answer named is still open after the refusal, so the answer to it didn't count.
-				failure = phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold)) ? SEND_FAILED : '';
+				failure = '';
+				if (phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold))) failedFor.set(id, SEND_FAILED);
 				phase = 'ask'; receipt = null; note = ''; settled = null; noteDemanded = false;
 			} else if (phase === 'noting' && !next.ask_raised) {
 				phase = 'ask'; note = '';
@@ -104,10 +114,10 @@ export function createReviewBarState() {
 	function openNote() { if (phase === 'ask') { failure = ''; phase = 'noting'; } }
 	function cancelNote() { if (phase === 'noting') { note = ''; failure = ''; phase = 'ask'; } }
 
-	/** Run the accept that goes before an approval: how many it accepted, or null when it failed. Only its own document's bar shows it. */
+	/** Run the accept that goes before an approval: how many it accepted, or null when it failed. Only its own document's bars show it. */
 	async function acceptBefore(ask: PressedAsk, accept: () => Promise<number | void>): Promise<number | null> {
 		const id = ask.artifactId;
-		acceptingFor.add(id); accepting = true; failure = '';
+		acceptingFor.add(id); failure = '';
 		try {
 			return (await accept()) ?? 0;
 		} catch (error) {
@@ -115,17 +125,16 @@ export function createReviewBarState() {
 			return null;
 		} finally {
 			acceptingFor.delete(id);
-			if (artifactId === id) accepting = false;
 		}
 	}
 
 	/**
 	 * Send the verdict to the ask it was pressed on. The bar shows the send only while it shows that document;
-	 * `from` is where a failed send returns to, with the note kept.
+	 * `from` is where a failed send returns to, with the note kept. `onSendStarted` is told the ask the send names.
 	 */
 	async function answer(
 		verdict: 'approved' | 'changes_requested',
-		onSendStarted?: () => void,
+		onSendStarted?: (named: PressedAsk) => void,
 		onSendConfirmed?: (answer: ReviewAnswer) => void,
 		ask: PressedAsk | null = pressed(),
 	): Promise<ReviewAnswerOutcome> {
@@ -141,7 +150,7 @@ export function createReviewBarState() {
 		const from = phase;
 		sendingFrom = from;
 		phase = 'sending'; failure = '';
-		onSendStarted?.();
+		onSendStarted?.(answered);
 		try {
 			const sent = await answerReview(id, verdict, verdict !== 'approved' ? note : '', answered.holdIds);
 			// The hold-keyed card overlay must receive the canonical server response even if this bar moved on.
@@ -154,7 +163,11 @@ export function createReviewBarState() {
 			return 'sent';
 		} catch (error) {
 			if (!current(id, stamp)) { fail(id, SEND_FAILED, error); return 'failed'; }
-			if (error instanceof ReviewRefusal && error.code === 'ask_stale') {
+			// A closed bar has no one to show a notice to, so whatever the refusal was, its document says the send failed.
+			if (closed) {
+				phase = from;
+				fail(id, SEND_FAILED, error);
+			} else if (error instanceof ReviewRefusal && error.code === 'ask_stale') {
 				settled = answered;
 				phase = 'stale';
 				await load();
@@ -169,9 +182,9 @@ export function createReviewBarState() {
 	}
 	/** The document isn't shown any more: its approval still goes to it, and this bar shows nothing of it. If it can't be sent, the ask stays open there and says so. */
 	async function approveElsewhere(
-		ask: PressedAsk, onSendStarted?: () => void, onSendConfirmed?: (answer: ReviewAnswer) => void,
+		ask: PressedAsk, onSendStarted?: (named: PressedAsk) => void, onSendConfirmed?: (answer: ReviewAnswer) => void,
 	): Promise<ReviewAnswerOutcome> {
-		onSendStarted?.();
+		onSendStarted?.(ask);
 		try {
 			onSendConfirmed?.(await answerReview(ask.artifactId, 'approved', '', ask.holdIds));
 			return 'sent';
@@ -183,12 +196,12 @@ export function createReviewBarState() {
 	return {
 		get read() { return read; }, get phase() { return phase; }, get sendingFrom() { return sendingFrom; }, get receipt() { return receipt; },
 		get note() { return note; }, set note(value: string) { note = value; },
-		get accepting() { return accepting; },
+		get accepting() { return artifactId !== null && acceptingFor.has(artifactId); },
 		get failure() { return failure; }, set failure(value: string) { failure = value; },
 		get visible() { return visible(); },
 		get noteRequired() { return noteRequired(); },
 		get artifactId() { return artifactId; },
-		setTarget, load, deactivate, openNote, cancelNote, pressed, acceptBefore, answer,
+		setTarget, sayFailure, load, deactivate, openNote, cancelNote, pressed, acceptBefore, answer,
 	};
 }
 export type ReviewBarState = ReturnType<typeof createReviewBarState>;
