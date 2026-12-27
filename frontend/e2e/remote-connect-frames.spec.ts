@@ -49,6 +49,7 @@ const frames: Frame[] = [
 	{ id: 'dev-ending', url: devices('ending'), size: 'w1440', element: 'text=Ends in under a minute', line: 'Under sixty seconds the countdown reads Ends in under a minute.' },
 	{ id: 'dev-code-consumed', url: devices('consumed'), size: 'w1440', element: 'text=Visible as Alex’s Mac mini', line: 'A joiner paired: the host’s devices_updated reached the page’s websocket handler and the code boxes collapsed back to New code.', act: async (page) => { await expect(page.getByText('Ends in 9 min')).toBeVisible(); await page.evaluate(() => (window as unknown as { __remoteFrame: { pair: () => void } }).__remoteFrame.pair()); await expect(page.getByText('Ends in 9 min')).toHaveCount(0); } },
 	{ id: 'dev-not-announced', url: devices('not-announced'), size: 'w1440', element: 'text=This computer isn’t visible on the network', line: 'On but not announced: the addresses to type, in monospace.' },
+	{ id: 'dev-not-announced-code', url: devices('not-announced-code'), size: 'w1440', element: 'text=This computer isn’t visible on the network', line: 'A code is showing and the addresses to type stay above it.', act: async (page) => { await expect(page.getByText('Ends in 9 min')).toBeVisible(); } },
 	{ id: 'dev-paused', url: devices('paused'), size: 'w1440', element: 'text=Pairing is paused after too many wrong codes.', line: 'Paused after too many wrong codes, in the error tone, with New code.' },
 	{ id: 'dev-starting', url: devices('starting'), size: 'w1440', element: 'text=Starting…', line: 'Turned on and locked while the host starts.', act: async (page) => { await page.locator('button[aria-label="Let other devices connect"]').click(); } },
 	{ id: 'dev-ports-taken', url: devices('ports-taken'), size: 'w1440', element: 'text=Other apps are using the connections CORSIA needs', line: 'Every port taken: off, the restart line and Retry.' },
@@ -57,6 +58,7 @@ const frames: Frame[] = [
 	{ id: 'dev-long-name', url: devices('long-name-read-only'), size: 'w1440', element: 'text=Manage connections on Alex’s Mac mini (2)', line: 'A long computer name stays whole in the manage line.' },
 	{ id: 'dev-code-393', url: devices('code'), size: 'w393', element: 'text=Ends in 9 min', line: 'The code row at phone width: the switch sits under the text.' },
 	{ id: 'dev-not-announced-393', url: devices('not-announced'), size: 'w393', element: 'text=This computer isn’t visible on the network', line: 'The not-visible line wraps its addresses at phone width.' },
+	{ id: 'dev-not-announced-code-393', url: devices('not-announced-code', '&port=47902'), size: 'w393', element: 'text=studio.local:47902', line: 'The same at phone width, with a port to type after each address.', act: async (page) => { await expect(page.getByText('Ends in 9 min')).toBeVisible(); } },
 	{ id: 'dev-long-name-393', url: devices('long-name-read-only'), size: 'w393', element: 'text=Manage connections on Alex’s Mac mini (2)', line: 'The long name wraps under its first word at phone width.' },
 	{ id: 'dev-code-dark', url: devices('code', '&theme=dark'), size: 'w1440', element: 'text=Ends in 9 min', line: 'The code row, dark.' },
 ];
