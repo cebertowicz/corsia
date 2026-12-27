@@ -229,9 +229,9 @@ def stage_bound_bytes(
     data: bytes,
     *,
     leaf: str | None = None,
-    mode: int = 0o600,
+    mode: int | None = 0o600,
 ) -> Path:
-    """Durably stage bytes beside ``path`` without following path components."""
+    """Durably stage bytes beside ``path`` without following path components; ``mode`` None is the umask's default."""
     stage_leaf = leaf or f".corsia-write-{uuid4().hex}.stage"
     if Path(stage_leaf).name != stage_leaf:
         raise FilesystemBindingError("A staging filename cannot contain a path.")
@@ -239,15 +239,15 @@ def stage_bound_bytes(
         fd = os.open(
             stage_leaf,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC,
-            mode,
+            0o666 if mode is None else mode,
             dir_fd=parent.fd,
         )
         try:
-            os.fchmod(fd, mode)
+            if mode is not None:
+                os.fchmod(fd, mode)
             view = memoryview(data)
             while view:
-                written = os.write(fd, view)
-                view = view[written:]
+                view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)

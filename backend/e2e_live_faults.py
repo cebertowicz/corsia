@@ -258,7 +258,7 @@ class FaultController:
 
     async def prepare_held(self, artifact_id: str, outside_text: str) -> dict[str, object]:
         """Create a real pending record, external change, and canonical held barrier."""
-        from doceditor.document_save import write_atomic_plain
+        from doceditor.document_file_write import write_atomic_plain
         from doceditor.live_lane import Operation
 
         entry = self._bind(artifact_id)
