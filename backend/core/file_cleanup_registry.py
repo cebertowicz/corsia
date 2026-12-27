@@ -142,7 +142,8 @@ class Registry:
                 raise OSError("the work-area inventory could not be read")
             latest = self._latest
             if (latest is None or latest.stamp != stamp or latest.areas.project_rows != areas.project_rows
-                    or (latest.areas.scopes, latest.areas.repos) != (areas.scopes, areas.repos)):
+                    or (latest.areas.scopes, latest.areas.repos) != (areas.scopes, areas.repos)
+                    or latest.areas.unlisted.keys() != areas.unlisted.keys()):
                 self._latest = None
                 self._paths.names.held = held or {}
                 self._latest = latest = Snapshot(self._db, stamp, areas, self._due, self._now, self._paths)

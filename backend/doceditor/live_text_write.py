@@ -6,7 +6,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from doceditor import document_save
+from doceditor import document_file_write
 from doceditor.document_save import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import UI_THREAD
 from infra import config
@@ -17,9 +17,9 @@ from infra.guidance_targets import history_target
 _log = logging.getLogger(__name__)
 
 
-def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) -> None:
+def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) -> bool:
     """Blocking. The live lane's write records a version under the history lock when available;
-    otherwise it uses the existing unrecorded fallback. A change detected before replacement raises
+    otherwise it uses the existing unrecorded fallback. Returns whether it recorded one. A change detected before replacement raises
     ``FileChangedOutside``; any writer can still race the check and rename. A restore raises unless
     its version is recorded.
 
@@ -29,18 +29,18 @@ def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) ->
         from registry.durable_write_preconditions import check_expected_content
 
         check_expected_content(path, prior_sha256)
-        return
+        return False
     target = history_target(path, Path(config.WORKSPACE))
     if target is None or not target.document:
-        document_save.write_atomic_plain(path, text, prior_sha256)
-        return
+        document_file_write.write_atomic_plain(path, text, prior_sha256)
+        return False
     required = bool(operation and operation.history_required)
     saved = save_with_history(
         {path: text.encode("utf-8")}, workspace=Path(config.WORKSPACE), target=target,
         author=_live_author(operation.actor if operation else None), reason=operation.reason if operation else None,
         expected={path: prior_sha256}, atomic=required,
         accepted_suggestions=operation.accepted if operation else (),
-        write=lambda _path, data: document_save.write_atomic_plain(path, data.decode("utf-8"), prior_sha256),
+        write=lambda _path, data: document_file_write.write_atomic_plain(path, data.decode("utf-8"), prior_sha256),
     )
     if saved.outcome == "stale":
         from registry.durable_write_preconditions import check_expected_content
@@ -51,6 +51,7 @@ def write_live_text(path: Path, text: str, prior_sha256: str, operation=None) ->
         raise DocumentSaveError("save_failed", saved.line or "Document was not saved")
     if saved.line:
         _log.warning("live document %s saved without its version: %s", path, saved.line)
+    return saved.sha is not None
 
 
 def _live_author(actor) -> str:

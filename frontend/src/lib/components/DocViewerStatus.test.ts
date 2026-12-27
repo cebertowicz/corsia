@@ -15,6 +15,7 @@ import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
 import { deliveryConfirmation } from '$lib/stores/deliveryConfirmation';
 import { canvasCompact } from '$lib/stores/artifactCanvas';
+import { paneOpen } from '$lib/stores/paneOpen';
 import { patchDraft, seedDraft } from '$lib/stores/docSaveDrafts';
 import { clearDraft } from '$lib/stores/docSaveQueue';
 
@@ -524,6 +525,26 @@ describe('DocViewerStatus held comments', () => {
 		component!.$destroy(); host.remove();
 		render(value(), undefined, { historyAvailable: false, onOpenHistory });
 		expect(host.querySelector('.history-tool')).toBeNull();
+	});
+
+	it.each([['a phone, where it waits for the next opening', true], ['a wide window, where no row is below it', false]])(
+		'adds a History found with Details open without moving a row: %s', (_where, phone) => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query === '(max-width: 768px)', addEventListener: () => {}, removeEventListener: () => {} }));
+		canvasCompact.set(phone);
+		paneOpen.set(false);
+		try {
+			render(value(), undefined, { historyAvailable: false, onOpenHistory: vi.fn() });
+			const entry = host.querySelector<HTMLButtonElement>('[data-document-details]')!;
+			const rows = () => [...host.querySelectorAll('.doc-panel button.p-row')].map(row => row.textContent?.trim()).filter(name => name === 'History' || name === 'Show panel');
+			entry.click(); flushSync();
+			const before = rows();
+			expect(before).toEqual(phone ? ['Show panel'] : []);
+			component!.$set({ historyAvailable: true }); flushSync();
+			expect(rows()).toEqual(phone ? before : ['History']);
+			entry.click(); flushSync();
+			entry.click(); flushSync();
+			expect(rows()).toEqual(phone ? ['History', 'Show panel'] : ['History']);
+		} finally { vi.unstubAllGlobals(); }
 	});
 });
 
