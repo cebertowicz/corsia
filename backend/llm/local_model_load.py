@@ -132,8 +132,9 @@ def _fit_now(server_id: str, model_id: str, loaded: set[str]) -> Readiness:
 
 
 # One lock per seat (oMLX server): its loads run one at a time, so each fit check
-# sees the memory the previous load took. A reload after a crash takes the same lock, and
-# so does an agent's pin or the start of its download (``api.local_model_guard``).
+# sees the memory the previous load took. A reload after a crash takes the same lock, and so do
+# an agent's pin and download start (``api.local_model_guard``) and the start of a setup or
+# Settings download (``llm.local_setup_download``).
 _SEAT_LOCKS: dict[str, asyncio.Lock] = {}
 # The load in flight for a model, shared by every send waiting on it.
 _LOADS: dict[tuple[str, str], asyncio.Task[None]] = {}

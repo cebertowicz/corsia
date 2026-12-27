@@ -173,16 +173,9 @@ def _failed_boot_result(
             "The local model stopped while it was starting. Start it again; "
             "if it stops again, restart this computer, then start it."
             if reason == "exited"
-            else f"Couldn’t start the local model within {_duration(timeout_s)}. Start it again."
+            else f"Couldn’t start the local model within {process.duration_words(timeout_s)}. Start it again."
         ),
     }
-
-
-def _duration(seconds: float) -> str:
-    whole = int(seconds)
-    if whole >= 120 and whole % 60 == 0:
-        return f"{whole // 60} minutes"
-    return f"{whole} seconds"
 
 
 def watch(server_id: str, pid: int) -> None:

@@ -347,6 +347,13 @@ def logged_since(runtime_dir: Path, server_id: str, offset: int | None, text: st
         return None
 
 
+def duration_words(seconds: float) -> str:
+    whole = int(seconds)
+    if whole >= 120 and whole % 60 == 0:
+        return f"{whole // 60} minutes"
+    return f"{whole} seconds"
+
+
 def tail_log(runtime_dir: Path, server_id: str, lines: int = 20) -> str:
     path = log_path(runtime_dir, server_id)
     if not path.exists():
