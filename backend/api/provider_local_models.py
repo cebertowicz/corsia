@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from api.local_model_guard import require_local_model_host, require_one_copy
+from api.local_model_guard import require_local_model_host, require_one_copy, require_person_for_settings_download
 from infra.auth import require_user_header_only
 from infra.db_async import run_in_db
 from infra.host_resources import pin_room_bytes
@@ -123,6 +123,7 @@ async def download_model(body: dict = Body(...), _user: dict = Depends(require_u
     repository = body.get("repository") if isinstance(body, dict) and set(body) == {"repository"} else None
     if not isinstance(repository, str) or not repository:
         raise HTTPException(400, "A recommended model repository is required.")
+    require_person_for_settings_download(repository, _user)
     _view, sections = await _recommendations()
     model_id = repository.rsplit("/", 1)[-1]
     model = next((item for rows in sections.values() for item in rows if item.repository == repository), None)

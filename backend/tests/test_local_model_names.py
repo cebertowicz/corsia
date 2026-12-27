@@ -11,6 +11,7 @@ import json
 import os
 import sys
 
+import httpx
 import pytest
 
 from auth_fixtures import seed_account
@@ -22,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from llm.local_model import LocalModel
 from llm.local_setup_results import LoadFailed
+from llm.providers import omlx_model_names
 from llm.providers.omlx_model_names import NamesUnreadable, held_by_another
 
 _PERSON = "test-person-session"
@@ -63,7 +65,8 @@ def test_an_agent_is_refused_a_download_whose_name_another_model_has(client, oml
 
     assert refused.status_code == 403
     assert row["id"] in refused.json()["detail"]
-    assert "signed-in person" in refused.json()["detail"]
+    # Deleting the other model holds its name until the server starts again, so the refusal says so.
+    assert "signed-in person" in refused.json()["detail"] and "next starts" in refused.json()["detail"]
     assert _started(omlx) == []
 
 
@@ -102,7 +105,7 @@ def test_a_model_already_here_is_the_persons_to_download_again(client, omlx, row
     refused = _download(client, repo)
 
     assert refused.status_code == 403
-    assert "already has" in refused.json()["detail"] and "signed-in person" in refused.json()["detail"]
+    assert "already has" in refused.json()["detail"] and "next starts" in refused.json()["detail"]
     assert _started(omlx) == []
     assert _download(client, repo, who=_PERSON).status_code == 200
 
@@ -302,3 +305,17 @@ def test_a_model_that_only_mentions_a_draft_head_still_clashes(client, omlx, fil
 
     assert _download(client, "another-owner/Other").status_code == 403
     assert _started(omlx) == []
+
+
+@pytest.mark.asyncio
+async def test_a_slow_repository_lookup_is_left_to_omlx_to_end(monkeypatch):
+    waits = []
+
+    async def admin_request(_cfg, _method, _path, *, timeout):
+        waits.append(timeout)
+        return httpx.Response(200, json={"files": []})
+
+    monkeypatch.setattr(omlx_model_names, "admin_request", admin_request)
+
+    assert await omlx_model_names.look_up_names(CFG, [OURS], {}) is None
+    assert waits[0].read is None and waits[0].connect is not None

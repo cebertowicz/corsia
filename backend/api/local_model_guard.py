@@ -41,6 +41,15 @@ def require_person_for_setting(refused: tuple[str, str] | None, user: dict, serv
         _refuse(user, server_id, refused[0], status=403, reason=refused[1])
 
 
+def require_person_for_settings_download(repo_id: str, user: dict) -> None:
+    """Refuse an agent the Settings download, which also loads the model: its own route checks the name first."""
+    if not is_person_session(user):
+        _refuse(user, "local", repo_id, status=403, reason=(
+            "Only the signed-in person can download a model this way, in Settings › Providers. An agent downloads one with "
+            "POST /api/settings/network-servers/{server_id}/models/download."
+        ))
+
+
 async def require_person_for_model(server: dict, model_id: str, user: dict) -> None:
     """Refuse an agent's load or pin of a model that only the signed-in person may load or keep loaded.
 

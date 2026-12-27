@@ -30,14 +30,15 @@ from llm.providers.omlx_supervisor import is_restarting
 
 log = logging.getLogger("llm.providers.omlx")
 
-# oMLX bounds each of the two Hugging Face reads behind this answer at 10 s.
-_REPOSITORY_TIMEOUT = 25.0
+# oMLX ends each Hugging Face read behind this answer itself, so CORSIA limits only reaching oMLX.
+_REPOSITORY_WAIT = httpx.Timeout(_TIMEOUT, read=None)
 _SPLIT_PART = re.compile(r"-\d+-of-\d+$")
 # A projector, an imatrix or a draft head: oMLX names no model after one (``gguf.file_kind`` in 0.8.8 and
 # 0.8.9), and unrelated repositories often hold one of the same name.
 _HELPER_FILE = re.compile(r"mmproj|imatrix|^dflash-|^mtp-", re.IGNORECASE)
 
-# When a delete of each name was last sent, by server, on the clock behind oMLX's uptime.
+# When a delete of each name was last sent, by server, on the clock behind oMLX's uptime. Kept in memory only:
+# oMLX can run on through a restart of CORSIA, and a name deleted before that is free again.
 _DELETED: dict[str, dict[str, float]] = {}
 
 UNREADABLE = "CORSIA couldn't check whether this model's name is already in use, so it wasn't downloaded. Try again."
@@ -100,7 +101,7 @@ def _names(repo_id: str, files: list[str]) -> set[str]:
 
 async def _repository_names(cfg: dict, repo_id: str) -> set[str]:
     response = await admin_request(
-        cfg, "GET", f"/hf/model-info?repo_id={quote(repo_id, safe='')}", timeout=_REPOSITORY_TIMEOUT,
+        cfg, "GET", f"/hf/model-info?repo_id={quote(repo_id, safe='')}", timeout=_REPOSITORY_WAIT,
     )
     if response.status_code == 404:
         raise NoSuchRepository(repo_id)
@@ -146,7 +147,7 @@ async def shared_name(cfg: dict, name: str) -> dict[str, Any] | None:
 
 
 def note_delete(server_id: str, name: str) -> None:
-    """Hold ``name`` back from agents' downloads until the server next starts. Call it before the delete is sent."""
+    """Hold ``name`` back from agents' downloads until the server or CORSIA next starts. Call it before the delete is sent."""
     _DELETED.setdefault(server_id, {})[name.casefold()] = time.time()
 
 
@@ -244,7 +245,8 @@ async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dic
         if any(_is_from(row, repo_id, folder) for row in listed):
             return {"status": 403, "message": (
                 f"This computer already has {repo_id}, or part of it, so it wasn't downloaded again. "
-                "To replace it, ask the signed-in person to delete it in Settings › Providers first."
+                "To replace it, the signed-in person deletes it in Settings › Providers. An agent can download it again "
+                "after the local model server next starts."
             )}
         own = names.get(repo_id.casefold())
         if own is None:
@@ -277,6 +279,7 @@ async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dic
         return None
     return {"status": 403, "message": (
         f"This computer already has, or is downloading, a model named {taken} from somewhere else, and the local model server "
-        f"can't tell two models with one name apart, so {repo_id} wasn't downloaded. Use a different model, "
-        "or ask the signed-in person to delete that one in Settings › Providers first."
+        f"can't tell two models with one name apart, so {repo_id} wasn't downloaded. Use a different model. If the other one "
+        "isn't needed, the signed-in person can delete it in Settings › Providers, and an agent can download this one "
+        "after the local model server next starts."
     )}
