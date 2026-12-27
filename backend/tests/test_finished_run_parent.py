@@ -10,6 +10,8 @@ names it. Closing the node above still asks for the run to be settled first.
 import pytest
 
 from infra.database import get_db
+from tests.event_routing_helpers import mk_thread
+from tests.plan_execution_helpers import add_task, execute_as, finish_turn, open_turn
 from tests.test_workflow_run_end import NESTED, PLAIN, _args, _ended, _finish, _state
 from tests.test_workflow_runs import Run, SHIP_BODY
 
@@ -249,3 +251,68 @@ async def test_a_plain_phase_whose_work_is_done_still_blocks_and_is_named(isolat
     refused = await _finish(run, parent)
 
     assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{plain}"), refused
+
+
+async def _completed_with_a_worker(tmp_path, monkeypatch):
+    """A completed run handed to a worker that is in a Turn with a step of its own open."""
+    from plans import service
+
+    run, parent, phase, steps = await _started(tmp_path, monkeypatch)
+    worker = mk_thread(f"{run.thread_id}-worker", spawned_by=run.thread_id)
+    attached = await run.update("attach_spawned_thread", _args(run, phase, spawned_thread_id=worker))
+    assert not isinstance(attached, str), attached
+    db = get_db()
+    try:
+        plan_id = service.ensure_plan("thread", worker, db=db).id
+        step = add_task(db, plan_id, "Check the notes").id
+        db.commit()
+        turn = open_turn(db, worker, "worker-turn")
+    finally:
+        db.close()
+    for node in steps:
+        done = await _finish(run, node)
+        assert not isinstance(done, str), done
+    assert [end["outcome"] for end in _ended(run, phase)] == ["completed"]
+    return run, parent, phase, (worker, plan_id, step, turn)
+
+
+async def test_a_completed_run_whose_worker_is_still_working_is_named_with_the_rest(isolated_db, tmp_path, monkeypatch):
+    run, parent, phase, (_worker, _plan, step, turn) = await _completed_with_a_worker(tmp_path, monkeypatch)
+    beside = (await run.update("add", _task("Tell the readers", parent)))["node"]["id"]
+
+    refused = await _finish(run, parent)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{phase}, {beside}"), refused
+    on_the_run = await _finish(run, phase)
+    assert isinstance(on_the_run, str) and "worker is still working on it" in on_the_run, on_the_run
+    assert not isinstance(await _finish(run, beside), str)
+    assert (await _finish(run, parent)).rstrip().endswith(f"{REFUSED}{phase}")
+
+    db = get_db()
+    try:
+        finish_turn(db, turn.turn_id)
+    finally:
+        db.close()
+    done = await _finish(run, parent)
+    assert not isinstance(done, str), done
+    assert [_state(run, node) for node in (parent, phase, step)] == ["accepted", "accepted", "closed"]
+
+
+async def test_a_completed_run_whose_worker_is_blocked_on_its_parent_is_named(isolated_db, tmp_path, monkeypatch):
+    """The run's own refusal carries the worker's question, so the parent's names the run."""
+    run, parent, phase, (worker, plan_id, step, turn) = await _completed_with_a_worker(tmp_path, monkeypatch)
+    blocked = await execute_as(run.registry, turn, worker, "plan_update", {
+        "plan_id": plan_id, "mutation_id": "worker-blocks", "operation": "block_node",
+        "params": _args(run, step, owner_kind="parent", reason="Which readers?", reason_key="missing_input"),
+    })
+    assert not blocked.startswith("Error"), blocked
+    db = get_db()
+    try:
+        finish_turn(db, turn.turn_id)
+    finally:
+        db.close()
+
+    refused = await _finish(run, parent)
+
+    assert isinstance(refused, str) and refused.rstrip().endswith(f"{REFUSED}{phase}"), refused
+    assert "Which readers?" in await _finish(run, phase)

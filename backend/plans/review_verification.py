@@ -78,10 +78,18 @@ def _require_children_settled(connection, node) -> list[str]:
 
 
 def _acceptable_runs(connection, ended: dict[str, str]) -> list[str]:
-    """The ended runs that completed and have no unmet prerequisite of their own."""
+    """The ended runs that completed and that nothing of their own holds back.
+
+    What can hold one back is an unmet prerequisite, or its worker
+    (``_held_by_worker``). Each would refuse the run's own acceptance, so it is
+    read here, before anything is accepted.
+    """
     completed = [run_id for run_id, outcome in ended.items() if outcome == "completed"]
     waiting = node_waits.unmet_prerequisites(connection, completed, compact=True, inherit=False)
-    return [run_id for run_id in completed if not waiting.get(run_id)]
+    return [
+        run_id for run_id in completed
+        if not waiting.get(run_id) and not _held_by_worker(connection, service._node_row(connection, run_id))
+    ]
 
 
 def _failed_with_their_run(connection, ended: dict[str, str], in_the_way: set[str]) -> list[str]:
@@ -170,27 +178,16 @@ def _settle_delegated_work(
     cannot settle it, so the verdict stands it down and those steps close
     (#1866).
     """
-    child_thread_id = node["spawned_thread_id"]
-    if child_thread_id is None:
+    child_plan_id = _worker_plan_id(connection, node)
+    if child_plan_id is None:
         return
-    child_plan = connection.execute(
-        """SELECT id FROM plans
-           WHERE owner_kind='thread' AND owner_id=? AND parent_plan_id=?""",
-        (child_thread_id, node["plan_id"]),
-    ).fetchone()
-    if child_plan is None:
-        return
-    from plans import delegation_harvest, delegation_needs, projections, worker_retirement
+    from plans import delegation_harvest, projections, worker_retirement
 
-    # A worker blocked on its parent is idle by design: its need, not its
-    # Turn, says the work is unfinished (N3), so no verdict stands it down.
-    need = connection.execute(
-        f"SELECT {delegation_needs.open_reason_sql('?')} AS reason", (child_plan["id"],),
-    ).fetchone()["reason"]
+    need = _worker_need(connection, child_plan_id)
     if need is not None:
         raise service.PlanError(
             f"acceptance waits for the worker's input: it blocked on you: {need}. "
-            f"Answer with delegate_send(thread_id={child_thread_id}, "
+            f"Answer with delegate_send(thread_id={node['spawned_thread_id']}, "
             f"plan_node_id={node['id']}), or close this step to stop the worker"
         )
     for leaf in delegation_harvest.returned_steps(connection, node):
@@ -199,7 +196,7 @@ def _settle_delegated_work(
             provenance=provenance, verification_result="passed",
             verified_by=verified_by,
         )
-    if not projections.open_delegated_work(connection, child_plan["id"]):
+    if not projections.open_delegated_work(connection, child_plan_id):
         return
     if _worker_is_working(connection, node):
         raise service.PlanError(
@@ -209,8 +206,49 @@ def _settle_delegated_work(
         )
 
     worker_retirement.close_open_steps(
-        connection, child_plan["id"], actor_id, reason=worker_retirement.STOOD_DOWN,
+        connection, child_plan_id, actor_id, reason=worker_retirement.STOOD_DOWN,
     )
+
+
+def _held_by_worker(connection, node) -> bool:
+    """Whether the node's worker may hold its acceptance back, read without writing.
+
+    True wherever ``_settle_delegated_work`` would refuse. It is also true when a
+    working worker's only open steps are ones it returned: that verdict is asked
+    for on the node itself.
+    """
+    from plans import projections
+
+    child_plan_id = _worker_plan_id(connection, node)
+    return child_plan_id is not None and (
+        _worker_need(connection, child_plan_id) is not None
+        or (projections.open_delegated_work(connection, child_plan_id) and _worker_is_working(connection, node))
+    )
+
+
+def _worker_plan_id(connection, node) -> str | None:
+    """The plan of the worker this node is handed to, if it has one."""
+    if node["spawned_thread_id"] is None:
+        return None
+    plan = connection.execute(
+        """SELECT id FROM plans
+           WHERE owner_kind='thread' AND owner_id=? AND parent_plan_id=?""",
+        (node["spawned_thread_id"], node["plan_id"]),
+    ).fetchone()
+    return None if plan is None else str(plan["id"])
+
+
+def _worker_need(connection, child_plan_id: str) -> str | None:
+    """What the worker is blocked on its parent for.
+
+    A worker blocked on its parent is idle by design: its need, not its Turn,
+    says the work is unfinished (N3), so no verdict stands it down.
+    """
+    from plans import delegation_needs
+
+    return connection.execute(
+        f"SELECT {delegation_needs.open_reason_sql('?')} AS reason", (child_plan_id,),
+    ).fetchone()["reason"]
 
 
 def _worker_is_working(connection, node) -> bool:
