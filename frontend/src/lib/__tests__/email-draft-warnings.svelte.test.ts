@@ -1,0 +1,98 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
+import DocViewerEditorSurface from '$lib/components/DocViewerEditorSurface.svelte';
+import { headerLayout, type EmailDraftState } from '$lib/emailDraft';
+import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
+
+/**
+ * The amber lines above an email draft are for the moment before Send: an email that came after the one being answered,
+ * and an entry the send would refuse. A sent reply is itself the newest email in its conversation (#4616).
+ */
+const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+vi.mock('$lib/api/request', () => ({ apiFetch }));
+
+const TEXT = 'To: dana@example.com, priya.raman\nSubject: Re: Sign-ups\n\nEight so far.\n';
+const at = TEXT.indexOf('priya.raman');
+const header = { text: headerLayout(TEXT.split('\n')).text, recipients: [{ field: 'to' as const, text: 'priya.raman', from: at, to: at + 'priya.raman'.length, full: false }] };
+const NEWER = 'Alex Kim wrote on Nov 5, after the email you’re replying to.';
+const NOT_FULL = 'priya.raman isn’t a full email address.';
+const answer = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+const conversation = [
+	{ id: 'm2', sender: 'Alex Kim <alex@example.com>', date: '2026-11-05T17:12:00Z', body: 'Eight so far.' },
+	{ id: 'm1', sender: 'Dana Whitfield <dana@example.com>', date: '2026-11-04T17:12:00Z', body: 'How many sign-ups?' },
+];
+
+let host: HTMLElement;
+let component: Record<string, unknown> | null = null;
+let sendAnswer: string;
+const lines = () => [...host.querySelectorAll('.email-loud li')].map((line) => line.textContent?.trim());
+const press = (name: string) => { [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === name)!.click(); flushSync(); };
+
+/** Opens a stored draft the way a load does: its record's state is known before its conversation is read. */
+async function open(state: EmailDraftState) {
+	emailDraftHeaders.set({ a: { id: 'd', state, header }, b: { id: 'e', state: 'sent', header } });
+	const props = $state({
+		docState: 'ready' as const, value: TEXT, typingAllowed: true, highlights: [], presence: [], scrollTo: null, readOnly: false, saveError: '', pendingSel: null, artifactId: 'a',
+		onSave() {}, onSelect() {}, onAnchorFocus() {}, onEdit() {}, onLayout() {}, onStartComment() {}, onUseFile() {},
+	});
+	component = mount(DocViewerEditorSurface, { target: host, props });
+	flushSync();
+	await vi.waitFor(() => expect(host.textContent).toContain('In this conversation'));
+	flushSync();
+	return props;
+}
+
+beforeEach(() => {
+	host = document.createElement('div');
+	document.body.appendChild(host);
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+	vi.spyOn(EditorView.prototype, 'coordsAtPos').mockReturnValue(null);
+	apiFetch.mockReset().mockImplementation(async (url: string) => answer(url.endsWith('/context')
+		? { status: 'ready', state: 'open', replied_to: 'm1', conversation, notes: [], attachments: [] }
+		: { state: sendAnswer }));
+});
+afterEach(async () => {
+	if (component) await unmount(component);
+	component = null;
+	host.remove();
+	emailDraftHeaders.set({});
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+describe('the amber lines above an email draft', () => {
+	it('show while the draft is open', async () => {
+		await open('open');
+		expect(lines()).toEqual([NEWER, NOT_FULL]);
+	});
+
+	it.each(['sent', 'discarded', 'sending'] as const)('are not there when the stored draft is %s', async (state) => {
+		await open(state);
+		expect(lines()).toEqual([]);
+	});
+
+	it('go once the email is sent', async () => {
+		sendAnswer = 'sent';
+		await open('open');
+		press('Send now');
+		expect(lines()).toEqual([NEWER, NOT_FULL]);
+		await vi.waitFor(() => expect(host.querySelector('.email-send-bar')?.textContent?.trim()).toBe('Sent'));
+		await vi.waitFor(() => expect(lines()).toEqual([]));
+	});
+
+	it('leave with their draft when another draft takes its place', async () => {
+		const props = await open('open');
+		props.artifactId = 'b';
+		flushSync();
+		expect(lines()).toEqual([]);
+	});
+
+	it('stay when the send fails, because the draft can still be sent', async () => {
+		sendAnswer = 'failed';
+		await open('open');
+		press('Send now');
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t send.'));
+		expect(lines()).toEqual([NEWER, NOT_FULL]);
+	});
+});
