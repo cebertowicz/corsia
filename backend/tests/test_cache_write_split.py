@@ -208,7 +208,7 @@ class TestMigration230To231:
 
     def test_the_step_is_registered_and_the_version_is_current(self):
         assert MIGRATIONS[230] is migrate_230_to_231
-        assert SCHEMA_VERSION == 237
+        assert SCHEMA_VERSION == 238
 
     def test_upgrade_keeps_old_rows_null_and_new_writes_land(self):
         db = self._version_230()
@@ -794,28 +794,24 @@ class TestSplitPricedReaders:
             plain.close()
             mixed.close()
 
-    def test_calculate_cost_ignores_the_split_keys(self, isolated_db) -> None:
-        from infra.database import get_db
+    def test_calculate_cost_prices_the_split(self) -> None:
         from llm.pricing import calculate_cost
 
-        db = get_db()
-        try:
-            db.execute(
-                "INSERT INTO model_pricing (id,model,effective_date,input_cost_per_token,"
-                "output_cost_per_token,cache_creation_cost_per_token,cache_read_cost_per_token,created_at) "
-                "VALUES ('p','claude-code/opus','2020-01-01',0.001,0.002,0.003,0.004,'t')"
-            )
-            db.commit()
-            base = {
-                "prompt_tokens": 1000, "completion_tokens": 10,
-                "cache_creation_tokens": 1540, "cache_read_tokens": 0,
-            }
-            plain = calculate_cost("claude-code/opus", dict(base), call_time="2026-12-01T00:00:00Z")
-            split = calculate_cost(
-                "claude-code/opus",
-                dict(base, cache_creation_5m_tokens=1200, cache_creation_1h_tokens=340),
-                call_time="2026-12-01T00:00:00Z",
-            )
-            assert plain is not None and plain == split
-        finally:
-            db.close()
+        base = {
+            "prompt_tokens": 1000, "completion_tokens": 10,
+            "cache_creation_tokens": 1540, "cache_read_tokens": 0,
+        }
+        # claude-sonnet-5-6: $2 in, $10 out, $2.50 5-minute write and $4
+        # 1-hour write per million. With no recorded split every write takes
+        # the 5-minute rate: 1000 x $2 + 10 x $10 + 1540 x $2.50, per
+        # million, = $0.00595.
+        plain = calculate_cost("anthropic/claude-sonnet-5-6", dict(base))
+        assert plain == pytest.approx(0.00595)
+        # With the vendor's split the 340 one-hour writes take the 1-hour
+        # rate: 1000 x $2 + 10 x $10 + 1200 x $2.50 + 340 x $4, per million,
+        # = $0.00646.
+        split = calculate_cost(
+            "anthropic/claude-sonnet-5-6",
+            dict(base, cache_creation_5m_tokens=1200, cache_creation_1h_tokens=340),
+        )
+        assert split == pytest.approx(0.00646)

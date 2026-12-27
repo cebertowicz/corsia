@@ -25,6 +25,7 @@ import pytest
 
 from host_access import browser_cdp, browser_chrome, browser_executables, browser_launch
 from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records
+from tests.chrome_start_report import explained
 from tests.test_browser_grant_cleanup import outcomes, owner, reset_records, runtime  # noqa: F401 - fixture
 from tests.test_browser_site_clear_frames_e2e import evaluate, open_alone
 
@@ -86,9 +87,9 @@ async def _chrome(tmp_path: Path, profile: Path, start: int, site_profile: str |
     # As every start on a saved profile does (browser_session_launch.start_chrome). A tab Chrome reopens gives a clear no
     # answer until Chrome loads it, which on a busy machine takes longer than the clear waits.
     browser_launch.forget_open_pages(str(profile))
-    chrome = await browser_chrome.ChromeProcess.launch(
+    chrome = await explained(lambda: browser_chrome.ChromeProcess.launch(
         executable, profile=str(profile), headless=True, ua=None, record=(tmp_path, f"session{start:06d}"),
-        site_profile=site_profile)
+        site_profile=site_profile), tmp_path / f"chrome-{start}.log")
     try:
         async with browser_cdp.CdpClient(chrome.endpoint, max_size=64 * 2**20) as browser:
             yield chrome, browser

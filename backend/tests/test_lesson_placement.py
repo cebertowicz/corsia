@@ -30,8 +30,9 @@ import pytest
 from core import lesson_files
 from core.skills_registry import skill_context_sources
 from tests.project_ref_helpers import select_workspace
+from tests.schema_template import new_database
 from tests.test_checkpoint_placement import _add, _drain, _log, _mark, _raw, _repo
-from tests.test_continuity_staging import _db, _seed_thread, _tool_db
+from tests.test_continuity_staging import _connect, _seed_thread, _tool_db
 
 THREAD = "owner"
 PROVENANCE = "lesson.trial_review"
@@ -58,7 +59,8 @@ def env(tmp_path, monkeypatch) -> Env:
     select_workspace(monkeypatch, workspace)
     monkeypatch.setattr("tools.sandbox_config._STATIC_ALLOWED_RW", [workspace.resolve()])
     path = tmp_path / "lessons.db"
-    db = _db(str(path))
+    new_database(path)
+    db = _connect(str(path))
     _seed_thread(db, THREAD)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id=?", (THREAD,))
     db.commit()
