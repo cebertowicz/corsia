@@ -1,6 +1,7 @@
 """A real-Chrome test whose browser ended while starting says why."""
 import asyncio
 import json
+import os
 import sys
 
 import pytest
@@ -46,8 +47,9 @@ async def test_a_start_that_ended_carries_chromes_output_and_the_crash_report(tm
     assert "/usr/lib" not in said and "/Applications" not in said
 
 
-async def test_a_start_that_ended_without_a_report_says_so(tmp_path, monkeypatch):
-    monkeypatch.setattr(chrome_start_report, "REPORTS", tmp_path)
+@pytest.mark.parametrize("folder", [".", "not made yet"])
+async def test_a_start_that_ended_without_a_report_says_so(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr(chrome_start_report, "REPORTS", tmp_path / folder)
     monkeypatch.setattr(chrome_start_report.sys, "platform", "darwin")
     monkeypatch.setattr(chrome_start_report, "WAIT", 0.1)
     (tmp_path / "Google Chrome-half.ips").write_text("{}\n{")
@@ -56,10 +58,12 @@ async def test_a_start_that_ended_without_a_report_says_so(tmp_path, monkeypatch
         await chrome_start_report.explained(_start(browser_chrome.CHROME_EXITED), tmp_path / "chrome.log")
 
 
-async def test_crash_reports_that_may_not_be_read_do_not_hide_what_chrome_said(tmp_path, monkeypatch):
-    closed = tmp_path / "closed"
-    (closed / "reports").mkdir(parents=True)
-    monkeypatch.setattr(chrome_start_report, "REPORTS", closed / "reports")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a closed folder")
+@pytest.mark.parametrize("shut", ["logs", "logs/reports"])
+async def test_crash_reports_that_may_not_be_read_do_not_hide_what_chrome_said(tmp_path, monkeypatch, shut):
+    closed = tmp_path / shut
+    (tmp_path / "logs/reports").mkdir(parents=True)
+    monkeypatch.setattr(chrome_start_report, "REPORTS", tmp_path / "logs/reports")
     monkeypatch.setattr(chrome_start_report.sys, "platform", "darwin")
     closed.chmod(0)
     try:

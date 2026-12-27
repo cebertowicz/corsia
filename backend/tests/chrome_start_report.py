@@ -45,7 +45,10 @@ async def _report(began: float) -> str:
     until = time.monotonic() + WAIT
     while time.monotonic() < until:
         try:
-            found = list(REPORTS.glob("Google Chrome*.ips"))
+            # Listed, not globbed: a glob passes over a folder that may not be read as if it were empty.
+            found = [path for path in REPORTS.iterdir() if path.match("Google Chrome*.ips")]
+        except FileNotFoundError:
+            found = []  # The system makes the folder with its first report.
         except OSError as exc:
             return f"Crash reports can't be read here: {exc.strerror}."
         for path in found:
