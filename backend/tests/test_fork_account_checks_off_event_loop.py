@@ -19,7 +19,7 @@ import pytest
 from connections import account_operation, fact_memo
 from connections.account_policy import AccountAdmissionError
 from core import checkpoint_runtime as runtime
-from core import fork_account, fork_cc, fork_cc_io, fork_codex
+from core import fork_account, fork_cc, fork_cc_io, fork_codex, fork_codex_control
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
 from core.fork_types import ProviderForkResult
 from llm import isolated_admission, isolated_structured
@@ -547,6 +547,7 @@ async def test_a_cancel_during_a_codex_structured_calls_admission_makes_no_home(
 
 
 _REAL_OPERATION_HOME = account_operation.operation_home
+_REAL_RUN_SESSION = fork_codex_control.run_session
 
 
 def _recording_home(roots):
@@ -610,9 +611,25 @@ async def test_a_cancel_during_a_codex_forks_bind_starts_nothing_and_retires_the
 
 
 async def test_a_stop_during_a_codex_forks_bind_starts_nothing(codex_build, monkeypatch):
+    """A stop landing during the bind is honored by the real run_session before any process starts."""
     bind = Check(fork_codex.bind_fork_session)
     bind.held = 1
     monkeypatch.setattr(fork_codex, "bind_fork_session", bind)
+    started = []
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def start(self):
+            started.append(True)
+            return False
+
+        async def terminate(self):
+            pass
+
+    monkeypatch.setattr("subagents.codex_app_server.CodexAppServerSession", Session)
+    monkeypatch.setattr("core.fork_codex_control.run_session", _REAL_RUN_SESSION)
     stop = asyncio.Event()
     task = asyncio.create_task(codex_build.invoke(stop))
     await bind.reached()
@@ -621,7 +638,7 @@ async def test_a_stop_during_a_codex_forks_bind_starts_nothing(codex_build, monk
 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 10)
-    assert codex_build.built == 0
+    assert started == []
 
 
 class RefusedSession:
