@@ -119,7 +119,9 @@ def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) 
 
     The last step records the run's end, and settling the run then tells its own outcome (a close,
     a failure), so telling the end at that step would send news the next write replaces. Inside the
-    block no end is told; after it, each run still unsettled that ended in it is.
+    block no end is told; after it, each run still unsettled that ended in it is. A block inside another
+    leaves a failed end to the outer one, whose later writes may still settle that run (#5430). It tells a
+    completed one itself: settling a completed run is no news, and archiving it tells nobody.
     """
     ended: dict[str, str] = {}
     outer = _ENDED.set(ended)
@@ -127,7 +129,7 @@ def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) 
         yield
     finally:
         _ENDED.reset(outer)
-    _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance)
+    _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance, failed_to=_ENDED.get())
 
 
 def completed_before(connection, node_id: str) -> bool:
@@ -144,8 +146,14 @@ def completed_before(connection, node_id: str) -> bool:
     return run_end.records(connection, [node_id]).get(node_id, {}).get("outcome") == "completed"
 
 
-def _tell_ended(connection, states: dict[str, str], *, actor_id: str | None, provenance: str) -> None:
-    """Tell what waits on each run in ``states`` that ended since. One settled itself told its own outcome."""
+def _tell_ended(
+    connection, states: dict[str, str], *, actor_id: str | None, provenance: str,
+    failed_to: dict[str, str] | None = None,
+) -> None:
+    """Tell what waits on each run in ``states`` that ended since. One settled itself told its own outcome.
+
+    ``failed_to`` is the enclosing block's runs, when there is one: a failed end goes there untold.
+    """
     from plans.cross_plan import prerequisite_settled
 
     for phase_id, prior in states.items():
@@ -153,7 +161,11 @@ def _tell_ended(connection, states: dict[str, str], *, actor_id: str | None, pro
             f"SELECT {node_waits.prerequisite_state_sql(connection, 'p')} AS state FROM plan_nodes p"
             f" WHERE p.id=? AND {node_states.open_sql('p')}", (phase_id,),
         ).fetchone()
-        if row is not None and row["state"] != prior and row["state"] in service._TERMINAL_STATES:
+        if row is None or row["state"] == prior or row["state"] not in service._TERMINAL_STATES:
+            continue
+        if failed_to is not None and row["state"] not in service._ACCEPTED_STATES:
+            failed_to.setdefault(phase_id, prior)
+        else:
             prerequisite_settled(connection, phase_id, actor_id=actor_id, provenance=provenance)
 
 

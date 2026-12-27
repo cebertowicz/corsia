@@ -90,7 +90,7 @@ def edit_many(
         moved_with.add(db, node_id, flipped)
         return node
 
-    applied, reasons = _apply(db, node_ids, "edit", edit_one)
+    applied, reasons = _apply(db, node_ids, "edit", common, edit_one)
     landing: dict[str, str] = {}
     if changed.get("later") is False:
         from plans import plan_cap
@@ -141,7 +141,7 @@ def close_many(
         )
         return node
 
-    applied, reasons = _apply(db, node_ids, "close_node", close_one)
+    applied, reasons = _apply(db, node_ids, "close_node", common, close_one)
     for entry in applied:
         entry.update(summaries[entry["node_id"]])
     return {
@@ -159,16 +159,19 @@ def archive_many(
 
     held = _held_slots(db, node_ids)
     applied, reasons = _apply(
-        db, node_ids, "archive_node", lambda node_id: archival.archive_node(node_id, **common),
+        db, node_ids, "archive_node", common, lambda node_id: archival.archive_node(node_id, **common),
     )
     _free_slot(plan_id, held, applied, common, acting, closed=False, archived=True)
     return {"archived": applied, "refused": _refused(node_ids, reasons)}
 
 
 def _apply(
-    db, node_ids, operation: str, one: Callable[[str], Any],
+    db, node_ids, operation: str, common: dict, one: Callable[[str], Any],
 ) -> tuple[list[dict], dict[str, str]]:
     """Run one node's write for every id this boundary may drive.
+
+    A workflow run that one listed node ends as failed and a later one settles tells
+    what waits on it only the second (``material_events.telling_run_ends_last``).
 
     Returns:
         The applied entries (``node_id`` and the revision the write left) and the
@@ -176,26 +179,33 @@ def _apply(
         row's own guard, is not a reason to discard the rest of the list.
     """
     import plans.node_settlement as node_settlement
+    from plans import material_events
+
+    def telling_last():
+        return material_events.telling_run_ends_last(
+            db, actor_id=common["actor_id"], provenance=common["provenance"],
+        )
 
     applied: list[dict] = []
     reasons: dict[str, str] = {}
-    for node_id in dict.fromkeys(node_ids):
-        lane = node_settlement.lane_refusing(db, node_id, operation)
-        if lane is not None:
-            reasons[node_id] = node_settlement.refusal_message(lane, operation)
-            continue
-        try:
-            # Every domain refusal is one row's fact. Each node's write, however many
-            # nodes it closes (a run's close closes its open work first), is its own
-            # savepoint inside this call's transaction, so a refusal takes back that
-            # row's whole write and nothing else -- which is why a refused id keeps
-            # the revision it had and can be retried on its own.
-            with service._write(db):
-                node = one(node_id)
-        except service.PlanError as refusal:
-            reasons[node_id] = str(refusal)
-        else:
-            applied.append({"node_id": str(node.id), "revision": int(node.revision)})
+    with telling_last():
+        for node_id in dict.fromkeys(node_ids):
+            lane = node_settlement.lane_refusing(db, node_id, operation)
+            if lane is not None:
+                reasons[node_id] = node_settlement.refusal_message(lane, operation)
+                continue
+            try:
+                # Every domain refusal is one row's fact. Each node's write, however many
+                # nodes it closes (a run's close closes its open work first), is its own
+                # savepoint inside this call's transaction, so a refusal takes back that
+                # row's whole write and nothing else -- which is why a refused id keeps
+                # the revision it had and can be retried on its own.
+                with service._write(db), telling_last():
+                    node = one(node_id)
+            except service.PlanError as refusal:
+                reasons[node_id] = str(refusal)
+            else:
+                applied.append({"node_id": str(node.id), "revision": int(node.revision)})
     return applied, reasons
 
 
