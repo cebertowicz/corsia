@@ -54,7 +54,8 @@ def _side_run_reply(fork_id: str, arguments: dict) -> dict:
 
     registry = ToolRegistry()
     registry.register(DocCommentCreateTool())
-    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None,
+                              target=SimpleNamespace(catalog_id="cloud/model"))
     result = asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, registry, asyncio.Event(),
                                            "doc_comment_create", arguments))
     assert result.startswith("{"), result
