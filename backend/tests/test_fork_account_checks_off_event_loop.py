@@ -369,6 +369,67 @@ async def test_a_stop_during_a_checkpoints_admission_ends_its_row_with_no_provid
     assert checkpoint.invoked == 0
 
 
+# --- the process exits by itself while the check runs --------------------------------------------------------
+
+
+class ExitedProcess(Process):
+    """A Claude process whose stdin is a broken pipe once it has exited."""
+
+    def write(self, data) -> None:
+        if self.returncode is not None:
+            raise BrokenPipeError
+        super().write(data)
+
+
+async def _exit_during_the_write_check(claude, write, monkeypatch, stop):
+    """A fork whose process exited during its held check, for longer than the exit limit."""
+    process, request = ExitedProcess(), await _admitted(claude.request)
+    write.held = 1
+    limit = fork_cc_io._PROCESS_EXIT_TIMEOUT
+    monkeypatch.setattr(fork_cc_io, "_PROCESS_EXIT_TIMEOUT", 0.01)
+    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, stop, spawned_at=0.0))
+    await write.reached()
+    process._finish(1)
+    await _settle()  # a limit started at the exit has run out by now
+    monkeypatch.setattr(fork_cc_io, "_PROCESS_EXIT_TIMEOUT", limit)  # one started after the check has not
+    assert not task.done()
+    return process, task
+
+
+async def test_an_exit_during_the_write_check_still_reports_the_processs_own_error(claude, write, monkeypatch):
+    process, task = await _exit_during_the_write_check(claude, write, monkeypatch, asyncio.Event())
+    write.release.set()
+
+    output = await asyncio.wait_for(task, 10)
+    assert (output.stderr, output.failure) == (b"provider stderr", None)
+    assert output.input_note == "input write failed: BrokenPipeError"
+    assert process.sent == []
+
+
+async def test_an_exit_during_a_refused_write_check_still_raises_the_refusal(claude, write, monkeypatch):
+    write.error = AccountAdmissionError("account_login_unverified")
+    process, task = await _exit_during_the_write_check(claude, write, monkeypatch, asyncio.Event())
+    write.release.set()
+
+    with pytest.raises(AccountAdmissionError) as refused:
+        await asyncio.wait_for(task, 10)
+    assert refused.value is write.error
+    assert process.sent == []
+
+
+@pytest.mark.parametrize("error", [None, AccountAdmissionError("account_login_unverified")], ids=["passes", "refuses"])
+async def test_a_stop_after_an_exit_during_the_write_check_ends_as_a_stop(claude, write, monkeypatch, error):
+    stop, write.error = asyncio.Event(), error
+    process, task = await _exit_during_the_write_check(claude, write, monkeypatch, stop)
+    stop.set()
+    await _settle()
+    write.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert process.sent == []
+
+
 # --- the isolated structured calls make the same checks ------------------------------------------------------
 
 
