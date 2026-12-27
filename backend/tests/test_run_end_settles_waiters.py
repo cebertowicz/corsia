@@ -471,6 +471,99 @@ async def test_closing_a_run_tells_its_dependent_only_that_it_closed(
     assert _blocked_events(run, task)[-1] == "blocked_cleared"
 
 
+def _outcomes(run, other):
+    return [wake.rsplit(":", 1)[-1] for wake in _wakes(run, other)]
+
+
+async def _waiting_run_with_finished(tmp_path, monkeypatch, start, finished):
+    run, phase, steps, other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, OPTIONAL_STEPS)
+    if start:
+        await _start(run, phase)
+    for step in steps[:finished]:
+        await _done(run, step)
+    assert _wakes(run, other) == []
+    return run, phase, other, task
+
+
+def _as_person(run, operation, node, **extra):
+    from plans.boundary import PlanActor
+    from tests.plan_close_next_helpers import plan_update
+
+    user = run.rows("SELECT user_id FROM threads WHERE id=?", run.thread_id)[0]["user_id"]
+    db = get_db()
+    try:
+        plan_update(db, run.plan_id, operation, _args(run, node, **extra), actor=PlanActor(None, user, None, kind="user"))
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("start", [False, True])
+@pytest.mark.parametrize("finished", [0, 1])
+async def test_a_person_closing_a_run_tells_its_dependent_only_that_it_closed(
+    isolated_db, tmp_path, monkeypatch, start, finished,
+):
+    run, phase, other, task = await _waiting_run_with_finished(tmp_path, monkeypatch, start, finished)
+
+    _as_person(run, "close_node", phase, reason="Not wanted any more")
+
+    assert _outcomes(run, other) == ["closed"]
+    assert _causes(task) == ([], {})
+    assert _blocked_events(run, task)[-1] == "blocked_cleared"
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_a_person_marking_a_run_done_tells_its_dependent_once(isolated_db, tmp_path, monkeypatch, start):
+    run, phase, other, task = await _waiting_run_with_finished(tmp_path, monkeypatch, start, 0)
+
+    _as_person(run, "mark_done", phase)
+
+    assert _outcomes(run, other) == ["done"]
+    assert _causes(task) == ([], {})
+
+
+def _end_workers_open_work(run, how):
+    """What a worker's plan goes through when its assignment is closed, is failed, or its thread is gone."""
+    from plans import delegation_child_lifecycle, plan_write, worker_retirement
+
+    db = get_db()
+    try:
+        with plan_write.transaction(db):
+            if how == "closed":
+                worker_retirement.close_open_steps(db, run.plan_id, None, reason="Not wanted")
+            elif how == "failed":
+                worker_retirement._suppress_open_steps(db, run.plan_id, None)
+            else:
+                delegation_child_lifecycle.end_open_work(db, run.thread_id, reason="Gone", provenance="test.run_end")
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("how", "start", "finished", "told"), [
+    ("closed", False, 0, "closed"),
+    ("closed", True, 0, "closed"),
+    ("closed", True, 1, "closed"),
+    ("gone", False, 0, "closed"),
+    ("gone", True, 0, "closed"),
+    ("gone", True, 1, "closed"),
+    ("failed", False, 0, "failed"),
+    ("failed", True, 0, "failed"),
+    ("failed", True, 1, "failed"),
+    # Its finished step keeps a run nobody started in the plan, so nothing settles the run itself: its end is the news.
+    ("closed", False, 1, "done"),
+    ("gone", False, 1, "done"),
+])
+async def test_ending_a_workers_open_work_tells_its_runs_dependent_one_outcome(
+    isolated_db, tmp_path, monkeypatch, how, start, finished, told,
+):
+    run, _phase, other, _task = await _waiting_run_with_finished(tmp_path, monkeypatch, start, finished)
+
+    _end_workers_open_work(run, how)
+
+    assert _outcomes(run, other) == [told]
+
+
 async def _nested_and_outer_waited_on(tmp_path, monkeypatch):
     """An outer run whose last open step is an optional nested run; another plan waits on each of the two."""
     from plans import dependencies, service

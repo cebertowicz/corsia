@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator
+
 import plans.node_states as node_states
 import plans.node_waits as node_waits
 import plans.service as service
+
+#: The runs that ended inside the open ``telling_run_ends_last`` block, with the state their waiters read before.
+_ENDED: ContextVar[dict[str, str] | None] = ContextVar("plan_runs_ended", default=None)
 
 
 def blocked_snapshot(connection, node_ids) -> dict[str, bool]:
@@ -30,11 +37,11 @@ def transition_affected_nodes(connection, node_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([node_id, *(row["node_id"] for row in rows)]))
 
 
-def transition_before(connection, node, *, ends: bool, closing=()):
+def transition_before(connection, node, *, ends: bool):
     """A transition's snapshot: its own and its dependents' blocked truth, and, when it
     ends ``node``'s work, the workflow runs above it that work waits on (``phases_waited_on``)."""
     affected = transition_affected_nodes(connection, node["id"])
-    phases = phases_waited_on(connection, node["parent_id"], skip=affected, closing=closing) if ends else ({}, {})
+    phases = phases_waited_on(connection, node["parent_id"], skip=affected) if ends else ({}, {})
     return blocked_snapshot(connection, affected), phases
 
 
@@ -50,7 +57,7 @@ def settle_transition(connection, before, *, actor_id: str | None, provenance: s
 
 
 def phases_waited_on(
-    connection, parent_id: str | None, *, skip=(), closing=(),
+    connection, parent_id: str | None, *, skip=(),
 ) -> tuple[dict[str, str], dict[str, bool]]:
     """Each unsettled workflow run at or above ``parent_id`` that work waits on, with the state its
     waiters read (``node_waits.prerequisite_state_sql``), and those waiters' blocked truth, before a write (#3145).
@@ -58,8 +65,6 @@ def phases_waited_on(
     A run's phase keeps its stored state when the run ends, so the write that ends it --
     its last open step settling or leaving, which records the end -- takes this snapshot and
     hands it to ``settle_phases_waited_on``. ``skip`` holds dependents the caller already snapshots.
-    ``closing`` holds runs the same write closes whole (``run_end.close_run``): their close is the
-    news, so the end their last step records on the way is not told as well.
     """
     if parent_id is None:
         return {}, {}
@@ -84,7 +89,7 @@ def phases_waited_on(
         )
     ]
     blocked = blocked_snapshot(connection, [node_id for node_id in waiting if node_id not in set(skip)])
-    return {phase_id: state for phase_id, state in states.items() if phase_id not in closing}, blocked
+    return states, blocked
 
 
 def settle_phases_waited_on(
@@ -94,19 +99,47 @@ def settle_phases_waited_on(
     """After the write, release and tell what waits on each workflow run that just ended.
 
     The same two effects a prerequisite's own transition has: the blocked deltas on its
-    dependents, then ``cross_plan.prerequisite_settled`` for work in other plans.
+    dependents, then ``cross_plan.prerequisite_settled`` for work in other plans, which
+    ``telling_run_ends_last`` puts off to the end of its block.
     """
-    from plans.cross_plan import prerequisite_settled
-
     states, blocked = before
     settle_blocked_deltas(
         connection, blocked, actor_id=actor_id, provenance=provenance, causal_event_id=causal_event_id,
     )
+    ended = _ENDED.get()
+    if ended is None:
+        _tell_ended(connection, states, actor_id=actor_id, provenance=provenance)
+    else:
+        ended.update({phase_id: prior for phase_id, prior in states.items() if phase_id not in ended})
+
+
+@contextmanager
+def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) -> Iterator[None]:
+    """Around writes that settle a workflow run's steps and may then settle the run itself.
+
+    The last step records the run's end, and settling the run then tells its own outcome (a close,
+    a failure), so telling the end at that step would send news the next write replaces. Inside the
+    block no end is told; after it, each run still unsettled that ended in it is.
+    """
+    ended: dict[str, str] = {}
+    outer = _ENDED.set(ended)
+    try:
+        yield
+    finally:
+        _ENDED.reset(outer)
+    _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance)
+
+
+def _tell_ended(connection, states: dict[str, str], *, actor_id: str | None, provenance: str) -> None:
+    """Tell what waits on each run in ``states`` that ended since. One settled itself told its own outcome."""
+    from plans.cross_plan import prerequisite_settled
+
     for phase_id, prior in states.items():
-        state = connection.execute(
-            f"SELECT {node_waits.prerequisite_state_sql(connection, 'p')} AS state FROM plan_nodes p WHERE p.id=?", (phase_id,),
-        ).fetchone()["state"]
-        if state != prior and state in service._TERMINAL_STATES:
+        row = connection.execute(
+            f"SELECT {node_waits.prerequisite_state_sql(connection, 'p')} AS state FROM plan_nodes p"
+            f" WHERE p.id=? AND {node_states.open_sql('p')}", (phase_id,),
+        ).fetchone()
+        if row is not None and row["state"] != prior and row["state"] in service._TERMINAL_STATES:
             prerequisite_settled(connection, phase_id, actor_id=actor_id, provenance=provenance)
 
 

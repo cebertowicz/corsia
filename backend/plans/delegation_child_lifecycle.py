@@ -271,7 +271,7 @@ def end_open_work(
     pass repeats until the plan holds none, a started step whose own steps
     settled included (``projections.open_delegated_node_ids``).
     """
-    from plans import closure, delegation, projections
+    from plans import closure, delegation, material_events, projections
 
     plan = connection.execute(
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?",
@@ -280,21 +280,19 @@ def end_open_work(
     if plan is None:
         return []
     stranded: list[str] = []
-    while open_ids := projections.open_delegated_node_ids(connection, str(plan["id"])):
-        for node_id in open_ids:
-            own = connection.execute(
-                "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
-            ).fetchone()["spawned_thread_id"]
-            if own:
-                stranded.append(str(own))
-                delegation.detach_spawned_thread(
-                    node_id, reason=reason, actor_id=actor_id,
-                    provenance=provenance, db=connection,
-                )
-            closure.close_node(
-                node_id, reason=reason, actor_id=actor_id,
-                provenance=provenance, db=connection,
-            )
+    with material_events.telling_run_ends_last(connection, actor_id=actor_id, provenance=provenance):
+        while open_ids := projections.open_delegated_node_ids(connection, str(plan["id"])):
+            for node_id in open_ids:
+                own = connection.execute(
+                    "SELECT spawned_thread_id FROM plan_nodes WHERE id=?", (node_id,),
+                ).fetchone()["spawned_thread_id"]
+                if own:
+                    stranded.append(str(own))
+                    delegation.detach_spawned_thread(
+                        node_id, reason=reason, actor_id=actor_id,
+                        provenance=provenance, db=connection,
+                    )
+                closure.close_node(node_id, reason=reason, actor_id=actor_id, provenance=provenance, db=connection)
     return stranded
 
 
