@@ -134,8 +134,10 @@ def test_abort_wakes_an_idle_thread_whose_input_waited_out_the_hold(isolated_db)
 def launched(monkeypatch):
     """Claims are real; only the call to the model is replaced."""
     drive = AsyncMock(return_value=SimpleNamespace(started=True))
-    monkeypatch.setattr("infra.turn_admission_driver.drive_turn_admission", drive)
+    # Importing thread_execution copies the driver's function, so patch it before the driver:
+    # a first import after that would keep the mock for every later test.
     monkeypatch.setattr("infra.thread_execution.drive_turn_admission", drive)
+    monkeypatch.setattr("infra.turn_admission_driver.drive_turn_admission", drive)
     return drive
 
 
@@ -222,5 +224,56 @@ async def test_a_usage_limit_probe_claims_nothing_once_the_stop_has_begun(
         monkeypatch.setattr("infra.app_loop._ENDING", asyncio.get_running_loop())
         await _limit_release()
         assert _queued_state(db) == ("queued", None)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_start_refused_while_startup_resumes_runs_after_the_release(
+    isolated_db, launched, monkeypatch,
+) -> None:
+    """Recovery has already passed the thread over, so only the release can say that its input waits."""
+    from automation import restart_startup
+    from infra.database import get_db
+    from infra.input_admission import accept_thread_input
+    from infra.shutdown_claims import claim_idle_turn
+    from loguru import logger
+
+    db = get_db()
+    try:
+        db.execute(
+            "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+            "VALUES ('idle-thread','user-1','oMLX/qwen','t0','t0')",
+        )
+        db.commit()
+        operation_id = self_restart.try_acquire(None, None, None, None, "test update", db=db)
+        assert operation_id is not None
+        assert self_restart.transition_operation(
+            operation_id, expected="holding", target="steering", db=db,
+        )
+        db.commit()
+        refused = object()
+
+        def input_lands_after_recovery() -> list[str]:
+            accept_thread_input(
+                "idle-thread", role="user", content="work", intent="apply_now",
+                message_id="held-input", created_at="2026-01-01T00:00:00+00:00", db=db,
+            )
+            db.commit()
+            assert claim_idle_turn(
+                "idle-thread", turn_id="must-not-start", boot_epoch="boot", started_at="t1", held=refused,
+            ) is refused
+            return []
+
+        monkeypatch.setattr("doceditor.agent_comment_writes.recover_line", input_lands_after_recovery)
+        monkeypatch.setattr(restart_startup, "_replay_held_webhooks", AsyncMock())
+
+        recovered, wakes, _rolled_back = await restart_startup.reconcile_startup_continuity(logger)
+        assert recovered.batches == () and wakes == ("idle-thread",)
+        await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+
+        running = db.execute("SELECT thread_id FROM active_turns WHERE status='running'").fetchall()
+        assert [row["thread_id"] for row in running] == ["idle-thread"]
+        launched.assert_awaited_once()
     finally:
         db.close()

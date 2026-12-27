@@ -38,15 +38,18 @@ async def _replay_held_webhooks() -> None:
         )
 
 
-def _complete_restart_operation() -> str | None:
-    """Release after recovery claims FIFO heads, retaining confirmation without a hold."""
+def _complete_restart_operation() -> tuple[tuple[str, ...], str | None]:
+    """Release after recovery claims FIFO heads, retaining confirmation without a hold.
+
+    Returns the idle threads whose input waited out the hold, then the Update that failed, if one did.
+    """
     from automation import restart, self_restart
     from automation.update_verification import version_failure
     from infra import platform_paths
 
     operation = self_restart.in_flight_request()
     if operation is None:
-        return None
+        return (), None
     operation_id = str(operation["id"])
     target, code, detail = "complete", None, None
     if operation.get("kind") == "update" and platform_paths.app_bundle_root() is not None:
@@ -60,12 +63,13 @@ def _complete_restart_operation() -> str | None:
             # Even a broken stamp cannot strand ingress or claim success. The
             # shell receives the terminal verdict before it attempts rollback.
             target = "verifying"
-    if restart._release_restart_control(
+    waited = restart._release_restart_control(
         operation_id, "The Update's final check did not finish." if code else "",
         False, code, detail, target=target if target != "failed" else None,
-    ) is None:
+    )
+    if waited is None:
         raise RuntimeError("restart operation could not release ingress")
-    return operation_id if code else None
+    return waited, operation_id if code else None
 
 
 async def run_startup_reconcile(logger) -> tuple[object, tuple[str, ...], str | None]:
@@ -222,10 +226,10 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     )
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
-    rolled_back_operation = await run_in_db(_complete_restart_operation)
-    return recovered, tuple(
-        dict.fromkeys((*wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads))
-    ), rolled_back_operation
+    waited, rolled_back_operation = await run_in_db(_complete_restart_operation)
+    return recovered, tuple(dict.fromkeys((
+        *wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads, *waited,
+    ))), rolled_back_operation
 
 
 def _pending_switch_threads() -> tuple[str, ...]:
@@ -286,7 +290,7 @@ async def _drive_recovered_settlement(
 async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     """Drive independent conversations; their durable claims preserve FIFO order."""
     from infra.thread_execution import drive_thread
-    from infra.thread_input_types import HeldAdmission
+    from infra.thread_input_types import FailedInputBatch, HeldAdmission
     from infra.carry_in_drain import request_drain
     from infra.turn_admission_driver import drive_turn_admission
     from infra.turn_usage_receipts import finish_pending_turn_usage
@@ -294,12 +298,15 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     # Recovery has settled prior-boot Turns, so an open C1 claim is now interrupted work.
     request_drain()
     # Recovery starts these, or holds them for a usage limit an ordinary start would not see.
-    claimed_threads = {admission.thread_id for admission in recovered.batches}
+    # A claim that failed started nothing, so input saved since still needs its start.
+    claimed_threads = {
+        item.thread_id for item in recovered.batches if not isinstance(item, FailedInputBatch)
+    }
     claimed_threads.update(
-        item.thread_id for item in recovered.settlements
-        if item.successor is not None or item.switch_request is not None
+        item.thread_id for item in recovered.settlements if item.switch_request is not None
+        or (item.successor is not None and not isinstance(item.successor, FailedInputBatch))
     )
-    ended_threads = {item.thread_id for item in recovered.settlements}
+    own_item = {item.thread_id for item in (*recovered.settlements, *recovered.batches)}
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
     async def drive_then_wake(thread_id, action):
         # A wake materialized after recovery was absent from the claimed batch.
@@ -319,10 +326,11 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
                _drive_recovered_settlement, item, ended.get(item.thread_id),
                recovered.registered_recovery_turns)))
           for item in recovered.settlements),
-        *((f"Turn admission for {item.thread_id}", partial(drive_turn_admission, item))
+        *((f"Turn admission for {item.thread_id}",
+           partial(drive_then_wake, item.thread_id, partial(drive_turn_admission, item)))
           for item in recovered.batches),
         *((f"wake for {thread_id}", partial(drive_thread, thread_id))
-          for thread_id in wake_threads if thread_id not in claimed_threads | ended_threads),
+          for thread_id in wake_threads if thread_id not in own_item),
         ("held webhooks", _replay_held_webhooks),
         ("pending usage receipts", finish_pending_turn_usage),
     ]
