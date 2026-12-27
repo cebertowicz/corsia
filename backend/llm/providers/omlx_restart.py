@@ -63,7 +63,7 @@ class Life:
     unwatch: Callable[[], None] | None = None
     stopping: bool = False  # a stop was asked for: the exit it causes is not a crash
     restart: asyncio.Task | None = None
-    hold_requests: bool = False  # only an upgrade drains calls before replacing the process
+    hold_requests: bool = False  # a replacement CORSIA chose drains calls first; a crash can't
     exit_generation: int = 0  # incremented for every observed exit during an operation
     exit_status: str = ""
     exit_models: list[str] | None = None  # first observation carried to the current owner
@@ -137,7 +137,8 @@ async def request_slot(lives: dict[str, Life], server_id: str | None) -> AsyncIt
             raise UpgradeAdmissionError("The local model server wasn’t ready in time. Check the server and loaded models in Settings. Restart CORSIA if the server still needs updating.") from exc
         except Exception as exc:
             raise UpgradeAdmissionError(_UNKNOWN_FAILURE) from exc
-        if isinstance(result, dict) and result.get("reason") != "already_current":
+        kept = isinstance(result, dict) and (result.get("reason") == "already_current" or result.get("still_serving"))
+        if isinstance(result, dict) and not kept:
             if not result.get("restarted") or result.get("reason"):
                 if result.get("restarted") and result.get("reason") in _POST_START_FAILURES:
                     raise UpgradeAdmissionError(_POST_START_FAILURES[result["reason"]])
