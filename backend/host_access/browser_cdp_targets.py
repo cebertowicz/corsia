@@ -1,4 +1,5 @@
-"""The one reader of the agent's browser's page targets, shared by the page resolver and the capture's page watch."""
+"""The one reader of the agent's browser's page targets, shared by the page resolver and the capture's page watch, and
+what tells one of those pages from another at the same address."""
 from __future__ import annotations
 
 import json
@@ -8,6 +9,9 @@ from urllib.request import urlopen
 from host_access.browser_session_state import BrowserSessionError
 
 PAGES_UNREADABLE = "This page couldn't be checked"
+# Tells one page from another: its site, which a page can't change, and when its document started, or its address where
+# the page has put something else in performance's place. Never shown to anyone.
+WHICH_DOCUMENT = "location.origin + ' ' + (window.performance?.timeOrigin ?? location.href)"
 # Chrome's own page that a site clear opens for a moment and reads (browser_stored_sites). It is nobody's tab.
 # Not the page that shows the list, /content/all: that one also asks for it itself, and an answer doesn't say to whom.
 # Chrome ignores the mark after the question mark. It tells this page from one a person has open.

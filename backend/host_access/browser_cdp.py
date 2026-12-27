@@ -12,7 +12,7 @@ import websockets
 
 from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
 from host_access.browser_cdp_box import border_rect
-from host_access.browser_cdp_targets import page_targets
+from host_access.browser_cdp_targets import WHICH_DOCUMENT, page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError, CdpCallError
 
@@ -330,13 +330,40 @@ async def _report_page_metadata(cdp: CdpClient, report: Callable[[dict], Awaitab
 async def page_endpoint(run: RunCommand) -> str:
     """The one resolver of a session's shared page target, for agent commands, probes and the pane.
 
-    It picks the page matching agent-browser's active URL and title. Pages with the same
-    URL and title remain indistinguishable because the native CLI exposes no target ID.
+    Every tab, then agent-browser, is asked which document it shows, twice at most: the one tab with its answer is the page.
     """
     endpoint = await browser_endpoint(run, "This page couldn't be checked")
-    current_url = _data_field(await run(("get", "url"), 10), "url")
-    current_title = _data_field(await run(("get", "title"), 10), "title")
-    return await asyncio.to_thread(_page_endpoint, endpoint, current_url, current_title)
+    asking: list[asyncio.Task[None]] = []
+    answers: list[tuple[str, object]] = []
+    said: set[object] = set()
+    try:
+        for _ in range(2):
+            tabs = [tab for page in await asyncio.to_thread(page_targets, endpoint)
+                    if isinstance(tab := page.get("webSocketDebuggerUrl"), str) and tab.startswith("ws")]
+            sent = [asyncio.Event() for _ in tabs]
+            asking += [asyncio.create_task(_ask_document(tab, each, answers)) for tab, each in zip(tabs, sent)]
+            await asyncio.gather(*(each.wait() for each in sent))
+            said.add(_data_field(await run(("eval", WHICH_DOCUMENT), 10), "result"))
+            own = {tab for tab, answer in answers if answer in said - {None}}  # A page answers in order: a silent one isn't taken.
+            if len(own) == 1:
+                return own.pop()
+    finally:
+        for task in asking:
+            task.cancel()
+        await asyncio.gather(*asking, return_exceptions=True)
+    raise BrowserSessionError("This page couldn't be checked")
+
+
+async def _ask_document(target: str, sent: asyncio.Event, answers: list[tuple[str, object]]) -> None:
+    """Add ``target``'s answer to ``answers`` as it arrives, before the connection closes; ``sent`` is set once it is asked."""
+    try:
+        async with CdpClient(target) as cdp:
+            sent.set()  # The call sends before anything waiting on this can run.
+            answers.append((target, (await cdp.call("Runtime.evaluate", expression=WHICH_DOCUMENT)).get("result", {}).get("value")))
+    except (BrowserSessionError, OSError, websockets.WebSocketException):
+        return  # It closed or can't be read.
+    finally:
+        sent.set()
 
 
 async def browser_endpoint(run: RunCommand, refusal: str) -> str:
@@ -351,18 +378,6 @@ def _data_field(result: browser_cli.CommandResult, key: str) -> str | None:
     data = browser_cli.json_object(result.stdout).get("data")
     value = data.get(key) if isinstance(data, dict) else None
     return value if not result.returncode and isinstance(value, str) else None
-
-
-def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expected_title: str | None = None) -> str:
-    """Resolve agent-browser's browser endpoint to the page its session currently displays."""
-    pages = page_targets(browser_endpoint)
-    if expected_url:
-        pages.sort(key=lambda page: (page.get("url") != expected_url, expected_title not in (None, page.get("title"))))
-    for target in pages:
-        endpoint = target.get("webSocketDebuggerUrl")
-        if isinstance(endpoint, str) and endpoint.startswith("ws"):
-            return endpoint
-    raise BrowserSessionError("This page couldn't be checked")
 
 
 async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
