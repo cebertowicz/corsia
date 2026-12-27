@@ -36,10 +36,14 @@ def _resolve_output_budget(model: str, requested: int | None) -> dict[str, Any]:
 
 def _is_transient_error(e: Exception) -> bool:
     """Check if an error is transient and worth retrying."""
+    from llm.providers.omlx_lifecycle import OmlxLoadedStateError, OmlxNoAnswerError
     from llm.stream_idle import PROVIDER_CUT_OFF_ERRORS
 
     if isinstance(e, PROVIDER_CUT_OFF_ERRORS):
         return True
+    if isinstance(e, OmlxLoadedStateError):
+        # Its text can hold a model's name, so only the kind decides: any answer is final.
+        return isinstance(e, OmlxNoAnswerError)
     err_str = str(e).lower()
     transient_patterns = [
         "overloaded",
