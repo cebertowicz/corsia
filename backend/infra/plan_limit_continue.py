@@ -20,6 +20,7 @@ import sqlite3
 from core.stop_causes import (
     CLAUDE_LOGIN_RACE_REASON, CONTEXT_OVERFLOW_REASON, CORSIA_FAULT_REASON, PLAN_LIMIT_REASON,
     VENDOR_LIMIT_REFUSAL_REASON, ClaudeLoginRaceEnd, ContextOverflowEnd, CorsiaFaultEnd, PlanLimitStop,
+    ended_by_user_stop,
 )
 
 #: The transcript chip line for the continue input (approved copy).
@@ -314,11 +315,19 @@ def queue_continue_or_withdraw_wake(
 ) -> None:
     """Queue the continue input a Turn's terminal cause leaves behind, if it leaves one.
 
+    A user's Stop leaves none and ends the plan liveness reminder, armed or queued.
+
     Any other error leaves none and withdraws the plan liveness reminder the
     Turn never read (``plan_liveness_terminal.withdraw_unread_wake``), so it
     cannot start the successor before the backoff.
     """
-    if outcome == "cancelled" and isinstance(error, PlanLimitStop):
+    if ended_by_user_stop(turn_id, outcome, error):
+        from automation.plan_liveness import cancel_plan_wake
+        from infra.queued_input_settlement import cancel_queued_liveness_wakes
+
+        cancel_plan_wake(thread_id, db=db)
+        cancel_queued_liveness_wakes(db, thread_id)
+    elif outcome == "cancelled" and isinstance(error, PlanLimitStop):
         queue_plan_limit_continue(db, turn_id, thread_id)
     elif outcome == "error" and limit_recorded:
         queue_limit_refusal_continue(db, turn_id, thread_id)

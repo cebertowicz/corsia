@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from automation.continuation.triggers import Trigger, TriggerRequest
+from core.stop_causes import USER_STOP_REASON
 from infra.queries import thread_available_sql
 from plans import public
 
@@ -19,24 +20,47 @@ def _parse(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _active_rows(db, node_id: str | None = None):
+def _active_rows(db, node_id: str | None = None) -> list[dict]:
     node_filter = " AND n.id=?" if node_id is not None else ""
-    return db.execute(
+    rows = db.execute(
         # The watchdog measures from selection: a task active for hours but
         # selected just now has had no time to run.
         """SELECT n.id, n.revision, n.watchdog_budget_seconds,
                   a.id AS attempt_id, a.executor_thread_id,
-                  a.selected_at AS active_since,
+                  a.selected_at AS active_since, stop.id AS stopped_turn,
+                  (SELECT started_at FROM active_turns
+                   WHERE thread_id=stop.thread_id AND turn_order>stop.turn_order
+                   ORDER BY turn_order LIMIT 1) AS started_again,
                   """ + thread_available_sql("t") + """ AS owner_available
            FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
            JOIN plan_node_attempts a ON a.node_id=n.id
              AND a.released_at IS NULL
              AND a.requirements_revision=n.requirements_revision
            JOIN threads t ON t.id=a.executor_thread_id
+           LEFT JOIN active_turns stop ON stop.turn_order=(
+             SELECT MAX(turn_order) FROM active_turns
+             WHERE thread_id=a.executor_thread_id AND status='cancelled' AND error=?)
            WHERE n.state='active' AND n.archived_at IS NULL
              AND p.state='active'""" + node_filter,
-        (node_id,) if node_id is not None else (),
+        (USER_STOP_REASON,) if node_id is None else (USER_STOP_REASON, node_id),
     ).fetchall()
+    return [
+        {**dict(row), "active_since": _watched_since(row)}
+        for row in rows
+        if row["stopped_turn"] is None or row["started_again"] is not None
+    ]
+
+
+def _watched_since(row) -> str:
+    """The selection, or the first Turn after a user's Stop when that is later.
+
+    Measured from selection, every cycle that passed while the agent was
+    stopped would come due at once when it is written to again.
+    """
+    if row["started_again"] is None:
+        return row["active_since"]
+    started = _parse(row["started_again"])
+    return started.isoformat() if started > _parse(row["active_since"]) else row["active_since"]
 
 
 def _project_rows(rows, db) -> dict[str, dict]:

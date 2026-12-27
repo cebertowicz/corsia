@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from core.stop_causes import clear_user_stop, terminal_reason
 from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
@@ -169,12 +170,13 @@ def _terminal_duplicate(
 
 
 def _end_turn_process_state(turn_id: str, outcome: str) -> None:
-    """The backstop for every harness: no streamed edit preview or memory cap outlives its Turn."""
+    """The backstop for every harness: no edit preview, memory cap or Stop mark outlives its Turn."""
     from doceditor.live_preview import turn_ended
     from llm.memory_fit import end_turn as end_memory_fit
 
     turn_ended(turn_id, {"completed": "turn_ended", "cancelled": "stopped"}.get(outcome, "failed"))
     end_memory_fit(turn_id)
+    clear_user_stop(turn_id)
 
 
 def finish_turn(
@@ -214,7 +216,7 @@ def finish_turn(
         updated = connection.execute(
             "UPDATE active_turns SET status=?,ended_at=?,error=?,retry_at=NULL "
             "WHERE id=? AND status='running'",
-            (outcome, ended_at, str(error) if error is not None else None, turn_id),
+            (outcome, ended_at, terminal_reason(turn_id, outcome, error), turn_id),
         )
         if updated.rowcount != 1:
             return TerminalSettlement(
