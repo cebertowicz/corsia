@@ -43,22 +43,39 @@ STRINGS = {
     "shell_glued": (f"={Q}{ONE}{Q}{TWO}", ".sh"),
     "glued_open": (f"=f{Q}{ONE}{Q}{Q}{TWO}\\n{Q}", ".py"),
     "shell_dollar_glued": (f"={D}{S}{ONE}{S}{TWO}", ".sh"),
+    "shell_two_strings": (f"={D}{S}{ONE}{S}{Q}{TWO}{Q}", ".sh"),
+    "joined": (f" = f{Q}{ONE}{Q}+{Q}{TWO}{Q}", ".py .js"),
+    "joined_lines": (f" = {Q}{ONE}{Q} +\n  {Q}{TWO}{Q};", ".js"),
+    "joined_template": (f" = {B}{ONE}{B}+{Q}{TWO}{Q};", ".js"),
+    "joined_in_brackets": (f" = ({Q}{ONE}{Q}+{Q}{TWO}{Q})", ".js"),
+    "template_nested": (f" = {B}{ONE}{D}{{a ? {B}b{B} : {B}c{B}}} {TWO}{B};", ".ts"),
     "typed": (f": str = {Q}{ONE} {TWO}{Q}", ".py"),
     "typed_union": (f": str | None = f{Q}{ONE}{{user}}{TWO}{Q}", ".py"),
     "typed_generic": (f": Final[str] = {Q}{ONE} {TWO}{Q}", ".py"),
     "typed_script": (f": string = {Q}{ONE} {TWO}{Q};", ".ts"),
     "typed_script_union": (f": string | undefined = {B}{ONE} {TWO}{B};", ".ts"),
+    "typed_deep": (f": dict[str, list[str]] = {Q}{ONE} {TWO}{Q}", ".py"),
+    "typed_script_deep": (f": Map<string, Array<string>> = {Q}{ONE} {TWO}{Q};", ".ts"),
+    "typed_list": (f": list[str] = [{Q}{ONE}{Q}, {Q}{TWO}{Q}]", ".py"),
+    "typed_script_list": (f": string[] = [{Q}{ONE}{Q}, {Q}{TWO}{Q}];", ".ts"),
+    "typed_lines": (f": str = (\n    {Q}{ONE}{Q}\n    {Q}{TWO}{Q}\n)", ".py"),
     "bracketed_lines": (f" = (\n    {Q}{ONE}{Q}\n    f{Q}{{user}}{TWO}{Q}\n)", ".py"),
     "bracketed_open": (f" = ({Q}{ONE}{Q}{Q}{TWO}\\n{Q}", ".py"),
     "bracketed_triple": (f" = ({Q3}{ONE}\n{TWO}{Q3})", ".py"),
     "pair": (f" = ({Q}{ONE}{Q}, {S}{TWO}{S})", ".py"),
     "list": (f": [{Q}{ONE}{Q}, {Q}{TWO}{Q}]", ".yaml"),
     "list_lines": (f": [\n  {Q}{ONE}{Q},\n  {Q}{TWO}{Q}\n]", ".yaml"),
+    "list_comments": (f" = [\n  {Q}{ONE}{Q},  # it{S}s one\n  {Q}{TWO}{Q},\n]", ".py .toml"),
+    "list_comment_first": (f" = [\n  # one\n  {Q}{ONE}{Q},\n  {Q}{TWO}{Q},\n]", ".py .toml"),
+    "list_script_comments": (f" = [\n  {Q}{ONE}{Q}, // one ]\n  {Q}{TWO}{Q},\n];", ".js"),
+    "list_nested": (f" = [[{Q}{ONE}{Q}], [{Q}{TWO}{Q}]]", ".py"),
+    "list_mixed": (f" = [{Q}{ONE}{Q}, None, 3, {Q}{TWO}{Q}]", ".py"),
     "short_declaration": (f" := {Q}{ONE} {TWO}{Q}", ".go"),
     "arrow": (f" => {S}{ONE} {TWO}{S}", ".rb"),
     "compared": (f" == {Q}{ONE} {TWO}{Q}", ".rb"),
     "block": (f": |\n  {ONE}\n  {TWO}", ".yaml .yml"),
     "block_folded": (f": >-\n\n    {ONE}\n\n      {TWO}", ".yaml"),
+    "block_number": (f": |2\n      {ONE}\n  {TWO}", ".yaml"),
     "block_windows": (f": |+\r\n  {ONE}\r\n  {TWO}", ".yaml"),
 }
 CASES = [
@@ -130,6 +147,49 @@ def test_a_list_in_json_inside_json_strings_is_hidden_whole(depth, indent):
     assert "ann" in safe
 
 
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_a_yaml_block_in_a_json_string_is_hidden_to_its_last_line(depth):
+    text = {"content": f"db:\n  {KEYS[0]}: |\n    {ONE}\n\n    {TWO}\n  user: ann\n"}
+    for _ in range(depth):
+        text = json.dumps(text)
+    safe = sanitize_credential_text(text)
+
+    assert _shown(safe) == []
+    for _ in range(depth):
+        safe = json.loads(safe)
+    assert safe["content"].endswith("\n  user: ann\n")
+
+
+@pytest.mark.parametrize("marks", ["++++", " -+ "])
+def test_a_yaml_block_in_a_diff_is_hidden_to_its_last_line(marks):
+    lines = (f"  {KEYS[0]}: |", f"    {ONE}", f"    {TWO}", "  user: ann")
+    safe = sanitize_credential_text("".join(f"{mark}{line}\n" for mark, line in zip(marks, lines, strict=True)))
+
+    assert _shown(safe) == []
+    assert safe.endswith(f"{marks[3]}  user: ann\n") and safe.count("\n") == 4
+
+
+@pytest.mark.parametrize("value", [f"{Q}{ONE} {TWO}{Q}", f"{S}Digest {ONE} {TWO}{S}", f"str = {Q}{ONE}{Q}", f"[{Q}{ONE}{Q}]"])
+@pytest.mark.parametrize("name", [AUTH, AUTH.lower(), COOKIE, "set-" + COOKIE, f"{Q}{AUTH}{Q}", f"{Q}{COOKIE}{Q}"])
+def test_a_header_name_before_a_colon_hides_the_string_after_it(name, value):
+    safe = sanitize_credential_text(f"{name}: {value}\nuser: ann\n")
+
+    assert _shown(safe) == [] and safe.endswith("\nuser: ann\n")
+
+
+def test_a_template_after_one_that_ended_on_its_line_is_hidden():
+    text = f"f({B}one\ntwo{B}, {{ {KEYS[0]}: {B}{ONE} {TWO}{B} }});\n"
+
+    assert _shown(sanitize_credential_text(text)) == []
+
+
+def test_a_list_cut_before_its_end_is_hidden_over_its_strings_and_comments():
+    text = f"{KEYS[0]} = [\n  {Q}{ONE}{Q},\n  # two\n  {Q}{TWO}{Q},\nuser: ann\n"
+    safe = sanitize_credential_text(text)
+
+    assert _shown(safe) == [] and safe.endswith("\nuser: ann\n")
+
+
 @pytest.mark.parametrize(("value", "safe"), [
     ("Bearer", REDACTION_MARKER), ("basic ", REDACTION_MARKER), (f"Digest {ONE}", REDACTION_MARKER),
     (f"Bearer {ONE}", f"Bearer {REDACTION_MARKER}"), (f"Bearer {ONE}\n{TWO}", f"Bearer {REDACTION_MARKER}"),
@@ -182,6 +242,21 @@ def test_inline_code_that_ends_in_a_name_hides_nothing_after_its_closing_mark():
     assert sanitize_credential_text(f"The {B}{KEYS[0]}:{B}{after}").endswith(after)
 
 
+@pytest.mark.parametrize("quote", [Q, S, f"\\{Q}"])
+@pytest.mark.parametrize("value", [f"{ONE}=", f"{ONE}=b", f"{ONE}=="])
+@pytest.mark.parametrize("name", [KEYS[0], "cookie", "Set-Cookie"])
+def test_the_quote_that_closes_a_labels_own_string_opens_no_value(quote, value, name):
+    after = f", {quote}Accept: a{quote}, {quote}user{quote}]\n"
+    safe = sanitize_credential_text(f"[{quote}{name}: {value}{quote}{after}")
+
+    assert safe.endswith(after)
+
+
+@pytest.mark.parametrize("before", [Q3, S3, "", f"{Q}a{Q}, "])
+def test_a_typed_name_that_opens_a_long_string_still_hides_its_value(before):
+    assert _shown(sanitize_credential_text(f"{before}{KEYS[0]}: str=b{before[:1] or Q}{ONE} {TWO}{before[:1] or Q}\n")) == []
+
+
 @pytest.mark.parametrize("opening", [Q3, S3, B, f"f{Q3}", f"({Q3}", f"[f{S3}", f"({B}"])
 def test_a_long_string_cut_before_its_end_is_hidden_to_the_end_of_the_line(opening):
     text = f"{KEYS[0]} = {opening}{ONE} {TWO}\nuser: ann\n"
@@ -208,6 +283,8 @@ def test_a_hidden_comparison_reads_the_same_the_second_time():
 @pytest.mark.parametrize("unit", [
     f"{KEYS[0]}={B}\\", f"{KEYS[0]}={Q3}", f"{KEYS[0]}={S3}\\", f"{KEYS[0]}={Q}\\\\", f"{KEYS[0]}: a | ", f"{KEYS[0]}: a.",
     f"{KEYS[0]}: |\n  ", f"{Q}{AUTH}{Q}: {Q}", f"{KEYS[0]}={S}a{S}{S}", f"{KEYS[0]}=({Q}a{Q}",
+    f"{KEYS[0]}=&", f"{KEYS[0]}=&user=1&", f"{KEYS[0]}: a[", f"{KEYS[0]}: a<b, ", f"{KEYS[0]}: | #", f"{KEYS[0]}: | # a ",
+    f"{KEYS[0]}={B}{D}{{", f"{KEYS[0]}=[{Q}a{Q}, # ", f"{KEYS[0]}={Q}a{Q}+", f"{KEYS[0]}: |\\n  ",
     f"{KEYS[0]}=({Q3}", f"{KEYS[0]}=({B}\\", f"{KEYS[0]} == {Q}a", f"{KEYS[0]}=[\\{Q}", f"{KEYS[0]}=(, , ", "\\" * 40 + Q,
 ])
 def test_the_time_grows_with_the_text_not_its_square(unit):
