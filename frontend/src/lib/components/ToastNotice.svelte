@@ -127,6 +127,7 @@
 	.toast-close { background: none; border: none; cursor: pointer; color: inherit; opacity: 0.75; font-size: var(--text-callout); line-height: 1; padding: 0 var(--toast-close-inline-padding); width: var(--space-7); height: var(--space-7); flex-shrink: 0; }
 	.toast-close:hover { opacity: 1; }
 	@media (max-width: 37.5rem) { .toast--pinned { align-self: stretch; max-width: none; padding-right: var(--space-1); } .toast--pinned.toast--compact { align-self: center; padding-right: var(--space-4); } .toast-action { min-height: var(--touch-target); } .toast-close { width: var(--touch-target); height: var(--touch-target); } }
-	@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+	/* Reduced motion gives every element a brief transition (app.css), so a layout read right after a change returns the old one. The fit is measured that way, so nothing here transitions. */
+	@media (prefers-reduced-motion: reduce) { .toast { animation: none; } .toast, .toast :global(*) { transition: none; } }
 	@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
 </style>

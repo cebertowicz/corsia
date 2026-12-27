@@ -356,8 +356,14 @@ def from_openai(usage: Mapping[str, Any] | None) -> TokenUsage | None:
     """Normalize one OpenAI-compatible usage mapping.
 
     ``prompt_tokens_details.cached_tokens`` is a subset of ``prompt_tokens``,
-    as with Codex. Provided for payloads that arrive as plain mappings rather
-    than SDK objects; ``from_litellm`` handles the SDK shape.
+    as with Codex. ``cache_write_tokens``, when the mapping carries a usable
+    count, is a subset beside it: the uncached remainder is what is left
+    after both, and the written tokens stay their own bucket. An absent or
+    unusable write count is a measured zero here, the ledger's standing
+    meaning; a caller that must tell "no writes" from "not reported" reads
+    the count itself, because a stored zero cannot. Provided for payloads
+    that arrive as plain mappings rather than SDK objects; ``from_litellm``
+    handles the SDK shape.
     """
     if not isinstance(usage, Mapping):
         return None
@@ -366,7 +372,11 @@ def from_openai(usage: Mapping[str, Any] | None) -> TokenUsage | None:
         return None
     details = usage.get("prompt_tokens_details")
     cache_read = _count(details.get("cached_tokens")) if isinstance(details, Mapping) else None
-    return _subset_convention(prompt_tokens, cache_read, _count(usage.get("completion_tokens")))
+    cache_write = _count(usage.get("cache_write_tokens"))
+    return _subset_convention(
+        prompt_tokens, cache_read, _count(usage.get("completion_tokens")),
+        cache_write=cache_write if cache_write is not None else 0,
+    )
 
 
 def checkpoint_call_receipts(usage: dict[str, object]) -> dict[str, object]:

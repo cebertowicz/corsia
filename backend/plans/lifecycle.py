@@ -8,6 +8,11 @@ when it resumes, and its event names the plan whose pause carried it
 directions: pausing above it claims nothing beneath it, and resuming above it
 does not undo it.
 
+What a plan can do depends on the plans it delegated to: a step whose worker is
+paused is not work its owner can do. So a resume brings back every plan first,
+then collects what workers returned while a plan could not be told, and only
+then decides what each one starts (#5168).
+
 Resuming restores what the pause stopped, not more (#2325). A worker that was
 not working when the cascade paused it (no running Turn, no liveness wake
 armed; a stalled wake is a budget that ran out) is marked ``quiet``, and resumes quietly: back to active, with no task
@@ -27,6 +32,7 @@ import json
 from automation import plan_liveness
 from automation.continuation import triggers
 import plans.admission as admission
+import plans.delegation as delegation
 import plans.errors as errors
 import plans.hierarchy as hierarchy
 import plans.plan_events as plan_events
@@ -78,8 +84,18 @@ def transition(
     for row in carried:
         _move(
             row, target_state, provenance=CASCADE_PROVENANCE,
-            cascade_root=plan_id, quiet=str(row["id"]) in quiet_ids, **common,
+            cascade_root=plan_id, **common,
         )
+    if target_state == "active":
+        # The write this runs in reports the plans and threads the harvest touched.
+        delegation.harvest_ready_children(
+            db=db, drives=[], changed_plan_ids=[],
+            plan_ids=[plan_id, *(str(row["id"]) for row in carried)],
+        )
+        _restart(plan, provenance=provenance, **common)
+        for row in carried:
+            if str(row["id"]) not in quiet_ids:
+                _restart(row, provenance=CASCADE_PROVENANCE, **common)
 
     projected = service._plan_from_row(service._plan_row(db, plan_id))
     return {
@@ -90,13 +106,9 @@ def transition(
 
 def _move(
     plan, target_state: str, *, actor_id: str | None, provenance: str,
-    causing_executor: str | None, cascade_root: str | None, quiet: bool = False,
-    db,
+    causing_executor: str | None, cascade_root: str | None, db,
 ) -> None:
-    """Move one plan, record why, and apply that plan's own wake effects.
-
-    ``quiet`` resumes a carried plan without its wake effects (module docstring).
-    """
+    """Move one plan and record why; a pause also ends what that plan had running."""
     plan_id = str(plan["id"])
     now = service._now()
     cursor = db.execute(
@@ -144,12 +156,17 @@ def _move(
 
         # A pause left its comment tasks as they were (S26); settle them against now.
         person_comment_task.plan_resumed(db, plan_id)
-    if target_state == "active" and not quiet:
-        admission.reconcile_plan(
-            plan_id, actor_id=actor_id, provenance=provenance,
-            causing_executor=causing_executor, db=db,
-        )
-        plan_liveness.on_turn_complete(owner_thread, db=db)
+
+
+def _restart(
+    plan, *, actor_id: str | None, provenance: str, causing_executor: str | None, db,
+) -> None:
+    """Select a resumed plan's work and decide its owner's wake; quiet plans get neither."""
+    admission.reconcile_plan(
+        str(plan["id"]), actor_id=actor_id, provenance=provenance,
+        causing_executor=causing_executor, db=db,
+    )
+    plan_liveness.on_turn_complete(plan["owner_id"], db=db)
 
 
 def archive_ended_owner(thread_id: str, *, reason: str, provenance: str, db) -> None:

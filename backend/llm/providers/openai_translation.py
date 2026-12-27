@@ -106,17 +106,33 @@ def _tools_to_responses_format(
     return result
 
 
-def _parse_responses_usage(usage: Any) -> dict[str, int | None]:
-    """Use one disjoint accounting shape for streaming and ordinary Responses."""
+def _parse_responses_usage(usage: Any) -> dict[str, Any]:
+    """Use one disjoint accounting shape for streaming and ordinary Responses.
+
+    ``input_tokens_details.cache_write_tokens`` is a subset of ``input_tokens``
+    beside ``cached_tokens``: the plain input is what is left after both, and
+    the written tokens stay their own bucket for the price. A reply without a
+    usable write count keeps the standing counts -- the written tokens sit
+    inside the prompt -- and carries the fact in the usage dict, because a
+    stored zero cannot tell "no writes" from "not reported" and the
+    call-time price must refuse a model whose write rate differs from its
+    input rate.
+    """
     from infra import provider_usage
+    from infra.cache_write_split import nonnegative_count
 
     details = getattr(usage, "input_tokens_details", None)
+    cache_write = getattr(details, "cache_write_tokens", None)
     measured = provider_usage.from_openai({
         "prompt_tokens": getattr(usage, "input_tokens", None),
         "completion_tokens": getattr(usage, "output_tokens", None),
         "prompt_tokens_details": {"cached_tokens": getattr(details, "cached_tokens", None)},
+        "cache_write_tokens": cache_write,
     })
-    return measured.ledger_row() if measured is not None else provider_usage.unmeasured_ledger_row()
+    row = measured.ledger_row() if measured is not None else provider_usage.unmeasured_ledger_row()
+    if measured is not None and nonnegative_count(cache_write) is None:
+        row["cache_write_unreported"] = True
+    return row
 
 
 def _parse_responses_response(response: Any, model: str) -> "LLMResponse":
