@@ -154,3 +154,70 @@ async def test_only_a_stop_proved_unwritten_says_not_delivered(monkeypatch, stat
     monkeypatch.setattr(shutdown_claims, "shutting_down", lambda: state == "shutdown")
 
     assert shutdown_claims.stopped_before_write(asyncio.CancelledError(), evidence) is not_delivered
+
+
+def _queue(db, thread_id: str, message_id: str) -> None:
+    from infra.input_admission import accept_thread_input
+
+    accept_thread_input(thread_id, role="user", content=message_id, intent="apply_now",
+                        message_id=message_id, created_at="t1", db=db)
+    db.commit()
+
+
+def _state(db, message_id: str) -> str:
+    return db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_a_woken_chat_leaves_the_chat_that_woke_it_alone(main_db, first_check):
+    """A finished Turn drives the chats it wakes in its own session's task, whose failure kills that session."""
+    import ws as ws_mod
+    from core.turn_core import TerminalResult, TerminalSettlement
+    from subagents.cc_stream_control import start_terminal_driver
+
+    _add_chat(main_db, "next-1")
+    _queue(main_db, "main-1", "wake-1")
+    _queue(main_db, "next-1", "wake-2")
+    process = await asyncio.create_subprocess_exec("sleep", "60")
+    finished = SimpleNamespace(corsia_thread_id="child-1", _proc=process, _terminal_driver=None)
+    try:
+        driver = start_terminal_driver(finished, TerminalSettlement(
+            TerminalResult.APPLIED, "child-1", wake_thread_ids=("main-1", "next-1"),
+        ))
+        session, _ = await _stop_in_check(
+            first_check, "main-1", lambda turn_id: ws_mod._handle_stop(USER, "main-1", turn_id),
+        )
+        await asyncio.wait({driver}, timeout=HANG_GUARD)
+        await asyncio.sleep(0)  # the driver's own observer runs
+
+        assert driver.done() and not driver.cancelled() and driver.exception() is None
+        assert process.returncode is None, "Stop on the woken chat killed the finished chat's process"
+        await _assert_stopped_unwritten(main_db, "main-1", session)
+        await _until(lambda: _state(main_db, "wake-2") == "delivered")  # the next wake is still driven
+    finally:
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_an_earlier_input_does_not_call_the_senders_own_undelivered(main_db, first_check):
+    """A send may run only an earlier input's Turn, here because a held one is between; its Stop isn't this message's."""
+    import ws as ws_mod
+    from infra.send_service import send_thread_input
+    from infra.send_types import InboxQueuedInput
+
+    _queue(main_db, "main-1", "earlier")
+    _queue(main_db, "main-1", "held")
+    main_db.execute("UPDATE messages SET write_outcome='proved_no_write', delivery_error='held' WHERE id='held'")
+    main_db.commit()
+    row = dict(main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone())
+    send = asyncio.create_task(send_thread_input("main-1", row, "mine", input_id="mine", native_mode="event"))
+    await _stop_in_check(
+        first_check, "main-1", lambda turn_id: ws_mod._handle_stop(USER, "main-1", turn_id),
+    )
+    result = await asyncio.wait_for(send, HANG_GUARD)
+
+    assert isinstance(result, InboxQueuedInput) and result.receipt.message_id == "mine"
+    assert _state(main_db, "earlier") == "cancelled"
+    assert _state(main_db, "mine") == "queued"

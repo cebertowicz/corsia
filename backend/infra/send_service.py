@@ -17,8 +17,9 @@ from infra.send_post_admission import (
     request_boundary_for_admission,
     resolve_claimed_target,
     target_for as _target_for,
+    undelivered,
 )
-from infra.send_types import InboxQueuedInput, SendRejected, SendResult
+from infra.send_types import InboxQueuedInput, SendRejected, SendResult, StoppedBeforeWrite
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
 from infra.thread_input_types import ClaimedBatch
@@ -267,14 +268,19 @@ async def _deliver_admission(
     )
     if isinstance(resolved, InboxQueuedInput):
         return resolved
-    return await execute_claimed_batch(
-        admission.batch,
-        thread_row=dict(thread_row),
-        target=resolved,
-        user=user,
-        ws=ws,
-        after_persist_before_dispatch=after_persist_before_dispatch,
-    )
+    try:
+        return await execute_claimed_batch(
+            admission.batch,
+            thread_row=dict(thread_row),
+            target=resolved,
+            user=user,
+            ws=ws,
+            after_persist_before_dispatch=after_persist_before_dispatch,
+        )
+    except StoppedBeforeWrite:
+        if await undelivered(admission):
+            raise
+        return queued  # the stopped Turn ran earlier inputs; this one is still queued or already ran
 
 
 @_drain_admitted

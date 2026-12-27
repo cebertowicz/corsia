@@ -282,8 +282,8 @@ def _load_thread(thread_id: str) -> dict:
         connection.close()
 
 
-async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput:
-    """Execute runnable work returned by the transition transaction."""
+async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput | None:
+    """Execute runnable work returned by the transition transaction; None if a Stop ended it unwritten."""
     from infra.unavailable_model_recovery import resolve_or_hold
 
     try:
@@ -298,10 +298,13 @@ async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedIn
         raise
     if isinstance(resolved, InboxQueuedInput):
         return resolved
-    return await execute_claimed_batch(
-        batch, thread_row=thread_row, target=resolved,
-        user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
-    )
+    try:
+        return await execute_claimed_batch(
+            batch, thread_row=thread_row, target=resolved,
+            user={"id": str(thread_row.get("user_id") or "")}, announce_claim=True,
+        )
+    except StoppedBeforeWrite:  # settled, and whoever drives it here did not send it
+        return None
 
 
 async def drive_thread(

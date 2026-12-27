@@ -87,6 +87,14 @@ async def request_boundary_for_admission(
     await send_service.request_safe_boundary(admission.accepted.thread_id, target.harness)
 
 
+async def undelivered(admission: InputAdmission) -> bool:
+    """Whether this accepted input itself ended without delivery, by its stored state."""
+    from infra.input_admission import input_delivery
+
+    state, _error = await run_in_db(input_delivery, admission.accepted.message_id)
+    return state in {"failed", "cancelled"}
+
+
 async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> None:
     """Settle the claimed Turn no executor will run, then raise the sender's answer.
 
