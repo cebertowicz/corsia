@@ -144,6 +144,29 @@ async def test_a_comment_the_list_leaves_out_takes_no_reply(integration_client, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["comment", "suggestion", "reply"])
+async def test_an_id_already_used_does_not_answer_with_a_comment_the_list_leaves_out(
+    integration_client, scene, kind,  # noqa: F811
+):
+    owner, writer, doc = scene
+    _set(owner, title="Writer")
+    root = json.loads(await _comment(owner, doc_path=str(doc), quote=QUOTE, body="A question"))["comment"]["id"]
+    place = {"parent_id": root} if kind == "reply" else {"doc_path": str(doc), "quote": QUOTE}
+    text, used = "replacement" if kind == "suggestion" else "body", f"used-{writer}"
+    first = json.loads(await _comment(writer, client_id=used, **place, **{text: WORDS}))["comment"]
+    assert first["id"] == used
+
+    tool = await _comment(owner, client_id=used, **place, **{text: "Mine"})
+    route = _post(integration_client, _OWNER, client_id=used, as_session_id=owner, **place, **{text: "Mine"})
+    _set(owner, model="local/model")
+    shown = await _comment(owner, client_id=used, **place, **{text: "Mine"})
+
+    assert tool == NOT_FOUND
+    assert route.status_code == 404 and WORDS not in route.text
+    assert json.loads(shown)["comment"]["id"] == used
+
+
+@pytest.mark.asyncio
 async def test_a_thread_the_list_shows_for_its_replies_is_answered_without_the_first_comments_words(
     integration_client, scene,  # noqa: F811
 ):
