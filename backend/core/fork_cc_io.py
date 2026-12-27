@@ -7,6 +7,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from loguru import logger
+
 from core.fork_cc_context import CCForkContext
 from core.fork_types import (
     ProviderForkRejected,
@@ -16,6 +18,8 @@ from infra.db_async import run_in_db
 from infra.provider_usage import from_anthropic, unmeasured_ledger_row
 
 _PROCESS_EXIT_TIMEOUT = 5.0
+_STDERR_END_TIMEOUT = 1.0  # a child of the ended process can hold its stderr open
+_LOGGED_STDERR_BYTES = 2_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,8 +173,24 @@ async def _read_stdout(process, boundary, captured: bytearray) -> None:
         boundary.changed.set()
 
 
+async def _read_stderr(process, errors: bytearray) -> None:
+    while chunk := await process.stderr.read(8192):
+        errors.extend(chunk)
+
+
+async def _log_refusal(process, request, refusal, input_note, stderr: asyncio.Task, errors: bytearray) -> None:
+    """Log an ended process's exit code and stderr, which the refusal a person reads leaves out."""
+    await asyncio.wait({stderr}, timeout=_STDERR_END_TIMEOUT)
+    logger.warning(
+        "fork.refused thread={} fork={} source={} exit_code={} {} reason={} stderr={!r}",
+        request.thread_id, request.fork_id, "cold" if request.warm_source is None else "warm",
+        process.returncode, input_note, refusal,
+        errors[-_LOGGED_STDERR_BYTES:].decode("utf-8", "replace").strip(),
+    )
+
+
 async def _exchange(
-    process, request, cancel_event, on_cold_input, boundary, captured, errors, spawned_at,
+    process, request, cancel_event, on_cold_input, boundary, captured, spawned_at,
 ):
     if request.warm_source is None:
         from core.fork_cc_cold import prepare_cold_payload
@@ -202,20 +222,8 @@ async def _exchange(
         boundary.input_note = f"input sent ({len(payload)} bytes)"
     process.stdin.close()
 
-    async def stderr():
-        while chunk := await process.stderr.read(8192):
-            errors.extend(chunk)
-
-    readers = [asyncio.create_task(_read_stdout(process, boundary, captured)),
-               asyncio.create_task(stderr())]
-    try:
-        await asyncio.gather(*readers)
-        await process.wait()
-    finally:
-        for reader in readers:
-            if not reader.done():
-                reader.cancel()
-        await asyncio.gather(*readers, return_exceptions=True)
+    await _read_stdout(process, boundary, captured)
+    await process.wait()
 
 
 async def communicate_fork(
@@ -231,9 +239,17 @@ async def communicate_fork(
             await _stop_process(process)
             raise
     captured, errors = bytearray(), bytearray()
-    operation = asyncio.create_task(_exchange(
-        process, request, cancel_event, on_cold_input, boundary, captured, errors, spawned_at,
-    ))
+    # Read from the launch on: a full pipe would hold the process before it answers.
+    stderr = asyncio.create_task(_read_stderr(process, errors))
+
+    async def exchange():
+        await _exchange(
+            process, request, cancel_event, on_cold_input, boundary, captured, spawned_at,
+        )
+        await stderr
+
+    refusal: ProviderForkRejected | None = None
+    operation = asyncio.create_task(exchange())
     stopped = asyncio.create_task(cancel_event.wait())
     exited = asyncio.create_task(process.wait())
     try:
@@ -258,15 +274,21 @@ async def communicate_fork(
                     boundary.failure = "Claude fork output drain timed out after process exit"
         elif operation.done():
             await operation
+    except ProviderForkRejected as error:
+        # An input that doesn't fit is an ordinary answer from a healthy process.
+        refusal = None if isinstance(error, WarmForkUnusable) else error
+        raise
     finally:
         try:
             if process.returncode is None:
                 await _stop_process(process)
+            if refusal is not None:
+                await _log_refusal(process, request, refusal, boundary.input_note, stderr, errors)
         finally:
-            for task in (operation, stopped, exited):
+            for task in (operation, stderr, stopped, exited):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(operation, stopped, exited, return_exceptions=True)
+            await asyncio.gather(operation, stderr, stopped, exited, return_exceptions=True)
             await boundary.close()
     return CCForkOutput(
         bytes(captured), bytes(errors), boundary.truncated, boundary.failure, boundary.input_note,
