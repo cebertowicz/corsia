@@ -6,6 +6,7 @@ processes are stand-ins, and nothing is sent to a model.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -208,3 +209,117 @@ async def test_a_startup_that_ends_early_keeps_the_message_for_the_next_one(
         assert _rows(f"SELECT reason,status FROM restart_wake_registrations WHERE turn_id='{dead}'") == [
             ("restart_recovery", "woken")]
         assert _wakes() == (1 if boot == "early-boot" else 2)  # the early startup's own Turn is the second
+
+
+class _Pipe:
+    """Stands in for the provider process's stdin, and records every frame written to it."""
+
+    def __init__(self) -> None:
+        self.written: list[bytes] = []
+        self._closing = False
+
+    def write(self, frame: bytes) -> None:
+        self.written.append(frame)
+
+    def is_closing(self) -> bool:
+        return self._closing
+
+    def close(self) -> None:
+        self._closing = True
+
+    async def drain(self) -> None:
+        return None
+
+
+class _Provider:
+    """A process stand-in: alive, with a pipe, and nothing to read from it."""
+
+    def __init__(self) -> None:
+        self.stdin = _Pipe()
+        self.returncode = None
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+    async def wait(self) -> int:
+        return self.returncode if self.returncode is not None else 0
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_during_the_account_check_leaves_an_unwritten_input_running(
+    thread, drained, monkeypatch,
+):
+    """A first message refused by a session closing at shutdown keeps its place (#5359).
+
+    The account check of the feed is held, the real ``shutdown_all`` runs under it, and only
+    then does the check return. What the shutdown contract promises is that nothing reached
+    the process, so the Turn is left running and the input waits for the next startup.
+    """
+    from infra.input_writes import fence_batch_write
+    from infra.thread_input_types import TurnIdentity
+    from subagents import cc_accept, cc_shutdown, vendor_write_admission
+    from subagents.cc_runtime_state import _LIVE, _Live
+    from subagents.cc_stream import CCStreamSession
+
+    batch = _send("first", "closing-turn", intent="apply_now")
+    # Production fences the write before it dispatches the feed (infra.input_writes).
+    await fence_batch_write(batch, attempt_id="write", started_at="t1")
+
+    provider = _Provider()
+    session = CCStreamSession(binary="claude", session_id="s1", corsia_thread_id=THREAD)
+    session._proc = provider
+    live = _Live(
+        session=session, parent_thread_id=None, name="cc",
+        corsia_turn=TurnIdentity(batch.turn_id, batch.turn_order), turn_active=True,
+    )
+    _LIVE.put(THREAD, live)
+
+    entered, release = threading.Event(), threading.Event()
+    closing_at_release: list[bool] = []
+
+    def held_account_check(checked, _provider_name):
+        entered.set()
+        closing_at_release.append(checked._closing)  # read from this thread: one bool
+        assert release.wait(_HANG_GUARD_SECONDS), "the account check was never released"
+        return "acct-1"
+
+    monkeypatch.setattr(vendor_write_admission, "require_session_write", held_account_check)
+
+    settled: list[str] = []
+
+    async def settle_terminal(outcome, _error):
+        settled.append(outcome)
+
+    feed = asyncio.create_task(cc_accept._feed_frame(
+        THREAD, live, SimpleNamespace(turn_text="first"),
+        cc_accept._DeliveryObservation(lambda: None),
+        settle_delivery=None, settle_delivery_terminal=settle_terminal,
+        identity=live.corsia_turn, bcast=lambda _sid, _message: None,
+        media_projection=None, input_message_id="first",
+    ))
+    await asyncio.to_thread(entered.wait, _HANG_GUARD_SECONDS)
+    shutdown = asyncio.create_task(cc_shutdown.shutdown_all())
+    await asyncio.sleep(0)  # the shutdown reaches the lock this feed holds, and waits there
+    assert not shutdown.done(), "shutdown finished before the account check returned"
+    release.set()
+
+    feed_error = None
+    try:
+        await feed
+    except BaseException as exc:  # noqa: BLE001 - the test reports whatever the feed raised
+        feed_error = exc
+    await shutdown
+
+    # What the contract promises: nothing was written, so the Turn keeps its place.
+    turns = _rows("SELECT status FROM active_turns")
+    inputs = _rows(
+        "SELECT delivery_state,write_started_at,write_outcome FROM messages WHERE id='first'"
+    )
+    observed = (
+        f"closing_at_release={closing_at_release} frames={provider.stdin.written!r} "
+        f"settled={settled} feed_error={feed_error!r} turns={turns} inputs={inputs}"
+    )
+    assert closing_at_release == [False], f"the check saw a closing session: {observed}"
+    assert provider.stdin.written == [], f"a frame reached the process: {observed}"
+    assert turns == [("running",)], observed
+    assert inputs == [("queued", None, None)], observed
