@@ -357,8 +357,7 @@ async def send_thread_input(
         target=target, user=user, ws=ws,
         after_persist_before_dispatch=after_persist_before_dispatch,
         text=text, metadata=metadata, role=role,
-        broadcast_input=broadcast_input,
-        broadcast_exclude_ws=broadcast_exclude_ws,
+        broadcast_input=broadcast_input, broadcast_exclude_ws=broadcast_exclude_ws,
         on_admitted=on_admitted, human_origin=human_origin,
     )
     if isinstance(result, InboxQueuedInput):  # a switch or a limit may have run this input's Turn instead
