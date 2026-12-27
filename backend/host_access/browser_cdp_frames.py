@@ -165,6 +165,15 @@ async def shown_documents(documents: Documents, keys: frozenset[int],
     return checked
 
 
+async def hear_crash(session: Session) -> None:
+    """Fail this connection's questions once the page or frame has crashed, or if it had before (CdpClient.require_attached).
+
+    A crashed one stays attached and answers only this, and this makes Chrome say that it crashed. Asked again after a
+    check's last read, it fails if any session that asked has crashed meanwhile, whatever a reader made of its failed read.
+    """
+    await session.call("Inspector.enable")
+
+
 async def child_frames(client: Attaching, session: Session, *, limit: float | None = None) -> list[tuple[FrameSession, int, object]]:
     """Each out-of-process frame directly inside `session`'s document: its session, its frame element's
     backendNodeId and the loader id of the document it shows.
@@ -187,6 +196,7 @@ async def child_frames(client: Attaching, session: Session, *, limit: float | No
             raise BrowserSessionError(PAGE_CHECK_FAILED)
         owner = (await session.call("DOM.getFrameOwner", frameId=info.get("targetId"))).get("backendNodeId")
         frame = FrameSession(client, child)
+        await hear_crash(frame)
         tree = await frame.call("Page.getFrameTree")
         loader = ((tree.get("frameTree") or {}).get("frame") or {}).get("loaderId")
         frames.append((frame, node_key(None, owner), loader))

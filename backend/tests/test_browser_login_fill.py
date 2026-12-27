@@ -100,7 +100,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return "ws://127.0.0.1:9/devtools/browser/B"
 
     class Cdp:
-        """The page's CDP connection: it answers only the frame tree, whose document is the current loader."""
+        """The page's CDP connection: it hasn't crashed, and its frame tree's document is the current loader."""
 
         def __init__(self, _endpoint) -> None:
             pass
@@ -112,7 +112,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
             return None
 
         async def call(self, method, **_params):
-            assert method == "Page.getFrameTree"
+            assert method in {"Inspector.enable", "Page.getFrameTree"}
             return {"frameTree": {"frame": {"loaderId": w.loaders[0], "url": f"{SITE}/login"}}}
 
     async def command(_owner, _runtime, _lease, args, _timeout):

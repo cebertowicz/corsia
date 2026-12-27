@@ -6,7 +6,7 @@ import json
 import re
 from typing import Callable, Sequence
 
-from host_access import browser_dom_hit
+from host_access import browser_cdp_frames, browser_dom_hit
 from host_access.browser_cdp import CdpClient, RunCommand, protocol_int
 from host_access.browser_cdp_box import Rect, border_rect
 from host_access.browser_cdp_frames import Session
@@ -75,6 +75,7 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
     """
     async with CdpClient(endpoint) as page:
         try:
+            await browser_cdp_frames.hear_crash(page)
             found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
         except BrowserSessionError as exc:
             raise DomWriteRefused("page_error") from exc
@@ -132,6 +133,7 @@ async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | No
     as a target it cannot clear.
     """
     async with CdpClient(endpoint) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         return (await _locate_in_page(run, cdp, selector, scroll=False))[0]
 
 
@@ -153,6 +155,7 @@ async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
         return False
     async with CdpClient(endpoint) as cdp:
         try:
+            await browser_cdp_frames.hear_crash(cdp)
             if not _in_viewport(await _viewport(cdp), box):
                 # With no pane open nobody sees the scroll, and the native fill scrolls its target the same way.
                 await run(("scrollintoview", selector), 10)

@@ -23,7 +23,7 @@ from typing import NoReturn, Sequence
 
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cli
+from host_access import browser_cdp_frames, browser_cli
 from host_access.browser_cdp import CdpClient, RunCommand, loader_id
 from host_access.browser_dom_hit import isolated_context
 from host_access.browser_domain import url_domain
@@ -200,6 +200,7 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
     """
     token = secrets.token_hex(16)
     async with CdpClient(endpoint) as cdp:
+        await browser_cdp_frames.hear_crash(cdp)
         checked = _landing(await cdp.call("Page.getFrameTree"))
         if url_domain(checked.url) is None:
             await _refused(thread_id, "no_website", NO_WEBSITE)
