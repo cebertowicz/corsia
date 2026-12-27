@@ -2057,14 +2057,9 @@ async def _invoke_codex_structured(
                 request_log=[],
                 raw_messages=[],
             )
-        capture.session = _new_codex_invocation_session(
-            target,
-            request,
-            capture,
-            binary=binary,
-            working_dir=working_dir,
-            codex_home=codex_home,
-            session_factory=session_factory,
+        capture.session = await run_in_db(
+            _new_codex_invocation_session, target, request, capture, binary=binary,
+            working_dir=working_dir, codex_home=codex_home, session_factory=session_factory,
         )
         return await _run_codex_invocation(
             target,
