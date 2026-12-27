@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -495,7 +495,7 @@ async def test_a_clear_waits_for_the_write_under_way_and_for_the_keys_that_came_
     await asyncio.wait_for(clearing, 10)
 
     keys = tuple(sorted(f"{SITE}/^0https://{name}.org" for name in ("first", "second", "third")))
-    clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=keys)
+    clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=keys, tabs=ANY)
     assert records.pending(world.profile) == {}
 
 

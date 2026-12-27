@@ -203,7 +203,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
             return form
         if browser_cdp.loader_id(await cdp.call("Page.getFrameTree")) != loader:
             return "changed"
-        await _record_frame(profile, domain, form)
+        await _record_sign_in(profile, domain, form)
     requests = page.Requests(domain, loader)
     try:
         async with asyncio.timeout_at(deadline):
@@ -239,13 +239,17 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
         await requests.stop()
 
 
-async def _record_frame(profile: str | None, domain: str, form: page.SignInForm) -> None:
-    """Before a frame of a recorded site is signed in, record its storage key, so the site's clear finds its data.
+async def _record_sign_in(profile: str | None, domain: str, form: page.SignInForm) -> None:
+    """Before a site is signed in, note it if it isn't recorded; in a frame, record the frame's storage key too.
 
-    Of a site not recorded yet, as under an approval that lasts until revoked, nothing is written. The top page needs
-    none: its saved data is found by the site's own address. A failure here never stops the fill.
+    The key lets the site's clear find the frame's data. Of a site not recorded yet, as under an approval that lasts
+    until revoked, no key is written. The top page needs none: its saved data is found by the site's own address. A
+    failure here never stops the fill.
     """
-    if profile is None or form.top or form.session is None or form.frame_id is None:
+    if profile is None:
+        return
+    await asyncio.to_thread(browser_grant_records.signing_in, profile, domain)
+    if form.top or form.session is None or form.frame_id is None:
         return
     try:
         key = (await form.session.call("Storage.getStorageKeyForFrame", frameId=form.frame_id)).get("storageKey")
