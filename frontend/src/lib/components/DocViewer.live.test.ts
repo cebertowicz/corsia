@@ -20,7 +20,7 @@ vi.mock('$lib/stores/deviceDocument', () => ({ DeviceDocument: class {
 	subscribe(listener: (copy: unknown) => void) { listener(this); return () => {}; }
 } }));
 vi.mock('$lib/stores/deviceRecovery', () => ({ readDeviceRecovery: async () => [] }));
-// Product Experience approved this disclosure exactly as written.
+// The design owner approved this disclosure exactly as written.
 const SNAPSHOT_REFUSAL_MESSAGE = "This tab shows the last saved version of the file. Changes from this browser that weren't saved yet aren't shown here.";
 const target = { instanceId: 'live-viewer', path: '/documents/doc.md', name: 'doc.md', projectId: 'project', threadId: 'thread', artifactId: 'artifact' };
 let component: ReturnType<typeof mount> | undefined;
@@ -236,7 +236,7 @@ describe('composed live viewer', () => {
 		expect(buttons.some(button => button.textContent?.trim() === 'Retry')).toBe(code === 'store_unavailable');
 	});
 
-	// Product Experience approved the new-open non-live row exactly as written; it has no actions.
+	// The design owner approved the new-open non-live row exactly as written; it has no actions.
 	it.each(['http', 'ws'] as const)('opens a damaged store (%s answer) non-live and editable with one header row, saving through the legacy route', async transport => {
 		const title = 'Live editing is unavailable for this document.';
 		const message = "Couldn’t read this file’s editing history. You can edit and save it without live editing. Changes kept only in that history or in this browser aren’t shown.";

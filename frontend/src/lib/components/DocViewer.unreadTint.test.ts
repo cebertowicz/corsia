@@ -40,7 +40,7 @@ function thread(id: string, offsets: { from: number; to: number }, anchor: strin
 		from_off: offsets.from, to_off: offsets.to, created_at: '2026-11-16T01:24:00+00:00', review: false, resolved: false,
 		new_reply_ids: newReplies,
 		replies: [
-			{ id: `${id}-a1`, author: 'Governance & Scopes', author_kind: 'agent', body: 'first answer', created_at: '2026-11-16T01:34:00+00:00' },
+			{ id: `${id}-a1`, author: 'Greenhouses & Soils', author_kind: 'agent', body: 'first answer', created_at: '2026-11-16T01:34:00+00:00' },
 			{ id: `${id}-p1`, author: 'you', author_kind: 'user', body: 'a follow-up', created_at: '2026-11-16T01:35:00+00:00' },
 			{ id: `${id}-a2`, author: 'Browser', author_kind: 'agent', body: 'second answer', created_at: '2026-11-16T01:53:00+00:00' },
 		],
