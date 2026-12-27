@@ -39,6 +39,7 @@
 
 	import type { PaneConfig, View } from '$lib/homePaneConfig';
 	import type { ProjectPick } from '$lib/stores/projects';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 
 	let {
@@ -89,7 +90,7 @@
 		onOpenSettings: () => void;
 		onToggleSidebar: () => void;
 		onTogglePane: () => void;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
 		onPickProject: (project: ProjectPick) => void;
 		onPickProjectAndClosePane: (project: ProjectPick) => void;

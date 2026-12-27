@@ -1,4 +1,5 @@
 import type { Snippet } from 'svelte';
+import type { OpenLightbox } from '$lib/lightbox';
 
 /** What a host passes to `ArtifactLeaf.svelte`, the pane that shows a workspace's open documents. */
 export interface ArtifactLeafProps {
@@ -18,5 +19,5 @@ export interface ArtifactLeafProps {
 	/** Compact only: Escape hands the canvas back to chat. */
 	escapeCloses?: boolean;
 	onEscapeClose?: () => void;
-	onOpenLightbox?: (url: string) => void;
+	onOpenLightbox?: OpenLightbox;
 }
