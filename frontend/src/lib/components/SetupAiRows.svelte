@@ -9,7 +9,8 @@
 		localOnly?: boolean;
 		action?: { label: string; run: () => void; loading?: boolean };
 		confirm?: { label: string; run: () => void }[];
-		more?: { label: string; run: () => void }[];
+		/** Extra actions under the detail; one that failed resolves to what to say, or '' when it worked. */
+		more?: { label: string; run: () => void | Promise<string> }[];
 		/** The row's own recovery copy offers a report; its screen adds the shared `withReportAction`. */
 		reportable?: boolean;
 		/** On or off for this source; a held switch cannot change and its detail line says why. */
@@ -32,12 +33,43 @@
 		const duration = ms('--dur-standard');
 		return {
 			duration: direction === 'out' ? duration * 0.7 : duration,
-			css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${t}`,
+			// Clipped only while it moves: at rest a button's focus ring reaches past the row's edge.
+			css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${t}; overflow: hidden`,
 		};
 	}
+
+	// A question and the error that follows it are separate pieces, so one closes as the other opens; one piece whose
+	// text swapped would jump to its new height.
+	const told = (row: AiRow) => (row.detail || row.reference || row.localOnly ? [row.error ? 'error' : 'detail'] : []);
+	const offered = (row: AiRow) => (row.confirm ? ['confirm'] : row.more ? ['more'] : []);
+
+	// What an extra action said when it failed, for the failure (its reference) it was pressed on.
+	let moreFailed = $state<{ key: string; reference?: string; text: string } | null>(null);
+	async function runMore(row: AiRow, run: () => void | Promise<string>) {
+		moreFailed = null;
+		const text = await run();
+		if (text) moreFailed = { key: row.key, reference: row.reference, text };
+	}
+
+	// A press can remove the control that was pressed; focus then goes to its row's own control, never to the page.
+	let list: HTMLElement;
+	let focused: { control: HTMLElement; section: HTMLElement } | undefined;
+	$effect.pre(() => {
+		void rows;
+		const control = document.activeElement as HTMLElement | null;
+		const section = control?.closest<HTMLElement>('section.item');
+		focused = control && section && list?.contains(section) ? { control, section } : undefined;
+	});
+	$effect(() => {
+		void rows;
+		if (!focused) return;
+		const { control, section } = focused;
+		if (control.isConnected && !control.closest<HTMLElement>('.disclosure')?.inert) return;
+		section.querySelector<HTMLButtonElement>('.row-actions button:not(:disabled)')?.focus();
+	});
 </script>
 
-<div class="rows">
+<div class="rows" bind:this={list}>
 	{#each rows as row (row.key)}
 		<section class="item" aria-label={row.name}>
 			<ListRow name={row.name} meta={[row.meta]} centered>
@@ -48,9 +80,12 @@
 					{#if row.toggle}<Toggle size="sm" checked={row.toggle.on} held={row.toggle.held} ariaLabel={row.name} describedBy={row.detail ? `setup-row-detail-${row.key}` : undefined} onchange={row.toggle.run} />{/if}
 				{/snippet}
 			</ListRow>
-			{#if row.detail || row.reference || row.localOnly}<div class="disclosure" in:disclosureMotion out:disclosureMotion>{#if row.localOnly}<p class="detail">{LOCAL_ONLY_MODEL_GUIDANCE}</p>{/if}{#if row.detail}<p class="detail" class:err={row.error} id="setup-row-detail-{row.key}">{row.detail}</p>{/if}{#if row.reference}<ErrorReference reference={row.reference} />{/if}</div>{/if}
-			{#if row.confirm ?? row.more}
-				<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="inrow">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={item.run}>{item.label}</Button>{/each}</div></div>
+			{#each told(row) as kind (kind)}<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner">{#if row.localOnly}<p class="detail">{LOCAL_ONLY_MODEL_GUIDANCE}</p>{/if}{#if row.detail}<p class="detail" class:err={row.error} role={row.error ? 'alert' : undefined} id="setup-row-detail-{row.key}">{row.detail}</p>{/if}{#if row.reference}<ErrorReference reference={row.reference} />{/if}</div></div>{/each}
+			{#each offered(row) as kind (kind)}
+				<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner"><div class="inrow">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void runMore(row, item.run)}>{item.label}</Button>{/each}</div></div></div>
+			{/each}
+			{#if moreFailed?.key === row.key && moreFailed.reference === row.reference}
+				<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner"><p class="detail err" role="alert">{moreFailed.text}</p></div></div>
 			{/if}
 		</section>
 	{/each}
@@ -60,7 +95,8 @@
 	/* Rows keep the narrow window's width in a wide one, so an action stays beside its text. */
 	.rows { display: flex; flex-direction: column; gap: var(--space-4); width: 100%; max-width: calc(var(--space-8) * 10); }
 	.item :global(.row-actions) { width: calc(var(--space-8) * 3); justify-content: flex-end; }
-	.disclosure { display: grid; grid-template-rows: 1fr; overflow: hidden; }
+	.disclosure { display: grid; grid-template-rows: 1fr; }
+	.disclosure-inner { min-height: 0; }
 	.detail { margin: var(--space-2) 0 0; font-size: var(--text-subhead); color: var(--text-secondary); line-height: var(--lh-normal); text-wrap: pretty; }
 	.detail.err { color: var(--red-text); }
 	.inrow { display: flex; gap: var(--space-2); margin: var(--space-1) 0 0 calc(var(--space-2) * -1); }

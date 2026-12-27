@@ -1,7 +1,8 @@
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { setupLocalRow } from '$lib/setupProviderRows';
 import SetupAiRows, { type AiRow } from './SetupAiRows.svelte';
+import SetupAiRowsTestHost from './SetupAiRowsTestHost.test.svelte';
 
 const action = { label: 'Sign in', run: () => undefined };
 
@@ -35,5 +36,59 @@ describe('setup row progress', () => {
 		expect([...host.querySelectorAll('section')].map((row) => row.querySelectorAll('.spinner').length)).toEqual([0, 1, 0, 1, 1, 1, 1, 0]);
 		expect(host.querySelector<HTMLButtonElement>('section[aria-label="Both"] button')?.disabled).toBe(true);
 		await unmount(component); host.remove();
+	});
+});
+
+describe('setup row after a press', () => {
+	const failed: AiRow = { key: 'omlx', name: 'Local model', meta: 'Downloading 42%', detail: 'It failed.', error: true, reference: '7K3M9Q', toggle: { on: true, run: () => undefined } };
+	const row = (host: HTMLElement) => host.querySelector('section[aria-label="Local model"]')!;
+	const button = (host: HTMLElement, label: string) => [...host.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label)!;
+	async function open(rows: AiRow[]) {
+		const host = document.createElement('div'); document.body.appendChild(host);
+		const component = mount(SetupAiRowsTestHost, { target: host, props: { initial: rows } }); flushSync();
+		return { host, show: (next: AiRow[]) => { component.show(next); flushSync(); }, close: async () => { await unmount(component); host.remove(); } };
+	}
+
+	it('announces an error and leaves an ordinary detail quiet', async () => {
+		const { host, show, close } = await open([{ ...failed, error: false }]);
+		expect(host.querySelector('[role="alert"]')).toBeNull();
+		show([failed]);
+		expect(host.querySelector('[role="alert"]')?.textContent).toBe('It failed.');
+		await close();
+	});
+
+	it('moves focus to the switch when the pressed button goes away', async () => {
+		const asking: AiRow = { ...failed, error: false, reference: undefined, detail: 'Stop?', confirm: [{ label: 'Stop download', run: () => show([{ ...failed, detail: undefined, reference: undefined, error: false }]) }] };
+		const { host, show, close } = await open([asking]);
+		button(host, 'Stop download').focus(); button(host, 'Stop download').click(); flushSync();
+		expect(document.activeElement).toBe(row(host).querySelector('button[aria-label="Local model"]'));
+		await close();
+	});
+
+	it('moves focus to the control that replaces a focused switch, and leaves focus elsewhere alone', async () => {
+		const { host, show, close } = await open([failed]);
+		row(host).querySelector<HTMLButtonElement>('button[aria-label="Local model"]')!.focus();
+		show([{ key: 'omlx', name: 'Local model', meta: '', action: { label: 'Download', run: () => undefined } }]);
+		expect(document.activeElement).toBe(button(host, 'Download'));
+		(document.activeElement as HTMLElement).blur();
+		show([failed]);
+		expect(document.activeElement).toBe(document.body);
+		await close();
+	});
+
+	it('says when the report could not be saved, until it is pressed again or the failure changes', async () => {
+		let answer = 'CORSIA couldn’t save the report. Try again.';
+		const reported: AiRow = { ...failed, more: [{ label: 'Save a report', run: async () => answer }] };
+		const { host, show, close } = await open([reported]);
+		const press = async () => { button(host, 'Save a report').click(); await tick(); await tick(); flushSync(); };
+		const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((item) => item.textContent);
+		await press();
+		expect(alerts()).toEqual(['It failed.', answer]);
+		show([{ ...reported, reference: 'AAAAAA' }]);
+		expect(alerts()).toEqual(['It failed.']);
+		show([reported]); answer = '';
+		await press();
+		expect(alerts()).toEqual(['It failed.']);
+		await close();
 	});
 });
