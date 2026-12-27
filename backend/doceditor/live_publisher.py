@@ -11,7 +11,7 @@ from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
 from doceditor.live_failure_budget import FailureBudget
-from doceditor.live_text import clone
+from doceditor.live_text import clone, removed_lengths
 from infra.database import get_db, write_transaction
 from registry import service, write_preparation
 from registry.identity_metadata import parse_metadata
@@ -27,7 +27,28 @@ _STAMP = "live_publication"
 PUBLICATION_ATTEMPTS = 3
 
 
-def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[dict[str, tuple], set[str]]:
+def _kept_by_typing(publication: Publication, state: bytes, lost: list[dict], before: str, versions) -> set[str]:
+    """The lost comments whose words people typed over, or only added to, in the open page: the live range holds them.
+
+    The text alone cannot tell typing over a highlight from an agent's or another program's rewrite, whose comment is
+    gone. So the save must be of typing, the comment must still have had its place before it, and its range must still
+    hold text. The typing must have deleted all of its words, or none (a save can land part way through the new words,
+    and the rest then only adds to them); between the two, the text decides whether most of them are gone.
+    A suggestion's words are what it replaces, so it never takes new ones.
+    """
+    ranges = publication.ranges or {}
+    held = [dict(row) for row in lost if row.get('replacement') is None
+            and row['id'] in ranges and ranges[row['id']][0] < ranges[row['id']][1]]
+    if not publication.typed or not held:
+        return set()
+    snapshot_reanchor.resolve_versioned(held, before, versions=versions)
+    held = [row for row in held if not row.get('orphaned')]
+    removed = removed_lengths(publication.prior_mirror, state, [(row['from_off'], row['to_off']) for row in held])
+    return {row['id'] for row, length in zip(held, removed) if length in (0, row['to_off'] - row['from_off'])}
+
+
+def _unplaced_sources(db, artifact_id: str, before: str, after: str, publication: Publication,
+                      state: bytes | None) -> tuple[dict[str, tuple], set[str]]:
     """Capture anchor state and find sources whose text does not survive publication."""
     rows = [dict(row) for row in db.execute(
         'SELECT * FROM doc_comments WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact_id,))]
@@ -48,8 +69,12 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[di
                 continue
             candidate = dict(row)
         candidates.append(candidate)
+    stored = {row['id']: dict(row) for row in candidates}
     snapshot_reanchor.resolve_versioned(candidates, after, versions=versions)
-    return expected, {row['id'] for row in candidates if row.get('orphaned')}
+    unplaced = {row['id'] for row in candidates if row.get('orphaned')}
+    if unplaced and state is not None:
+        unplaced -= _kept_by_typing(publication, state, [stored[identifier] for identifier in unplaced], before, versions)
+    return expected, unplaced
 
 
 #: The columns of the root read ``register_publication`` holds for its eligibility check, after the id.
@@ -79,7 +104,8 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
     try:
         after = str(clone(row.mirror_state)["text"])
         register_publication(row.publication, after, row.result_hash,
-                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection)
+                             stamp={"store_id": store.store_id, "seq": row.seq}, db=connection,
+                             state=row.mirror_state)
         if not stopped():
             store.delete_publication(row.seq)
     finally:
@@ -88,8 +114,10 @@ def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
 
 
 def register_publication(publication: Publication, text: str, result_hash: str, *,
-                         stamp: dict | None, db) -> None:
+                         stamp: dict | None, db, state: bytes | None = None) -> None:
     """Register ``text`` as written under ``publication``'s actor and decision.
+
+    ``state`` is the document state ``text`` came from, when the store still has it.
 
     With a store stamp, a row this store already published is skipped. With
     none (a damaged store's one save), the registration always runs.
@@ -106,7 +134,8 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
     before = str(clone(publication.prior_mirror)["text"]).encode("utf-8")
     after = text.encode("utf-8")
     artifact = service.find_file_identity(prepared.identity, db=db)
-    expected, unplaced = _unplaced_sources(db, artifact['id'], before.decode('utf-8'), text) if artifact else ({}, set())
+    expected, unplaced = _unplaced_sources(
+        db, artifact['id'], before.decode('utf-8'), text, publication, state) if artifact else ({}, set())
     positions = comment_anchoring.prepare_positions(artifact["id"], text, db,
                                                     ranges=publication.ranges) if artifact else []
     authority = publication.authority()
