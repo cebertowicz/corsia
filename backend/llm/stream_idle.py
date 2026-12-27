@@ -96,6 +96,7 @@ async def _iterate_with_deadline(
     last_token_age: Callable[[], Awaitable[float | None]] | None,
 ) -> AsyncIterator[Any]:
     idle = constants.LLM_STREAM_IDLE_TIMEOUT_S
+    progresses = is_progress or (lambda _item: True)
     iterator = stream.__aiter__()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + idle
@@ -104,10 +105,10 @@ async def _iterate_with_deadline(
             if last_token_age is None:
                 item = await _next_before(iterator, deadline, idle)
             else:
-                item, deadline = await _next_while_writing(iterator, deadline, idle, last_token_age)
+                item, deadline = await _next_while_writing(iterator, deadline, idle, progresses, last_token_age)
         except StopAsyncIteration:
             return
-        progressed = is_progress is None or is_progress(item)
+        progressed = progresses(item)
         yield item
         if progressed:
             # Time the consumer spent handling the item is not provider silence.
@@ -125,12 +126,14 @@ async def _next_before(iterator: Any, deadline: float, idle: float) -> Any:
 
 
 async def _next_while_writing(
-    iterator: Any, deadline: float, idle: float, last_token_age: Callable[[], Awaitable[float | None]],
+    iterator: Any, deadline: float, idle: float, progresses: Callable[[Any], bool],
+    last_token_age: Callable[[], Awaitable[float | None]],
 ) -> tuple[Any, float]:
     """The next item and the deadline now in force.
 
     The read is held while the provider is asked: cancelling a read ends the
-    stream for good, so it is cancelled only once the call is given up.
+    stream for good, so it is cancelled only once the call is given up. An item
+    that lands meanwhile outweighs an answer of "not writing" only if it is progress.
     """
     loop = asyncio.get_running_loop()
     read = asyncio.ensure_future(iterator.__anext__())
@@ -142,7 +145,7 @@ async def _next_while_writing(
             age = await last_token_age()
             if age is not None and age < idle:
                 deadline = loop.time() + idle - age
-            elif not read.done():
+            elif not (read.done() and progresses(read.result())):
                 raise ProviderStreamStalled(idle, "streaming the response")
     finally:
         if not read.done():

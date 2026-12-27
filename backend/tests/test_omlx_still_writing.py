@@ -247,3 +247,35 @@ async def test_stop_while_oMLX_is_being_asked_ends_the_read(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, BOUND_S)
     assert read_ended.is_set() and closed.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item, kept, asked", [("", [], 1), ("text", ["text"], 2)], ids=["empty", "output"])
+async def test_only_output_outweighs_an_answer_of_not_writing(monkeypatch, item, kept, asked):
+    """An item that lands while oMLX is being asked saves the call only if it carries output."""
+    from infra import constants
+    from llm.stream_idle import ProviderStreamStalled, bounded_stream
+
+    monkeypatch.setattr(constants, "LLM_STREAM_IDLE_TIMEOUT_S", 0.01)
+    asking, arrived = asyncio.Event(), asyncio.Event()
+    questions, got = [], []
+
+    async def lands_while_asking():
+        await asking.wait()
+        arrived.set()
+        yield item
+        await asyncio.Event().wait()
+
+    async def not_writing():
+        questions.append(1)
+        asking.set()
+        await arrived.wait()
+
+    async def consume():
+        async with bounded_stream(lands_while_asking(), is_progress=bool, last_token_age=not_writing) as items:
+            async for value in items:
+                got.append(value)
+
+    with pytest.raises(ProviderStreamStalled):
+        await asyncio.wait_for(consume(), BOUND_S)
+    assert (got, len(questions)) == (kept, asked)
