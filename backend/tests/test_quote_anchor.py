@@ -176,7 +176,7 @@ def test_read_orphans_a_contextless_comment_whose_quote_was_deleted(tmp_path, mo
          "from_off": 25, "to_off": 31, "anchor_prefix": None, "anchor_suffix": None},
     ]
     persisted: list[dict] = []
-    monkeypatch.setattr(store, "list_for_artifact", lambda *_a, **_k: rows)
+    monkeypatch.setattr(store, "list_with_moves", lambda *_a, **_k: (rows, {}))
     monkeypatch.setattr(store, "update_positions", lambda _a, updates, **_k: persisted.extend(updates))
     doc.write_text("keep target here / other there")  # the second occurrence is deleted
 
