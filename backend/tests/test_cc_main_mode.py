@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -1803,6 +1804,7 @@ class TestLoudFailure:
     async def test_toolless_refusal_before_feed_keeps_the_cause(
         self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch
     ):
+        """The refusal lands between the replacement check and the write."""
         from subagents.cc_stream import CCStreamSession
 
         import subagents.cc_accept as cc_accept
@@ -1830,10 +1832,20 @@ class TestLoudFailure:
         monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
         monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
 
+        original_read = CCStreamSession._read_loop
+        feeding = asyncio.Event()
+
+        async def read_once_feeding(session):
+            # A refusal read any earlier can land in the replacement check: the test below.
+            await feeding.wait()
+            await original_read(session)
+
         async def feed_after_exit(session, *args, **kwargs):
+            feeding.set()
             await session._proc.wait()
             return await original_feed(session, *args, **kwargs)
 
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_once_feeding)
         monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
         casts: list[tuple[str, dict]] = []
         with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
@@ -1860,6 +1872,105 @@ class TestLoudFailure:
         assert len(turns) == 1
         assert turns[0]["id"]
         assert turns[0]["status"] == "error"
+
+    @pytest.mark.parametrize(
+        "exit_observed", [False, True], ids=["exit-unobserved", "exit-observed"],
+    )
+    @pytest.mark.asyncio
+    async def test_toolless_refusal_during_the_replacement_read_is_replaced(
+        self, main_db, fake_claude_toolless_bridge, tmp_path, monkeypatch, exit_observed
+    ):
+        """A refusal during the off-loop login read is replaced as one found on entry is.
+
+        The Turn goes on in a second process, and that one's own refusal ends it.
+        The first exit's observer runs after the read here, or finishes during it.
+        """
+        import subagents.cc_accept as cc_accept
+        import subagents.cc_feed_transition as transition
+        import subagents.cc_runtime as rt
+        import subagents.cc_startup_process as startup
+        from subagents.cc_stream import CCStreamSession
+
+        original_loop, original_feed = CCStreamSession._read_loop, CCStreamSession.feed
+        original_exit = startup._handle_process_exit
+        original_prewrite = cc_accept._report_prewrite_failure
+        original_read = transition._read_stale_reason
+        original_reason = transition._replacement_reason
+        loop = asyncio.get_running_loop()
+        reading, decided, feeding = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        prewrite_settled, second_exit_settled = asyncio.Event(), asyncio.Event()
+        refused = threading.Event()
+        launched: list[CCStreamSession] = []
+
+        async def read_in_order(session):
+            launched.append(session)
+            await (reading if session is launched[0] else feeding).wait()
+            await original_loop(session)
+
+        def read_until_refused(*args):
+            loop.call_soon_threadsafe(reading.set)
+            assert refused.wait(15), "the first process did not refuse during the read"
+            return original_read(*args)
+
+        async def decide(*args):
+            try:
+                return await original_reason(*args)
+            finally:
+                decided.set()
+
+        async def ordered_exit(*args, **kwargs):
+            if kwargs["live"].session is not launched[0]:
+                await prewrite_settled.wait()
+                try:
+                    return await original_exit(*args, **kwargs)
+                finally:
+                    second_exit_settled.set()
+            if exit_observed:
+                await original_exit(*args, **kwargs)
+                refused.set()
+            else:
+                refused.set()
+                await decided.wait()
+                await original_exit(*args, **kwargs)
+
+        async def settle_prewrite(*args, **kwargs):
+            try:
+                return await original_prewrite(*args, **kwargs)
+            finally:
+                prewrite_settled.set()
+
+        async def feed_after_exit(session, *args, **kwargs):
+            feeding.set()
+            await session._proc.wait()
+            return await original_feed(session, *args, **kwargs)
+
+        monkeypatch.setattr(CCStreamSession, "_read_loop", read_in_order)
+        monkeypatch.setattr(CCStreamSession, "feed", feed_after_exit)
+        monkeypatch.setattr(transition, "_read_stale_reason", read_until_refused)
+        monkeypatch.setattr(transition, "_replacement_reason", decide)
+        monkeypatch.setattr(startup, "_handle_process_exit", ordered_exit)
+        monkeypatch.setattr(cc_accept, "_report_prewrite_failure", settle_prewrite)
+        casts: list[tuple[str, dict]] = []
+        with pytest.raises(RuntimeError, match="tool bridge is unavailable"):
+            await _feed_main(
+                "main-1", "needs tools", binary=fake_claude_toolless_bridge,
+                claude_dir=str(tmp_path / "empty-claude-home"),
+                broadcast=lambda sid, m: casts.append((sid, m)),
+            )
+        await asyncio.wait_for(second_exit_settled.wait(), 15)
+
+        errors = [(m.get("message", {}).get("metadata") or {}).get("type") for _, m in casts]
+        assert errors.count("tool_bridge_unavailable") == 2  # one for each process
+        assert "cc_error" not in errors
+        assert not any(
+            m.get("type") == "step_text" and "toolless answer" in (m.get("content") or "")
+            for _, m in casts
+        )
+        turns = main_db.execute("SELECT status FROM active_turns WHERE thread_id=?", ("main-1",)).fetchall()
+        assert [turn["status"] for turn in turns] == ["error"]
+        assert len(launched) == 2
+        assert all(session.returncode is not None for session in launched)
+        assert rt._LIVE.get("main-1") is None
 
     @pytest.mark.parametrize("model", ["fable", "opus"])
     @pytest.mark.asyncio
