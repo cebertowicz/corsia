@@ -32,4 +32,7 @@ def _names_repository(item: Path, areas: WorkAreas) -> bool:
     for path in {item, item.resolve(strict=False)}:
         if any(path == repo or path in repo.parents or repo in path.parents for repo in areas.repos):
             return True
-    return False
+    try:
+        return areas.may_be_unlisted_copy(item)
+    except OSError:  # One entry that can't be read is still undeclared, and must not end the check of the others.
+        return False

@@ -10,6 +10,8 @@ from typing import Any, Callable
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from infra.https_context import client_context
+
 
 class LibraryItemError(RuntimeError):
     """Base error for a requested library item."""
@@ -127,7 +129,7 @@ def _raw_url(repository: str, commit: str, base: str, relative: str) -> str:
 
 
 def _fetch_raw(url: str) -> bytes:
-    with urlopen(url, timeout=10) as response:  # nosec B310 - fixed raw-GitHub origin and validated segments
+    with urlopen(url, timeout=10, context=client_context()) as response:  # nosec B310 - fixed raw-GitHub origin
         return response.read()
 
 

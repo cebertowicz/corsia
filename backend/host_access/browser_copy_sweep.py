@@ -43,6 +43,41 @@ async def share_folder(folder: Path) -> int:
         raise
 
 
+def clear_abandoned(folder: Path, pattern: str, kind: str) -> int:
+    """Remove the folders a killed backend left in ``folder``, at backend startup; return the count.
+
+    Whoever makes one shares a lock on ``folder`` for as long as it is in use, so the exclusive lock is free only
+    once nobody does.
+    """
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode) or not shutil.rmtree.avoids_symlink_attacks:
+            return 0
+        lock = lock_folder(folder, exclusive=True, nonblocking=True)
+    except FileNotFoundError:
+        return 0  # None was ever made on this install.
+    except BlockingIOError:
+        log.info("abandoned %s sweep skipped: one is still in use", kind)
+        return 0
+    except (OSError, ValueError):
+        log.warning("abandoned %s sweep could not lock the browser folder", kind)
+        return 0
+    removed = 0
+    try:
+        for left in folder.glob(pattern):
+            if left.is_symlink():
+                continue
+            try:
+                shutil.rmtree(left)
+                removed += 1
+            except OSError as exc:
+                log.warning("abandoned %s not removed: %s", kind, type(exc).__name__)
+    finally:
+        os.close(lock)
+    if removed:
+        log.info("abandoned %s folders removed: %d", kind, removed)
+    return removed
+
+
 def _live_profiles(socket_root: Path) -> set[str]:
     try:
         directories = list(socket_root.iterdir())
