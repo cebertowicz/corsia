@@ -252,6 +252,16 @@ def test_a_missing_repository_holds_only_linked_working_copies(db, workspace, ag
     assert (copy / "top.txt").exists() and report.unread == []
 
 
+def test_a_copy_cleanup_will_leave_alone_is_never_announced_as_leaving(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=newest(old) + 7 * DAY - SECOND)
+
+    assert [path for path, *_ in report.leaving[AGENT]] == [old]
+
+
 @pytest.mark.parametrize("locked", ["a folder inside an entry", "an agent's folder"])
 def test_what_cannot_be_read_is_reported_as_unread_and_the_rest_still_goes(db, workspace, agent, locked):  # noqa: F811
     entry = make_folder(agent / "working" / "locked")

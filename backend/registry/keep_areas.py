@@ -15,6 +15,7 @@ from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo
 from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.keep_walk import EntryFacts, entry_facts, in_linked_copy
 from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _repo_inventory(db, workspace: Path, policies=None) -> tuple[list[Path], dic
     A registration outlives its folder: a checkout can be deleted, or be on a disk that isn't
     connected. Such a repository says nothing about any other, so it never fails the inventory.
     Its own path is protected all the same. Its copies are told by their own files instead
-    (``registry.keep_walk``), by the answer every removal acts on.
+    (``WorkAreas.may_be_unlisted_copy``).
     """
     protected: list[Path] = []
     unlisted: dict[Path, Exception] = {}
@@ -165,8 +166,10 @@ class WorkAreas:
         self.project_rows: list = []
         self.repos: list[Path] = []
         #: Registered repositories whose working copies couldn't all be listed, and why. While there
-        #: is one, an entry with a linked copy in it may be that repository's and must not be removed.
+        #: is one, ``repos`` isn't complete: ask ``may_be_unlisted_copy`` before taking a path not in
+        #: it for no repository's.
         self.unlisted: dict[Path, Exception] = {}
+        self._copy_tops: dict[Path, bool] = {}
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
         try:
@@ -197,6 +200,19 @@ class WorkAreas:
         """Whether a registered repository or working copy is this entry, holds it or is inside it."""
         return (entry in self._repos or entry in self._above_repos
                 or any(parent in self._repos for parent in entry.parents))
+
+    def may_be_unlisted_copy(self, path: Path, facts: EntryFacts | None = None) -> bool:
+        """Whether ``path`` is, holds or sits inside what may be a working copy of a repository in ``unlisted``.
+
+        False, with nothing read, while every repository listed its copies. A link may lead to one,
+        and is never followed to find out. ``facts`` is what the caller walked; without it ``path``
+        is walked here. An I/O error propagates: the question stays open.
+        """
+        if not self.unlisted:
+            return False
+        if path.is_symlink() or in_linked_copy(path.parent.resolve(strict=False) / path.name, self._copy_tops):
+            return True
+        return (facts or entry_facts(path)).linked_copy is not False
 
     def _entry(self, path: Path, *, platform: bool = False) -> tuple[Path, Path] | None:
         """The work-area root and entry holding ``path``; None when cleanup cannot reach it.

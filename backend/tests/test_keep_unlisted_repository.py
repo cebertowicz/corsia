@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.thread_lifecycle_keep import NOT_KEPT, PROTECTED, keep_verdicts
+from core.workspace_top_entries import undeclared_top_entries
 from registry.keep_areas import WorkAreas
 from tests.test_deleters_honor_keep import DAY, _now, _purged, _root, _sweep, _warnings
 from tests.test_keep_file_tool import (  # noqa: F401  (fixtures and helpers)
@@ -140,6 +141,47 @@ def test_the_copies_a_repository_did_list_stay_protected_beside_a_bad_record(
     _record(repo, "listed", str(listed / ".git"))
 
     assert keep_verdicts(db, workspace, _now() + 8 * DAY, [listed]) == {listed: PROTECTED}
+
+
+@pytest.mark.parametrize("leads_to", [".", "sub", "main.py"])
+def test_a_link_into_a_copy_gets_the_same_answer_as_when_the_copy_was_listed(
+    db, workspace, tmp_path, leads_to  # noqa: F811
+):
+    repo = _register(db, workspace, "garden", tmp_path / "repo")
+    copy = _linked(tmp_path / "elsewhere" / "copy").parent
+    (copy / "sub").mkdir()
+    _record(repo, "copy", str(copy / ".git"))
+    link = _file(workspace, _thread(db, "owner"), "working/other/a.md").parents[1] / "link"
+    link.symlink_to(copy / leads_to)
+    later = _now() + 8 * DAY
+    assert keep_verdicts(db, workspace, later, [link]) == {link: PROTECTED}
+
+    shutil.rmtree(repo)
+
+    assert keep_verdicts(db, workspace, later, [link]) == {link: PROTECTED}
+
+
+def test_the_top_folder_check_names_no_linked_copy_as_undeclared(db, workspace, unlisted):  # noqa: F811
+    _linked(workspace / "copy")
+    _linked(workspace / "holder" / "copy")
+    (workspace / "link").symlink_to(workspace / "copy")
+    (workspace / "stray.txt").write_text("nobody declared this")
+
+    undeclared = undeclared_top_entries(db)
+
+    assert "stray.txt" in undeclared and undeclared.isdisjoint({"copy", "holder", "link"})
+
+
+def test_a_top_folder_entry_that_cannot_be_read_is_still_named(db, workspace, tmp_path):  # noqa: F811
+    _register(db, workspace, "garden", tmp_path / "repo")
+    locked = workspace / "locked"
+    locked.mkdir()
+    (workspace / "stray.txt").write_text("nobody declared this")
+    locked.chmod(0)
+    try:
+        assert {"locked", "stray.txt"} <= undeclared_top_entries(db)
+    finally:
+        locked.chmod(0o700)
 
 
 def test_linked_copies_leave_again_once_every_repository_can_be_read(db, workspace, tmp_path):  # noqa: F811

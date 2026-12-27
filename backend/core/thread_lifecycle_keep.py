@@ -11,8 +11,8 @@ a whole batch of paths, and acts on four answers. Only ``NOT_KEPT`` lets it remo
   or under it, or it is an uploads folder holding a file the person attached. The
   reader leaves these out of its entries because cleanup cannot reach them, which
   is not the same as nothing holding them. While a registered repository can't list
-  all its working copies, any linked working copy may be one of them, so every entry
-  that holds one, is one or sits inside one is protected too.
+  all its working copies, an entry that may be one of them is protected too
+  (``WorkAreas.may_be_unlisted_copy``).
 - ``UNKNOWN`` — the reader could not answer, or no work area it read holds the path.
   This is a real answer, never read as ``NOT_KEPT``: an entry whose Keep period cannot
   be checked is left alone.
@@ -40,7 +40,6 @@ from core.thread_lifecycle_paths import remove_tree
 from registry import keep_state as reader
 from registry.entry_index import EntryIndex
 from registry.keep_areas import AGENT_WORK_FOLDERS, WorkAreas
-from registry.keep_walk import entry_facts, in_linked_copy
 
 #: The reader holds this entry: its Keep period has not ended.
 KEPT = "kept"
@@ -116,25 +115,24 @@ def keep_verdicts(db, workspace: Path, now: datetime,
             logger.warning("Keep reader could not answer for {}: {!r}", entry, exc)
             answers[entry] = UNKNOWN
     if areas.unlisted:
-        _protect_linked_copies(answers, areas.unlisted, facts or {})
+        _protect_unlisted_copies(answers, areas, facts or {})
     return answers
 
 
-def _protect_linked_copies(answers: dict[Path, str], unlisted: dict[Path, Exception], facts: dict) -> None:
+def _protect_unlisted_copies(answers: dict[Path, str], areas: WorkAreas, facts: dict) -> None:
     """Protect each entry about to go that may be a working copy of a repository that couldn't list its own.
 
     ``facts`` holds what the caller walked; an entry it leaves out is walked here.
     """
     logger.warning(
         "cleanup leaves every linked working copy: {} registered repositories could not list theirs: {}",
-        len(unlisted), "; ".join(f"{repo} ({error!r})" for repo, error in unlisted.items()),
+        len(areas.unlisted), "; ".join(f"{repo} ({error!r})" for repo, error in areas.unlisted.items()),
     )
-    seen: dict[Path, bool] = {}
     for path, answer in answers.items():
         if answer != NOT_KEPT:
             continue
         try:
-            if in_linked_copy(path, seen) or (facts.get(path) or entry_facts(path)).linked_copy is not False:
+            if areas.may_be_unlisted_copy(path, facts.get(path)):
                 answers[path] = PROTECTED
         except OSError as exc:
             logger.warning("Keep reader could not answer for {}: {!r}", path, exc)
