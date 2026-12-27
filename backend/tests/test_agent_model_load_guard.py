@@ -46,11 +46,9 @@ _PERSONS_MODELS = [
 
 @pytest.fixture(autouse=True)
 def _listed(monkeypatch, omlx, tmp_path):  # noqa: F811
-    from api import local_model_guard
     from llm import local_model_load, network_discovery, network_endpoints
 
-    monkeypatch.setattr(local_model_guard, "_CHECKS", {})  # a lock belongs to the event loop it first waited in
-    monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})
+    monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})  # a lock belongs to the event loop it first waited in
     monkeypatch.setattr(network_discovery, "discover_and_notify", AsyncMock())
     monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
     monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
@@ -295,6 +293,7 @@ async def test_a_download_is_checked_again_after_hugging_face_answers(client, om
     from fastapi import HTTPException
 
     from api import local_model_guard as guard
+    from llm.local_model_load import seat_lock
     from llm.providers import omlx as provider
     from llm.providers import omlx_model_names
 
@@ -317,8 +316,8 @@ async def test_a_download_is_checked_again_after_hugging_face_answers(client, om
     download = asyncio.create_task(second())
     await asyncio.wait_for(asked.wait(), 5)
     omlx.models, omlx.downloads = [text], _began([_ran("completed", 60)])  # the first one finishes
-    async with asyncio.timeout(5), guard.require_person_for_model(server, "text", agent):
-        pass  # the slow lookup holds up no other agent's load
+    async with asyncio.timeout(5), seat_lock("ns-test"):  # the slow lookup holds up no load
+        await guard.require_person_for_model(server, "text", agent)
     answer.set()
 
     with pytest.raises(HTTPException) as refused:
@@ -369,6 +368,129 @@ async def test_a_load_is_checked_after_it_waits_for_another_load(client, omlx, t
         await asyncio.wait_for(load, 5)
     assert refused.value.status_code == 403 and "signed-in person" in refused.value.detail
     assert _loads(omlx) == []
+
+
+def _slow_load(monkeypatch):
+    """Make oMLX hold a load until told to answer: the models it was asked for, when it is asked, and the answer."""
+    from api import network_servers
+    from llm.providers import omlx as provider
+
+    models, asked, answer = [], asyncio.Event(), asyncio.Event()
+
+    async def slow(cfg, model_id):
+        models.append(model_id)
+        asked.set()
+        await answer.wait()
+        return {"ok": True}
+
+    monkeypatch.setattr(provider, "load_model", slow)
+    monkeypatch.setattr(network_servers, "notify_cached_model_loaded", lambda *_: None)
+    return models, asked, answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "session"])
+async def test_a_load_its_caller_gave_up_on_still_holds_back_downloads(client, omlx, monkeypatch, kind):  # noqa: F811
+    """An agent's call ends at 30 seconds, and oMLX still loads that name when its turn comes."""
+    from api import network_server_lifecycle, network_servers
+
+    _models, asked, answer = _slow_load(monkeypatch)
+    body = network_servers.ModelBody(model="text")
+    load = asyncio.create_task(network_servers.load_model("ns-test", body, user={"token_kind": kind}))
+    await asyncio.wait_for(asked.wait(), 5)
+    load.cancel()
+    await asyncio.wait({load})
+    assert load.cancelled()
+
+    omlx.models = [row for row in omlx.models if row["id"] != "text"]
+    wanted = network_server_lifecycle.ModelDownload(repo_id="other/text")
+    download = asyncio.create_task(
+        network_server_lifecycle.download_daemon_model("ns-test", wanted, user={"token_kind": "agent"}))
+    await asyncio.sleep(0.1)
+    assert "/admin/api/hf/download" not in omlx.paths
+
+    answer.set()
+    await asyncio.wait_for(download, 5)
+    assert "/admin/api/hf/download" in omlx.paths
+
+
+@pytest.mark.asyncio
+async def test_a_load_given_up_before_its_turn_never_starts(client, omlx, monkeypatch):  # noqa: F811
+    from api import network_servers
+    from llm.local_model_load import seat_lock
+
+    models, _asked, answer = _slow_load(monkeypatch)
+    answer.set()
+    body = network_servers.ModelBody(model="text")
+    async with seat_lock("ns-test"):
+        load = asyncio.create_task(network_servers.load_model("ns-test", body, user={"token_kind": "agent"}))
+        await asyncio.sleep(0.1)
+        load.cancel()
+        await asyncio.wait({load})
+    await asyncio.sleep(0.1)
+    assert models == [] and not seat_lock("ns-test").locked()
+
+
+@pytest.mark.asyncio
+async def test_the_signed_in_persons_pin_does_not_wait_for_a_load(client, omlx):  # noqa: F811
+    from api import network_server_lifecycle
+    from llm.local_model_load import seat_lock
+
+    async with seat_lock("ns-test"), asyncio.timeout(5):
+        await network_server_lifecycle.update_daemon_model_settings(
+            "ns-test", "text", {"pinned": True}, user={"token_kind": "session"})
+    assert len(_saves(omlx)) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_agent_download_starts_while_a_restart_loads_models_again(client, omlx, monkeypatch, tmp_path):  # noqa: F811
+    """The restart loads by name what was loaded before; a model deleted meanwhile must not come back as another."""
+    from fastapi import HTTPException
+
+    from api import network_server_lifecycle
+    from llm import local_keep_loaded
+    from llm.providers import omlx_lifecycle, omlx_supervisor
+    from llm.providers.omlx_restart import Life
+
+    refused, sent = [], []
+    text = {**omlx.models[0], "estimated_size": 1000}
+    omlx.models = [{**text, "id": "big"}, text]
+
+    async def load(cfg, model_id, **_):
+        sent.append(model_id)
+        omlx.models = [row for row in omlx.models if row["id"] != "text"]
+        return {"ok": True}
+
+    async def none_loaded(cfg):
+        return []
+
+    async def rows(_server_id):
+        # Between two reloads, when neither holds the lock.
+        if sent and not refused:
+            wanted = network_server_lifecycle.ModelDownload(repo_id="other/text")
+            with pytest.raises(HTTPException) as error:
+                await network_server_lifecycle.download_daemon_model("ns-test", wanted, user={"token_kind": "agent"})
+            refused.append(error.value)
+        return list(omlx.models)
+
+    monkeypatch.setattr(omlx_lifecycle, "load_model", load)
+    monkeypatch.setattr(omlx_lifecycle, "list_loaded", none_loaded)
+    monkeypatch.setattr(omlx_lifecycle, "read_loaded", none_loaded)
+    monkeypatch.setattr(local_keep_loaded, "model_room_bytes", lambda: 10**12)
+    monkeypatch.setattr(local_keep_loaded, "_model_rows", rows)
+    life = Life()
+    monkeypatch.setattr(omlx_supervisor, "_life", {"ns-test": life})
+    life.restart = asyncio.create_task(local_keep_loaded.reload_after_restart("ns-test", ["big", "text"]))
+    await asyncio.wait_for(life.restart, 5)
+
+    assert sent == ["big"]
+    assert [(e.status_code, "is restarting" in e.detail) for e in refused] == [(403, True)]
+    assert "/admin/api/hf/download" not in omlx.paths
+
+    life.restart = None
+    wanted = network_server_lifecycle.ModelDownload(repo_id="other/text")
+    await network_server_lifecycle.download_daemon_model("ns-test", wanted, user={"token_kind": "agent"})
+    assert "/admin/api/hf/download" in omlx.paths
 
 
 @pytest.mark.asyncio

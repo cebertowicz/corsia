@@ -9,12 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.local_model_guard import free_model_name, require_person_for_model, require_person_for_setting
-from infra.auth import require_user
+from infra.auth import is_person_session, require_user
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
 from infra.product_events import emit_product_event
 from infra.state.ws import notify_models_changed
 from llm import network_discovery as nd
+from llm.local_model_load import seat_lock
 from llm.providers import for_provider
 
 router = APIRouter(tags=["network-servers"])
@@ -225,7 +226,10 @@ async def update_daemon_model_settings(
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
     require_person_for_setting(provider_module.person_only_model_setting(body), user, server_id)
-    async with require_person_for_model(server, model_id, user) if provider_module.pins(body) else nullcontext():
+    agent_pin = provider_module.pins(body) and not is_person_session(user)
+    async with seat_lock(server_id) if agent_pin else nullcontext():
+        if agent_pin:
+            await require_person_for_model(server, model_id, user)
         result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)

@@ -1,6 +1,5 @@
 """Refuse local-model setup off macOS, and what only the signed-in person may do with a local model."""
 
-import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, NoReturn
 from urllib.parse import quote
@@ -10,17 +9,8 @@ from loguru import logger
 
 from infra.auth import is_person_session
 from llm import local_setup_gates
+from llm.local_model_load import seat_lock
 from llm.providers import for_provider
-
-
-# One for each server, held from an agent's check until the server has answered what was checked: a load, a pin or
-# a download's start. No agent's download can give a name to another model in between, even while the server makes a
-# load wait its turn. Nothing asks Hugging Face while holding it.
-_CHECKS: dict[str, asyncio.Lock] = {}
-
-
-def _checking(server: dict) -> asyncio.Lock:
-    return _CHECKS.setdefault(server["id"], asyncio.Lock())
 
 
 def require_local_model_host() -> None:
@@ -51,32 +41,32 @@ def require_person_for_setting(refused: tuple[str, str] | None, user: dict, serv
         _refuse(user, server_id, refused[0], status=403, reason=refused[1])
 
 
-@asynccontextmanager
-async def require_person_for_model(server: dict, model_id: str, user: dict) -> AsyncIterator[None]:
-    """Load a model, or keep one loaded, inside this. An agent is refused one that only the signed-in person may.
+async def require_person_for_model(server: dict, model_id: str, user: dict) -> None:
+    """Refuse an agent's load or pin of a model that only the signed-in person may load or keep loaded.
 
-    Enter it after any other wait: the name can be another model's by then.
+    Call it holding ``seat_lock``, and hold that until the server has answered the load or the pin: an agent's
+    download takes the same lock to start, so the name can't become another model's in between.
     """
     if is_person_session(user):
-        yield
         return
-    async with _checking(server):
-        refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
-        if refused is not None:
-            _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
-        yield
+    refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
+    if refused is not None:
+        _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
 
 
 @asynccontextmanager
 async def free_model_name(server: dict, repo_id: str, user: dict) -> AsyncIterator[None]:
-    """Start a download inside this: it refuses an agent one that would replace a model here or share its name."""
+    """Start a download inside this: it refuses an agent one that would replace a model here or share its name.
+
+    An agent's waits for any load on the server to end. Nothing asks Hugging Face while holding the seat's lock.
+    """
     if is_person_session(user):
         yield
         return
     provider, cfg = for_provider(server["provider"]), {"server_id": server["id"]}
     names: dict[str, set[str]] = {}
     while True:
-        async with _checking(server):
+        async with seat_lock(server["id"]):
             refused = await provider.name_taken(cfg, repo_id, names)
             if refused is None:
                 yield

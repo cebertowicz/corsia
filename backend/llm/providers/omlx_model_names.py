@@ -18,6 +18,7 @@ import httpx
 
 from llm.providers.omlx_endpoints import ADMIN_KEY_NEEDED, OmlxAdminError, admin_request
 from llm.providers.omlx_lifecycle import read_models_status
+from llm.providers.omlx_supervisor import is_restarting
 
 log = logging.getLogger("llm.providers.omlx")
 
@@ -149,8 +150,13 @@ async def name_taken(cfg: dict, repo_id: str, names: dict[str, set[str]]) -> dic
     model is already listed is the signed-in person's to download again: that replaces the model's files.
     An agent can retry a download that stopped partway only while oMLX lists no model from it; oMLX can list
     one with files missing, and the person deletes that copy first.
+    While CORSIA restarts the server, nothing may take a name: it loads again, by name, what was loaded before.
     """
     repo_id = repo_id.strip()
+    if is_restarting(cfg["server_id"]):
+        return {"status": 403, "message": (
+            f"The local model server is restarting, so {repo_id} wasn't downloaded. Try again when it has restarted."
+        )}
     try:
         folder = await _download_folder(cfg)
         listed = await _listed(cfg)
