@@ -6,6 +6,7 @@ import { fetchHistory, restoreVersion } from '$lib/docHistory';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 import { emitProductEvent } from '$lib/product_events';
 import { docSaveDrafts, patchDraft } from '$lib/stores/docSaveDrafts';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 
 vi.mock('$lib/docHistory', () => ({ fetchHistory: vi.fn(), restoreVersion: vi.fn() }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ existingDraft: vi.fn(), flushDraft: vi.fn() }));
@@ -63,7 +64,7 @@ it('offers History only for the tab whose open said it has history, and mirrors 
 	});
 	flushSync();
 	expect(history.available).toBe(false);
-	history.setAvailable(true, true);
+	history.setAvailable(true, target.path);
 	history.setRestoring(true);
 	expect(history.available).toBe(true);
 	expect(history.restoring).toBe(true);
@@ -182,112 +183,130 @@ it('does not remember a column from an earlier opening', async () => {
 });
 
 describe('a recorded file whose latest state holds no version', () => {
-	const other = { ...target, instanceId: 'other-tab', path: '/other.md', name: 'other.md' };
-	let shown = $state<typeof target | null>(target);
+	type Target = typeof target;
+	let file = target, other = target, count = 0;
+	let shown = $state<Target | null>(null);
 	let answers: { path: string; versions: (count: number) => Promise<void>; fail: () => Promise<void> }[] = [];
 	let history: ReturnType<typeof createViewerHistory>;
 	let dispose: () => void;
 	const settled = async () => { await tick(); await Promise.resolve(); await tick(); flushSync(); };
-	/** The tab's draft after a write; `versioned` when the write said it recorded a version. */
-	const wrote = (versioned: boolean, of = target) => { docSaveDrafts.set({ [of.instanceId]: { target: of, editText: 'a', savedText: 'a', status: 'saved', error: '', versioned } as never }); flushSync(); };
+	const show = (next: Target | null) => { shown = next; flushSync(); };
+	/** The open's answer for the shown document when its latest state holds no version. */
+	const opened = () => { history.setAvailable(false, shown!.path); flushSync(); };
+	const wrote = (of: Target) => { versionRecorded(of.path); flushSync(); };
 
 	beforeEach(() => {
-		shown = target; answers = [];
-		docSaveDrafts.set({});
+		// What the page knows lasts as long as the page, so each case has files of its own.
+		count += 1; answers = [];
+		file = { ...target, path: `/file-${count}.md` };
+		other = { ...target, instanceId: 'other-tab', path: `/other-${count}.md` };
+		shown = file;
 		vi.mocked(fetchHistory).mockImplementation((of) => new Promise((resolve, reject) => {
-			answers.push({ path: of.path, versions: (count) => { resolve({ versions: Array(count).fill(version), truncated: false }); return settled(); },
+			answers.push({ path: of.path, versions: (found) => { resolve({ versions: Array(found).fill(version), truncated: false }); return settled(); },
 				fail: () => { reject(new TypeError('offline')); return settled(); } });
 		}));
 		dispose = $effect.root(() => {
-			history = createViewerHistory({ key: () => shown?.path ?? '', target: () => shown, closeComments: vi.fn(), columnShown: () => false, showColumn: vi.fn(), root: () => undefined });
+			history = createViewerHistory({ key: () => shown ? `${shown.instanceId}|${shown.path}` : '', target: () => shown, closeComments: vi.fn(), columnShown: () => false, showColumn: vi.fn(), root: () => undefined });
 		});
 		flushSync();
 	});
-	afterEach(() => { dispose(); docSaveDrafts.set({}); vi.restoreAllMocks(); });
+	afterEach(() => { dispose(); vi.restoreAllMocks(); });
 
-	it('asks the version list once and offers History when it holds one, then asks no more', async () => {
-		history.setAvailable(false, true);
+	it('asks the version list and offers History when it holds one, then asks no more', async () => {
+		opened();
 		expect(history.available).toBe(false);
-		expect(answers.map(({ path }) => path)).toEqual(['/file.md']);
+		expect(answers.map(({ path }) => path)).toEqual([file.path]);
 		await answers[0].versions(1);
 		expect(history.available).toBe(true);
-		// A reload's quick look still finds nothing in the latest state; the versions found stay offered.
-		history.setAvailable(false, true);
+		opened();
 		expect(history.available).toBe(true);
 		expect(answers).toHaveLength(1);
 	});
 
-	it('offers History after any write that recorded a version, however many before it recorded none, and never asks', async () => {
-		history.setAvailable(false, true);
+	it('asks once however often the document reloads or is opened again, while it has no version', async () => {
+		opened(); opened();
 		await answers[0].versions(0);
-		wrote(false); wrote(false);
+		opened();
+		show(null); show(file);
+		opened();
 		expect(history.available).toBe(false);
-		wrote(true);
-		expect(history.available).toBe(true);
 		expect(answers).toHaveLength(1);
 	});
 
-	it('offers History once the live document says a write recorded a version', async () => {
-		history.setAvailable(false, true);
-		await answers[0].versions(0);
-		history.versionRecorded();
-		expect(history.available).toBe(true);
-		expect(answers).toHaveLength(1);
-	});
-
-	it('keeps History when the open answers none after the version was recorded', async () => {
-		history.setAvailable(false, true);
-		wrote(true);
-		await answers[0].versions(0);
+	it('starts no second question when the person switches away and back while the first is out', async () => {
+		opened();
+		show(other); show(file);
+		opened();
+		expect(answers.map(({ path }) => path)).toEqual([file.path]);
+		await answers[0].versions(1);
 		expect(history.available).toBe(true);
 	});
 
-	it('has one question out at a time, and asks afresh for the next opening', async () => {
-		history.setAvailable(false, true);
-		history.setAvailable(false, true);
-		expect(answers).toHaveLength(1);
-		await answers[0].versions(0);
-		shown = null; flushSync();
-		shown = target; flushSync();
-		history.setAvailable(false, true);
+	it('gives an answer to the document it was asked about, whatever is shown when it lands', async () => {
+		opened();
+		show(other); opened();
+		expect(answers.map(({ path }) => path)).toEqual([file.path, other.path]);
+		await answers[0].versions(1);
+		expect(history.available).toBe(false);
+		show(file); opened();
+		expect(history.available).toBe(true);
 		expect(answers).toHaveLength(2);
 	});
 
-	it('offers each document its own: one written with a version, then another', () => {
-		docSaveDrafts.set({ tab: { target, versioned: true } as never, 'other-tab': { target: other, versioned: true } as never }); flushSync();
+	it('offers History once a write recorded a version, whatever the question answers later', async () => {
+		opened();
+		wrote(file);
 		expect(history.available).toBe(true);
-		shown = other; flushSync();
+		await answers[0].versions(0);
 		expect(history.available).toBe(true);
-		docSaveDrafts.set({ tab: { target, versioned: true } as never }); flushSync();
-		shown = null; flushSync();
+	});
+
+	it('keeps a write that is answered after a switch with the file it wrote', () => {
+		opened();
+		show(other); opened();
+		wrote(file);
 		expect(history.available).toBe(false);
+		show(file); opened();
+		expect(history.available).toBe(true);
+	});
+
+	it('does not offer History at the new path of a moved file, where no version is recorded', async () => {
+		opened();
+		wrote(file);
+		expect(history.available).toBe(true);
+		const moved = { ...file, path: `/moved-${count}.md` };
+		show(moved);
+		expect(history.available).toBe(false);
+		opened();
+		await answers.at(-1)!.versions(0);
+		expect(history.available).toBe(false);
+		wrote(moved);
+		expect(history.available).toBe(true);
+	});
+
+	it('offers History for a tab opened through a link once the live document names the file itself', () => {
+		history.setAvailable(false, `/real-${count}.md`); flushSync();
+		expect(history.available).toBe(false);
+		versionRecorded(`/real-${count}.md`); flushSync();
+		expect(history.available).toBe(true);
 	});
 
 	it('asks nothing for a file never recorded, or one whose open already found a version', () => {
-		history.setAvailable(false, false);
-		history.setAvailable(true, true);
+		history.setAvailable(false, null);
+		wrote(file);
+		expect(history.available).toBe(false);
+		history.setAvailable(true, file.path);
 		expect(answers).toHaveLength(0);
 	});
 
-	it('leaves History absent when the question fails, until a write records a version', async () => {
+	it('leaves History absent when the question fails, without asking again, until a write records a version', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		history.setAvailable(false, true);
+		opened();
 		await answers[0].fail();
+		opened();
 		expect(history.available).toBe(false);
 		expect(answers).toHaveLength(1);
-		wrote(true);
+		wrote(file);
 		expect(history.available).toBe(true);
-	});
-
-	it('changes nothing with an answer that lands after another document opened, or after a close', async () => {
-		history.setAvailable(false, true);
-		shown = other; flushSync();
-		history.setAvailable(false, true);
-		expect(answers.map(({ path }) => path)).toEqual(['/file.md', '/other.md']);
-		await answers[0].versions(1);
-		expect(history.available).toBe(false);
-		shown = null; flushSync();
-		await answers[1].versions(1);
-		expect(history.available).toBe(false);
 	});
 });

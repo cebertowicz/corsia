@@ -107,9 +107,9 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 
     result = await run_in_db(read_document, path, user["id"], project_id, thread_id)
     recorded = result.pop("_history")
-    # Whether CORSIA keeps this file's versions at all. The lookup below reads the latest one only, so the viewer
-    # asks the version list when this is true and that found nothing.
-    result["records_history"] = recorded is not None
+    # The path CORSIA keeps this file's versions under, or null when it keeps none. The lookup below reads the latest
+    # version only, so the viewer asks the version list when this is set and that found nothing.
+    result["history_path"] = str(recorded[0]) if recorded else None
     if recorded:
         from infra.document_history import history_offered
 

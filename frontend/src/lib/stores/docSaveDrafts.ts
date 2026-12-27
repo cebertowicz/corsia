@@ -29,8 +29,6 @@ export interface DocSaveDraft {
 	failure?: DocSaveFailure;
 	/** Revision the server reported for this draft's last successful write. */
 	savedRevision: string | null;
-	/** A write from this tab recorded a version of the file, so its History has something to show. */
-	versioned?: boolean;
 }
 
 export type TargetIdentity = Pick<DocViewerTarget, 'instanceId'>;
@@ -73,10 +71,10 @@ export function withDraftArtifactId(target: DocViewerTarget): DocViewerTarget {
 	return artifactId === target.artifactId ? target : { ...target, artifactId };
 }
 
-/** Establishes a fresh draft from server content; `versioned` when that content was just written and its version recorded. Never overwrites an
+/** Establishes a fresh draft from server content. Never overwrites an
  * existing unsaved (dirty/saving/error) draft — the whole point is that a
  * background re-load can never silently discard local edits. */
-export function seedDraft(target: DocViewerTarget, serverText: string, revision: string | null = null, versioned = false): void {
+export function seedDraft(target: DocViewerTarget, serverText: string, revision: string | null = null): void {
 	const key = draftKey(target);
 	const cur = getDraft(key);
 	if (cur && cur.editText !== cur.savedText) return;
@@ -84,7 +82,7 @@ export function seedDraft(target: DocViewerTarget, serverText: string, revision:
 		...all,
 		[key]: {
 			target, editText: serverText, savedText: serverText,
-			status: 'idle', error: '', savedRevision: revision, ...(versioned ? { versioned } : {}),
+			status: 'idle', error: '', savedRevision: revision,
 		},
 	}));
 }

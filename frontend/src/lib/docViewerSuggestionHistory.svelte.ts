@@ -3,6 +3,7 @@ import type { SuggestionHistoryEntry } from '$lib/cm/suggestionHistory';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { loadComments } from '$lib/stores/docComments';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 import { textSha256 } from '$lib/stores/documentWire';
 import { toasts } from '$lib/stores/toast';
 
@@ -41,7 +42,8 @@ export function createViewerSuggestionHistory(source: {
 			}
 			// The server has applied the change. A failure from here on is this side's follow-up, never an error to the person.
 			try {
-				seedDraft(doc, result.text, result.revision, !!result.version);
+				if (result.version) versionRecorded(doc.path);
+				seedDraft(doc, result.text, result.revision);
 				await loadComments(artifact);
 			} catch (followUpError) {
 				console.error('[suggestion history] follow-up after the server applied it failed', followUpError);

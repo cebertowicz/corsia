@@ -88,7 +88,7 @@ describe('version history in the viewer', () => {
 		let answer!: (value: Awaited<ReturnType<typeof fetchHistory>>) => void;
 		vi.mocked(fetchHistory).mockReset();
 		vi.mocked(fetchHistory).mockReturnValue(new Promise(resolve => { answer = resolve; }));
-		api.fetchContent.mockResolvedValue({ text: 'disk copy', writable: true, history: false, records_history: true, artifact: { id: 'artifact' }, freshness: null, live: false });
+		api.fetchContent.mockResolvedValue({ text: 'disk copy', writable: true, history: false, history_path: target.path, artifact: { id: 'artifact' }, freshness: null, live: false });
 		host = document.createElement('div'); document.body.appendChild(host);
 		component = mount(DocViewer, { target: host, props: { target } });
 		flushSync();

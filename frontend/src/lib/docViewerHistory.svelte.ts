@@ -1,9 +1,10 @@
 import { tick, untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
-import { fetchHistory, restoreVersion, type DocVersion } from '$lib/docHistory';
+import { restoreVersion, type DocVersion } from '$lib/docHistory';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
 import { docSaveDrafts } from '$lib/stores/docSaveDrafts';
+import { lookForVersions, recordedVersions } from '$lib/stores/recordedVersions';
 import { contentWidth, widenForHistory } from '$lib/imageViewerPane';
 import { emitProductEvent } from '$lib/product_events';
 import { RequestRefused } from '$lib/api/docs';
@@ -23,10 +24,12 @@ export function createViewerHistory(source: {
 	liveText?: () => string | null;
 }) {
 	let open = $state(false);
-	// A version is known: the open found it, or whatever wrote the file since said it recorded one.
-	let available = $state(false);
-	// The question out about this document's earlier versions.
-	let question: object | null = null;
+	// The open's answers: the latest version holds this file, and the path CORSIA keeps its versions under, if it does.
+	let inLatest = $state(false);
+	let historyPath = $state<string | null>(null);
+	const known = fromStore(recordedVersions);
+	// A tab opened through a link holds the link's path, which its own saves name; the live document names the file's.
+	const available = $derived(inLatest || (historyPath !== null && [historyPath, source.target()?.path ?? ''].some((path) => known.current.has(path))));
 	// A restore is pending, so the document's save line reads "Saving…"; the History surface sets it and reads it here.
 	let restoring = $state(false);
 	// The column was up when History opened (opening it closes the comments), so closing History puts it back.
@@ -34,7 +37,7 @@ export function createViewerHistory(source: {
 
 	$effect(() => {
 		if (!source.key()) return;
-		return () => { open = false; available = false; question = null; restoring = false; columnWas = false; };
+		return () => { open = false; inLatest = false; historyPath = null; restoring = false; columnWas = false; };
 	});
 
 	$effect(() => {
@@ -51,24 +54,6 @@ export function createViewerHistory(source: {
 		// A held close needs its reason seen (`docSaveGone`), and an open version stands where the text and that reason are.
 		if (open && drafts.current[source.target()?.instanceId ?? '']?.failure?.bringIntoView) untrack(close);
 	});
-
-	const versioned = $derived(drafts.current[source.target()?.instanceId ?? '']?.versioned === true);
-	// Read with the key: the next document may be versioned too, after the reset above.
-	$effect(() => { if (source.key() && versioned) available = true; });
-
-	/** Asks the version list about a recorded file that is not in the latest version: one deleted and put back outside CORSIA has earlier ones. */
-	async function lookForVersions(): Promise<void> {
-		const document = source.target();
-		if (question || !document) return;
-		const mine = question = {};
-		const found = await fetchHistory(document).then(({ versions }) => versions.length > 0, (error) => {
-			console.warn('[history] could not check for versions', error);
-			return false;
-		});
-		if (question !== mine) return; // another document is shown, or none
-		question = null;
-		if (found) available = true;
-	}
 
 	function close(): void {
 		if (!open) return;
@@ -102,13 +87,13 @@ export function createViewerHistory(source: {
 		get open() { return open; },
 		get available() { return available; },
 		get restoring() { return restoring; },
-		/** The open's answer. Versions already found stay offered while the file is recorded: the open reads the latest one only. */
-		setAvailable: (value: boolean, recorded: boolean) => {
-			available = value || (recorded && available);
-			if (recorded && !available) void lookForVersions();
+		/** The open's answers. It reads the latest version only, so a recorded file missing there is asked about. */
+		setAvailable: (latest: boolean, recordedAt: string | null) => {
+			inLatest = latest;
+			historyPath = recordedAt;
+			const document = source.target();
+			if (recordedAt !== null && !available && document) void lookForVersions(document);
 		},
-		/** The open live document's session said a write recorded a version. */
-		versionRecorded: () => { available = true; },
 		setRestoring: (busy: boolean) => { restoring = busy; },
 		close, toggle, restore,
 	};

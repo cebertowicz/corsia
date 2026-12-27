@@ -24,7 +24,7 @@ export interface DocContent {
 	/** The latest recorded version holds this file, so it has a History. */
 	history?: boolean;
 	/** CORSIA keeps this file's versions. With `history` false there may be none yet, or only earlier ones: the version list knows. */
-	records_history?: boolean;
+	history_path?: string | null;
 	/** On a live_open read: false with a reason when the document opens as a non-live file. */
 	live?: boolean;
 	live_unavailable?: string;

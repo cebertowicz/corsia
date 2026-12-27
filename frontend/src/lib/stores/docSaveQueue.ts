@@ -8,6 +8,7 @@ import { saveErrorCode, saveErrorMessage } from './docSaveError';
 import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
 import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
 import { docSaveBars } from './docSaveBars';
+import { versionRecorded } from './recordedVersions';
 import { createDocSaveActivityProjection } from './docSaveActivity';
 export { idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
 import {
@@ -130,6 +131,7 @@ async function runSave(key: string): Promise<boolean> {
 			const saved = !live || live.durability.saved;
 			if (!saved) needsResave.set(key, true);
 			publishActivity(key);
+			if (result && 'version' in result && result.version) versionRecorded(draft.target.path);
 			const cur = getDraft(key);
 			if (cur) {
 				const savedText = live ? (saved ? cur.editText : cur.savedText) : textAtStart;
@@ -142,7 +144,6 @@ async function runSave(key: string): Promise<boolean> {
 					// The tab that wrote this revision rebaselines on it, so only the
 					// same document open elsewhere shows a changed dot.
 					savedRevision: result && 'revision' in result ? result.revision ?? cur.savedRevision : cur.savedRevision,
-					...(result && 'version' in result && result.version ? { versioned: true } : {}),
 				});
 			}
 			// The save succeeded; only the notice to other agents failed. Say so

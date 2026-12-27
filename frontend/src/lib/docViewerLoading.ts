@@ -25,7 +25,7 @@ export interface ViewerContent {
 	/** The file has recorded versions to show in History. */
 	history?: boolean;
 	/** CORSIA keeps this file's versions, whether or not the open found one. */
-	recordsHistory?: boolean;
+	historyPath?: string | null;
 	/** Set when the file's draft record makes it an email draft; absent when the load had no content response to read. */
 	emailDraft?: EmailDraftInfo | null;
 }
@@ -33,7 +33,7 @@ export interface ViewerContent {
 export function viewerContent(response: DocContent, fallbackArtifactId: string | null): ViewerContent {
 	return { text: response.text, artifactId: response.artifact?.id ?? fallbackArtifactId, writable: response.writable !== false,
 		freshness: response.freshness, ownership: response.ownership, revision: response.revision ?? null, live: null, liveUnavailable: liveUnavailable(response),
-		history: response.history === true, recordsHistory: response.records_history === true, emailDraft: response.email_draft ?? null };
+		history: response.history === true, historyPath: response.history_path ?? null, emailDraft: response.email_draft ?? null };
 }
 interface LoadOptions {
 	target: DocViewerTarget;
@@ -149,7 +149,7 @@ async function load(options: LoadOptions): Promise<void> {
 	if (!isCurrent()) return;
 	if (live && typeof live !== 'string') {
 		options.onReady({ text: live.text.toString(), artifactId: live.artifactId, writable: live.writable,
-			freshness: response.freshness, ownership: response.ownership, revision: null, live, history: response.history === true, recordsHistory: response.records_history === true, emailDraft: response.email_draft ?? null });
+			freshness: response.freshness, ownership: response.ownership, revision: null, live, history: response.history === true, historyPath: response.history_path ?? null, emailDraft: response.email_draft ?? null });
 		// A device copy replayed on reopen changes the document without an edit, so no autosave ever asks for the
 		// file write: request it only when that replay left the file behind the live text. A replay that matches the
 		// file is already written, so closing the tab owes no flush for it.

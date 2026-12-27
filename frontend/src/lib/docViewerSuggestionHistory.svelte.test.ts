@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SuggestionRefused } from '$lib/api/commentSuggestions';
 import { createViewerSuggestionHistory } from './docViewerSuggestionHistory.svelte';
 
-const mocks = vi.hoisted(() => ({ flush: vi.fn(), seed: vi.fn(), transition: vi.fn(), comments: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ flush: vi.fn(), seed: vi.fn(), transition: vi.fn(), comments: vi.fn(), toast: vi.fn(), recorded: vi.fn() }));
 vi.mock('$lib/stores/docSaveQueue', () => ({ flushDraft: mocks.flush, seedDraft: mocks.seed }));
+vi.mock('$lib/stores/recordedVersions', () => ({ versionRecorded: mocks.recorded }));
 vi.mock('$lib/stores/docComments', () => ({ loadComments: mocks.comments }));
 vi.mock('$lib/api/commentSuggestions', async (importActual) => ({
 	...await importActual<typeof import('$lib/api/commentSuggestions')>(),
@@ -30,7 +31,8 @@ describe('viewer suggestion history', () => {
 		expect(await result).toBe(true);
 		expect(history.busy).toBe(false);
 		expect(setBusy.mock.calls).toEqual([[true], [false]]);
-		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision', true);
+		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.recorded).toHaveBeenCalledExactlyOnceWith('/doc.md');
 	});
 
 	const FIXED = 'Couldn’t change the suggestion. Reload and try again.';
@@ -92,7 +94,8 @@ describe('viewer suggestion history', () => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 		const { history, reload } = setup();
 		expect(await history.change(entry, 'new', 'old')).toBe(true);
-		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision', false);
+		expect(mocks.seed).toHaveBeenCalledWith(target, 'old', 'revision');
+		expect(mocks.recorded).not.toHaveBeenCalled();
 		expect(mocks.toast).not.toHaveBeenCalled();
 		expect(reload).toHaveBeenCalledOnce();
 		expect(error).toHaveBeenCalledOnce();

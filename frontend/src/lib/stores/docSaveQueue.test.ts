@@ -21,6 +21,7 @@ import {
 	enrichDraftTarget, existingDraft, flushDraft, relocateDraftTarget, seedDraft, setDraftText,
 } from './docSaveQueue';
 import { EDITOR_STALE_STATUS } from './docSaveBase';
+import { recordedVersions } from './recordedVersions';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
 let instanceSeq = 0;
@@ -136,7 +137,7 @@ describe('docSaveQueue', () => {
 			mocks.writeContent.mockResolvedValue({ saved: true, revision: text, version });
 			setDraftText(doc, text);
 			await flushDraft(doc);
-			return existingDraft(doc)?.versioned === true;
+			return get(recordedVersions).has(doc.path);
 		};
 		expect(await save('one')).toBe(false);
 		expect(await save('two', null)).toBe(false);

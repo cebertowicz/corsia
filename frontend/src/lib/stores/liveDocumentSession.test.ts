@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { get } from 'svelte/store';
 import * as Y from 'yjs';
 import { LiveDocumentSession } from './liveDocumentSession';
+import { recordedVersions } from './recordedVersions';
 
 function pair() {
 	const server = new Y.Doc();
@@ -40,14 +42,15 @@ describe('live browser session', () => {
 		expect(session.text.toString()).toBe('hello');
 	});
 
-	it.each(['doc_opened', 'doc_pending', 'doc_saved'])('knows a write recorded a version from a %s frame, and keeps it', type => {
+	it.each(['doc_opened', 'doc_pending', 'doc_saved'])('says which file a write recorded a version of, from a %s frame', type => {
 		const { session } = pair();
+		const path = `/project/${type}.md`;
 		const frame = { type, artifact_id: 'artifact', store_id: 'store', pending: false, held: null };
-		session.handle({ ...frame, versioned: false });
-		expect(session.versioned).toBe(false);
-		session.handle({ ...frame, versioned: true });
+		session.handle({ ...frame, version_path: null });
 		session.handle(frame);
-		expect(session.versioned).toBe(true);
+		expect(get(recordedVersions).has(path)).toBe(false);
+		session.handle({ ...frame, version_path: path });
+		expect(get(recordedVersions).has(path)).toBe(true);
 	});
 
 	it('explicit recovery Retry uses the existing lane retry frame', async () => {

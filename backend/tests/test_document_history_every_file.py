@@ -604,7 +604,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
         monkeypatch.setattr(live_runtime, 'write_live_text', lambda *a: lane_writes.append(a[1]) or real(*a))
         entry = await manager.open(artifact_id, path)
         # Nothing written yet: the open's own lookup answers for the versions already there.
-        assert (await _pending_state(entry))['versioned'] is False
+        assert (await _pending_state(entry))['version_path'] is None
     try:
         await ReadFileTool(workspace=workspace).execute(str(path), **context)
         calls = [
@@ -621,7 +621,7 @@ async def test_agent_file_tool_saves_are_recorded_under_the_agents_name(history_
                 f'History Tester <{thread_id}@agents.corsia.local>'], tool.__name__
             if open_live:
                 # Its viewers are told, whoever wrote, so History appears with the first version.
-                assert (await _pending_state(entry))['versioned'] is True
+                assert (await _pending_state(entry))['version_path'] == str(path)
     finally:
         if manager is not None:
             await manager.close()

@@ -138,7 +138,7 @@ describe('a decision that settles after the surface moved on', () => {
 		await settled();
 		// The draft and the comments that are refreshed are the first document's, whichever one is shown now.
 		expect(mocks.flushDraft).toHaveBeenCalledExactlyOnceWith(first);
-		expect(mocks.seedDraft).toHaveBeenCalledExactlyOnceWith(first, 'accepted document', 'r3', false);
+		expect(mocks.seedDraft).toHaveBeenCalledExactlyOnceWith(first, 'accepted document', 'r3');
 		expect(mocks.loadComments).toHaveBeenCalledExactlyOnceWith('artifact-1');
 		// Closing the surface does not change which document is on screen; switching tabs does.
 		expect(onSuggestionAccepted.mock.calls).toEqual(sameDocument ? [['accepted document']] : []);

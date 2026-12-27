@@ -651,7 +651,7 @@ describe('DocCommentSurface suggestions', () => {
 		await vi.waitFor(() => expect(mocks.loadComments).toHaveBeenCalledWith('artifact-1'));
 		expect(mocks.flushDraft).toHaveBeenCalledWith(target);
 		expect(mocks.decideSuggestion).toHaveBeenCalledWith('comment-1', 'accept');
-		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new document', 'r2', false);
+		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'new document', 'r2');
 		expect(onSuggestionAccepted).toHaveBeenCalledWith('new document');
 		// An Accept names its suggestion, so the editor can mark that one busy.
 		expect(onSuggestionBusy).toHaveBeenCalledWith(true, 'comment-1');
@@ -819,7 +819,7 @@ describe('DocCommentSurface suggestions', () => {
 		button.click();
 		await vi.waitFor(() => expect(mocks.loadComments).toHaveBeenCalledWith('artifact-1'));
 		expect(mocks.decideSuggestion).toHaveBeenCalledWith('comment-1', 'accept', true);
-		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'accepted document', 'r3', false);
+		expect(mocks.seedDraft).toHaveBeenCalledWith(target, 'accepted document', 'r3');
 		expect(onSuggestionAccepted).toHaveBeenCalledWith('accepted document');
 		expect(document.body.textContent).toContain('1 skipped');
 		expect(document.body.textContent).toContain('overlaps an earlier suggestion');

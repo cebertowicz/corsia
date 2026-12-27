@@ -339,26 +339,26 @@ def either_kind(request, skill):
     return workspace, thread_id, path, user_id
 
 
-async def opened(skill) -> tuple[bool, bool, int]:
-    """What the open says (a version in the latest state, versions kept at all) and how many the list holds."""
+async def opened(skill) -> tuple[bool, str | None, int]:
+    """What the open says (a version in the latest state, the path versions are kept under) and how many the list holds."""
     _workspace, thread_id, path, _user = skill
     answer = await files.content('test', str(path), thread_id=thread_id)
     listed = await files.document_history('test', str(path), thread_id=thread_id)
-    return answer['history'], answer['records_history'], len(listed['versions'])
+    return answer['history'], answer['history_path'], len(listed['versions'])
 
 
 @pytest.mark.asyncio
 async def test_an_open_tells_a_recorded_file_with_no_version_yet_from_one_never_recorded(either_kind):
     workspace, thread_id, path, user_id = either_kind
     _git([*_IDENTITY, 'commit', '--allow-empty', '-qm', 'start'], cwd=workspace)
-    assert await opened(either_kind) == (False, True, 0)
+    assert await opened(either_kind) == (False, str(path), 0)
     await recorded(either_kind, SKILL_BODY + '\nSaved.\n')
     # The list holds the save as soon as the save is answered.
     assert (await opened(either_kind))[2] >= 1
     outside = workspace / '.threads' / thread_id / 'working' / 'draft.md'
     outside.parent.mkdir(parents=True)
     outside.write_text('Draft.\n')
-    assert await opened((workspace, None, outside, user_id)) == (False, False, 0)
+    assert await opened((workspace, None, outside, user_id)) == (False, None, 0)
 
 
 @pytest.mark.asyncio
@@ -369,9 +369,18 @@ async def test_a_file_put_back_outside_corsia_still_lists_its_earlier_versions(e
     _git([*_IDENTITY, 'commit', '-qm', 'removed'], cwd=workspace)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(SKILL_BODY)
-    offered, records, versions = await opened(either_kind)
+    offered, kept_under, versions = await opened(either_kind)
     # The quick look reads the latest state only, so the viewer asks the list, which has them.
-    assert (offered, records) == (False, True) and versions >= 1
+    assert (offered, kept_under) == (False, str(path)) and versions >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_file_opened_through_a_link_says_the_path_its_versions_are_kept_under(either_kind):
+    workspace, thread_id, path, user_id = either_kind
+    link = workspace / 'linked'
+    link.symlink_to(path.parent, target_is_directory=True)
+    # A live document names the same path when a write of it records a version.
+    assert (await opened((workspace, thread_id, link / path.name, user_id)))[1] == str(path)
 
 
 @pytest.mark.asyncio
