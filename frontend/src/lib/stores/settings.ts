@@ -37,8 +37,7 @@ const settingsSnapshotGate = new SettingsSnapshotGate();
 const BASE = '';
 export async function loadSettings(): Promise<void> {
 	const read = settingsSnapshotGate.beginRead();
-	settingsLoading.set(true);
-	settingsLoadError.set(false);
+	settingsLoading.set(true); // an earlier failure stays shown until a read succeeds
 	try {
 		const res = await apiFetch(`${BASE}/api/settings`);
 		if (!res.ok) throw new Error(`settings read failed (${res.status})`);
@@ -51,7 +50,7 @@ export async function loadSettings(): Promise<void> {
 		});
 		settingsSnapshotGate.showed(read);
 		settingsLoading.set(false);
-		settingsLoadError.set(false); // an earlier read may have failed while this one ran
+		settingsLoadError.set(false);
 	} catch (e) {
 		if (!settingsSnapshotGate.acceptsRead(read)) return;
 		settingsLoading.set(false);

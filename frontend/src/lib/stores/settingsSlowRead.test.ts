@@ -56,6 +56,18 @@ describe('A settings read slower than the 30-second refresh', () => {
 		expect(get(settingsLoading)).toBe(false);
 	});
 
+	it('keeps showing its failure when the next refresh starts', async () => {
+		slowServer(59_000, () => ({ ok: false, status: 503, json: async () => ({}) }));
+		teardown = connectHome();
+
+		await vi.advanceTimersByTimeAsync(59_500);
+		expect(get(settingsLoadError)).toBe(true);
+		await vi.advanceTimersByTimeAsync(1_500);
+
+		expect(get(settingsLoading)).toBe(true);
+		expect(get(settingsLoadError)).toBe(true);
+	});
+
 	it('shows the settings when it answers', async () => {
 		slowServer(35_000, () => ({ ok: true, status: 200, json: async () => ({ usage_sharing: true }) }));
 		teardown = connectHome();
