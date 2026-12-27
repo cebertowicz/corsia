@@ -25,13 +25,21 @@ _SENSITIVE_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _TEXT_ASSIGNMENT_KEY = _CREDENTIAL_KEY
+# The next label, with its own value after it, so the label before it has none. An opening bracket,
+# or one that names a group, may come first, as in JSON. A value can end in "=", so an "=" written
+# straight after the word makes it a label only when a quoted value follows.
+_LABEL_NAME = (
+    r"(?:[{\[(]\s*(?:\\?[\"']?[\w.-]+\\?[\"']?\s*:\s*)?)*"
+    rf"\\?[\"']?{_TEXT_ASSIGNMENT_KEY}\\?[\"']?"
+)
+_NEXT_LABEL = rf"{_LABEL_NAME}(?:(?:\s*:|\s+=)(?=\s|\\?[\"'])|=(?=[^\S\r\n]*\\?[\"']))"
 # A quote may be escaped (\") when the text is itself JSON-encoded, such as a tool call's arguments.
 _ASSIGNMENT_RE = re.compile(
     rf"(?P<prefix>(?<![A-Za-z0-9_-])"
     rf"(?:(?P<key_quote>\\?[\"']){_TEXT_ASSIGNMENT_KEY}(?P=key_quote)"
     rf"|{_TEXT_ASSIGNMENT_KEY})\s*[:=]\s*)"
     r"(?:(?P<quote>\\?[\"'])(?P<quoted>.*?)(?P=quote)"
-    r"|(?P<bare>[^\s,;&}\]]+))",
+    rf"|(?!{_NEXT_LABEL})(?P<bare>(?:{_LABEL_NAME}=[^\S\r\n]+(?!{_NEXT_LABEL}))?[^\s,;&}}\]]+))",
     re.IGNORECASE,
 )
 _COOKIE_ASSIGNMENT_RE = re.compile(
@@ -47,11 +55,13 @@ _TOKEN_SCHEME = r"token\s+(?=[A-Za-z0-9_.-]{20,})"
 _AUTH_SCHEME_RE = re.compile(
     r"(?P<prefix>\b(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
     rf"(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
+    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]\\]+)",
     re.IGNORECASE,
 )
 _AUTH_SPACE_SCHEME_RE = re.compile(
     rf"(?P<prefix>\bauthorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
+    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
@@ -63,6 +73,7 @@ _NETRC_PASSWORD_RE = re.compile(
 )
 _OAUTH_TOKEN_RE = re.compile(
     r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
+    rf"(?!{_NEXT_LABEL})"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
