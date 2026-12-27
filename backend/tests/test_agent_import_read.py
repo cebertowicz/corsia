@@ -112,6 +112,7 @@ def test_a_fresh_claude_code_sign_in_is_not_found_until_the_person_has_made_some
 
 def test_synced_manifest_detects_personal_skills_without_exposing_them(tmp_path, monkeypatch):
     from onboarding import agent_import_skills
+    from onboarding.agent_import_synced import synced_personal_count
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -135,7 +136,7 @@ def test_synced_manifest_detects_personal_skills_without_exposing_them(tmp_path,
             return original_read_text(path, *args, **kwargs)
         patch.setattr(Path, "read_text", manifest_only)
         assert reader.found_tools(roots) == ["claude-code"]
-        assert agent_import_skills.synced_personal_count(roots.claude) == 1
+        assert synced_personal_count(roots.claude) == 1
     offers = agent_import_skills.skill_offers(roots, ["claude-code"], tmp_path / "workspace")
     assert [(row["name"], row["state"]) for row in offers] == [("mine", "new")]
 

@@ -8,6 +8,7 @@ another plan) would leave them stale until a reconnect.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -95,6 +96,20 @@ def test_a_caller_that_delivers_its_own_nudge_collects_the_ids_instead(isolated_
     assert touched == [plan.id]
     assert sent.scheduled == []
     assert sent.flush() == []
+
+
+def test_work_started_inside_a_collecting_block_still_nudges_after_it(isolated_db, sent):
+    """A task takes a copy of the context it starts in, and its jobs run in copies of that one."""
+    db = get_db()
+    _owner, plan = _plan(db)
+    sent.flush()
+
+    with notifications.collect_touched() as touched:
+        started_inside = contextvars.copy_context()
+    started_inside.run(_add_step, db, plan.id)
+
+    assert touched == []
+    assert sent.flush() == [("steve", [plan.id])]
 
 
 def test_a_watch_deadline_passing_nudges_its_plan(isolated_db, sent):

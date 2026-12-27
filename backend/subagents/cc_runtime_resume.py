@@ -8,8 +8,9 @@ from typing import Any
 from core.checkpoint_wait import CheckpointWaitScope
 from core.turn_core import TurnIdentity
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 from llm.resolution import ExecutionTarget
+from subagents.cc_context_reconstruction import install_cc_prepared_transcript
 from subagents.cc_startup_context import (
     build_cc_startup_context,
     record_cc_startup_context,
@@ -93,6 +94,12 @@ async def _start_with_db(
             else turn_id
         ),
     )
+    if context.reconstructed_transcript is not None:
+        # The transcript and its history.jsonl entry are file work: off the loop,
+        # and on disk before the seed record names them.
+        await run_off_db(
+            install_cc_prepared_transcript, prepared_context.rendered.payload.transcript,
+        )
     # The seed facts are durable writes: they run on the DB pool, not the loop.
     seed_file, artifacts = await run_in_db(
         record_cc_startup_context, thread_id, context, db=None,

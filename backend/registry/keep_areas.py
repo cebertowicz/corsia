@@ -7,7 +7,7 @@ import logging
 import os
 import sqlite3
 
-from core.project_context import project_row_folder
+from core.project_context import project_row_folder, project_slug
 from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
@@ -15,6 +15,7 @@ from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo
 from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
+from registry.keep_walk import EntryFacts, entry_facts, in_linked_copy
 from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
@@ -68,37 +69,79 @@ def entry_ancestors(root: Path, entry: Path) -> frozenset[str]:
         current = current.parent
 
 
-def _repo_inventory(db, workspace: Path, policies=None) -> list[Path]:
-    """Read every registered repository and all its Git admin-recorded worktrees."""
+def _repo_inventory(db, workspace: Path, policies=None) -> tuple[list[Path], dict[Path, Exception]]:
+    """Every registered repository with the working copies it lists, and why any couldn't list them all.
+
+    A registration outlives its folder: a checkout can be deleted, or be on a disk that isn't
+    connected. Such a repository says nothing about any other, so it never fails the inventory.
+    Its own path is protected all the same. Its copies are told by their own files instead
+    (``WorkAreas.may_be_unlisted_copy``).
+    """
     protected: list[Path] = []
+    unlisted: dict[Path, Exception] = {}
     # Fail closed on malformed or orphaned registrations in the same inventory read.
     if policies is None:
         policies = list_registered_repo_policies(workspace=workspace, db=db, strict=True)
     for policy in policies:
         repo = policy.path.resolve(strict=False)
         protected.append(repo)
-        git = repo / ".git"
-        if not git.is_dir():
-            raise OSError(f"repository metadata is not a directory: {git}")
-        administrative = git / "worktrees"
         try:
-            administrative.stat()
-        except FileNotFoundError:
-            continue
-        for directory in administrative.iterdir():
-            gitdir = directory / "gitdir"
-            if not gitdir.is_file():
-                raise OSError(f"worktree registration cannot be read: {gitdir}")
-            target = Path(gitdir.read_text(encoding="utf-8").strip())
-            if not target.is_absolute() or target.name != ".git":
-                raise ValueError(f"invalid worktree registration: {gitdir}")
-            protected.append(target.parent.resolve(strict=False))
-    return protected
+            for record in _copy_records(repo / ".git"):
+                try:
+                    protected.append(_recorded_copy(record / "gitdir"))
+                except (OSError, ValueError) as error:  # The records beside it still count.
+                    unlisted[repo] = error
+        except OSError as error:
+            unlisted[repo] = error
+    return protected, unlisted
+
+
+def _copy_records(git: Path) -> list[Path]:
+    """The folders in which a repository's Git folder records its linked working copies."""
+    if not git.is_dir():
+        raise OSError(f"repository metadata is not a directory: {git}")
+    try:
+        return list((git / "worktrees").iterdir())
+    except FileNotFoundError:
+        return []
+
+
+def _recorded_copy(gitdir: Path) -> Path:
+    """The working copy one record names."""
+    if not gitdir.is_file():
+        raise OSError(f"worktree registration cannot be read: {gitdir}")
+    target = Path(gitdir.read_text(encoding="utf-8").strip())
+    if not target.is_absolute() or target.name != ".git":
+        raise ValueError(f"invalid worktree registration: {gitdir}")
+    return target.parent.resolve(strict=False)
 
 
 def project_scope_rows(db) -> list:
     """Inputs to the work-area project fence, without consulting the filesystem."""
     return db.execute("SELECT id,name,path FROM projects ORDER BY rowid").fetchall()
+
+
+def _has_no_folder(workspace: Path, row) -> bool:
+    """Whether a project row names no folder and nothing stands where its folder would be.
+
+    True also when the name gives no usable folder name, or the folder has another name.
+    The cleanups find folders through the same resolver, so they don't reach such a
+    project. One renamed since they listed its folder is answered by ``covers_place``:
+    the listed paths are in no scope, so nothing there may be removed.
+
+    A stored path that does not resolve, or a link or file in the folder's place, is not
+    that: files may be there that cannot be placed. A place that cannot be read raises.
+    """
+    if row["path"]:
+        return False
+    slug = project_slug(row["name"])
+    if slug is None:
+        return True
+    try:
+        (workspace / "projects" / slug).lstat()
+    except FileNotFoundError:
+        return True
+    return False
 
 
 def person_owned_paths(db) -> list[str]:
@@ -122,6 +165,12 @@ class WorkAreas:
         self.scopes: list[Path] = [self.workspace]
         self.project_rows: list = []
         self.repos: list[Path] = []
+        #: Registered repositories whose working copies couldn't all be listed, and why. While there
+        #: is one, ``repos`` isn't complete: ask ``may_be_unlisted_copy`` before taking a path not in
+        #: it for no repository's.
+        self.unlisted: dict[Path, Exception] = {}
+        self._told_unlisted = False
+        self._copy_tops: dict[Path, bool] = {}
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
         try:
@@ -129,11 +178,13 @@ class WorkAreas:
             for row in self.project_rows:  # Keep the roots that resolved before a failure.
                 scope = project_row_folder(self.workspace, row)
                 if scope is None:
+                    if _has_no_folder(self.workspace, row):
+                        continue
                     raise ValueError("project root is unavailable")
                 self.scopes.append(scope.resolve(strict=False))
             if policy_invalid:
                 raise RepoPolicyQueryError("repository policy is malformed")
-            self.repos = _repo_inventory(db, self.workspace, policies)
+            self.repos, self.unlisted = _repo_inventory(db, self.workspace, policies)
             # Two lookups per entry in place of a test against every repository:
             # that test took 17 microseconds a pair, 11 s for 2,000 entries against
             # 300 working copies (measured for cebertowicz/corsia#4264).
@@ -150,6 +201,27 @@ class WorkAreas:
         """Whether a registered repository or working copy is this entry, holds it or is inside it."""
         return (entry in self._repos or entry in self._above_repos
                 or any(parent in self._repos for parent in entry.parents))
+
+    def may_be_unlisted_copy(self, path: Path, facts: EntryFacts | None = None) -> bool:
+        """Whether ``path`` is, holds or sits inside what may be a working copy of a repository in ``unlisted``.
+
+        False, with nothing read, while every repository listed its copies. A link may lead to one,
+        and is never followed to find out. ``facts`` is what the caller walked; without it ``path``
+        is walked here. An I/O error propagates: the question stays open.
+
+        The first ask logs which repositories, and why, so no reader holds an entry without a trace.
+        """
+        if not self.unlisted:
+            return False
+        if not self._told_unlisted:
+            self._told_unlisted = True
+            log.warning(
+                'cleanup leaves every linked working copy: %d registered repositories could not list theirs: %s',
+                len(self.unlisted), '; '.join(f'{repo} ({error!r})' for repo, error in self.unlisted.items()),
+            )
+        if path.is_symlink() or in_linked_copy(path.parent.resolve(strict=False) / path.name, self._copy_tops):
+            return True
+        return (facts or entry_facts(path)).linked_copy is not False
 
     def _entry(self, path: Path, *, platform: bool = False) -> tuple[Path, Path] | None:
         """The work-area root and entry holding ``path``; None when cleanup cannot reach it.
@@ -270,6 +342,11 @@ class WorkAreas:
             if len(parts) == 3 and parts[0] == '.threads' and parts[2] == 'working':
                 return True
         return False
+
+    def covers_place(self, path: Path, index: EntryIndex) -> bool:
+        """Whether a scope read here holds the place ``path`` sits, wherever a link there points."""
+        place = resolve_with_memo(path.parent, index.memo) / path.name
+        return self._entry(place, platform=True) is not None
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))

@@ -27,6 +27,7 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_live_feed
 from subagents import codex_turn_spawn
 from subagents import codex_runtime_retire
 from subagents import codex_live_fence
@@ -115,7 +116,7 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
         old_session,
     )
     successor_session = _FenceSession("successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-successor",
         session=successor_session,
         parent_thread_id=None,
@@ -457,7 +458,7 @@ async def test_stop_waits_for_pending_transition_then_preempts_exact_live(
     identity = _admit_active_turn(thread_id, turn_id=turn_id)
     session = _EmergencyStopSession(thread_id)
     session.request_idle.set()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=session.codex_thread_id,
         session=session,
         parent_thread_id=None,
@@ -532,7 +533,7 @@ async def test_stop_joins_accepted_delivery_tail_before_terminal(
             return ()
 
     monkeypatch.setattr(processes, "PROCESS_OWNER", _ProcessOwner())
-    codex_runtime._arm_delivery_event_barrier(live)
+    codex_live_feed._arm_delivery_event_barrier(live)
     live.delivery_event_gate.set()
     previous_tail = asyncio.create_task(held_tail())
     await tail_started.wait()
@@ -600,7 +601,7 @@ async def test_stale_stop_cannot_touch_successor(isolated_db) -> None:
         turn_id="turn-successor",
     )
     successor_session = _EmergencyStopSession("successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id=successor_session.codex_thread_id,
         session=successor_session,
         parent_thread_id=None,
@@ -707,7 +708,7 @@ async def test_stale_generation_fails_closed_before_provider_terminal(isolated_d
     while "wait_request" not in session.calls and not task.done():
         await asyncio.sleep(0)
     assert task.done() is False
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id=live.codex_thread_id,
         session=session,
         parent_thread_id=None,
@@ -1515,7 +1516,7 @@ async def test_ambiguous_bookkeeping_failure_does_not_mask_cancellation():
         raise RuntimeError("tail write failed")
 
     with pytest.raises(asyncio.CancelledError, match="caller cancelled"):
-        await codex_runtime._causal_app_server_request(
+        await codex_live_feed._causal_app_server_request(
             cancelled_after_write,
             on_ambiguous=fail_bookkeeping,
         )
@@ -1638,11 +1639,11 @@ async def test_shutdown_raises_when_successor_appears_after_live_snapshot(
     original = _Session()
     _active_live(thread_id, original, pending_tool=False)
     successor_session = _Session()
-    successor: codex_runtime._LiveCodex | None = None
+    successor: codex_runtime_state._LiveCodex | None = None
 
     def insert_successor(*_args, **_kwargs) -> None:
         nonlocal successor
-        successor = codex_runtime._LiveCodex(
+        successor = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-successor",
             session=successor_session,
             parent_thread_id=None,
@@ -1689,7 +1690,7 @@ async def test_shutdown_snapshot_never_terminates_later_successor(
     original_second = _Session("second-original")
     _active_live("codex-snapshot-second", original_second, pending_tool=False)
     successor_session = _Session("second-successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-second-successor",
         session=successor_session,
         parent_thread_id=None,
@@ -1802,7 +1803,7 @@ async def test_same_turn_steer_does_not_revoke_dynamic_admission(isolated_db):
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
 
-    assert await codex_runtime._feed_live(
+    assert await codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -1833,7 +1834,7 @@ async def test_steer_cancel_before_write_is_unaccepted(isolated_db):
     live = _active_live(thread_id, session, pending_tool=False)
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
-    task = asyncio.create_task(codex_runtime._feed_live(
+    task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -1879,7 +1880,7 @@ async def test_steer_post_write_failure_is_ambiguous_and_quarantined(
     live = _active_live(thread_id, session, pending_tool=False)
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
-    task = asyncio.create_task(codex_runtime._feed_live(
+    task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -1989,7 +1990,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
     monkeypatch.setattr(
         session, "wait_dynamic_tool_requests_idle", observe_dynamic_tool_fence,
     )
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,
@@ -2043,7 +2044,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
     await asyncio.wait_for(
         started.wait(), timeout=_TEST_HANG_TIMEOUT_S,
     )
-    steer_task = asyncio.create_task(codex_runtime._feed_live(
+    steer_task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "input B",
         successor_turn_id="turn-B",

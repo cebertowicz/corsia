@@ -5,13 +5,12 @@ import json
 import logging
 import os
 import shutil
-import stat
 import tempfile
 import time
 from pathlib import Path
 
 from host_access import browser_cli, browser_executables, browser_identity as identity, browser_launch
-from host_access.browser_copy_sweep import lock_folder, share_folder
+from host_access.browser_copy_sweep import clear_abandoned, share_folder
 
 logger = logging.getLogger(__name__)
 _ATTEMPT_PREFIX = "chrome-home-"
@@ -73,34 +72,7 @@ def sweep_abandoned() -> int:
     Each download shares a lock on the folder they are all made in, and its installer inherits it. So the
     exclusive lock is free only once no backend is downloading and no installer that outlived one is writing.
     """
-    root = browser_launch.profile_root() / "runtime"
-    try:
-        if not stat.S_ISDIR(root.lstat().st_mode) or not shutil.rmtree.avoids_symlink_attacks:
-            return 0
-        lock = lock_folder(root, exclusive=True, nonblocking=True)
-    except FileNotFoundError:
-        return 0  # No agent has used the browser on this install.
-    except BlockingIOError:
-        logger.info("abandoned Chrome download sweep skipped: a download is still running")
-        return 0
-    except (OSError, ValueError):
-        logger.warning("abandoned Chrome download sweep could not lock the browser folder")
-        return 0
-    removed = 0
-    try:
-        for home in root.glob(_ATTEMPT_PREFIX + "*"):
-            if home.is_symlink():
-                continue
-            try:
-                shutil.rmtree(home)
-                removed += 1
-            except OSError as exc:
-                logger.warning("abandoned Chrome download not removed: %s", type(exc).__name__)
-    finally:
-        os.close(lock)
-    if removed:
-        logger.info("abandoned Chrome downloads removed: %d", removed)
-    return removed
+    return clear_abandoned(browser_launch.profile_root() / "runtime", _ATTEMPT_PREFIX + "*", "Chrome download")
 
 
 async def install(native: str, socket_dir: Path) -> str:

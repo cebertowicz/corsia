@@ -107,6 +107,7 @@ def _site():
     pages["/top.html"] = (f'<!doctype html><title>Shop</title><iframe id=f src="{frame}/signin.html" style="border:0;'
                           'width:400px;height:300px"></iframe><script>addEventListener("message", () => {'
                           ' location.href = "/welcome.html"; })</script>')
+    pages["/own.html"] = pages["/top.html"].replace(frame, top)  # the same page around a frame of its own site
     try:
         yield top, frame, posts
     finally:

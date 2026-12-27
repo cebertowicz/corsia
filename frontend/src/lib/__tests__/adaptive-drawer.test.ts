@@ -83,6 +83,18 @@ describe("AdaptiveDrawer", () => {
     expect(host.querySelector(".drawer-body")?.classList.contains("fill")).toBe(true);
   });
 
+  it("makes its text a Tab stop, named as the drawer is, once it holds more than it shows", async () => {
+    component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
+    await settle();
+    const body = host.querySelector(".drawer-body") as HTMLElement;
+    expect(body.hasAttribute("tabindex")).toBe(false);
+    Object.defineProperties(body, { scrollHeight: { value: 1400 }, clientHeight: { value: 600 } });
+    host.querySelector(".drawer-done")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(body.tabIndex).toBe(0);
+    expect(body.getAttribute("role")).toBe("region");
+    expect(body.getAttribute("aria-label")).toBe("Focused action");
+  });
+
   it("sits on the visible part of the screen only when asked to follow the keyboard", async () => {
     component = mount(AdaptiveDrawerHarness, { target: host, props: { onClose: vi.fn() } });
     await settle();

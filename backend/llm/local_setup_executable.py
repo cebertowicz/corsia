@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from infra.https_context import curl_settings
 from llm import managed_omlx_binary as managed
 from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
@@ -97,7 +98,7 @@ def legacy_omlx_settings_file() -> Path:
 
 def run_command(command: list[str]) -> None:
     """Run an installer command, streaming only when the CLI owns the terminal."""
-    env = {**os.environ, **_COMMAND_ENV}
+    env = {**os.environ, **curl_settings(), **_COMMAND_ENV}
     if STREAM_COMMAND_OUTPUT:
         STREAMING.set()
         try:

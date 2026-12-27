@@ -42,34 +42,27 @@ async def page_frames(page: browser_cdp_frames.Page) -> list[Frame]:
     there, so a caller skips it in that session and reaches it in its own.
     """
     frames: list[Frame] = []
+    shows = browser_shown.Shown()
     for document, (session, shown) in (await documents(page)).items():
-        frames.extend(await session_frames(session, top=document is None, shown=shown))
+        frames.extend(await session_frames(session, shows, top=document is None, shown=shown))
     return frames
 
 
-async def session_frames(session: browser_cdp_frames.Session, *, top: bool, shown: bool) -> list[Frame]:
-    """The frames in one session's frame tree, its own document first. A frame inside it shows while its frame
-    element and each one above it passes the shown test."""
+async def session_frames(session: browser_cdp_frames.Session, shows: browser_shown.Shown, *,
+                         top: bool, shown: bool) -> list[Frame]:
+    """The frames in one session's frame tree, its own document first. A frame inside it shows while the document does
+    (`shown`) and every frame element between them passes the shown test (`shows`)."""
     tree = (await session.call("Page.getFrameTree")).get("frameTree") or {}
     found: list[Frame] = []
-    pending: list[tuple[dict, bool, bool]] = [(tree, True, shown)]
+    pending: list[tuple[dict, bool]] = [(tree, True)]
     while pending:
-        node, root, chain = pending.pop(0)
+        node, root = pending.pop(0)
         frame = node.get("frame") or {}
         if not isinstance(frame.get("id"), str):
             continue
-        if not root and chain:
-            chain = await _owner_shows(session, frame["id"])
-        found.append(Frame(session, frame["id"], str(frame.get("securityOrigin") or ""), top and root, chain))
+        found.append(Frame(session, frame["id"], str(frame.get("securityOrigin") or ""), top and root,
+                           shown and (root or await shows.around(session, frame["id"]))))
         if len(found) > browser_cdp_frames.FRAME_LIMIT:
             raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
-        pending.extend((child, False, chain) for child in node.get("childFrames") or [] if isinstance(child, dict))
+        pending.extend((child, False) for child in node.get("childFrames") or [] if isinstance(child, dict))
     return found
-
-
-async def _owner_shows(session: browser_cdp_frames.Session, frame_id: str) -> bool:
-    try:
-        owner = (await session.call("DOM.getFrameOwner", frameId=frame_id)).get("backendNodeId")
-    except BrowserSessionError:
-        return False
-    return isinstance(owner, int) and await browser_shown.shown(session, owner)

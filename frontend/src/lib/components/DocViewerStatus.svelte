@@ -86,7 +86,8 @@
 	 * with no reason text named by its asker rather than leaving an empty leg, and comments waiting for your decision
 	 * while Details is closed, where its Dismiss all row is not yet on screen. The amber count is this list's length,
 	 * so the number and the name can't drift apart. */
-	let panelOpen = $state(false);
+	let panelOpen = $state(false), historyAtOpen = $state(false);
+	const historyShown = $derived(historyAvailable && (historyAtOpen || !paneHere)); // Found with Details open, it would push Show panel from under a finger: there it waits for the next opening.
 	const taskStep = $derived(commentTaskBar?.read?.comment_task ?? null);
 	const needsUp = $derived(detailsNeedsUp(
 		{ overdue: !!freshnessPresentation?.overdue, hiddenAsk: !!ask && !ask.onCard, hiddenTask: !!taskStep && !panelOpen },
@@ -244,7 +245,7 @@
 	</button>
 	<!-- Details: a vertical ⋮ (the app bar's More mark turned upright), with an amber count beside it when something behind it needs you. -->
 	<button type="button" class="bar-details" data-document-details bind:this={detailsEntry} aria-expanded={panelOpen} aria-controls={panelId}
-		aria-label={`Document details${needsUp.length ? ` · ${needsUp.join(' · ')}` : ''}`} title="Document details" onpointerdown={(event) => { if (touchReading) event.preventDefault(); }} onmousedown={(event) => { if (touchReading) event.preventDefault(); }} onclick={() => panelOpen = !panelOpen}>
+		aria-label={`Document details${needsUp.length ? ` · ${needsUp.join(' · ')}` : ''}`} title="Document details" onpointerdown={(event) => { if (touchReading) event.preventDefault(); }} onmousedown={(event) => { if (touchReading) event.preventDefault(); }} onclick={() => { historyAtOpen = historyAvailable; panelOpen = !panelOpen; }}>
 		{#if needsCount}<span class="bar-needs" aria-hidden="true">{needsCount}</span>{/if}
 		<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="12" cy="19" r="1.4" /></svg>
 	</button>
@@ -279,11 +280,11 @@
 		</div>
 		{#if ownership && artifactId}<div class="p-section p-owner" class:held={headerStandIn} data-ownership-row>{#key artifactId}<DocOwnerControl {artifactId} {ownership} inert={headerStandIn} onChange={onOwnershipChanged ?? (() => {})} />{/key}</div>
 		{:else if freshness}<div class="p-section"><div class="p-row">Owner: {freshness.owner_name}</div></div>{/if}
-		{#if artifactId || (historyAvailable && onOpenHistory)}<div class="p-section">
+		{#if artifactId || (historyShown && onOpenHistory)}<div class="p-section">
 			<span class="p-label-row">Review</span>
 			{#if artifactId}<span class="p-row p-review"><DocReviewControls {artifactId} {viewingThreadId} targetKey={reviewTargetKey ?? targetInstanceId} restoreTo={() => detailsEntry} /></span>{/if}
 			{#if commentTaskBar && taskStep}<div class="p-row"><CommentTaskDismiss bar={commentTaskBar} menu /></div>{/if}
-			{#if historyAvailable && onOpenHistory}<button type="button" class="p-row history-tool press-tint" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
+			{#if historyShown && onOpenHistory}<button type="button" class="p-row history-tool press-tint" aria-expanded={historyOpen} onclick={() => closeThen(onOpenHistory)}>History</button>{/if}
 		</div>{/if}
 		{#if paneHere}<div class="p-section"><button type="button" class="p-row press-tint" onclick={() => closeThen(() => paneOpen.set(true))}>Show panel</button></div>{/if}
 	</div>

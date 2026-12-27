@@ -136,10 +136,12 @@ def test_activate_atomically_opens_the_only_executor_selection(db):
 
 def test_concurrent_activation_serializes_one_slot_and_other_executors_progress(tmp_path):
     path = tmp_path / "plans.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
     setup = sqlite3.connect(path)
     setup.row_factory = sqlite3.Row
     setup.execute("PRAGMA foreign_keys=ON")
-    setup.executescript(SCHEMA_SQL)
     for thread_id in ("owner", "worker"):
         setup.execute(
             "INSERT INTO threads (id,user_id,created_at,updated_at) "

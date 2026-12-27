@@ -7,6 +7,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from infra.https_context import client_context
+
 # The largest pinned archive is far below this cap; the cap bounds a compromised or
 # malformed response before it can hold the connected-app lifecycle lock indefinitely.
 _MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
@@ -51,7 +53,7 @@ def download(url: str, destination: Path, should_stop: Callable[[], bool] | None
     received = 0
     with destination.open("xb") as output:
         try:
-            response = urllib.request.urlopen(url, timeout=30)
+            response = urllib.request.urlopen(url, timeout=30, context=client_context())
         except OSError as exc:  # URLError, HTTPError and timeouts are all OSError
             raise _network_failure(exc) from exc
         with response:

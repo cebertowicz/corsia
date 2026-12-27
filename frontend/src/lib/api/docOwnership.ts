@@ -4,8 +4,6 @@ export interface DocOwnership {
 	owner: { kind: 'agent' | 'person' | 'none'; id: string | null; name: string | null; /** The word every person-facing surface shows for this owner. */ label: string; recorded_viewer?: boolean };
 	supervisor: { id: string; name: string; source: string; status: string } | null;
 	can_act: boolean;
-	multi_person: boolean;
-	multi_person_refusal: string | null;
 	/** Where the picker's agents come from; null when the server couldn't resolve the document's scope. */
 	scope: 'project' | 'workspace' | null;
 	choices: { id: string; name: string; status: string; responsibility: string }[];

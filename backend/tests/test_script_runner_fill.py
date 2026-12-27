@@ -25,11 +25,26 @@ from tests.test_event_rules_run_script import (  # noqa: F401 - the fixtures and
 
 
 def _drive_once() -> int:
-    """One sweep's script phase, with the runs it started settled; how many it started."""
+    """One sweep's script phase, with the runs it started settled; how many it started.
+
+    The runs are held until the pass returns: one that ended between two of the pass's claims
+    would free its slot, and the later claim would rightly fill it.
+    """
+    process = script_runner.run_script  # the fake sandbox
 
     async def go():
-        started = await script_runner.drive(datetime.now(timezone.utc).isoformat())
-        await asyncio.gather(*script_runner._in_flight.values())
+        passed = asyncio.Event()
+
+        async def held(*args, **kwargs):
+            result = await process(*args, **kwargs)
+            await passed.wait()
+            return result
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(script_runner, "run_script", held)
+            started = await script_runner.drive(datetime.now(timezone.utc).isoformat())
+            passed.set()
+            await asyncio.gather(*script_runner._in_flight.values())
         return started
 
     return asyncio.run(go())
@@ -66,13 +81,27 @@ def test_two_queued_runs_of_one_script_do_not_leave_the_other_slot_empty(runs, m
 
     assert _drive_once() == script_runner.SCRIPT_RUN_CAP == 2
     passes = [set(_codes(runs))]  # runs one pass starts run together, so they call in no set order
-    assert passes == [{"a1", "b1"}]  # a2 waits for a1; the slot it can't take goes to b.sh
-    assert limits == [2, 1]  # the second read asks only for the slot still free
+    assert passes == [{"a1", "b1"}]  # a2 waits for a1; the other slot goes to b.sh
+    assert limits == [2]  # one read returns each rule's oldest run, so it fills both slots
     assert [outcome for outcome, _reason in _outcomes(first["id"])] == ["ran", "queued", "queued"]
 
     while _drive_once():
         passes.append(set(_codes(runs)) - set().union(*passes))
     assert passes == [{"a1", "b1"}, {"a2", "b2"}, {"a3"}]  # each script's own runs, oldest first
+
+
+def test_two_rules_of_one_script_do_not_leave_the_other_slot_empty(runs, monkeypatch):
+    shared = _script(runs, "a.sh")
+    _rule(shared)
+    _rule(shared)
+    _rule(_script(runs, "b.sh"), "two")
+    _emit(code="a1")  # one event, two rules of a.sh: the two oldest heads
+    _emit("qa.two", "b1")
+    limits = _read_limits(monkeypatch)
+
+    assert _drive_once() == 2
+    assert sorted(_codes(runs)) == ["a1", "b1"]
+    assert limits == [2, 1]  # the second read asks only for the slot still free
 
 
 def test_a_script_that_cannot_be_claimed_ends_the_pass(runs, monkeypatch):
@@ -83,7 +112,7 @@ def test_a_script_that_cannot_be_claimed_ends_the_pass(runs, monkeypatch):
     limits = _read_limits(monkeypatch)
 
     assert _drive_once() == 0
-    assert limits == [2, 2]  # one read per slot at most, never a loop on the same rows
+    assert limits == [2]  # a read that changes nothing ends the pass
     assert runs["calls"] == []
 
 
@@ -170,7 +199,7 @@ def test_a_step_run_queued_while_both_slots_are_busy_takes_the_next_one_that_fre
     process = script_runner.run_script  # the fake sandbox, held open here until released
 
     async def go():
-        gates = {name: asyncio.Event() for name in ("a.sh", "b.sh")}
+        gates = {name: asyncio.Event() for name in ("a.sh", "b.sh", "check.py")}
         reached = asyncio.Queue()
 
         async def held(thread_id, project_id, path, **kwargs):
@@ -200,6 +229,7 @@ def test_a_step_run_queued_while_both_slots_are_busy_takes_the_next_one_that_fre
             assert _started(runs)[2:] == ["check.py"]  # not a2, which was queued first
 
             gates["b.sh"].set()
+            gates["check.py"].set()  # held until here: ending inside the pass above would free a slot for a2
             while True:
                 await asyncio.gather(*script_runner._in_flight.values())
                 if not await drive():

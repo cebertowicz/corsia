@@ -8,7 +8,6 @@ settings table or the process environment. Every value here is synthetic.
 
 from __future__ import annotations
 
-import logging
 import os
 
 import pytest
@@ -21,6 +20,7 @@ from infra import key_store, key_store_providers
 from infra.database import get_db
 from infra.settings import get_setting
 from key_store_fixtures import fail_the_commit_after_a_key_write, values_after_a_sweep
+from service_log_fixtures import service_log  # noqa: F401
 
 VALUE = "provider-route-value-0123456789"
 SESSION = "provider-session-token-01"
@@ -50,8 +50,9 @@ def _header(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_a_session_sets_lists_and_clears_a_key_without_touching_settings_or_environment(client, caplog):
-    caplog.set_level(logging.INFO, logger="corsia.key_audit")
+def test_a_session_sets_lists_and_clears_a_key_without_touching_settings_or_environment(
+    client, service_log,  # noqa: F811
+):
     put = client.put("/api/settings/providers/anthropic", json={"api_key": VALUE}, headers=_header(SESSION))
     assert put.status_code == 200
     assert put.json()["has_key"] is True
@@ -73,12 +74,12 @@ def test_a_session_sets_lists_and_clears_a_key_without_touching_settings_or_envi
     row = get_db().execute("SELECT 1 FROM key_store_entries WHERE name = 'provider-anthropic'").fetchone()
     assert row is None
 
-    audit = [record.getMessage() for record in caplog.records if record.name == "corsia.key_audit"]
+    audit = [line for line in service_log if line.startswith("key ")]
     assert audit == [
-        "key write: kind=provider name=anthropic token_kind=session",
-        "key clear: kind=provider name=anthropic token_kind=session",
+        "key write: kind=provider name='anthropic' token_kind=session",
+        "key clear: kind=provider name='anthropic' token_kind=session",
     ]
-    assert all(VALUE not in line for line in audit)
+    assert all(VALUE not in line for line in service_log)
 
 
 def test_the_query_parameter_session_the_frontend_uses_is_a_session(client):
@@ -88,8 +89,7 @@ def test_the_query_parameter_session_the_frontend_uses_is_a_session(client):
 
 
 @pytest.mark.parametrize("token", [API, SERVICE])
-def test_other_tokens_cannot_set_or_clear_a_key(client, token, caplog):
-    caplog.set_level(logging.WARNING, logger="corsia.key_audit")
+def test_other_tokens_cannot_set_or_clear_a_key(client, token, service_log):  # noqa: F811
     client.put("/api/settings/providers/openai", json={"api_key": VALUE}, headers=_header(SESSION))
 
     refused_set = client.put("/api/settings/providers/openai", json={"api_key": "other-value-9999"}, headers=_header(token))
@@ -99,8 +99,8 @@ def test_other_tokens_cannot_set_or_clear_a_key(client, token, caplog):
         assert response.json()["detail"] == PERSON_ONLY
         assert VALUE not in response.text and "other-value-9999" not in response.text
     assert key_store.resolve_provider("openai") == VALUE
-    refused = [record.getMessage() for record in caplog.records if record.name == "corsia.key_audit"]
-    assert len(refused) == 2 and all("refused" in line and "9999" not in line for line in refused)
+    refused = [line for line in service_log if line.startswith("key ") and "refused" in line]
+    assert len(refused) == 2 and all("9999" not in line for line in service_log)
 
 
 def test_a_setting_that_carries_no_key_still_works_for_an_api_token(client):

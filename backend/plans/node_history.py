@@ -9,7 +9,8 @@ That is why the exact-node read used to refuse every archived node. Archive
 promises the row, its events and its links survive; the read could not show
 them. Closing made that gap load-bearing while it archived in the same write;
 a closed node now stays on its plan (#1887), and every archived node is read
-here.
+here. So is a round sent back for changes, with whatever sits beneath it: it is
+history of its task, never a row of the live projection (#3748).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import json
 from typing import Any
 
 from plans import operator_display_state
+from plans.status_time import parse
 
 #: Newest events an exact read returns. Detail is a deliberate additional read,
 #: but a long-lived node's history is still bounded.
@@ -44,18 +46,25 @@ def events(db, node_id: str) -> list[dict[str, Any]]:
 
 
 def retired_detail(db, durable, *, clock: str) -> dict[str, Any]:
-    """Return an archived node exactly: its row, its outcome, and its history.
+    """Return a node no live view holds exactly: its row, outcome, cost and history.
 
-    Any archived node, not only a closed one: every retirement is served the
+    Any such node, not only a closed one: every retirement is served the
     same way, so "archived" is never a special case of itself. The display is
-    derived from the durable state alone, because nothing live remains.
+    derived from the durable state alone, because nothing live remains. The cost
+    is the one a live node's detail carries, under the same names.
     """
-    from plans import intent_creation
+    from plans import intent_creation, node_cost_scoped
 
+    node_id = str(durable["id"])
+    own, rolled, _initiatives, _ledger = node_cost_scoped.project(
+        (node_id,), (node_id,), (), db=db, now=parse(clock),
+    )
     return {
         **dict(durable),
         **intent_creation.detail(db, durable),
         "display": operator_display_state.retired_display(str(durable["state"])),
-        "events": events(db, str(durable["id"])),
+        "node_cost": {"own": own[node_id], "rolled": rolled[node_id]},
+        "execution_time": own[node_id]["execution"],
+        "events": events(db, node_id),
         "as_of": clock,
     }

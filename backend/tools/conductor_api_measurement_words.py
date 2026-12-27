@@ -68,7 +68,25 @@ def where_to_look(withheld: Withheld, answer: dict) -> dict:
 def agent_kpis(withheld: Withheld, answer: dict) -> dict:
     """One agent's KPIs, whose names, formulas and event values that agent wrote."""
     words = withheld.owner("thread", answer["scope"]["agent"])
-    return answer if words is None else {**answer, "kpis": [_kpi_withheld(row, words) for row in answer["kpis"]]}
+    if words is None:
+        return answer
+    # Only the whole form has periods; a row of any other shape keeps nothing not known to be safe.
+    return {**answer, "kpis": [_kpi_withheld(row, words) if "periods" in row else _short_kpi_withheld(row, words)
+                               for row in answer["kpis"]]}
+
+
+def _short_kpi_withheld(row: dict, words: str) -> dict:
+    """One KPI's short form without its agent's words.
+
+    Only numbers, flags, nulls and, inside its two periods, the report's own texts stay. Any other value
+    is replaced whole, a field added later included.
+    """
+    def plain(value: Any, *, own: bool = False) -> Any:
+        return value if value is None or isinstance(value, (int, float)) or (own and isinstance(value, str)) else words
+
+    return {key: {name: plain(item, own=name in _KPI_FACTS) for name, item in value.items()}
+            if key in ("current", "last_complete") and isinstance(value, dict) else plain(value)
+            for key, value in row.items()}
 
 
 def _kpi_withheld(row: dict, words: str) -> dict:

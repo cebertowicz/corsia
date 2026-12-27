@@ -8,8 +8,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from connections.account_receipts import receipt_is_current
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_in_db_unless_owned
 from llm.resolution import ExecutionTarget
 from subagents.cc_destination import prepared_destination_from_context
 from subagents.cc_replay_authority import require_cc_provider_fit
@@ -29,9 +30,9 @@ from subagents.cc_runtime_helpers import (
     native_stale_working_dir,
 )
 from subagents.cc_runtime_lifecycle import close_and_finalize, finalize
-from subagents.cc_runtime_state import Broadcast, _Live
+from subagents.cc_runtime_state import _LIVE, Broadcast, _Live
 from subagents.cc_preempt import replay_pending_exit_before_preempt
-from subagents.vendor_write_admission import session_login_stale
+from subagents.vendor_write_admission import session_receipt
 
 if TYPE_CHECKING:
     from core.context_payload import PreparedContextPayload
@@ -192,52 +193,41 @@ class CCFeedTransition:
         return replacement
 
 
-def _stale_working_dir(transition: CCFeedTransition, live: _Live) -> tuple[bool, str | None]:
-    live_wd = (
-        getattr(live.session, "working_dir", None)
-        if live.session is not None
-        else None
-    )
-    if not (
-        _proc_is_alive(live.session)
-        and isinstance(live_wd, str)
-        and live_wd
-    ):
-        return False, live_wd
-    wd_db = transition.db or get_db()
-    row = wd_db.execute(
-        "SELECT project_id FROM threads WHERE id = ?", (transition.thread_id,)
+def _working_dir_is_stale(thread_id: str, live_wd: str | None, db) -> bool:
+    if not (isinstance(live_wd, str) and live_wd):
+        return False
+    row = db.execute(
+        "SELECT project_id FROM threads WHERE id = ?", (thread_id,)
     ).fetchone()
     project_id = row["project_id"] if row else None
     try:
-        default = _main_working_dir(project_id, wd_db)
+        default = _main_working_dir(project_id, db)
     except CCWorkingDirMissing:
         default = None
-    return native_stale_working_dir(live_wd, default) is not None, live_wd
+    return native_stale_working_dir(live_wd, default) is not None
 
 
-def _stale_login(transition: CCFeedTransition, live: _Live) -> bool:
-    """Whether a live process was admitted on a login that is no longer current.
+def _read_stale_reason(thread_id: str, receipt, live_wd: str | None, owned_db) -> str | None:
+    """Why the database says a live process cannot serve this input, if it does.
 
-    Its frozen receipt can never pass the write check again, so only a replacement
-    launched on the Turn's own login can accept this input.
+    A process admitted on a login that is no longer current can never pass the
+    write check again, so only a replacement launched on the Turn's own login can
+    accept this input. The working directory is read only when the login holds.
     """
-    if not _proc_is_alive(live.session):
-        return False
-    if transition.db is not None:
-        return session_login_stale(live.session, db=transition.db)
-    db = get_db()
+    db = owned_db if owned_db is not None else get_db()
     try:
-        return session_login_stale(live.session, db=db)
+        if receipt is not None and not receipt_is_current(receipt, db=db):
+            return "stale_login"
+        return "stale_working_dir" if _working_dir_is_stale(thread_id, live_wd, db) else None
     finally:
-        db.close()
+        if owned_db is None:
+            db.close()
 
 
-def _replacement_reason(
-    transition: CCFeedTransition, live: _Live
-) -> tuple[str | None, str | None]:
+def _reason_without_read(transition: CCFeedTransition, live: _Live) -> str | None:
+    """Why the handle, as it is now, must be replaced whatever the database says."""
     if live.resume_rejected:
-        return "rejected", None
+        return "rejected"
     desired = transition.target.transport_model
     switching = live.session is not None and desired is not None and (
         live.model != desired
@@ -248,17 +238,30 @@ def _replacement_reason(
         )
     )
     if switching:
-        return "switching", None
+        return "switching"
     if live.provider_context_untrusted:
-        return "untrusted", None
-    if _stale_login(transition, live):
-        return "stale_login", None
-    stale, live_wd = _stale_working_dir(transition, live)
-    if stale:
-        return "stale_working_dir", live_wd
-    if not _proc_is_alive(live.session):
-        return "dead", live_wd
-    return None, live_wd
+        return "untrusted"
+    return None if _proc_is_alive(live.session) else "dead"
+
+
+async def _replacement_reason(
+    transition: CCFeedTransition, live: _Live
+) -> tuple[str | None, str | None]:
+    """Decide on the loop from live state; read the database off it, once, if needed."""
+    live_wd = getattr(live.session, "working_dir", None)
+    reason = _reason_without_read(transition, live)
+    if reason is not None:
+        return reason, live_wd
+    stale_reason = await run_in_db_unless_owned(
+        transition.db, _read_stale_reason,
+        transition.thread_id, session_receipt(live.session), live_wd, transition.db,
+    )
+    # Look again: during the read Stop can abandon this transition, whose handle a
+    # successor may then be using, and an exit can end the process or retire its handle.
+    _LIVE.require_held(transition.thread_id, transition.held_lock)
+    if _LIVE.get(transition.thread_id) is not live:
+        return "rejected" if live.resume_rejected else "dead", live_wd
+    return _reason_without_read(transition, live) or stale_reason, live_wd
 
 
 def _log_replacement(
@@ -311,7 +314,7 @@ async def replace_if_required(
     transition: CCFeedTransition, live: _Live
 ) -> _Live | None:
     """Replace a rejected, switched, untrusted, stale-login, stale-cwd, or dead process."""
-    reason, live_wd = _replacement_reason(transition, live)
+    reason, live_wd = await _replacement_reason(transition, live)
     if reason is None:
         return live
     _log_replacement(transition, live, reason, live_wd)
@@ -320,7 +323,8 @@ async def replace_if_required(
             transition.thread_id, live, transition.bcast, transition.db
         )
     else:
-        retired = finalize(
+        # An exit that retired the handle itself left nothing to retire here.
+        retired = _LIVE.get(transition.thread_id) is None or finalize(
             transition.thread_id, transition.bcast, transition.db
         ) is not None
     if not retired:

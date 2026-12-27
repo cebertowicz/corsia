@@ -67,8 +67,12 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         **TEXT,
         "description": "Owned document with a person step's how-to.",
     },
-    # Runtime validation owns the intent length limit.
-    "intent": {"type": "string"},
+    # ``plans.intent_creation`` owns and enforces the limit; it is stated here
+    # because a caller otherwise learns it only from a refused call (#3929).
+    "intent": {
+        "type": "string",
+        "description": f"At most {public.MAX_INTENT_CHARS} characters.",
+    },
     # Runtime validation owns the 200-character bound; repeating it in each
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},

@@ -1,8 +1,35 @@
 """A refused packaged update releases its lock even when DELETE fails."""
 
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+
+def test_busy_mutex_keeps_update_refusal_sentence(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "scripts/corsia").read_text()
+    fail = "fail() {" + text.split("fail() {", 1)[1].split("\n}", 1)[0] + "\n}"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    script = f'''{fail}
+source "$1"
+lifecycle_log_prefix() {{ :; }}
+acquire_fd_mutex() {{ return 1; }}
+RED=""; NC=""
+_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE=true
+run_with_update_mutex "$2" "Update refused" unused || :
+printf 'saved=%s\\n' "$_corsia_lifecycle_refusal_reason"
+'''
+    result = subprocess.run(
+        ["/bin/bash", "-c", script, "test", str(root / "scripts/corsia.d/git_lock_recovery.sh"), str(checkout)],
+        capture_output=True, text=True, check=True,
+    )
+    sentence = "Update refused: another Update is already preparing this checkout"
+    assert sentence in result.stdout
+    assert f"saved={sentence}" in result.stdout.splitlines()
+    assert "busy" not in result.stdout
 
 
 def test_refusal_releases_update_lock_before_failed_cleanup(tmp_path, monkeypatch):

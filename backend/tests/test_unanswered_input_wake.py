@@ -364,9 +364,10 @@ async def _exit(kind: str, db, *, error: str, identity):
         return live, await cc_runtime_lifecycle.finish_process_exit(
             _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
     from subagents import codex_turn_settlement
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread", session=None, parent_thread_id=None, name="codex")
     live.corsia_turn = identity
     return live, await codex_turn_settlement._finish_process_exit(

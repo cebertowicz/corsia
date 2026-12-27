@@ -270,7 +270,7 @@ def password_for_fill(login_id: object, *, db: sqlite3.Connection | None = None)
 def password_matches(login_id: object, password: object, *, db: sqlite3.Connection | None = None) -> bool:
     """Whether ``password`` is this login's saved password. Answers yes or no and never returns the value.
 
-    For the save offer only, to make no offer when the person signed in with the password already saved.
+    For the save offer only, to make no offer when the person signed in with the password already saved and not out of date.
     A test pins which modules may name it.
     """
     if not isinstance(password, str):

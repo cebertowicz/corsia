@@ -6,7 +6,6 @@ events), so their file declares KPIs and nothing else. A file that declares neit
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
@@ -64,6 +63,11 @@ def test_a_kpi_only_file_over_recorded_events_is_accepted() -> None:
     namespace, items = declared(KPI_ONLY)
     assert namespace == "documents"
     assert [(kind, name) for kind, name, _ in items] == [("kpi", "posts_refused"), ("kpi", "stale_saves")]
+
+
+@pytest.mark.parametrize("events", ["events:", "events: {}"])
+def test_an_empty_events_key_reads_like_no_key(events: str) -> None:
+    assert declared(KPI_ONLY.replace("kpis:\n", f"{events}\nkpis:\n")) == declared(KPI_ONLY)
 
 
 def test_a_file_with_no_events_and_no_kpis_is_refused() -> None:
@@ -173,7 +177,8 @@ def test_a_kpi_only_file_holds_no_namespace() -> None:
     assert [item["status"] for item in again["items"]] == ["unchanged"]
 
 
-def test_a_workflow_file_still_needs_its_events(tmp_path: Path) -> None:
-    """Only a file with no events takes the KPI-only path; a wrong-typed events key keeps its refusal."""
-    text = "schema: corsia.measures/1\nnamespace: documents\nevents: [documents.posted]\nkpis: {}\n"
+@pytest.mark.parametrize("events", ["[documents.posted]", "[]", "''", "0", "false"])
+def test_an_events_key_of_the_wrong_type_is_refused(events: str) -> None:
+    """Only a file with no events takes the KPI-only path, even when its KPIs would pass there."""
+    text = KPI_ONLY.replace("kpis:\n", f"events: {events}\nkpis:\n")
     assert "events must declare at least one event." in refusal(text)

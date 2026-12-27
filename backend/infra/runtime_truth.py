@@ -210,7 +210,7 @@ async def read_runtime_truth(
     ) = await _codex_runtime_truth(thread_id, is_codex, timing)
     addressable = addressability_error is None
 
-    turn_active = active_turn is not None or thread_id in active_turn_thread_ids()
+    turn_active = active_turn is not None or thread_id in await run_read(active_turn_thread_ids)
     if turn_active:
         busy_reason = "active_turn"
     else:

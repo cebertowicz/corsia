@@ -230,14 +230,50 @@ def test_a_run_needs_a_clean_connection(db):  # noqa: F811
     db.rollback()
 
 
-def test_a_repository_list_that_cannot_be_read_stops_the_run(db, workspace, agent):  # noqa: F811
+def test_registrations_that_cannot_be_read_stop_the_run(db, workspace, agent):  # noqa: F811
     entry = make_folder(agent / "working" / "old")
+    _repository(db, workspace, workspace / "repo")
+    db.execute("UPDATE project_repo_policies SET repo_name='.hidden'")
+    db.commit()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.stopped == INVENTORY and report.removed == [] and entry.exists()
+
+
+def test_a_missing_repository_holds_only_linked_working_copies(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.stopped is None and report.removed == [old]
+    assert (copy / "top.txt").exists() and report.unread == []
+
+
+def test_a_night_that_only_holds_linked_copies_says_why(db, workspace, agent, caplog):  # noqa: F811
+    """Nothing else is due, so the shared Keep answer is never asked."""
+    copy = make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
     repo = _repository(db, workspace, workspace / "repo")
     (repo / ".git").rmdir()
 
     report = cleanup.run_cleanup(db, now=WHEN)
 
-    assert report.stopped == INVENTORY and report.removed == [] and entry.exists()
+    assert report.removed == [] and (copy / "top.txt").exists()
+    (line,) = [line for line in caplog.messages if "linked working copy" in line]
+    assert str(repo) in line
+
+
+def test_a_copy_cleanup_will_leave_alone_is_never_announced_as_leaving(db, workspace, agent):  # noqa: F811
+    old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    (_repository(db, workspace, workspace / "repo") / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=newest(old) + 7 * DAY - SECOND)
+
+    assert [path for path, *_ in report.leaving[AGENT]] == [old]
 
 
 @pytest.mark.parametrize("locked", ["a folder inside an entry", "an agent's folder"])

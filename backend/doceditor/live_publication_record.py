@@ -37,6 +37,8 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
+    #: The write saves what people typed in the open page, so ``ranges`` followed each edit as it was made.
+    typed: bool = False
 
     @staticmethod
     def decision_for(path: Path, shared: SharedTarget | None, authority: WriteAuthority | None = None) -> dict:

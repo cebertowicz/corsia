@@ -13,6 +13,7 @@ from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
 from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+from tools.delegation import read_context
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +130,7 @@ class EventRulesTool(Tool):
             "never from event text. An event the run "
             "emits carries the rule, so a rule already in that chain is skipped, not run again; "
             "a run while you are paused is skipped and not replayed. A script runs once at a time, "
-            f"so runs wait their turn; a match while {rule_runs.QUEUE_CAP} of its rule's runs wait "
-            "is skipped. "
+            "so runs wait their turn. "
             "`start_worker` starts one read-only worker on your model running `workflow_id` (a skill "
             "you can read whose corsia.yaml workflow declares a `result`) once per value of the "
             "event's `request_identity_fact`; the worker reads only the event's `staging_path` (in your "
@@ -217,7 +217,7 @@ class EventRulesTool(Tool):
         }
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _context(kwargs)
+        context = await read_context(kwargs, _context)
         if isinstance(context, str):
             return context
         thread_id, actor_row = context

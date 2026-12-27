@@ -27,6 +27,7 @@ ALLOWLIST: dict[str, str] = {
     "desktop/src-tauri/icons/*/*": "desktop bundle icons required by the build",
     "docs/*.png": "documentation screenshots",
     "docs/readme/*.gif": "README demo animations",
+    "docs/readme/*.png": "README screenshots",
     "THIRD-PARTY-NOTICES.md": "licence texts of every bundled package, shipped inside the app",
 }
 
@@ -39,7 +40,12 @@ def _git(*args: str) -> list[str]:
 
 
 def is_allowlisted(path: str, allowlist: dict[str, str]) -> bool:
-    return any(fnmatch.fnmatchcase(path, pattern) for pattern in allowlist)
+    """Match folder by folder, so ``*`` in an entry never reaches into a subfolder."""
+    parts = path.split("/")
+    return any(
+        len(parts) == len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern))
+        for pattern in (entry.split("/") for entry in allowlist)
+    )
 
 
 def find_oversized(
