@@ -115,7 +115,10 @@ async def _wait_for_healthy(
     require_preload: bool = False,
 ) -> str:
     """Return whether oMLX became healthy, its child exited, or the timeout elapsed."""
-    url = health_url(host, port) if require_preload else models_probe_url(lan_base(host, port))
+    if require_preload:
+        url = health_url(host, port)
+    else:
+        url = models_probe_url(lan_base(host, port))
     started = time.monotonic()
     async with httpx.AsyncClient(timeout=2.0) as client:
         while time.monotonic() - started < timeout_s:
@@ -156,12 +159,7 @@ def _failed_boot_result(
         try:
             os.kill(pid, signal.SIGTERM)
         except (OSError, ProcessLookupError) as exc:
-            log.warning(
-                "SIGTERM after failed boot for %s pid=%s: %s",
-                server_id,
-                pid,
-                exc,
-            )
+            log.warning("SIGTERM after failed boot for %s pid=%s: %s", server_id, pid, exc)
     if _process_exited(pid) and _read_pid(server_id) in (None, pid):  # a later start's record isn't this one's
         _clear_pid(server_id)
     # The log tail is for diagnosis, so it goes to the backend log; the person gets a next step.
