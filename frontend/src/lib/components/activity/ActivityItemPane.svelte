@@ -8,6 +8,7 @@
 	import { Button } from '$lib/components/ui';
 	import { keepInView } from '$lib/actions/keepInView';
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
+	import { ANCHOR_MOVED } from '$lib/components/ui/Popover.svelte';
 	import ArtifactLeaf from '$lib/components/ArtifactLeaf.svelte';
 	import ReviewBarShell, { ASKER_AT_REST } from '$lib/components/ReviewBarShell.svelte';
 	import ActivityKindPanel from './ActivityKindPanel.svelte';
@@ -157,6 +158,8 @@
 		settledHere = true;
 		onKeep();
 	}
+	// A line above the text moves the text with no scroll or resize, so a comment box open on it is told to follow.
+	$effect(() => { void [noLonger, stale, settledHere]; window.dispatchEvent(new Event(ANCHOR_MOVED)); });
 
 	function answer(d: DecisionDetail) {
 		return press('answer', 'save your answer', async () => {

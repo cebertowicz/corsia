@@ -126,6 +126,7 @@ const answerWith = (request: APIRequestContext, thread: string, text: string) =>
 ]);
 async function shot(page: Page, name: string) {
 	if (!OUT) return;
+	await page.addStyleTag({ content: '.version-overlay { display: none !important; }' });
 	await page.waitForTimeout(400);
 	await page.screenshot({ path: path.join(OUT, `${name}.png`), animations: 'disabled' });
 }
@@ -134,6 +135,13 @@ async function shot(page: Page, name: string) {
 async function expectAnswered(page: Page) {
 	await expect(page.getByRole('region', { name: 'Decision answered' })).toContainText('Answered: Keep the joint account.');
 	await expect(page.getByText('Waiting for your answer')).toHaveCount(0);
+}
+/** The box being written in covers none of the words it is about. */
+async function expectWordsUncovered(page: Page) {
+	await expect.poll(async () => {
+		const words = await boxOf(body(page).locator('.cm-comment-pending').first()), box = await boxOf(page.getByRole('dialog').filter({ has: commentEditor(page) }));
+		return Math.max(box.y - (words.y + words.height), words.y - (box.y + box.height));
+	}).toBeGreaterThanOrEqual(0);
 }
 const THREADS = '**/api/threads/*/chat-comment-threads*';
 const UNREAD = 'Couldn’t load comments. Check the connection and retry.';
@@ -275,6 +283,7 @@ test('a comment not sent yet survives a reload, and answering the decision keeps
 	await expectAnswered(page);
 	await expect(body(page).getByRole('heading', { name: ONE })).toBeVisible();
 	await expect(commentEditor(page)).toHaveValue('Can it be faster?');
+	await expectWordsUncovered(page);
 	await sendComment(page);
 	await expect(mark(page, 'takes a week to open')).toBeVisible();
 	await expectAnswered(page);
@@ -320,6 +329,7 @@ test('a task closed with a comment half written asks nothing more, and the comme
 	await expect(page.getByText('A step only you can do')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
 	await expect(commentEditor(page)).toHaveValue('Which phone?');
+	await expectWordsUncovered(page);
 	await sendComment(page);
 	await expect(mark(page, 'your own phone')).toBeVisible();
 	await expect(page.getByText('No longer waiting on you.')).toBeVisible();
@@ -519,7 +529,6 @@ test.describe('frames', () => {
 });
 
 test.describe('frames of the review fixes', () => {
-	const noStamp = (page: Page) => page.addStyleTag({ content: '.version-overlay { display: none !important; }' });
 	for (const scheme of ['light', 'dark'] as const) {
 		for (const [device, width, height] of [['desktop', 1440, 900], ['phone', 393, 852]] as const) test(`answered and unread, ${device} ${scheme}`, async ({ page, request }) => {
 			test.skip(!OUT, 'writes frames only when asked');
@@ -528,7 +537,7 @@ test.describe('frames of the review fixes', () => {
 			await start(page, request);
 			// Activity opens its first row, the task, by itself.
 			await page.route(THREADS, (route) => route.fulfill({ status: 500, json: { detail: 'Internal server error', reference: 'K7M2QX' } }));
-			await openActivity(page); await noStamp(page);
+			await openActivity(page);
 			await openItem(page, TASK);
 			await page.setViewportSize({ width, height }); await page.waitForTimeout(700);
 			if (!(await body(page).isVisible())) await openItem(page, TASK);
@@ -549,7 +558,7 @@ test.describe('frames of the review fixes', () => {
 		test(`cards beside the text, ${scheme}`, async ({ page, request }) => {
 			test.skip(!OUT, 'writes frames only when asked');
 			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-			await start(page, request); await wide(page); await noStamp(page); await openItem(page, ONE);
+			await start(page, request); await wide(page); await openItem(page, ONE);
 			await comment(page, 'joint account', 'Whose names are on it?');
 			await expect(card(page, 'Whose names')).toBeVisible();
 			await shot(page, `column-${scheme}`);
