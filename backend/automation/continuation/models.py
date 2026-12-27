@@ -24,6 +24,7 @@ REASONS = frozenset(
         "watch_expired",
         "watch_resolved",
         "watchdog_due",
+        "owner_unavailable",
         "delivery_failed",
         "budget_reset",
         "schedule_due",

@@ -8,6 +8,7 @@ from functools import partial
 from typing import Any
 
 from llm.providers import omlx_restart as restart
+from llm.providers.omlx_settings import require_key
 
 
 async def recorded_version(server_id: str) -> str | None:
@@ -51,6 +52,7 @@ async def _prepare(
     from infra.carry_in_capacity import BUSY, IDLE, omlx_state
     from llm.providers.omlx_lifecycle import read_loaded
 
+    await require_key(server_id)  # first, because a server that is busy or current is not started again
     current = recorded
     if current is None:
         async with asyncio.timeout(timeout):

@@ -43,7 +43,7 @@ interface LoadOptions {
 	onUnavailable: () => void;
 }
 
-/** Product Experience approved this body for a refused tab showing the file snapshot. */
+/** The design owner approved this body for a refused tab showing the file snapshot. */
 export { SNAPSHOT_REFUSAL_MESSAGE } from '$lib/docOpenRefusal';
 /** A disconnected tab keeps the snapshot disclosure truthful while saying it will reopen. */
 export const NOT_CONNECTED_SNAPSHOT_REFUSAL_MESSAGE = "This tab shows the last saved version of the file. Changes from this browser that weren't saved yet aren't shown here. It reopens when the connection returns.";

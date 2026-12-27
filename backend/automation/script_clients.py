@@ -61,7 +61,7 @@ async def install_client(stack: AsyncExitStack, thread_id: str, prefix: str) -> 
 async def _legacy_github_client(thread_id: str, run_id: str, rule_id: str | None, repo: str):
     """The repository-scoped read channel for rule-started scripts that are not authenticated.
 
-    A bridge with one exit: Agent Substrate deletes it, the read socket, its environment
+    A bridge with one exit: its owner deletes it, the read socket, its environment
     name and ``cli_github``'s legacy branch in one change once the scripts that read through
     it (the GitHub screen's) run as authenticated scripts.
     """
