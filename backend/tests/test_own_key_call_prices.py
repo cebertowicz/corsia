@@ -34,6 +34,37 @@ def _map_entry(provider: str, **rates: float) -> dict:
     return {"litellm_provider": provider, **rates}
 
 
+def test_the_providers_worked_case_prices_written_tokens_at_their_rate():
+    """A Responses reply's written tokens are carved out and priced themselves.
+
+    This fails before the reply's ``cache_write_tokens`` is read: the parser
+    drops the field, the written tokens stay inside the prompt, and the call
+    prices at $0.021 instead of $0.0249.
+    """
+    from types import SimpleNamespace
+
+    from llm.providers.openai_translation import _parse_responses_response
+
+    response = _parse_responses_response(SimpleNamespace(
+        output_text="done", output=[], status="completed", usage=SimpleNamespace(
+            input_tokens=12_000, output_tokens=500, total_tokens=12_500,
+            input_tokens_details=SimpleNamespace(
+                cached_tokens=4_000, cache_write_tokens=7_000,
+            ),
+        ),
+    ), "openai/gpt-6.2-sol")
+    usage = response.usage
+    # The written tokens leave the input: 1,000 plain, 4,000 cached, 7,000
+    # written, each priced once at its own rate.
+    assert usage["prompt_tokens"] == 1_000
+    assert usage["cache_read_tokens"] == 4_000
+    assert usage["cache_creation_tokens"] == 7_000
+    # gpt-6.2-sol: $2 in, $10 out, $2.50 write, $0.10 read per million.
+    # 1,000 x $2 + 4,000 x $0.10 + 7,000 x $2.50 + 500 x $10, per million,
+    # = $0.0249.
+    assert usage["cost_usd"] == pytest.approx(0.0249)
+
+
 def test_only_own_key_selectors_answer():
     from llm.own_key_prices import own_key_price
 
