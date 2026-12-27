@@ -9,6 +9,7 @@ import logging
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 from collections.abc import Callable
@@ -40,6 +41,24 @@ def process_exited(pid: int, alive: Callable[[int], bool]) -> bool:
     except ChildProcessError:
         return not alive(pid)
     return waited_pid == pid or not alive(pid)
+
+
+_ending: set[int] = set()  # the processes ``ask_to_end`` signalled, less any found still running
+
+
+def ask_to_end(pid: int) -> None:
+    """Send SIGTERM and note the process: its exit is no crash, and a start still waiting on it has failed."""
+    os.kill(pid, signal.SIGTERM)
+    _ending.add(pid)
+
+
+def asked_to_end(pid: int) -> bool:
+    return pid in _ending
+
+
+def did_not_end(pid: int) -> None:
+    """The stop failed, or the number now names a new process: a later exit is a crash again."""
+    _ending.discard(pid)
 
 
 def pid_path(runtime_dir: Path, server_id: str) -> Path:
@@ -261,11 +280,13 @@ def spawn_process(argv: list[str], log_path: Path, api_key: str | None = None) -
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         log_fh = log_path.open("ab", buffering=0)
-        return subprocess.Popen(
+        child = subprocess.Popen(
             argv, env=env,
             stdout=log_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
+        did_not_end(child.pid)
+        return child
     except Exception as exc:
         log.exception("Failed to spawn oMLX")
         return {"ok": False, "message": "Couldn’t start the model server. Try again.", "error": str(exc)}

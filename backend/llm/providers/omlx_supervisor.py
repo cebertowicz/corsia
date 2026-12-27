@@ -197,7 +197,6 @@ async def _confirm_ready(
     managed: bool = False,
 ) -> dict[str, Any] | None:
     """Complete startup or adoption through the same readiness and watch owner."""
-    life = _life.setdefault(sid, restart.Life())  # before the first await, so a stop from here on is seen
     try:
         if managed:
             await run_in_db(upsert_endpoint, sid, host, ok=False)
@@ -210,11 +209,11 @@ async def _confirm_ready(
                 if require_preload and health == "timed_out":
                     await restart.require_stopped(lambda: _stop_server({"server_id": sid, "host": host, "port": port}))
                 return _failed_boot_result(sid, host, port, pid, reason=health, timeout_s=timeout_s)
-        if not life.stop_asked(_life.get(sid)):
-            watch(sid, pid)  # before the key call: a watch set after a stop would undo it
-            if managed:
-                await require_key(sid)
-        if life.stop_asked(_life.get(sid)):
+        if not process.asked_to_end(pid):
+            watch(sid, pid)  # before the key call, so a stop during it is not taken for a crash
+        if managed:
+            await require_key(sid)
+        if process.asked_to_end(pid):
             return _failed_boot_result(sid, host, port, pid, reason="exited")
         await run_in_db(_mark_endpoint_alive, sid, host, port, managed and timeout_s is not None)
         return None
@@ -343,7 +342,7 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         return {"ok": True, "already_stopped": True, "message": "Already stopped (stale pid cleared)"}
 
     try:
-        os.kill(pid, signal.SIGTERM)
+        process.ask_to_end(pid)
     except ProcessLookupError:
         _clear_pid(sid)
         return {"ok": True, "already_stopped": True, "message": "Already stopped"}
@@ -352,20 +351,21 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         return {"ok": False, "message": "Couldn’t stop the model server. Try again.", "error": f"SIGTERM failed: {exc}"}
 
     exited = await _await_exit(pid, SIGTERM_GRACE_S)
-    if not exited and _read_pid(sid, host=host, port=int(port) if port else None) != pid:
-        exited = True
+    exited = exited or _read_pid(sid, host=host, port=int(port) if port else None) != pid
     if not exited:
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             exited = True
         except Exception as exc:
+            process.did_not_end(pid)
             log.exception("SIGKILL failed")
             return {"ok": False, "message": "Couldn’t stop the model server. Try again.", "error": f"SIGKILL failed: {exc}"}
         else:
             exited = await _await_exit(pid, SIGKILL_WAIT_S)
 
     if not exited:
+        process.did_not_end(pid)
         return {"ok": False, "message": f"oMLX failed to stop (pid {pid})"}
 
     if _read_pid(sid) in (None, pid):  # a start during the wait wrote its own record: keep that one

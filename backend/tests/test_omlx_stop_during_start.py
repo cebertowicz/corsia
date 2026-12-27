@@ -28,6 +28,7 @@ class Starting:
         self.reached = asyncio.Event()
         self.go_on = asyncio.Event()
         self.pids: list[int] = []
+        self.key_calls = 0
         spawn = sup._spawn_process
 
         def counted(*args):
@@ -40,6 +41,7 @@ class Starting:
             return "healthy"
 
         async def key_call(_sid):
+            self.key_calls += 1
             await self._hold("key call")
 
         monkeypatch.setattr(sup, "_spawn_process", counted)
@@ -96,7 +98,7 @@ async def _until(condition) -> None:
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize("goes_on", ["while it is stopping", "once it has stopped"])
+@pytest.mark.parametrize("goes_on", ["as it is pressed", "while it is stopping", "once it has stopped"])
 @pytest.mark.parametrize("held_at", ["health check", "key call"])
 @pytest.mark.parametrize("press", ["stop", "remove"])
 async def test_the_server_stays_stopped(sup, tmp_path, monkeypatch, press, held_at, goes_on):
@@ -113,8 +115,10 @@ async def test_the_server_stays_stopped(sup, tmp_path, monkeypatch, press, held_
                 client.post(f"{ROUTE}/{server_id}/lifecycle/stop") if press == "stop"
                 else client.delete(f"{ROUTE}/{server_id}")
             )
-            if goes_on == "while it is stopping":
+            if goes_on == "as it is pressed":
                 await _until(lambda: sup._life.get(server_id) and sup._life[server_id].stopping)
+            elif goes_on == "while it is stopping":
+                await _until(lambda: sup.process.asked_to_end(starting.pids[0]))
             else:
                 await pressed
             starting.go_on.set()
@@ -124,7 +128,8 @@ async def test_the_server_stays_stopped(sup, tmp_path, monkeypatch, press, held_
         assert stopped.status_code == 200, stopped.text
         assert len(starting.pids) == 1 and starting.running() == []
         assert not sup._pid_path(server_id).exists()
-        assert started.json()["ok"] is False
+        if goes_on != "as it is pressed":  # there the start can finish first; the stop still has the last word
+            assert started.json()["ok"] is False
         row = nd.get_server(server_id)
         assert row is not None and row["status"] == ("offline" if press == "stop" else "removed")
         if press == "stop":
@@ -175,5 +180,93 @@ async def test_a_stop_while_a_crashed_server_is_being_started_again_is_kept(sup,
 
         assert len(starting.pids) == 2 and starting.running() == []
         assert not sup._pid_path(server_id).exists() and not sup.is_restarting(server_id)
+    finally:
+        starting.end()
+
+
+async def test_a_start_beside_a_finishing_stop_keeps_its_own_process(sup, tmp_path, monkeypatch):
+    """The old process has ended and the stop hasn't seen it yet: the new process is not the one being stopped."""
+    server_id = await _own_server(tmp_path)
+    starting = Starting(sup, monkeypatch, "health check")
+    starting.go_on.set()
+    ended, noticed = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_notice(pid, _seconds):
+        await _until(lambda: sup._process_exited(pid))
+        ended.set()
+        await noticed.wait()
+        return True
+
+    monkeypatch.setattr(sup, "_await_exit", slow_to_notice)
+    try:
+        assert (await sup.start_server({"server_id": server_id}))["ok"] is True
+        starting.go_on.clear()
+        stop = asyncio.create_task(sup.stop_server({"server_id": server_id}))
+        await asyncio.wait_for(ended.wait(), 5)
+        start = asyncio.create_task(sup.start_server({"server_id": server_id}))
+        await asyncio.wait_for(starting.reached.wait(), 5)
+        noticed.set()
+        assert (await stop)["ok"] is True
+        starting.go_on.set()
+
+        assert (await start)["ok"] is True
+        assert starting.running() == [starting.pids[1]] and sup._read_pid(server_id) == starting.pids[1]
+        assert starting.key_calls == 2
+        assert sup._life[server_id].unwatch is not None and not sup._life[server_id].stopping
+    finally:
+        starting.end()
+
+
+async def test_a_start_that_finishes_before_that_stop_keeps_its_watch(sup, tmp_path, monkeypatch):
+    server_id = await _own_server(tmp_path)
+    starting = Starting(sup, monkeypatch, "nowhere")
+    ended, noticed = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_notice(pid, _seconds):
+        await _until(lambda: sup._process_exited(pid))
+        ended.set()
+        await noticed.wait()
+        return True
+
+    monkeypatch.setattr(sup, "_await_exit", slow_to_notice)
+    try:
+        assert (await sup.start_server({"server_id": server_id}))["ok"] is True
+        stop = asyncio.create_task(sup.stop_server({"server_id": server_id}))
+        await asyncio.wait_for(ended.wait(), 5)
+        assert (await sup.start_server({"server_id": server_id}))["ok"] is True
+        noticed.set()
+        assert (await stop)["ok"] is True
+
+        assert starting.running() == [starting.pids[1]]
+        assert sup._life[server_id].unwatch is not None
+    finally:
+        starting.end()
+
+
+async def test_a_stop_that_fails_leaves_a_server_that_was_told_to_ask_for_its_key(sup, tmp_path, monkeypatch):
+    server_id = await _own_server(tmp_path)
+    starting = Starting(sup, monkeypatch, "health check")
+    gave_up = asyncio.Event()
+
+    async def never_ends(_pid, _seconds):
+        await gave_up.wait()
+        return False
+
+    try:
+        with monkeypatch.context() as unstoppable:
+            unstoppable.setattr(sup.os, "kill", lambda _pid, _sig: None)
+            unstoppable.setattr(sup, "_await_exit", never_ends)
+            unstoppable.setattr(sup, "_process_exited", lambda _pid: False)
+            start = asyncio.create_task(sup.start_server({"server_id": server_id}))
+            await asyncio.wait_for(starting.reached.wait(), 5)
+            stop = asyncio.create_task(sup.stop_server({"server_id": server_id}))
+            await asyncio.sleep(0.3)
+            starting.go_on.set()
+            started = await start
+            gave_up.set()
+            assert (await stop)["ok"] is False
+        assert started["ok"] is False
+        assert starting.running() == starting.pids and starting.key_calls == 1
+        assert not sup.process.asked_to_end(starting.pids[0])  # a later exit is a crash again
     finally:
         starting.end()
