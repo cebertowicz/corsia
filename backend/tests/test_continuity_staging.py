@@ -19,12 +19,13 @@ def _connect(path: str = ":memory:") -> sqlite3.Connection:
     return db
 
 
-def _db(path: str = ":memory:") -> sqlite3.Connection:
-    from infra.schema import SCHEMA_SQL
+def _db(path: str) -> sqlite3.Connection:
+    from pathlib import Path
 
-    db = _connect(path)
-    db.executescript(SCHEMA_SQL)
-    return db
+    from tests.schema_template import new_database
+
+    new_database(Path(path))
+    return _connect(path)
 
 
 def _seed_thread(db: sqlite3.Connection, thread_id: str = "thread-1") -> None:
