@@ -209,7 +209,9 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
 
     Only a DB-pool job reaches the request's database figures. The default executor
     (:func:`run_off_db`) runs shell, Git and filesystem work, so its window is no
-    database number, however long it is.
+    database number, however long it is. A cancelled caller's job counts too, once it
+    has been joined: without it, the slowest requests would be the ones whose time
+    can't be explained. A dropped job counts the wait it had.
     """
     loop = asyncio.get_running_loop()
     scope = getattr(fn, "__qualname__", type(fn).__name__)
@@ -220,6 +222,13 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     off_db = executor is None
     pool = f"db-{lane}" if lane else ("off-db" if off_db else "db")
     submitted_at = time.perf_counter()
+
+    def book(started_at: float, finished_at: float, rows: int, cpu_ns: int) -> None:
+        if not off_db:
+            from infra.request_timing import add_db_timing
+
+            add_db_timing(started_at - submitted_at, finished_at - started_at, lane, rows, cpu_ns)
+
     queued = None
     if lane is None:
         future = loop.run_in_executor(executor, _in_callers_context(), _run_timed_db_job, fn, scope, pool)
@@ -229,27 +238,18 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
         future = asyncio.wrap_future(queued, loop=loop)
     try:
         timed = await asyncio.shield(future)
-        if not off_db:
-            from infra.request_timing import add_db_timing
-
-            add_db_timing(
-                timed.started_at - submitted_at,
-                timed.finished_at - timed.started_at,
-                lane,
-                timed.rows,
-                timed.cpu_ns,
-            )
+        book(timed.started_at, timed.finished_at, timed.rows, timed.cpu_ns)
         return timed.value
     except BaseException as error:
-        if not off_db and (timing := getattr(error, "_corsia_db_timing", None)):
-            from infra.request_timing import add_db_timing
-
-            add_db_timing(timing[0] - submitted_at, timing[1] - timing[0], lane, timing[2], timing[3])
         if not isinstance(error, asyncio.CancelledError):
+            if timing := getattr(error, "_corsia_db_timing", None):
+                book(*timing)
             raise
+        # Every cancellation is booked below, after the join, and nowhere else.
         cancelled = error
-        if queued is not None:
-            queued.cancel()  # succeeds only if no worker has started it
+        withdrawn_at = None
+        if queued is not None and queued.cancel():  # succeeds only if no worker has started it
+            withdrawn_at = time.perf_counter()
         while not future.done():
             try:
                 await asyncio.shield(future)
@@ -263,15 +263,29 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
                 # The caller's cancellation remains authoritative once the
                 # exact worker has finished, even if that worker also failed.
                 break
-        if not future.cancelled():
-            try:
-                future.result()
-            except BaseException:
-                # Cancellation remains the caller-visible result, but consume a
-                # worker failure so it cannot surface later as an unobserved
-                # future exception.
-                pass
+        _book_cancelled(book, future, withdrawn_at)
         raise cancelled
+
+
+def _book_cancelled(book, future, withdrawn_at: float | None) -> None:
+    """Book the settled job of a cancelled caller: its window if it ran, only its wait if it was withdrawn.
+
+    Never raises: a figure is not worth replacing the caller's cancellation.
+    """
+    # Reading the failure also consumes it, so it cannot surface later as an
+    # unobserved future exception.
+    failure = None if future.cancelled() else future.exception()
+    try:
+        if withdrawn_at is not None:
+            book(withdrawn_at, withdrawn_at, 0, 0)
+        elif failure is not None:
+            if timing := getattr(failure, "_corsia_db_timing", None):
+                book(*timing)
+        elif not future.cancelled():
+            timed = future.result()
+            book(timed.started_at, timed.finished_at, timed.rows, timed.cpu_ns)
+    except Exception as error:
+        logger.warning("db_async: could not record a cancelled job's timing: {}", error)
 
 
 def close_pool(close, timeout: float = 10.0) -> None:

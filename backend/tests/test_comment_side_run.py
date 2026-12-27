@@ -1108,7 +1108,7 @@ def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and
 
     db = get_db()
     try:
-        _artifact, _root, _page, fork_id = side_run_page(db)
+        _artifact, _root, page, fork_id = side_run_page(db)
         runtime.add_spend(fork_id, {"prompt_tokens": 500, "completion_tokens": 25, "cache_read_tokens": 0,
                                     "cache_creation_tokens": 3000, "cost_usd": costs[0]})
         runtime.add_spend(fork_id, {"prompt_tokens": 400, "completion_tokens": 15, "cache_read_tokens": 800,
@@ -1118,7 +1118,7 @@ def test_each_side_run_end_logs_one_info_line_with_its_outcome_trigger_items_and
         (line,) = [record.getMessage() for record in caplog.records if "comment side run end" in record.getMessage()]
         assert line == (f"comment side run end fork_id={fork_id} outcome=failed trigger=person start=- start_case=- "
                         f"seconds=- items=2 tokens_in=900 tokens_out=40 tokens_cached=800 tokens_cache_write=3000 calls=2 "
-                        f"cost_usd={shown}")
+                        f"cost_usd={shown} page={page} after=-")
         assert fork_id not in runtime._spend
     finally:
         db.close()

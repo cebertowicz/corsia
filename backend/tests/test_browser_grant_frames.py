@@ -161,20 +161,20 @@ async def test_two_recorded_addresses_of_one_domain_are_cleared_together(profile
     records.observe_frames(profile, [KEY])
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
-    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"),
+    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile, show_window=True), chrome=SimpleNamespace(endpoint="ws://test"),
                               action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False)
     if at_launch:
         records.end(profile, SITE)
         records.end(profile, other)
         await cleanup.recover_launch(runtime)
     else:
-        assert await cleanup._clear_runtime(None, runtime, [SITE, other], (), (KEY,))
+        assert await cleanup._clear_runtime(None, runtime, [SITE, other], (), (KEY,)) == (True, False)
     clear.assert_awaited_once_with("ws://test", SITE, recorded_origins=(other,), recorded_keys=(KEY,))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restarted", [False, True])
-async def test_a_clear_at_launch_gets_the_keys_and_says_whether_all_were_watched(profile, monkeypatch, events, caplog, restarted):
+async def test_a_clear_at_launch_gets_the_keys_and_without_chromes_list_says_partly_watched(profile, monkeypatch, events, caplog, restarted):
     records.arm(profile, SITE)
     records.observe_frames(profile, [KEY])
     if restarted:
@@ -184,12 +184,12 @@ async def test_a_clear_at_launch_gets_the_keys_and_says_whether_all_were_watched
         records.end(profile, SITE)
     clear = AsyncMock()
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
-    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile), chrome=SimpleNamespace(endpoint="ws://test"))
+    runtime = SimpleNamespace(record=SimpleNamespace(profile=profile, show_window=True), chrome=SimpleNamespace(endpoint="ws://test"))
     with caplog.at_level(logging.WARNING):
         await cleanup.recover_launch(runtime)
     clear.assert_awaited_once_with("ws://test", SITE, recorded_keys=(KEY,))
-    assert events == [{"outcome": "cleared", "cause": "launch", "frames": "partly_watched" if restarted else "watched"}]
-    assert ("partial record of its frames" in caplog.text) is restarted
+    assert events == [{"outcome": "cleared", "cause": "launch", "frames": "partly_watched"}]
+    assert "finished as partly watched" in caplog.text
     assert "outer.org" not in caplog.text
     assert not frames._path(profile).exists()
 

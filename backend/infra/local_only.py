@@ -213,14 +213,18 @@ def reads_on_cloud(reader: dict | None, *, db: sqlite3.Connection) -> bool:
     return any(not model or _is_cloud(model, db=db) for model in models)
 
 
+def send_held_reason(name: str) -> str:
+    """Why Local only stopped a send to ``name``: the one wording every surface gives."""
+    return f"{name} is cloud-bound or has no model selected, and Local only applies to this chat or project"
+
+
 def send_held_text(name: str, what: str, alternative: str) -> str:
     """What a surface says when Local only stopped one of its sends to ``name``.
 
     One reason sentence everywhere a Local only send is refused; each surface names its own
     ``what`` and the ``alternative`` that can still reach the recipient.
     """
-    return (f"{name} is cloud-bound or has no model selected, and Local only applies to this chat or project, "
-            f"so the {what} wasn't delivered. {alternative}")
+    return f"{send_held_reason(name)}, so the {what} wasn't delivered. {alternative}"
 
 
 def _emit(action: str, thread_id: str | None, properties: dict) -> None:

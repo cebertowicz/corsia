@@ -129,9 +129,6 @@ def test_security_alert_dismissal_uses_selected_state_root(
     alert_path.parent.mkdir(parents=True)
     alert_path.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(system.config, "STATE_ROOT", state_root)
-    async def _auth_stub(token):
-        return {"id": token}
-    monkeypatch.setattr(system, "authenticate_async", _auth_stub)
 
-    assert asyncio.run(system.dismiss_security_alert("test-user")) == {"ok": True}
+    assert asyncio.run(system.dismiss_security_alert()) == {"ok": True}
     assert not alert_path.exists()

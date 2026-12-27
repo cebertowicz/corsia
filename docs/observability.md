@@ -247,7 +247,8 @@ Measurement points:
   a ~0 ms sample would bias the percentiles this exists to read.
 - **artifact_open** starts when the artifact leaf activates a document tab and stops
   when the viewer reports its content ready, after the tick that renders it. A tab
-  whose content is already loaded settles immediately.
+  whose content is already loaded settles immediately. A tab that shows its file is
+  unavailable ends the open as an `error`, whether the load or a revision check found it gone.
 
 ```sql
 -- p50/p95 of thread open, by outcome and whether the open waited on an artifact

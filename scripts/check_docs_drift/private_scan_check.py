@@ -3,11 +3,11 @@
 "Publicly-shipped" means every git-tracked file in the repository (this is
 a public repo; `git ls-files` is the actual shipped set), minus a small
 binary-extension blocklist that would never contain a text leak. Two
-sub-checks run over that set: a generic macOS home-directory path
-(``/Users/...``, any name -- not the maintainer's specifically, so this
-script's own source never has to carry the thing it is checking for), and
-the owner's own identity. The owner identity comes from, in priority order,
-``--owner-name``, ``--owner-identity-file`` (an explicit file kept outside
+sub-checks run over that set: a generic home-directory path (``/Users/...``
+on macOS, ``/home/...`` on Linux, any name -- not the maintainer's
+specifically, so this script's own source never has to carry the thing it is
+checking for), and the owner's own identity. The owner identity comes from,
+in priority order, ``--owner-name``, ``--owner-identity-file`` (an explicit file kept outside
 this public repository), ``--owner-profile`` (the workspace's ``USER.md``),
 or the `git config user.name` / ``user.email`` of the checkout. The profile
 contributes its FIRST labeled ``Name:`` phrase, only when that value validates
@@ -81,7 +81,7 @@ _PLACEHOLDER_SEGMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# This module's own pattern literally contains the `/Users/` substring it
+# This module's own pattern literally contains the home-path prefixes it
 # exists to detect -- an inherent, permanent self-match, not a leak. Without
 # this exemption, this check could never pass on a clean tree, because it
 # would always flag its own necessary internals.
@@ -105,7 +105,7 @@ def _is_fixture_path(rel: str) -> bool:
 # just read binary garbage. Everything else `git ls-files` reports is scanned.
 _BINARY_EXTENSIONS = frozenset(
     {
-        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp",
+        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
         ".woff", ".woff2", ".ttf", ".eot", ".otf",
         ".pdf", ".zip", ".gz", ".tar", ".whl",
         ".db", ".sqlite", ".sqlite3",
@@ -233,7 +233,10 @@ def _load_internal_names(path: Path | None, result: PrivateScanResult) -> list[s
             "thread name registry is maintained outside this public repository"
         )
         return []
-    return read_token_file(path)
+    names = read_token_file(path)
+    if not names:
+        result.internal_names_skipped_reason = "the internal names file holds no names"
+    return names
 
 
 def _literal_hits(text: str, tokens: list[str], *, case_insensitive: bool = False) -> list[str]:

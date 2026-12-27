@@ -391,6 +391,7 @@ def _remove_stale_units(db, workspace: Path, now: datetime, units: list[Path],
         except OSError as exc:
             _record_trim_error(report, unit, exc)
             continue
+        logger.info("working trim removed {}", unit)
         report.working_files_trimmed += 1
 
 

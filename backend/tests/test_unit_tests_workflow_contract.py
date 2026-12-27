@@ -9,6 +9,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 from requirements_files import requirement_names
 
@@ -642,6 +643,51 @@ def test_every_workflow_uses_its_hosted_runner() -> None:
     integration = (workflow_root / "integration.yml").read_text()
     assert "scripts/install-ci-safehouse" in integration
     assert "CORSIA_REQUIRE_SAFEHOUSE: '1'" in integration
+
+
+def test_fixed_in_dev_never_checks_out_or_runs_pull_request_code() -> None:
+    # pull_request_target gives this job a write-scoped token on a fork's merge.
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/fixed-in-dev.yml").read_text())
+
+    # Exact keys: `defaults`, `container` or a job `permissions` would widen it.
+    assert workflow.keys() == {"name", True, "permissions", "concurrency", "jobs"}
+    assert workflow["permissions"] == {"contents": "read", "issues": "write"}
+    assert list(workflow["jobs"]) == ["fixed-in-dev"]
+    job = workflow["jobs"]["fixed-in-dev"]
+    assert job.keys() == {"name", "if", "runs-on", "timeout-minutes", "env", "steps"}
+    assert job["env"] == {
+        "EVENT_NAME": "${{ github.event_name }}",
+        "PR_BODY": "${{ github.event.pull_request.body }}",
+        "REPO": "${{ github.repository }}",
+        "PR_NUMBER": "${{ github.event.pull_request.number }}",
+        "MERGE_SHA": "${{ github.event.pull_request.merge_commit_sha }}",
+        "MAIN_SHA": "${{ github.sha }}",
+        "RUN_URL": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    checkout, script = job["steps"]
+    assert checkout == {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}}
+    assert script.keys() == {"name", "run"}
+    assert script["run"] == "python3 scripts/fixed_in_dev.py"
+
+
+def test_fixed_in_dev_runs_once_for_each_merge() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/fixed-in-dev.yml").read_text())
+
+    triggers = workflow[True]  # YAML 1.1 reads the key `on` as true
+    merged_into_dev = {"types": ["closed"], "branches": ["dev"]}
+    assert triggers == {
+        "pull_request": merged_into_dev,
+        "pull_request_target": merged_into_dev,
+        "push": {"branches": ["main"]},
+    }
+    assert " ".join(workflow["jobs"]["fixed-in-dev"]["if"].split()) == (
+        "github.event_name == 'push' || (github.event.pull_request.merged == true && "
+        "(github.event_name == 'pull_request_target') == "
+        "(github.event.pull_request.head.repo.full_name != github.repository))"
+    )
+    # A fork's pull_request run can wait for approval; it must not hold the other.
+    assert "github.event_name" in workflow["concurrency"]["group"]
 
 
 def test_macos_only_files_run_in_separate_free_threaded_job() -> None:

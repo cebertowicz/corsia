@@ -82,3 +82,27 @@ def registered_rollout(thread_id: str) -> RegisteredRollout | str | None:
     if rollout is None:
         return None
     return RegisteredRollout(provider_id, rollout, effort or "", receipt)
+
+
+def boundary_prefix_bytes(registered: RegisteredRollout | str | None, boundary) -> int | str:
+    """Cut a looked-up rollout through its CORSIA boundary, or say why not."""
+    from llm.codex_rollout_boundary import codex_rollout_boundary_cut
+    return _cut(registered, lambda stream: codex_rollout_boundary_cut(stream, boundary))
+
+
+def opening_send_prefix_bytes(registered: RegisteredRollout | str | None) -> int | str:
+    """Cut a looked-up rollout after the message that opened its session, or say why not."""
+    from llm.codex_rollout_boundary import codex_rollout_opening_send_cut
+    return _cut(registered, codex_rollout_opening_send_cut)
+
+
+def _cut(registered: RegisteredRollout | str | None, cut) -> int | str:
+    if registered is None:
+        return "rollout_unregistered"
+    if isinstance(registered, str):
+        return registered
+    try:
+        with Path(registered.rollout).open("rb") as stream:
+            return cut(stream)
+    except OSError:
+        return "rollout_unreadable"

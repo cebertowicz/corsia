@@ -287,3 +287,40 @@ describe('a sheet above the composer, by keyboard', () => {
 		expect(press('Tab').defaultPrevented).toBe(false);
 	});
 });
+
+describe('a sheet above the composer while a comment is picked in the chat\'s margin', () => {
+	let picked: string | null;
+
+	beforeEach(async () => {
+		vi.stubGlobal('CSS', { escape: (value: string) => value });
+		await unmount(component);
+		picked = null;
+		component = mount(InputBar, { target: host, props: {
+			onSend: vi.fn(), marginComments: true,
+			get selectedCommentId() { return picked; },
+			set selectedCommentId(id: string | null) { picked = id; },
+		} });
+		flushSync();
+		picked = 'one';
+	});
+
+	it.each([0, 1, 2, 3])('Escape closes sheet %i and keeps the comment picked; the next Escape lets the comment go', (index) => {
+		const chip = chips()[index];
+		chip.focus();
+		open(chip);
+		press('Escape');
+		expect(sheet()).toBeNull();
+		expect(picked).toBe('one');
+		press('Escape');
+		expect(picked).toBeNull();
+	});
+
+	it('Escape still lets the comment go when the person is typing beside the chat, where the open sheet takes no keys', () => {
+		fieldWithCaret();
+		mousePress(chips()[1]);
+		press('a');
+		press('Escape');
+		expect(sheet()).not.toBeNull();
+		expect(picked).toBeNull();
+	});
+});

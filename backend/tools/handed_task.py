@@ -48,7 +48,8 @@ async def version_refusal(step, version) -> str | None:
     """The error for handing ``step`` over without the version its check script needs, or None.
 
     Asked before anything is spawned or sent, so a refused call leaves no worker
-    behind. A task the worker already holds starts no review and is never refused.
+    behind. A send to the worker already on the task starts no review and is not
+    refused, unless it hands a review over again after its script gave no result.
     """
     from plans import public
 

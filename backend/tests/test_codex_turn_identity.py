@@ -737,6 +737,8 @@ class TestStopSerialization:
         live = _live_handle(session)
         live.corsia_turn = TurnIdentity("turn-B", 2)
         codex_runtime._LIVE.put("s1", live)
+        # Below STOP_LOCK_TIMEOUT_S: a stop that did wait for the lock also returns False once that passes.
+        hang_guard_seconds = 5.0
 
         async def _scenario():
             async with codex_runtime._LIVE.lock("s1"):
@@ -746,7 +748,7 @@ class TestStopSerialization:
                         expected_turn_id="turn-A" if stale_by == "turn_id" else "turn-B",
                         expected_live=_live_handle() if stale_by == "live" else None,
                     ),
-                    timeout=0.1,
+                    timeout=hang_guard_seconds,
                 )
 
         assert _run(_scenario()) is False
