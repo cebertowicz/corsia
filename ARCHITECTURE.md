@@ -308,7 +308,7 @@ the defining module's name is private or would clash (`record_tool_dispatch`,
 use. A test that replaces a function an outside caller uses patches it on
 `plans.public`, because that is where the caller looks it up.
 
-Activity scope lists use the versioned compact `activity_scope_index` projection
+The server also serves the versioned compact `activity_scope_index` projection
 through `/api/plans/activity/scopes/...`. It carries canonical display,
 liveness, remaining-work, attention, and ordering facts only. The version-2
 operator thread projection remains the sole node-tree/detail contract; compact
