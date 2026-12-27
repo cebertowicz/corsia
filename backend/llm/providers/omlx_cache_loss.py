@@ -8,9 +8,10 @@ Two steps, so the costly read is rare:
 
 1. Suspicion, from the totals the health sweep already reads: over the last ``WINDOW_REQUESTS``
    answered requests, less than half of the prompt tokens came from the cache.
-2. Proof, from oMLX itself: the cache files it lists in memory against the ones it finds when it
-   walks the folder. A server that lists files and finds less than half of their bytes has lost
-   the folder. A cache that is merely cold, cleared or small agrees with itself.
+2. Proof, from oMLX itself: the cache files it lists in memory for one model against the ones it
+   finds when it walks the folder. A server that lists files and finds none has lost the folder.
+   A cache that is merely cold, cleared or small agrees with itself, and one still being written
+   to a slow drive, which oMLX lists before the files exist, has some.
 
 The walk happens inside oMLX's settings read and holds up its other answers while it runs, which is
 why step 1 comes first and nothing polls it.
@@ -59,13 +60,21 @@ async def cache_out_of_reach(server_id: str) -> bool:
 
     cfg = {"server_id": server_id}
     stats = await get_cache_stats(cfg)
-    listed = (stats.get("runtime_cache") or {}).get("total_size_bytes")
-    folder = (stats.get("runtime_cache") or {}).get("ssd_cache_dir")
+    if not stats.get("ok"):
+        log.warning("oMLX %s reuses little of its cache and its cache list could not be read: %s",
+                    server_id, stats.get("message"))
+        return False
+    cache = stats.get("runtime_cache") or {}
+    # One model's files, not oMLX's total: the total adds the Splash engine's own folder, which the
+    # walk leaves out. The largest model stands for the rest, so no file is counted twice.
+    listed = max((row.get("total_size_bytes") or 0 for row in cache.get("models") or []
+                  if row.get("cache_tier") != "splash"), default=0)
+    folder = cache.get("ssd_cache_dir")
     if not listed or not folder:
         return False
     try:
         # oMLX reports (free space + files found) / 2. Free space read on both sides of its walk
-        # keeps a file written or deleted meanwhile from looking like a loss.
+        # gives the least and the most it can have found, whatever was written or deleted meanwhile.
         free_before = (await asyncio.to_thread(shutil.disk_usage, folder)).free
         settings = await get_settings(cfg)
         free_after = (await asyncio.to_thread(shutil.disk_usage, folder)).free
@@ -77,10 +86,11 @@ async def cache_out_of_reach(server_id: str) -> bool:
         log.warning("oMLX %s reuses little of its cache and its cache size could not be read: %s",
                     server_id, settings.get("message") or "no size in its settings")
         return False
-    found = max(0, half * 2 - min(free_before, free_after))
-    lost = found * 2 < listed
+    least = max(0, half * 2 - max(free_before, free_after))
+    most = max(0, half * 2 - min(free_before, free_after))
+    lost = least == 0 and most * 2 < listed
     log.log(logging.WARNING if lost else logging.INFO,
-            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d", server_id, listed, found)
+            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d", server_id, listed, least, most)
     return lost
 
 

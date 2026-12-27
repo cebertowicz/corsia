@@ -61,7 +61,7 @@ def schedule_cache_restart(
         server_id, life,
         restart.recover(server_id, life, "cache_lost", sorted(get_loaded_model_ids(server_id)), life.exit_generation,
                         start, tail_log, timeout=timeout, prepare=prepare),
-        hold_requests=True,
+        hold_requests=True, cache_restart=True,
     )
 
 
@@ -69,9 +69,24 @@ async def _prepare_cache_restart(
     server_id: str, life: restart.Life, stop: Callable[[dict], Awaitable[dict[str, Any]]], timeout: float,
     context: restart.Recovery,
 ) -> dict[str, Any] | None:
-    """Stop the server once idle. One that can't be stopped now still answers, so held calls go on to it."""
-    kept = await _drain_and_stop(server_id, life, "cache_lost", stop, timeout, context)
-    return None if kept is None else {**kept, "still_serving": True}
+    """Stop the server once idle. One that was left alone still answers, so held calls go on to it."""
+    from llm.providers.omlx_lifecycle import read_models_status
+
+    async def loading() -> str | None:
+        """A load has no request to wait for, and a model still loading isn't listed to be loaded again."""
+        models = await read_models_status({"server_id": server_id})
+        if models is None:
+            restart.emit(server_id, "restart.skipped", status="cache_lost", reason="loaded_unknown")
+            return "loaded_unknown"
+        if any(isinstance(row, dict) and row.get("is_loading") for row in models):
+            restart.emit(server_id, "restart.skipped", status="cache_lost", reason="busy")
+            return "busy"
+        return None
+
+    kept = await _drain_and_stop(server_id, life, "cache_lost", stop, timeout, context, loading)
+    if kept is None:
+        return None
+    return {**kept, "still_serving": kept["reason"] != "stop_failed"}  # a failed stop may have signalled it
 
 
 async def _prepare(
@@ -88,8 +103,8 @@ async def _prepare(
     if current == wanted:
         return {"restarted": False, "reason": "already_current"}
 
-    async def replaced_meanwhile() -> bool:
-        return await recorded_version(server_id) == wanted
+    async def replaced_meanwhile() -> str | None:
+        return "already_current" if await recorded_version(server_id) == wanted else None
 
     return await _drain_and_stop(server_id, life, "upgrade", stop, timeout, context, replaced_meanwhile)
 
@@ -97,9 +112,12 @@ async def _prepare(
 async def _drain_and_stop(
     server_id: str, life: restart.Life, status: str,
     stop: Callable[[dict], Awaitable[dict[str, Any]]], timeout: float, context: restart.Recovery,
-    already_current: Callable[[], Awaitable[bool]] | None = None,
+    keep_reason: Callable[[], Awaitable[str | None]],
 ) -> dict[str, Any] | None:
-    """Let admitted calls finish, record the loaded models and stop; None once stopped, else why it still runs."""
+    """Let admitted calls finish, record the loaded models and stop; None once stopped, else why not.
+
+    ``keep_reason`` is asked last, just before the stop: a reason leaves the server as it is.
+    """
     from infra.carry_in_capacity import BUSY, IDLE, omlx_state
     from llm.providers.omlx_lifecycle import read_loaded
 
@@ -128,13 +146,12 @@ async def _drain_and_stop(
     if rows is None:
         restart.emit(server_id, "restart.skipped", status=status, reason="loaded_unknown")
         return {"restarted": False, "reason": "loaded_unknown"}
-    if already_current is not None:
-        async with asyncio.timeout(timeout):
-            current = await already_current()
-        if context.exited(life):
-            return None
-        if current:
-            return {"restarted": False, "reason": "already_current"}
+    async with asyncio.timeout(timeout):
+        keep = await keep_reason()
+    if context.exited(life):
+        return None
+    if keep:
+        return {"restarted": False, "reason": keep}
     life.stopping = True
     try:
         async with asyncio.timeout(timeout):

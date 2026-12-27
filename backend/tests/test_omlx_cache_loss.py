@@ -46,10 +46,14 @@ def test_each_window_is_read_once():
     assert omlx_cache_loss.reuse_looks_lost("seat", _totals(40, 200_000, 0))
 
 
-def _server_says(monkeypatch, *, listed: int, found: int, free: list[int], size_ok: bool = True):
+def _server_says(monkeypatch, *, found: int, free: list[int], listed: int = 0, models: list[dict] | None = None,
+                 size_ok: bool = True):
     """oMLX's two answers, and the free space CORSIA reads before and after the folder walk."""
+    rows = [{"id": "model", "total_size_bytes": listed}] if models is None else models
+    total = sum(row["total_size_bytes"] for row in rows)
+
     async def stats(_cfg):
-        return {"ok": True, "runtime_cache": {"ssd_cache_dir": "/cache", "total_size_bytes": listed}}
+        return {"ok": True, "runtime_cache": {"ssd_cache_dir": "/cache", "total_size_bytes": total, "models": rows}}
 
     async def settings(_cfg):
         if not size_ok:
@@ -68,10 +72,31 @@ def _server_says(monkeypatch, *, listed: int, found: int, free: list[int], size_
     (0, 0, [980 * GB, 980 * GB], False),  # nothing cached yet, or cleared
     (1 * GB, 1 * GB, [980 * GB, 990 * GB], False),  # space freed during the walk
     (1 * GB, 1 * GB, [980 * GB, 970 * GB], False),  # space taken during the walk
+    (490 * GB, 0, [980 * GB, 970 * GB], True),  # a loss, with space taken during the walk
+    (490 * GB, 0, [980 * GB, 990 * GB], True),  # a loss, with space freed during the walk
+    (6 * GB, 1 * GB, [980 * GB, 980 * GB], False),  # listed at once, still being written to a slow drive
 ])
 async def test_loss_is_files_listed_but_not_found(monkeypatch, listed, found, free, lost):
     _server_says(monkeypatch, listed=listed, found=found, free=free)
     assert await omlx_cache_loss.cache_out_of_reach("seat") is lost
+
+
+@pytest.mark.parametrize("found", [1 * GB, 0])
+async def test_files_the_folder_walk_skips_are_not_missing(monkeypatch, found):
+    """oMLX's total also counts its Splash engine's own folder, which the walk behind the found size leaves out."""
+    splash = {"id": "splash", "cache_tier": "splash", "total_size_bytes": 4 * GB}
+    blocks = [{"id": "model", "total_size_bytes": found}] if found else []
+    _server_says(monkeypatch, models=[*blocks, splash], found=found, free=[980 * GB, 980 * GB])
+    assert not await omlx_cache_loss.cache_out_of_reach("seat")
+
+
+async def test_a_refused_cache_reading_is_logged(monkeypatch, caplog):
+    async def refused(_cfg):
+        return {"ok": False, "message": "HTTP 500"}
+
+    monkeypatch.setattr("llm.providers.omlx_cache.get_cache_stats", refused)
+    assert not await omlx_cache_loss.cache_out_of_reach("seat")
+    assert "could not be read: HTTP 500" in caplog.text
 
 
 async def test_a_size_that_cannot_be_read_is_not_a_loss(monkeypatch, caplog):
@@ -91,6 +116,15 @@ async def test_a_missing_drive_is_not_restarted_for(monkeypatch, caplog):
     assert "folder can't be read" in caplog.text
 
 
+def _models(monkeypatch, *, loading: bool = False, readable: bool = True) -> None:
+    """What the server says about its models just before it would be stopped."""
+    async def status(_cfg):
+        return [{"id": "A/first-oQ4e-mtp", "loaded": True, "is_loading": False},
+                {"id": "C/third", "loaded": False, "is_loading": loading}] if readable else None
+
+    monkeypatch.setattr("llm.providers.omlx_lifecycle.read_models_status", status)
+
+
 async def _held_call(entered: asyncio.Event | None = None, release: asyncio.Event | None = None) -> str:
     async with omlx_supervisor.request_slot("seat"):
         if entered and release:
@@ -101,6 +135,7 @@ async def _held_call(entered: asyncio.Event | None = None, release: asyncio.Even
 
 async def test_restart_waits_for_running_calls_then_brings_the_models_back(isolated_db, monkeypatch):
     calls, _ = _seat(monkeypatch, recorded="same-build")
+    _models(monkeypatch)
     entered, release = asyncio.Event(), asyncio.Event()
     running = asyncio.create_task(_held_call(entered, release))
     await asyncio.wait_for(entered.wait(), 2)
@@ -126,6 +161,70 @@ async def test_a_busy_server_is_kept_and_held_calls_go_on_to_it(isolated_db, mon
     assert await asyncio.wait_for(_held_call(), 2) == "answered"
     assert (await owner)["reason"] == "busy"
     assert calls == []
+
+
+@pytest.mark.parametrize(("models", "reason"), [({"loading": True}, "busy"), ({"readable": False}, "loaded_unknown")])
+async def test_a_model_that_is_loading_is_not_cut_off(isolated_db, monkeypatch, models, reason):
+    calls, _ = _seat(monkeypatch, recorded="same-build")
+    _models(monkeypatch, **models)
+    owner = omlx_supervisor.schedule_cache_restart("seat")
+    assert await asyncio.wait_for(_held_call(), 2) == "answered"
+    assert (await owner)["reason"] == reason
+    assert [name for name, *_ in calls] == ["loaded"]
+
+
+async def _refused_call() -> str:
+    with pytest.raises(omlx_restart.UpgradeAdmissionError) as refused:
+        await asyncio.wait_for(_held_call(), 2)
+    return str(refused.value)
+
+
+async def test_a_failed_stop_does_not_send_held_calls_to_a_server_that_may_be_gone(isolated_db, monkeypatch):
+    _seat(monkeypatch, recorded="same-build")
+    _models(monkeypatch)
+
+    async def stop(_cfg):
+        return {"ok": False, "message": "oMLX failed to stop (pid 1)"}
+
+    monkeypatch.setattr(omlx_supervisor, "_stop_server", stop)
+    omlx_supervisor.schedule_cache_restart("seat")
+    assert await _refused_call() == (
+        "Couldn’t restart the local model server because CORSIA couldn’t stop the server. Check the server in Settings.")
+
+
+async def test_a_server_that_does_not_start_again_is_not_called_an_upgrade(isolated_db, monkeypatch):
+    _seat(monkeypatch, recorded="same-build", start_ok=False)
+    _models(monkeypatch)
+    omlx_supervisor.schedule_cache_restart("seat")
+    assert await _refused_call() == (
+        "Couldn’t restart the local model server because CORSIA couldn’t start the server. Check the server in Settings.")
+
+
+@pytest.mark.parametrize(("ending", "message"), [
+    ("cancelled", "The local model server’s restart was cancelled. Check the server and loaded models in Settings."),
+    (TimeoutError(), "The local model server wasn’t ready in time. Check the server and loaded models in Settings."),
+    (ValueError("boom"), "CORSIA couldn’t get the local model server ready. Check the server and loaded models in Settings."),
+])
+async def test_a_restart_that_ends_early_is_not_called_an_update(isolated_db, monkeypatch, ending, message):
+    _seat(monkeypatch, recorded="same-build")
+    _models(monkeypatch)
+    stopping, release = asyncio.Event(), asyncio.Event()
+
+    async def stop(_cfg):
+        stopping.set()
+        await release.wait()
+        raise ending
+
+    monkeypatch.setattr(omlx_supervisor, "_stop_server", stop)
+    owner = omlx_supervisor.schedule_cache_restart("seat")
+    refused = asyncio.create_task(_refused_call())
+    await asyncio.wait_for(stopping.wait(), 2)
+    await asyncio.sleep(0)  # the call is held before the restart ends
+    if ending == "cancelled":
+        owner.cancel()
+    else:
+        release.set()
+    assert await refused == message
 
 
 async def test_a_server_being_stopped_or_not_run_by_corsia_is_left_alone(isolated_db, monkeypatch):
