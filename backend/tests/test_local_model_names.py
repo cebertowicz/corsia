@@ -319,3 +319,28 @@ async def test_a_slow_repository_lookup_is_left_to_omlx_to_end(monkeypatch):
 
     assert await omlx_model_names.look_up_names(CFG, [OURS], {}) is None
     assert waits[0].read is None and waits[0].connect is not None
+
+
+@pytest.mark.asyncio
+async def test_a_setup_download_waits_for_an_agents_check_and_start(omlx, monkeypatch):  # noqa: F811
+    """Started between the two, setup's model could be kept loaded under a name the agent's model then takes."""
+    from api.local_model_guard import free_model_name
+    from llm import local_setup_download, local_setup_operation
+    from llm.providers.omlx import start_model_download
+
+    monkeypatch.setattr(local_setup_operation, "read", lambda: None)
+    omlx.downloads = []
+    recorded = []
+
+    async with free_model_name({"id": CFG["server_id"], "provider": "omlx"}, THEIRS, {"token_kind": "agent"}):
+        setup = asyncio.create_task(local_setup_download.wait_for_download(
+            CFG["server_id"], lambda _stage: None, LocalModel(OURS, 1_000_000, 32_768),
+            record_task=lambda _model, task_id: recorded.append(task_id), on_progress=lambda *_a: None,
+        ))
+        await asyncio.wait({setup}, timeout=0.2)
+        assert _started(omlx) == []
+        await start_model_download(CFG, THEIRS)
+
+    omlx.downloads = [{"task_id": "task-1", "status": "completed"}]
+    await asyncio.wait_for(setup, 5)
+    assert _started(omlx) == [THEIRS, OURS] and recorded == ["task-1"]
