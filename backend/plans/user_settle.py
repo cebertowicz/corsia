@@ -110,13 +110,14 @@ def settle(
     reason = (params.get("reason") or "").strip() or CLOSE_REASON
     # A close removes edges for the node and its children; retain the run's
     # dependents before any of those writes, for after_close to process.
-    from plans import run_end
+    from plans import material_events, run_end
     snapshots = run_end.snapshot_dependents(db, node_id) if operation == "close_node" else None
     below = _open_below(db, node_id)
-    for row_id in below:
-        _settle_one(db, row_id, operation, reason, (verified_by, evidence), common)
-        admission.release(row_id, OUTCOMES[operation], db=db)
-    _settle_one(db, node_id, operation, reason, (verified_by, evidence), common)
+    with material_events.telling_run_ends_last(db, actor_id=common["actor_id"], provenance=common["provenance"]):
+        for row_id in below:
+            _settle_one(db, row_id, operation, reason, (verified_by, evidence), common)
+            admission.release(row_id, OUTCOMES[operation], db=db)
+        _settle_one(db, node_id, operation, reason, (verified_by, evidence), common)
     if operation == "mark_done":
         result = after.after_transition(node_id, "accepted", common)
     else:
