@@ -14,8 +14,8 @@ export const REVIEW_REPLIES = Symbol('review-replies');
 export type ReviewBarPhase = 'ask' | 'noting' | 'sending' | 'answered' | 'stale';
 export type ReviewAnswerOutcome = 'sent' | 'ignored' | 'failed';
 export interface ReviewReceipt { verdict: ReviewVerdict; sent: FeedbackCounts; at: Date }
-/** What a press on the bar acts on: the document and the asks it showed then. An answer sent later still goes to these. */
-export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: string | null; feedback?: FeedbackCounts }
+/** What a press on the bar acts on: the document and the asks it showed then. An answer sent later still goes to these. `visit` is the bar's stay on the document. */
+export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: string | null; visit: number; feedback?: FeedbackCounts }
 
 export const SEND_FAILED = "Couldn’t send. Try again.";
 export const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
@@ -25,8 +25,8 @@ export const DRAFT_OPEN = 'Finish or discard your comment first';
 // Kept for the page, by document: an accept and the send after it run on when their bar is gone or shows another document.
 /** The documents whose Approve is still accepting suggestions. */
 const acceptingFor = new SvelteSet<string>();
-/** Each document's last failure, until a bar on screen says it or its ask has ended. */
-const failedFor = new SvelteMap<string, string>();
+/** Each document's last failure and the asks it is said on, until a bar on screen shows an ask of that document. */
+const failedFor = new SvelteMap<string, { message: string; holdIds: string[] }>();
 export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
 
 /**
@@ -58,16 +58,23 @@ export function createReviewBarState() {
 	const noteRequired = () => noteDemanded || (read?.round_feedback_count ?? 0) === 0;
 	const visible = () => phase === 'answered' || phase === 'stale' || phase === 'sending' || Boolean(read?.ask_raised);
 
-	/** A failure belongs to its own document, whose bar says it: at once if it is on screen, and otherwise when it next is. */
-	function fail(id: string, message: string, error: unknown) {
+	/**
+	 * A failure belongs to its own document, whose bar says it: at once if it is on screen, and otherwise when it next is.
+	 * Someone who stayed on the bar is told on the ask it shows now; someone who left, only on an ask they pressed on.
+	 */
+	function fail(ask: PressedAsk, message: string, error: unknown) {
 		console.error('[review bar] an answer or the accept before it failed', error);
-		failedFor.set(id, message);
+		const stayed = ask.visit === generation && !closed;
+		failedFor.set(ask.artifactId, { message, holdIds: stayed ? [...(read?.hold_ids ?? [])] : ask.holdIds });
 	}
-	/** Says the shown document's failure, once. Only a bar whose status line is on screen calls this, so no other can use it up. */
+	/**
+	 * Says the shown document's failure, once, or drops it when none of its asks is open any more: "Try again" would be about
+	 * another ask. Only a bar whose status line is on screen calls this, so no other can use it up.
+	 */
 	function sayFailure() {
 		const id = artifactId, kept = id === null ? undefined : failedFor.get(id);
 		if (id === null || kept === undefined) return;
-		failure = kept;
+		if (read?.hold_ids.some((hold) => kept.holdIds.includes(hold))) failure = kept.message;
 		failedFor.delete(id);
 	}
 	/** Whether a read shows an ask the settled answer did not end: a newer one, or, after a refusal, a different set still open. */
@@ -87,7 +94,7 @@ export function createReviewBarState() {
 		return true;
 	}
 	function pressed(): PressedAsk | null {
-		return artifactId ? { artifactId, holdIds: [...(read?.hold_ids ?? [])], raisedAt: read?.ask_raised_at ?? null, feedback: read?.round_feedback_counts } : null;
+		return artifactId ? { artifactId, holdIds: [...(read?.hold_ids ?? [])], raisedAt: read?.ask_raised_at ?? null, visit: generation, feedback: read?.round_feedback_counts } : null;
 	}
 	async function load(isRetry = false) {
 		if (isRetry) retry.cancel(); else retry.reset();
@@ -98,11 +105,10 @@ export function createReviewBarState() {
 			if (!current(id, stamp) || sequence !== loadSequence) return;
 			retry.reset();
 			read = next;
-			if (!next.ask_raised) failedFor.delete(id);
 			if ((phase === 'answered' || phase === 'stale') && askLeft(next)) {
 				// A request this answer named is still open after the refusal, so the answer to it didn't count.
 				failure = '';
-				if (phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold))) failedFor.set(id, SEND_FAILED);
+				if (phase === 'stale' && next.hold_ids?.some((hold) => settled?.holdIds.includes(hold))) failedFor.set(id, { message: SEND_FAILED, holdIds: next.hold_ids });
 				phase = 'ask'; receipt = null; note = ''; settled = null; noteDemanded = false;
 			} else if (phase === 'noting' && !next.ask_raised) {
 				phase = 'ask'; note = '';
@@ -122,7 +128,7 @@ export function createReviewBarState() {
 		try {
 			return (await accept()) ?? 0;
 		} catch (error) {
-			fail(id, ACCEPT_FAILED, error);
+			fail(ask, ACCEPT_FAILED, error);
 			return null;
 		} finally {
 			acceptingFor.delete(id);
@@ -163,11 +169,11 @@ export function createReviewBarState() {
 			phase = 'answered';
 			return 'sent';
 		} catch (error) {
-			if (!current(id, stamp)) { fail(id, SEND_FAILED, error); return 'failed'; }
-			// A closed bar has no one to show a notice to, so whatever the refusal was, its document says the send failed.
+			if (!current(id, stamp)) { fail(answered, SEND_FAILED, error); return 'failed'; }
+			// A closed bar has no one to show a notice to, so whatever the refusal was, it is kept for its document.
 			if (closed) {
 				phase = from;
-				fail(id, SEND_FAILED, error);
+				fail(answered, SEND_FAILED, error);
 			} else if (error instanceof ReviewRefusal && error.code === 'ask_stale') {
 				settled = answered;
 				phase = 'stale';
@@ -176,7 +182,7 @@ export function createReviewBarState() {
 				noteDemanded = true; phase = 'noting'; failure = NOTE_NEEDED;
 			} else {
 				phase = from;
-				fail(id, SEND_FAILED, error);
+				fail(answered, SEND_FAILED, error);
 			}
 			return 'failed';
 		}
@@ -190,7 +196,7 @@ export function createReviewBarState() {
 			onSendConfirmed?.(await answerReview(ask.artifactId, 'approved', '', ask.holdIds));
 			return 'sent';
 		} catch (error) {
-			fail(ask.artifactId, SEND_FAILED, error);
+			fail(ask, SEND_FAILED, error);
 			return 'failed';
 		}
 	}
