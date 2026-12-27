@@ -173,17 +173,7 @@ async def create_thread(token: RequestToken, body: dict):
         # Re-home BYPASSES create_visible_fresh_thread's spawner-ownership guard
         # (which only checks spawned_by), so validate parent ownership here — a
         # visible thread must not point its lineage at a foreign-user thread.
-        def _parent_owned() -> bool:
-            db = get_db()
-            try:
-                return db.execute(
-                    "SELECT id FROM threads WHERE id = ? AND user_id = ?",
-                    (spawned_by, user["id"]),
-                ).fetchone() is not None
-            finally:
-                db.close()
-
-        if not await run_in_db(_parent_owned):
+        if not await run_in_db(owns_thread, spawned_by, user["id"]):
             raise HTTPException(
                 403,
                 "spawned_by: thread not found or not owned by the authenticated user",
