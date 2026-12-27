@@ -6,7 +6,7 @@ import logging
 from dataclasses import replace
 from typing import Awaitable, Callable
 
-from host_access import browser_login_capture, browser_pane_state
+from host_access import browser_login_capture, browser_pane_state, browser_shown_password
 from host_access.browser_steps import BrowserStep, PasswordStep, PersonStep, open_steps
 from host_access.browser_step_plan import plan_write as _plan_write, step_row_state as _step_row_state
 from host_access.browser_step_plan import write_interruption_wake as _write_interruption_wake
@@ -49,6 +49,8 @@ async def step_event(thread_id: str, event: Event, *,
     async with lock:
         if event.name == "session_ended":  # And under it: a first decision may have set its marker while this close waited.
             _lookups.pop(thread_id, None)
+        # First: whatever this check comes to, a step it can't record and a ready login included, the visit is noted.
+        browser_shown_password.note(thread_id, event.result)
         state = await _step_state(thread_id, event)
         decision = decide(state, event)
         if login_ready is None or event.name == "declare" or not asks_for_sign_in(decision):
@@ -130,6 +132,7 @@ async def _apply(thread_id: str, step: BrowserStep | None, event: Event, decisio
             current.shown(thread_id)
     if event.name == "session_ended":
         _sessions.pop(thread_id, None)
+        browser_shown_password.forget(thread_id)
     return decision
 
 
@@ -139,6 +142,7 @@ def discard_session(thread_id: str) -> None:
         _stop_reprobe(step)
     _answers.pop(thread_id, None)
     _sessions.pop(thread_id, None)
+    browser_shown_password.forget(thread_id)
 
 
 def pane_event(thread_id: str, name: str) -> None:
@@ -209,6 +213,7 @@ async def _reprobe(thread_id: str, step: BrowserStep) -> bool:
     except Exception as exc:
         log.info("browser-step re-probe for %s failed: %s", thread_id, exc)
         result = None
+    browser_shown_password.note(thread_id, result)  # Whichever tab answered, this step's own or another.
     session = source.session() if source.session is not None else step.session
     if source.session is not None and session is None:
         await step_event(thread_id, Event("session_ended", session=step.session), observer=source.observer)

@@ -125,7 +125,8 @@ async def test_a_send_is_held_exactly_when_it_would_run_on_a_cloud_model(
 
 @CASES
 def test_comments_and_review_requests_follow_the_same_model(switched, model, pending, status, held):
-    from doceditor.comment_recipients import locality_disposition, visible_comment_threads
+    from doceditor.comment_recipients import locality_disposition
+    from doceditor.comment_visibility import visible_comment_threads
     from doceditor.review_requests import ReviewActor, _locality_refusal
 
     switched(model, pending, status)
