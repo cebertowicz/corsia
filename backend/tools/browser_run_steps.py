@@ -175,7 +175,8 @@ async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_i
                     break
                 await asyncio.sleep(_RETRY_PAUSE_S)
             sent = False
-            if result.startswith(browser_cli.WAIT_TIMED_OUT):  # a note may follow it
+            # A note may follow the sentence. Another step's answer can start with the page's own title.
+            if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
                 result = "Error: wait timed out"
             if result.startswith("Error:"):
                 message = result.removeprefix("Error: ")
