@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
 
+from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate_async
 from infra.chat_comment_answers import strip_answer_tags
 from infra.database import get_db, write_transaction
@@ -24,7 +26,7 @@ from infra.product_events import emit_product_event
 from infra.conductor import get_all_coordination_ids
 from infra.corsia_agent import get_corsia_agent
 from infra.fresh_threads import create_visible_fresh_thread
-from infra.local_only import add_local_only_payload_fields
+from infra.local_only import LocalityRefused, add_local_only_payload_fields, require_startable_model
 from infra.queries import (
     get_thread_for_user,
     insert_message,
@@ -153,11 +155,14 @@ async def create_thread(token: str, body: dict):
         raise HTTPException(401)
     now = utc_now_iso()
     project_id = body.get("project_id") or None
+    caller = user.get("thread_id")  # the agent calling through its API tool; a person's sign-in has none
     from connections.harness_refresh import prepare_selection
 
-    await prepare_selection(body.get("model"))
-
     try:
+        if caller:
+            await run_in_db(partial(require_startable_model, body.get("model"), project_id=project_id,
+                                    started_by=(caller,)))
+        await prepare_selection(body.get("model"))
         thread_row = await create_visible_fresh_thread(
             user_id=user["id"],
             profile=body.get("profile", "personal"),
@@ -165,8 +170,10 @@ async def create_thread(token: str, body: dict):
             model=body.get("model"),
             project_id=project_id,
             reasoning_effort=body.get("reasoning_effort") or None,
-            created_at=now, account_id=body.get("account_id"),
+            created_at=now, account_id=body.get("account_id"), actor_thread_id=caller,
         )
+    except LocalityRefused as exc:
+        return agent_locality_refused_response(exc)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     thread_id = thread_row["id"]

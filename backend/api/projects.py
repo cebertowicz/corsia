@@ -8,11 +8,13 @@ from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
 
+from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate_async
 from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
 from infra.conductor import conductor_title
+from infra.local_only import LocalityRefused
 from infra.project_fence import HistoryFence, withhold
 from infra.thread_confinement import Reader
 from infra.thread_titles import retitle_thread
@@ -142,6 +144,7 @@ async def create_project(token: str, body: ProjectCreate):
     _validate_accent_color(body.accent_color)
 
     repo_path = body.repo_path or body.path or None
+    caller = user.get("thread_id")  # the agent calling through its API tool; a person's sign-in has none
 
     def _create():
         db = get_db()
@@ -151,8 +154,17 @@ async def create_project(token: str, body: ProjectCreate):
             ).fetchone()
             if existing:
                 return "duplicate", None
-            from infra.conductor import human_conductor_model
+            if caller:
+                from tools.projects import caller_owner_and_model
 
+                resolved = caller_owner_and_model(db, caller)
+                if isinstance(resolved, str):
+                    raise HTTPException(409, str(resolved))
+                conductor_model: str | None = resolved[1]
+            else:
+                from infra.conductor import human_conductor_model
+
+                conductor_model = human_conductor_model(db)
             project = initialize_project(
                 db,
                 name=body.name,
@@ -161,7 +173,8 @@ async def create_project(token: str, body: ProjectCreate):
                 repo_path_str=repo_path,
                 accent_color=body.accent_color,
                 user_id=user["id"],
-                conductor_model=human_conductor_model(db),
+                conductor_model=conductor_model,
+                actor_thread_id=caller,
             )
             return "ok", _project_api_projection(project, db=db)
         finally:
@@ -171,6 +184,8 @@ async def create_project(token: str, body: ProjectCreate):
         status, project_dict = await run_in_db(_create)
     except RepoPolicyTransitionBusy as exc:
         raise HTTPException(409, str(exc)) from exc
+    except LocalityRefused as exc:
+        return agent_locality_refused_response(exc)
     if status == "duplicate":
         raise HTTPException(409, f"Project '{body.name}' already exists")
     notify_projects_changed(user["id"])
