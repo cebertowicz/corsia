@@ -114,8 +114,12 @@ LIST_PRICES: tuple[ListPrice, ...] = (
               0.50, 0.625, 0.05, 2.50, ANTHROPIC_HAIKU_LONG_CONTEXT_INPUT_TOKENS,
               one_hour_cache_write_per_million=0.20, long_one_hour_cache_write_per_million=1),
     # OpenAI Standard short and long vectors. Long context is >272K input
-    # tokens; cache-write ``None`` is unavailable publicly, not $0. Where the
-    # page lists 30-minute and 12-hour cache writes, the 30-minute rate is kept.
+    # tokens. Where the page lists 30-minute and 12-hour cache writes, the
+    # 30-minute rate is kept. gpt-5.4 and gpt-5.3-codex predate the separate
+    # cache-write charge: OpenAI's prompt-caching guide
+    # (developers.openai.com/api/docs/guides/prompt-caching.md) says "No
+    # additional cache-write charge" for every model before gpt-5.6, so they
+    # list their input rate as the write rate.
     ListPrice("gpt-6.3-astra", 8, 10, 0.40, 40, OPENAI_PRICING, "2026-12-14",
               16, 20, 0.80, 60, OPENAI_LONG_CONTEXT_INPUT_TOKENS),
     ListPrice("gpt-6.2-astra", 8, 10, 0.40, 40, OPENAI_PRICING, "2026-12-14",
@@ -138,9 +142,9 @@ LIST_PRICES: tuple[ListPrice, ...] = (
               0.2, 0.25, 0.02, 0.75, OPENAI_LONG_CONTEXT_INPUT_TOKENS),
     ListPrice("gpt-6-astra", 10, 12.5, 1, 50, OPENAI_PRICING, "2026-10-07",
               20, 25, 2, 75, OPENAI_LONG_CONTEXT_INPUT_TOKENS),
-    ListPrice("gpt-5.4", 2.5, None, 0.25, 15, OPENAI_PRICING, "2026-10-07",
-              5, None, 0.5, 22.5, OPENAI_LONG_CONTEXT_INPUT_TOKENS),
-    ListPrice("gpt-5.3-codex", 1.75, None, 0.175, 14, OPENAI_PRICING, "2026-10-07"),
+    ListPrice("gpt-5.4", 2.5, 2.5, 0.25, 15, OPENAI_PRICING, "2026-10-07",
+              5, 5, 0.5, 22.5, OPENAI_LONG_CONTEXT_INPUT_TOKENS),
+    ListPrice("gpt-5.3-codex", 1.75, 1.75, 0.175, 14, OPENAI_PRICING, "2026-10-07"),
     # gpt-5.3-codex-spark has no published exact-identity rate; it stays unpriced.
     # Alibaba Model Studio, one block per region list. Cached input is 10% of
     # the input rate for deepseek-v4.1-flash; qwen3.8-flash and glm-5.3 publish

@@ -315,11 +315,19 @@ def test_a_model_in_both_sources_takes_every_rate_from_the_list(monkeypatch):
 def test_a_rate_missing_from_the_list_stays_unknown_despite_the_map(monkeypatch):
     import litellm
 
+    from llm import own_key_prices
+    from llm.list_prices import ListPrice
     from llm.pricing import calculate_cost
 
-    # gpt-5.4 publishes no cache-write rate; the map's never fills it.
+    # Every listed own-key model now carries a cache-write rate, so the test
+    # builds the listed price itself: "gpt-test" lists input, read and output
+    # at $2.50, $0.25 and $15 per million, and no write rate. The list still
+    # wins whole: the map's write rate never fills the list's missing one.
+    monkeypatch.setattr(own_key_prices, "_LISTED", {"gpt-test": ListPrice(
+        "gpt-test", 2.5, None, 0.25, 15, "test", "2026-12-26",
+    )})
     monkeypatch.setattr(litellm, "model_cost", {
-        "gpt-5.4": _map_entry(
+        "gpt-test": _map_entry(
             "openai",
             input_cost_per_token=99e-06,
             output_cost_per_token=99e-06,
@@ -328,11 +336,117 @@ def test_a_rate_missing_from_the_list_stays_unknown_despite_the_map(monkeypatch)
     })
     usage = {"prompt_tokens": 10, "completion_tokens": 0,
              "cache_creation_tokens": 100, "cache_read_tokens": 0}
-    assert calculate_cost("openai/gpt-5.4", usage) is None
+    assert calculate_cost("openai/gpt-test", usage) is None
     # Its uncached prompt still prices at the list's own $2.50 per million.
     plain = {"prompt_tokens": 100_000, "completion_tokens": 0,
              "cache_creation_tokens": 0, "cache_read_tokens": 0}
-    assert calculate_cost("openai/gpt-5.4", plain) == pytest.approx(0.25)
+    assert calculate_cost("openai/gpt-test", plain) == pytest.approx(0.25)
+
+
+def _responses_reply(cached, written):
+    """A raw Responses usage block: 12,000 input, 500 output."""
+    from types import SimpleNamespace
+
+    details = {"cached_tokens": cached}
+    if written is not None:
+        details["cache_write_tokens"] = written
+    return SimpleNamespace(
+        output_text="done", output=[], status="completed", usage=SimpleNamespace(
+            input_tokens=12_000, output_tokens=500, total_tokens=12_500,
+            input_tokens_details=SimpleNamespace(**details),
+        ),
+    )
+
+
+def test_a_reply_without_the_write_count_keeps_its_counts_and_guards_the_price():
+    from llm.providers.openai_translation import _parse_responses_response
+
+    # The stored counts stay as they always were: the written share is not
+    # reported, so nothing is carved out of the prompt.
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=None), "openai/gpt-6.2-sol")
+    usage = response.usage
+    assert usage["prompt_tokens"] == 8_000
+    assert usage["cache_read_tokens"] == 4_000
+    assert usage["cache_creation_tokens"] == 0
+    # The reply's own absence of the field is what carries to the price:
+    # gpt-6.2-sol's write rate differs from its input rate, so the call is
+    # unknown rather than priced on a guess.
+    assert usage["cache_write_unreported"] is True
+    assert usage["cost_usd"] is None
+
+    # gpt-5.4 charges its input rate for writes, so the same reply prices
+    # the same either way: 8,000 x $2.50 + 500 x $15, per million = $0.0275.
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=None), "openai/gpt-5.4")
+    usage = response.usage
+    assert usage["cache_write_unreported"] is True
+    assert usage["cost_usd"] == pytest.approx(0.0275)
+
+
+def test_an_openai_reply_reporting_writes_never_carries_the_flag():
+    from llm.providers.openai_translation import _parse_responses_response
+
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=7_000), "openai/gpt-5.4")
+    assert "cache_write_unreported" not in response.usage
+
+
+def test_a_map_model_with_reported_writes_and_no_write_rate_gets_no_price(monkeypatch):
+    import litellm
+
+    from llm.providers.openai_translation import _parse_responses_response
+
+    monkeypatch.setattr(litellm, "model_cost", {
+        "no-write-rate": _map_entry(
+            "openai", input_cost_per_token=2e-06, output_cost_per_token=1e-05,
+        ),
+    })
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=7_000), "openai/no-write-rate")
+    # The map cannot tell "no write charge" from "not listed": a positive
+    # write bucket without a rate is unknown.
+    assert response.usage["cache_creation_tokens"] == 7_000
+    assert response.usage["cost_usd"] is None
+
+
+def test_an_unreported_write_count_on_a_model_with_no_write_rate_is_unknown(monkeypatch):
+    import litellm
+
+    from llm.providers.openai_translation import _parse_responses_response
+
+    monkeypatch.setattr(litellm, "model_cost", {
+        "no-write-rate": _map_entry(
+            "openai", input_cost_per_token=2e-06, output_cost_per_token=1e-05,
+        ),
+    })
+    response = _parse_responses_response(
+        _responses_reply(cached=4_000, written=None), "openai/no-write-rate")
+    assert response.usage["cost_usd"] is None
+
+
+def test_the_long_context_bound_counts_the_whole_input():
+    from types import SimpleNamespace
+
+    from llm.providers.openai_translation import _parse_responses_response
+
+    # 280,000 input of which 20,000 cached and 60,000 written: the prompt
+    # alone (200,000) is below the 272,000 bound, but the whole input is
+    # above it, so the call bills gpt-6.2-sol's long vector.
+    reply = SimpleNamespace(
+        output_text="done", output=[], status="completed", usage=SimpleNamespace(
+            input_tokens=280_000, output_tokens=0, total_tokens=280_000,
+            input_tokens_details=SimpleNamespace(
+                cached_tokens=20_000, cache_write_tokens=60_000,
+            ),
+        ),
+    )
+    response = _parse_responses_response(reply, "openai/gpt-6.2-sol")
+    usage = response.usage
+    assert usage["prompt_tokens"] == 200_000
+    assert "cache_write_unreported" not in usage
+    # 200,000 x $4 + 60,000 x $5 + 20,000 x $0.20, per million = $1.104.
+    assert usage["cost_usd"] == pytest.approx(1.104)
 
 
 def test_a_model_in_neither_source_gets_no_price(monkeypatch):

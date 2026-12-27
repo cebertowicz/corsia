@@ -102,6 +102,15 @@ def calculate_cost(
     if price is None:
         return None
 
+    # A Responses reply that did not report its cache-write count keeps the
+    # written tokens inside the stored prompt. A model whose write rate
+    # equals its input rate prices the same either way; any other rate --
+    # different or unknown -- makes the call unknown.
+    if usage.get("cache_write_unreported") and (
+        price.cache_write_per_million != price.input_per_million
+    ):
+        return None
+
     # This function requires the DISJOINT contract from infra.provider_usage:
     # ``prompt_tokens`` is the uncached prompt, and the cache buckets are
     # separate quantities rather than subsets of it. No bucket is deducted
