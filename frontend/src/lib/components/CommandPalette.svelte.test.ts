@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { get } from 'svelte/store';
 import CommandPalette from './CommandPalette.svelte';
 import { paletteOpen } from '$lib/stores/palette';
 import { threads, coordinationThreads } from '$lib/stores/threads';
@@ -9,6 +10,8 @@ let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
 let onPickProject: ReturnType<typeof vi.fn>;
 let onPickConversation: ReturnType<typeof vi.fn>;
+let onNewChat: ReturnType<typeof vi.fn>;
+let onGoWorkspace: ReturnType<typeof vi.fn>;
 
 function renderPalette() {
 	component = mount(CommandPalette, {
@@ -16,12 +19,26 @@ function renderPalette() {
 		props: {
 			onPickProject,
 			onPickConversation,
-			onNewChat: vi.fn(),
-			onGoWorkspace: vi.fn(),
+			onNewChat,
+			onGoWorkspace,
 		},
 	});
 	paletteOpen.set(true);
 	flushSync();
+}
+
+/** Presses a key on the focused element as a browser does: the key event first, then on Enter a button's own click unless a handler prevented it. */
+function press(key: string) {
+	const target = document.activeElement as HTMLElement;
+	const allowed = target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+	if (key === 'Enter' && allowed && target instanceof HTMLButtonElement) target.click();
+	flushSync();
+}
+
+function focusButton(name: string) {
+	const button = [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === name)!;
+	button.focus();
+	expect(document.activeElement).toBe(button);
 }
 
 function typeQuery(value: string) {
@@ -46,6 +63,8 @@ beforeEach(() => {
 	]);
 	onPickProject = vi.fn();
 	onPickConversation = vi.fn();
+	onNewChat = vi.fn();
+	onGoWorkspace = vi.fn();
 	Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
 });
 
@@ -111,4 +130,45 @@ describe('CommandPalette query results', () => {
 		expect(onPickConversation).not.toHaveBeenCalled();
 	});
 
+});
+
+describe('CommandPalette Enter', () => {
+	const ran = () => [onNewChat, onGoWorkspace, onPickProject, onPickConversation].map((run) => run.mock.calls.length);
+
+	it('on Close search closes the palette and runs nothing', () => {
+		renderPalette();
+		focusButton('Close search');
+		press('Enter');
+
+		expect(get(paletteOpen)).toBe(false);
+		expect(ran()).toEqual([0, 0, 0, 0]);
+	});
+
+	it('on a focused result runs that result once, not the highlighted one', () => {
+		renderPalette();
+		expect(host.querySelector('.res.sel')?.textContent).toContain('New chat');
+		focusButton('Alpha');
+		press('Enter');
+
+		expect(onPickProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'project-alpha' }));
+		expect(ran()).toEqual([0, 0, 1, 0]);
+	});
+
+	it('in the search box runs the highlighted result', () => {
+		renderPalette();
+		host.querySelector('input')!.focus();
+		press('ArrowDown');
+		press('Enter');
+
+		expect(ran()).toEqual([0, 1, 0, 0]);
+	});
+
+	it.each(['Close search', 'Alpha'])('after an arrow key runs the highlighted result, also from %s', (name) => {
+		renderPalette();
+		focusButton(name);
+		press('ArrowDown');
+		press('Enter');
+
+		expect(ran()).toEqual([0, 1, 0, 0]);
+	});
 });
