@@ -67,8 +67,7 @@ CONTINUITY_DDL = (
     """
     CREATE INDEX IF NOT EXISTS idx_continuity_entries_selected
         ON continuity_entries(thread_id, history_epoch, revision, placement_revision)
-        WHERE state='active' AND placement_state='selected'
-    """,
+        WHERE state='active' AND placement_state='selected'""",
 )
 
 CONTINUITY_SCHEMA_SQL = ";\n".join(CONTINUITY_DDL) + ";"
