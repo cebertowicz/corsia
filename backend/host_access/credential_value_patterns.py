@@ -34,9 +34,7 @@ def _to_closing(escape: str, quote: str, any_character: str) -> str:
 STRING_RE = re.compile(
     rf"{_STRING_PREFIX}(?:"
     rf"(?P<long>(?P<deep>{_ESCAPE})(?P<mark>[\"'])(?:(?P=deep)(?P=mark)){{2}})" + _to_closing("deep", "long", r"[\s\S]")
-    + rf"|(?P<quote>(?P<escape>{_ESCAPE})[\"'])(?!(?P=quote){{2}})" + _to_closing("escape", "quote", ".")
-    # 'it''s': YAML and SQL write a quote inside a string as two. One left open hides its line.
-    + r"(?:(?<=[^\"'][\"'])(?P=quote)(?:.*?(?P=quote)|[^\r\n]*))*)",
+    + rf"|(?P<quote>(?P<escape>{_ESCAPE})[\"'])(?!(?P=quote){{2}})" + _to_closing("escape", "quote", ".") + ")",
     re.IGNORECASE,
 )
 OPENING_RE = re.compile(_OPENING, re.IGNORECASE)
@@ -46,6 +44,8 @@ _GAP = r"(?:\s|\\{1,7}[nrt])*+"
 JOINED_RE = re.compile(rf"{_GAP}\+{_GAP}(?={_OPENING})", re.IGNORECASE)
 # In a shell, 'abc'def and 'it'\''s' are one value.
 GLUED_RE = re.compile(r"[\w$][^\s,;&}\])\"'`\\]*|\\{1,8}'(?=')")
+# What joins two strings with no space, as in "a"+name+"b" and "a".concat("b"). A = or : there names another value.
+BETWEEN_RE = re.compile(rf"[^\s,;&}}\]=:\"'`\\]++(?={_ESCAPE}[\"'`])")
 # A line end, a quote or a backtick. The apostrophe in "don't" and the three quotes of a long string open nothing.
 MARK_RE = re.compile(
     r"[\r\n]|(?<=[a-z]{2})'(?=[a-z])|(?P<escape>\\*+)(?:(?P<long>([\"'])(?:(?P=escape)\3){2})|(?P<mark>[\"'`nr]))|\\++"
@@ -88,9 +88,10 @@ BLOCK_HOLDERS = tuple(re.compile(rf"(?<!\\)\\{{0,{max(depth - 1, 0)}}}\"") for d
 
 # What may stand before a value is hidden with it, since it may be the value itself: the type in
 # ``name: str = "..."``, and YAML's ``&anchor`` and ``!tag``. A bracket in a type is read to its end.
-TYPE_START_RE = re.compile(r"[&A-Za-z_\"'\\]")
+TYPE_START_RE = re.compile(r"[&A-Za-z_\"'\\(\[{]")
 TYPE_PART_RE = re.compile(
-    r"(?:&?'\w++[ \t]++)?(?:(?:const|dyn|mut|readonly)[ \t]++)?&?[A-Za-z_][\w.]*+|&|[ \t]*+(?:[<|,][ \t]*+|[>?]|(?P<bracket>[\[({]))"
+    r"(?:&?'\w++[ \t]++)?&?(?:(?:const|dyn|keyof|mut|readonly|typeof)[ \t]++)?&?[A-Za-z_][\w.]*+(?:::[\w.]++)*+"
+    r"|&|[ \t]*+(?:(?:=>|[<|,])[ \t]*+|[>?]|(?P<bracket>[\[({]))"
 )
 TYPE_END_RE = re.compile(r"[ \t]*+=(?![=>])(?:\s|\\(?=[\r\n])|\\{1,7}[nrt])*+")
 QUOTED_TYPE_END_RE = re.compile(r"[ \t]*+(?:\||=(?![=>]))")

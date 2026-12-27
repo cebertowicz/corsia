@@ -151,6 +151,9 @@ def test_a_list_in_json_inside_json_strings_is_hidden_whole(depth, indent):
     f"{Q}{ONE}{Q}+{S}{TWO}{S}", f"{S}{ONE}{S} + {Q}{TWO}{Q}", f"{Q}{ONE}{Q}+{B}{TWO}{B}", f"{B}{ONE}{B} + {S}{TWO}{S}",
     f"{Q}{ONE}{Q}{S}{TWO}{S}", f"{S}{ONE}{S}{Q}{TWO}{Q}", f"{Q}{ONE}{Q}{B}{TWO}{B}", f"{Q}{ONE}{Q}f{Q}{TWO}{Q}",
     f"{S}{ONE}{S}\\{S}{S}{TWO}{S}", f"{S}{ONE}{S}{Q}{S}{Q}{S}{TWO}{S}", f"{D}{S}{ONE}{S}{Q}a {TWO}{Q}",
+    *(f"{quote}{ONE}{quote}{between}{quote}{TWO}{quote}" for quote in (Q, S) for between in (
+        "+name+", "+str(n)+", f"+f({Q}k{Q})+", "+a.b+", ".concat(", "||name||", "+a+b+",
+    )),
 ])
 @pytest.mark.parametrize("name", [KEYS[0], COOKIE])
 @pytest.mark.parametrize("depth", [0, 1, 2, 3])
@@ -165,9 +168,10 @@ def test_strings_joined_with_other_quotes_are_hidden_together(value, name, depth
 
 @pytest.mark.parametrize(("before", "after"), [
     (f"f({S}", f"{S}, {S}b{S}, {S}c{S})\n"), (f"[{B}a{B}, {S}", f"{S},{S}b{S}]\n"), (f"Use {B}", f"{B} and {B}b{B} here\n"),
+    ("f(", f")+{Q}b{Q}\n"), ("f(", f").g({Q}b{Q})\n"), ("", f" b={Q}c{Q}\n"), ("", f"|b={Q}c{Q}\n"), (f"{S}f(", f"){S}+{S}b{S}\n"),
     (S3, f"{S3} + {S}b{S}\n"), (f"<x y={S}", f"{S}>b</x><y z={S}c{S}>\n"), (f"{S}a{S}.b({S}", f"{S}b{S}c{S})\n"),
 ])
-def test_a_quote_that_closes_the_string_around_a_label_joins_nothing_to_its_value(before, after):
+def test_text_after_a_value_that_is_no_part_of_it_stays_as_written(before, after):
     assert sanitize_credential_text(f"{before}{KEYS[0]}={Q}{ONE}{Q}{after}").endswith(after)
 
 
@@ -175,6 +179,8 @@ def test_a_quote_that_closes_the_string_around_a_label_joins_nothing_to_its_valu
 @pytest.mark.parametrize("kind", [
     "str", f"&{S}static str", f"Option<&{S}static str>", f"{Q}str{Q}", f"{S}str | None{S}", f"Literal[{Q}a{Q}]",
     "Annotated[str, Field(min_length=1)]", "readonly string[]", "Array<{a: string}>", "Map<string, Array<string>>",
+    "std::string", "a::b<c::d>", "&mut String", f"&{S}a mut String", "keyof T", "typeof x",
+    "[u8; 4]", "[string, string]", "{a: string}", "() => string",
 ])
 @pytest.mark.parametrize("depth", [0, 1, 2])
 def test_a_value_after_a_type_is_hidden_also_on_the_next_line(kind, gap, depth):
@@ -271,6 +277,8 @@ def test_a_value_in_inline_yaml_is_hidden_in_a_file_read(suffix, text, key):
     (f"rows.map({KEYS[2]} => {KEYS[2]}.id)\n", ".ts"),
     (f"rows.map({KEYS[2]} =>\n  save(user),\n  next(user),\n)\n", ".ts"),
     (f"if {KEYS[0]} == other:\n    pass\n", ".py"),
+    (f"{{{KEYS[0]}: {{a: string}}, b: {Q}c{Q}}}\n", ".ts"),
+    (f"{KEYS[0]}: () => load(user),\nb = {Q}c{Q}\n", ".ts"),
 ])
 def test_references_and_names_stay_as_written(text, suffix):
     assert _read(text, suffix) == text
@@ -327,6 +335,7 @@ REPEATED = [
     f"{KEYS[0]}={B}{D}{{", f"{KEYS[0]}=[{Q}a{Q}, # ", f"{KEYS[0]}={Q}a{Q}+", f"{KEYS[0]}: |\\n  ",
     f"{KEYS[0]}=({Q3}", f"{KEYS[0]}=({B}\\", f"{KEYS[0]} == {Q}a", f"{KEYS[0]}=[\\{Q}", f"{KEYS[0]}=(, , ", "\\" * 40 + Q,
     f"{KEYS[0]}: !", f"&{KEYS[0]}: ", f"{KEYS[0]}: >\\r ", f"{KEYS[0]}: a[{Q}b{Q}, ", f"{KEYS[0]}: {Q}a{Q}|", f"{KEYS[0]}={S}a{S}{Q}b{Q}",
+    f"{KEYS[0]}=\\{Q}{Q}, ", f"{KEYS[0]}: \\{S}{S}, ", f"{KEYS[0]}=(\\\\{S}{S}", f"{KEYS[0]}: [{{(",
 ]
 OPENED = [f"{KEYS[0]}={B}", f"{KEYS[0]}=[{Q}a{Q}", f"{KEYS[0]}: a[", "- " * 40_000]
 
@@ -336,7 +345,7 @@ OPENED = [f"{KEYS[0]}={B}", f"{KEYS[0]}=[{Q}a{Q}", f"{KEYS[0]}: a[", "- " * 40_0
     *((start, unit) for start in OPENED for unit in ("\\" * 40 + Q, f"{KEYS[0]}: |\\n  ", f"{KEYS[0]}={S}a{S}{Q}b{Q}")),
 ])
 def test_the_time_grows_with_the_text_not_its_square(start, unit):
-    # 200,000 characters take under 0.5 s; a rule that reads to the end at every name takes over 20 s.
+    # 200,000 characters take under 1 s; a rule that reads to the end at every name takes over 20 s.
     text = start + unit * (200_000 // len(unit))
     started = time.perf_counter()
     sanitize_credential_text(text)

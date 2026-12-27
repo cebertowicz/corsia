@@ -17,6 +17,7 @@ import re
 from host_access.credential_value_patterns import (
     ANY_LINE_END_RE,
     AUTH_ASSIGNMENT_RE,
+    BETWEEN_RE,
     BLOCK_HOLDERS,
     BLOCK_LEAD_RE,
     BLOCK_LINES,
@@ -178,7 +179,7 @@ class _Reader:
                         if found[-1] == '"' and len(found) <= depth:
                             result = (token.start(), False)  # The JSON string that holds the value ends here.
                         elif string := STRING_RE.match(self.text, token.start()):
-                            at = string.end()
+                            at = self._string_end(string)
             if result is not None:
                 at, closed = result
                 for _template, states in opened[-1:] if closed else opened:
@@ -187,11 +188,23 @@ class _Reader:
                 if not closed or not opened:
                     return result
 
+    def _doubled(self, at: int, quote: int, depth: int) -> int | None:
+        """In 'it''s', as YAML and SQL write a quote in a string: from the second quote to the next one, or the line's end."""
+        mark = "\\" * depth + chr(quote)
+        if not self.text.startswith(mark, at) or self.text[at - 2] in "\"'":
+            return None
+        closing = self.text.find(mark, at + len(mark), line_end := self._next(LINE_END_RE, at))
+        return line_end if closing < 0 else closing + len(mark)
+
+    def _string_end(self, string: re.Match[str]) -> int:
+        end, quote, escape = string.end(), string.group("quote"), string.group("escape")
+        return self._follow(self._doubled, end, ord(quote[-1]), len(escape)) if quote else end
+
     def _string(self, at: int) -> _String | None:
         """One string, or the rest of the line when a long string's end isn't in the text."""
         if match := STRING_RE.match(self.text, at):
             quote, escape = ("long", "deep") if match.group("long") else ("quote", "escape")
-            start, end = match.end(quote), match.end()
+            start, end = match.end(quote), self._string_end(match)
             closed = self.text.endswith(match.group(quote), start, end)
             return _String(
                 start, end - len(match.group(quote)) if closed else end, end,
@@ -213,18 +226,22 @@ class _Reader:
 
         A quote of the same kind with other backslashes, or one left open before the label, closes a string
         that the label stands in. Only a double quote is escaped in JSON, so other kinds differ in depth.
+        The opening quote decides before the string is read, so none is read again and again to be turned down.
         """
         if glued := GLUED_RE.match(self.text, at):
             return glued.end()
         joined = JOINED_RE.match(self.text, at)
-        string = self._string(joined.end() if joined else at)
-        if string is None or string.quote is None:
+        between = joined or BETWEEN_RE.match(self.text, at)
+        opening = OPENING_RE.match(self.text, between.end() if between else at)
+        if opening is None:
             return None
-        if string.depth != depth and (ord(string.quote) == quote or (string.depth and depth)):
+        mark, escaped = opening.group()[-1], opening.group().count("\\")
+        closes_holder = escaped != depth and (ord(mark) == quote or (escaped and depth))
+        long = mark != "`" and self.text.startswith(("\\" * escaped + mark) * 2, opening.end())
+        if closes_holder or joined is None and (long or open_marks & _form(mark, escaped)):
             return None
-        if joined is None and (string.long or open_marks & _form(string.quote, string.depth)):
-            return None
-        return string.end
+        string = self._string(opening.start())
+        return string.end if string and string.quote else None
 
     def _list_start(self, at: int) -> int | None:
         """Past the brackets, spaces and comments before a list's first item."""
@@ -315,9 +332,7 @@ class _Reader:
         "name: a=b", where b is no prefix. Three quotes before the label open a long string, which one doesn't close."""
         holder = HOLDER_RE.search(self.text, max(0, label - 9), label)
         opening = OPENING_RE.match(self.text, at)
-        return bool(
-            holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group()
-        )
+        return bool(holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group())
 
     def value(self, label: int, at: int, *, after_colon: bool) -> LabelledValue | None:
         """The value that starts at ``at``, of the label that starts at ``label``."""
@@ -328,7 +343,7 @@ class _Reader:
         string = self._string(at)
         if string:
             end = string.end
-            if string.quote:
+            if string.quote and not self.text.startswith(")", end):  # There the call that holds the label ends.
                 end = self._follow(self._joined, end, ord(string.quote), string.depth, self._open_marks(label))
             if self.text[at] in "\"'\\":
                 unbroken = end
