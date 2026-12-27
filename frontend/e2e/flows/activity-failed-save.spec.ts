@@ -163,7 +163,8 @@ test('with a long name, and with several, the line stays one row clear of the an
 	await open.focus();
 	await page.keyboard.press('Enter');
 	const text = page.locator('.leaf-col .cm-content');
-	await expect(text).toContainText(item.body);
+	// Its line wraps, so the text typed at the row's end is inside it.
+	await expect(text).toContainText(/Only in spring.* Typed on the way out\./);
 	await expect(line(page)).toContainText('tango');
 	const shown = await text.innerText();
 	await page.keyboard.press('Enter');
