@@ -96,6 +96,37 @@ def test_closing_words_made_the_reply_name_the_item_they_answer(db, told):
     assert told == [notice(key)]
 
 
+def test_naming_the_items_costs_the_same_however_many_comments_the_chat_has(db):
+    """It runs in the transaction that saves the step. Counted in the database's own steps, with no ANALYZE."""
+    from infra.item_comment_replies import announce_answers
+
+    key = f"task:{add_task(db)}"
+    post(key)
+    answer(db, f"[{deliver(db)}] It keeps working.")
+
+    def steps():
+        taken, raw = [0], getattr(db, "_conn", db)
+
+        def step():
+            taken[0] += 1
+            return 0
+
+        raw.set_progress_handler(step, 1)
+        try:
+            announce_answers(db, THREAD, "answer")
+        finally:
+            raw.set_progress_handler(None, 0)
+        return taken[0]
+
+    steps()  # the first read also counts preparing the statement
+    before = steps()
+    for index in range(20):
+        post(key, f"more-{index}", id=f"more-key-{index}")
+        deliver(db, f"more-{index}")
+    assert db.execute("SELECT COUNT(*) FROM chat_comments WHERE thread_id=?", (THREAD,)).fetchone()[0] == 21
+    assert steps() == before
+
+
 def test_the_chat_is_given_only_the_answers_on_its_own_comments(db):
     from infra.chat_comment_answers import message_answer_fields
 

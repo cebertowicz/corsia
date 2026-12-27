@@ -57,11 +57,12 @@ def announce_answers(db: sqlite3.Connection, thread_id: str, message_id: str) ->
     """Name the items this saved step answered to their owner, once it has committed.
 
     It goes to every page the person has open: Activity lists items without following their agents' chats.
+    The joins are CROSS so the read starts at this step's answers, not at every comment in the chat.
     """
     rows = db.execute(
         "SELECT DISTINCT c.target_message_id,t.user_id FROM chat_comment_answers a "
-        "JOIN chat_comments c ON c.thread_id=a.thread_id AND c.user_message_id=a.user_message_id AND c.cid=a.cid "
-        "JOIN threads t ON t.id=a.thread_id "
+        "CROSS JOIN chat_comments c ON c.thread_id=a.thread_id AND c.user_message_id=a.user_message_id AND c.cid=a.cid "
+        "CROSS JOIN threads t ON t.id=a.thread_id "
         f"WHERE a.assistant_message_id=? AND a.thread_id=? AND {item_target_sql('c.target_message_id')} ORDER BY 1",
         (message_id, thread_id),
     ).fetchall()
