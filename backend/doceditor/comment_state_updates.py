@@ -64,7 +64,7 @@ def resolve_after_leave(connection, root_id: str, agent_id: str) -> None:
 
 def _pair_anchor_patch(connection, before: dict, row: dict) -> dict:
     """Pair an explicit anchor move with the text it actually names, or retain legacy behavior."""
-    from doceditor import comment_snapshots
+    from doceditor import comment_snapshots, typed_places
     from doceditor.doc_text import read_doc_text
     from doceditor.live_tools import find_live
     from doceditor.quote_anchor import anchor_context
@@ -87,6 +87,7 @@ def _pair_anchor_patch(connection, before: dict, row: dict) -> dict:
         connection.execute('UPDATE doc_comments SET anchor_prefix=?,anchor_suffix=? WHERE id=?',
                            (prefix, suffix, row['id']))
     connection.execute('UPDATE doc_comments SET snapshot_id=? WHERE id=?', (snapshot_id, row['id']))
+    typed_places.drop(connection, [row['id']])
     comment_snapshots.collect_candidates(connection, [before.get('snapshot_id')])
     return store.get_comment(row['id'], db=connection)
 
