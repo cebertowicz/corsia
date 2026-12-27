@@ -112,26 +112,14 @@ def calculate_cost(
         return None
 
     # This function requires the DISJOINT contract from infra.provider_usage:
-    # ``prompt_tokens`` is the uncached prompt, and the cache buckets are
-    # separate quantities rather than subsets of it. No bucket is deducted
-    # from another. The previous code subtracted the cache buckets from
-    # ``prompt_tokens``, which billed real uncached tokens at zero whenever
-    # cache traffic exceeded the fresh prompt -- the normal warm-thread case.
+    # ``prompt_tokens`` is the uncached prompt, and no cache bucket is
+    # deducted from it. That holds for the LIVE usage priced here, because
+    # every live producer normalizes through that module first.
     #
-    # That precondition holds because this is only ever called with LIVE usage
-    # from the response being priced, and every live producer normalizes
-    # through infra.provider_usage first. Cost is then stored on the row, and
-    # every consumer sums the stored ``cost_usd`` column rather than repricing
-    # from token counts.
-    #
-    # It does NOT hold for rows stored before that contract: those carry a
+    # It does NOT hold for rows stored before that contract: they carry a
     # cache-INCLUSIVE ``prompt_tokens`` beside a populated
-    # ``cache_read_tokens``, so the same tokens appear in two columns. Passing
-    # such a row here would bill its cache traffic twice. Nothing does today,
-    # and nothing should start without first repairing those rows -- tracked
-    # in issue #1215, which also carries the NULL-vs-zero schema change the
-    # repair depends on. Until it lands, `llm_usage` holds two incompatible
-    # meanings and a SUM spanning that boundary is not a real number.
+    # ``cache_read_tokens``, so pricing one here would bill its cache
+    # traffic twice.
 
     # The vendor's 5-minute / 1-hour write split, when it reported one.
     # Writes with no recorded split take the 5-minute rate: the direct
