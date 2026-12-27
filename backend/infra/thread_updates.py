@@ -28,7 +28,9 @@ import sqlite3
 from typing import Literal, get_args
 
 from infra import presence
-from infra.chat_comment_answers import VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, chat_not_drawn_sql
+from infra.chat_comment_answers import (
+    VISIBLE_CONTENT, VISIBLE_CONTENT_JOIN, answers_only_items, chat_not_drawn_sql,
+)
 from infra.thread_update_asks import ask_sql, asks_user_joined_sql, asks_user_sql
 from infra.thread_update_summary import _summary
 from infra.presence_time import iso, parse, seen_boundary
@@ -106,7 +108,13 @@ def record_marked(
     node_id: str | None,
     created_at: str,
 ) -> bool:
-    """Record an explicit ``post_update`` message; call inside its transaction."""
+    """Record an explicit ``post_update`` message; call inside its transaction, once it is saved.
+
+    One that only answers comments on tasks and decisions is not recorded: the chat holds nothing
+    new, so its dot would lead nowhere. The item's unread count in Activity is its sign.
+    """
+    if answers_only_items(db, message_id):
+        return False
     return _record(
         db, thread_id=thread_id, kind="marked", source_kind="message",
         source_id=message_id, node_id=node_id, title=None, created_at=created_at,

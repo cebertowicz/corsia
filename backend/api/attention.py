@@ -18,6 +18,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
 from parent_review.profiles import ProfileExecutionError, run_review_profile
+from api.attention_items import router as items_router
 from api.attention_notifications import router as notifications_router
 from api.attention_draft_ack import router as draft_ack_router, _acknowledge_draft as _acknowledge_draft
 from api.attention_review_bar import _review_bar
@@ -28,6 +29,7 @@ from registry import artifact_record as AR
 from registry import attention
 
 router = APIRouter(prefix="/api/attention", tags=["attention"])
+router.include_router(items_router)
 router.include_router(notifications_router)
 router.include_router(draft_ack_router)
 
@@ -220,20 +222,13 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
         from doceditor.activity_reply_rows import document_rows
         from infra.activity_approval_rows import approval_rows
         from infra.activity_draft_rows import draft_rows, merge_draft_reviews
+        from infra.activity_notifications import place_replies
         projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated, later))
         documents = document_rows(db, user_id)
         rows.extend(public.dedupe_activity_comment_tasks(db, user_id, projected, documents))
         rows.extend(approval_rows(db, user_id))
         rows, draft_reviews = merge_draft_reviews(rows, draft_rows(db, user_id, subjects=draft_subjects, project_id=project_id))
-        # A reviewed document's replies ride on its review row; Approve ends the review and
-        # the next read lists the document in Notifications.
-        unread = {d['detail']['artifact_id']: d['detail']['unread'] for d in documents}
-        reviewed = set()
-        for row in rows:
-            if (row['kind'] == 'review' or (row['kind'] == 'draft' and row['detail']['artifact_id'] in draft_reviews)) and row['detail']['artifact_id'] in unread:
-                row['detail']['unread_replies'] = unread[row['detail']['artifact_id']]
-                reviewed.add(row['detail']['artifact_id'])
-        notifications = [d for d in documents if d['detail']['artifact_id'] not in reviewed]
+        notifications = place_replies(db, user_id, rows, documents, draft_reviews)
     if project_id:
         rows = [r for r in rows if r['source'].get('project_id') == project_id]
         notifications = [r for r in notifications if r['source'].get('project_id') == project_id]

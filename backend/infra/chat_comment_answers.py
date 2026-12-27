@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 
-from infra.chat_comment_ids import CID_PATTERN, could_start_cid, parse_cid
+from infra.chat_comment_ids import CID_PATTERN, could_start_cid, item_target_sql, parse_cid
 from infra.db_async import run_read
 
 _TAGGED = re.compile(rf"(?:\A|\r?\n[ \t]*\r?\n)([ \t]*(?:\[{CID_PATTERN}\][ \t]*)+)")
@@ -138,7 +138,10 @@ def chat_not_drawn_sql(column: str = "metadata") -> str:
 
 
 def saved_answer_fields(db: sqlite3.Connection, thread_id: str, message_ids: list[str]) -> dict[str, dict]:
-    """The chat text saved for each answering message, and the cids its comment threads show."""
+    """The chat text saved for each answering message, and the cids chat's own comment threads show.
+
+    An answer on a task or a decision shows with that item, not in chat, so its cid is left out.
+    """
     fields = {
         message_id: {
             "chat_answer_cids": [], "chat_visible_content": content, **({"chat_drawn": False} if not drawn else {}),
@@ -153,7 +156,8 @@ def saved_answer_fields(db: sqlite3.Connection, thread_id: str, message_ids: lis
     if fields:
         for message_id, cid in db.execute(
             f"SELECT a.assistant_message_id,a.cid {SHOWN_ANSWERS_FROM} "
-            "WHERE a.thread_id=? AND a.assistant_message_id IN (SELECT value FROM json_each(?))",
+            "WHERE a.thread_id=? AND a.assistant_message_id IN (SELECT value FROM json_each(?)) "
+            f"AND NOT {item_target_sql('c.target_message_id')}",
             (thread_id, json.dumps(list(fields))),
         ):
             fields[message_id]["chat_answer_cids"].append(cid)
@@ -242,6 +246,9 @@ def place_answers(
                 "UPDATE messages SET metadata=json_set(COALESCE(metadata,'{}'),'$.chat_drawn',json('false')) WHERE id=?",
                 (message_id,),
             )
+        from infra.item_comment_replies import announce_answers
+
+        announce_answers(db, thread_id, message_id)
 
 
 def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:
@@ -267,6 +274,17 @@ def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: st
     keep_linked_files(db, thread_id, message_id)
 
 
+def answers_only_items(db: sqlite3.Connection, message_id: str) -> bool:
+    """Whether a saved step draws nothing in chat and every comment it answers is on a task or a decision."""
+    return db.execute(
+        f"SELECT 1 FROM messages m WHERE m.id=? AND {chat_not_drawn_sql('m.metadata')} "
+        "AND NOT EXISTS (SELECT 1 FROM chat_comment_answers a JOIN chat_comments c "
+        "ON c.user_message_id=a.user_message_id AND c.cid=a.cid "
+        f"WHERE a.assistant_message_id=m.id AND NOT {item_target_sql('c.target_message_id')})",
+        (message_id,),
+    ).fetchone() is not None
+
+
 def save_visible_content(db: sqlite3.Connection, message_id: str, thread_id: str, content: str) -> None:
     db.execute(
         "INSERT OR REPLACE INTO chat_visible_content(message_id,thread_id,content) VALUES (?,?,?)",
@@ -287,15 +305,18 @@ def delete_thread_chat_comment_index_rows(db: sqlite3.Connection, thread_id: str
 
 # All projections compose this source and predicate so that missing comments,
 # messages, and viewed answers have the same meaning everywhere.
-# An answer shows in its comment thread only while its comment, sender and target rows exist.
-SHOWN_ANSWERS_FROM = """FROM chat_comment_answers a
+# An answer shows in its comment thread only while its comment, sender and target exist. A target is a
+# message that still exists, or a task or decision, open or closed.
+_TARGET_EXISTS = f"""({item_target_sql('c.target_message_id')} OR EXISTS (
+SELECT 1 FROM messages target WHERE target.id=c.target_message_id AND target.thread_id=c.thread_id))"""
+SHOWN_ANSWERS_FROM = f"""FROM chat_comment_answers a
 JOIN chat_comments c ON c.user_message_id=a.user_message_id AND c.cid=a.cid AND c.thread_id=a.thread_id
-JOIN messages sender ON sender.id=a.user_message_id AND sender.thread_id=a.thread_id
-JOIN messages target ON target.id=c.target_message_id AND target.thread_id=a.thread_id"""
-UNREAD_FROM = """FROM chat_comment_answers a
+AND {_TARGET_EXISTS}
+JOIN messages sender ON sender.id=a.user_message_id AND sender.thread_id=a.thread_id"""
+UNREAD_FROM = f"""FROM chat_comment_answers a
 JOIN threads t ON t.id=a.thread_id AND t.user_id=?
 JOIN chat_comments c ON c.thread_id=a.thread_id AND c.user_message_id=a.user_message_id AND c.cid=a.cid
-JOIN messages target ON target.id=c.target_message_id AND target.thread_id=a.thread_id
+AND {_TARGET_EXISTS}
 JOIN messages u ON u.id=a.user_message_id AND u.thread_id=a.thread_id
 JOIN messages m ON m.id=a.assistant_message_id AND m.thread_id=a.thread_id
 LEFT JOIN chat_comment_views v ON v.user_id=? AND v.user_message_id=a.user_message_id AND v.cid=a.cid"""

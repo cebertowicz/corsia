@@ -134,6 +134,17 @@ def identity_row(db, decision_id: str):
     ).fetchone()
 
 
+def read_many(decision_ids, *, db) -> dict[str, dict]:
+    """Project the well-formed decisions among these ids, by id, in one read. Discloses nothing, as ``read``."""
+    from plans.attention_detail import active_identities
+
+    rows = active_identities(
+        db, "i.id AS artifact_id, i.external_id, i.metadata, i.created_at",
+        [("local", DECISION_TYPE, decision_id) for decision_id in decision_ids],
+    )
+    return {row["external_id"]: project(row, body) for row in rows if (body := _body(row)) is not None}
+
+
 def read(decision_id: str, *, db) -> dict:
     """Project one decision. Callers authorize first; this discloses nothing."""
     from plans import service

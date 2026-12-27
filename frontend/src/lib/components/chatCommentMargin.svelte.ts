@@ -1,6 +1,7 @@
-import { fromStore } from 'svelte/store';
+import { fromStore, type Readable } from 'svelte/store';
 import { observeCanvasWidth } from '$lib/docCommentDrawer';
-import { activeThreadId, messages } from '$lib/stores/threads';
+import { chatComments, rowsOf, type CommentSource } from '$lib/commentSource';
+import { activeThreadId } from '$lib/stores/threads';
 import type { MarginComposer } from '$lib/docMarginSource';
 
 /**
@@ -15,11 +16,12 @@ export const roomBeside = (canvasWidth: number, transcriptWidth: number, columnW
  * transcript and composer stay where they sit with no comments, so the column shows only while no artifact pane is open
  * beside the chat and the canvas has free space for it on the transcript's right (both widths are the app's tokens);
  * otherwise a highlight opens a popover.
- * The comments themselves stay in the message store, read here for the open thread, so a panel needs only these and the composer being written.
+ * The comments themselves stay in their source's rows, read here for the open thread, so a panel needs only these and the composer being written.
+ * An item's words are the same with their own source, thread and canvas.
  */
-export function createChatCommentMargin(canvas: () => HTMLElement | null, paneOpen: () => boolean) {
-	const thread = fromStore(activeThreadId), rows = fromStore(messages);
-	const hasComments = () => !!thread.current && rows.current.some((message) => message.thread_id === thread.current && !!message.chat_comments?.length);
+export function createChatCommentMargin(canvas: () => HTMLElement | null, paneOpen: () => boolean, source: CommentSource = chatComments, inThread: Readable<string | null> = activeThreadId) {
+	const thread = fromStore(inThread), rows = fromStore(source.rows);
+	const hasComments = () => !!thread.current && rowsOf(source, rows.current, thread.current).some((row) => !!row.chat_comments?.length);
 	let fits = $state(false);
 	/** The thread whose margin card is picked, shared between the transcript's highlights and the column. */
 	let selected = $state<string | null>(null);

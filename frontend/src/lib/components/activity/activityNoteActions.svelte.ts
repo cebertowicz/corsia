@@ -1,5 +1,6 @@
 import { emitProductEvent } from '$lib/product_events';
-import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+import type { ActivityQueueItem } from '$lib/api/activityQueue';
+import { markDocumentsRead } from '$lib/api/activityRead';
 import { readThrough } from './activityItems';
 
 /**
@@ -17,16 +18,17 @@ export function createNoteActions(options: {
 	let markAllFailed = $state(false);
 	let markingAll = $state(false);
 
-	/** × or a swipe: the same call as Done, without opening the document. The open one is acted on as Done is. */
+	/** × or a swipe: the same call as Done, without opening the row. The open one is acted on as Done is. */
 	async function dismiss(key: string) {
 		markAllFailed = false;
 		const item = options.notifications().find((row) => row.key === key);
-		const read = item && readThrough(item);
-		if (!read) return;
+		if (!item) return;
+		const { documents, items } = readThrough([item]);
+		if (!documents.length && !items.length) return;
 		const { [key]: _, ...rest } = dismissFailed;
 		dismissFailed = rest;
 		try {
-			await markDocumentsRead([read]);
+			await markDocumentsRead(documents, items);
 		} catch {
 			dismissFailed = { ...dismissFailed, [key]: 'Couldn’t mark these replies read. Try again.' };
 			return;
@@ -36,16 +38,16 @@ export function createNoteActions(options: {
 		else await options.reload();
 	}
 
-	/** Every listed document in one call; the open one stays open, reading "All replies read." */
+	/** Every listed row in one call; the open one stays open, reading "All replies read." */
 	async function markAllRead() {
 		if (markingAll) return;
-		const documents = options.notifications().map(readThrough).filter((read) => read !== null);
-		if (!documents.length) return;
+		const { documents, items } = readThrough(options.notifications());
+		if (!documents.length && !items.length) return;
 		markingAll = true;
 		markAllFailed = false;
 		try {
-			await markDocumentsRead(documents);
-			emitProductEvent('activity', 'marked_all_read', { count: documents.length });
+			await markDocumentsRead(documents, items);
+			emitProductEvent('activity', 'marked_all_read', { count: documents.length + items.length });
 			await options.reload();
 		} catch {
 			markAllFailed = true;

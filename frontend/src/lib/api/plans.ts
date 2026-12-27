@@ -17,6 +17,7 @@ export type { OperatorFoldLevel } from './plansFolded';
 
 import { conditionalHeaders, readPlan, safeErrorMessage } from './planRead';
 import { apiFetch } from './request';
+import { errorBody } from './errorBody';
 async function readOperator(
 	url: string,
 	etag: string | null | undefined,
@@ -70,16 +71,6 @@ async function postPlanMutation(
 	if (res.status === 422 && detail) return { status: 'error', message: detail, refused: true };
 	const reference = res.status >= 500 ? answer.reference : undefined;
 	return { status: 'error', message: safeErrorMessage(res.status), ...(reference ? { reference } : {}) };
-}
-
-async function errorBody(res: Response): Promise<{ detail?: string; reference?: string }> {
-	try {
-		const body = (await res.json()) as { detail?: unknown; reference?: unknown } | null;
-		const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
-		return { detail: text(body?.detail), reference: text(body?.reference) };
-	} catch {
-		return {};
-	}
 }
 
 /** Apply one closed, revision-safe whole-plan lifecycle mutation. */

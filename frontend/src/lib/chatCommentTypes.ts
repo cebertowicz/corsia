@@ -26,6 +26,8 @@ export interface ChatComment extends Delivery {
 	to_off: number;
 	anchor_prefix: string;
 	anchor_suffix: string;
+	/** On a task or a decision: when it was written another copy of its words could be taken for it, so it is never searched for. */
+	place_not_unique?: boolean;
 	created_at: string;
 	answers: ChatCommentAnswer[];
 }

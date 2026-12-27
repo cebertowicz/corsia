@@ -16,15 +16,18 @@ import sqlite3
 from collections import Counter
 from typing import Any, TypeGuard
 
-from core.reply_context import REPLY_CONTEXT_RENDER, REPLY_CONTEXT_RENDER_KEY
-from infra.chat_comment_ids import format_cid, parse_cid
+from core.reply_context import REPLY_CONTEXT_RENDER, REPLY_CONTEXT_RENDER_ITEMS, REPLY_CONTEXT_RENDER_KEY
+from infra.chat_comment_ids import format_cid, is_item_key, parse_cid
 from infra.failure_reference import new_error_reference
 from infra.message_update_schema import not_replaced_sql
 
 logger = logging.getLogger(__name__)
 
 # Drop reasons that mean the place a comment quotes is no longer in its chat, so no resend can store it.
-_QUOTE_GONE = frozenset({"invalid_seq", "invalid_offsets", "not_agent_message", "invalid_root"})
+_QUOTE_GONE = frozenset({"invalid_seq", "invalid_offsets", "not_agent_message", "item_not_found", "invalid_root"})
+
+# The most text a comment on a task or a decision keeps on each side of its quote.
+ITEM_SIDE_CHARS = 32
 
 
 class RejectedComments(ValueError):
@@ -160,67 +163,96 @@ def comment_cid(input_order: int, index: int) -> str:
     return format_cid(input_order, index + 1)
 
 
+_PLACE = ("from_off", "to_off", "quote", "anchor_prefix", "anchor_suffix")
+
+
+def _malformed(item: object, newest: int) -> str | None:
+    """Why a submitted comment can't be read, before anything is looked up."""
+    if not isinstance(item, dict):
+        return "not_object"
+    on_item = item.get("item") is not None
+    if on_item and item.get("seq") is not None:
+        return "two_targets"
+    if on_item and not is_item_key(item["item"]):
+        return "invalid_item"
+    if not on_item and (not _is_int(item.get("seq")) or not 1 <= item["seq"] <= newest):
+        return "invalid_seq"
+    if (not _is_int(item.get("from_off")) or not _is_int(item.get("to_off"))
+            or not 0 <= item["from_off"] < item["to_off"]):
+        return "invalid_offsets"
+    if not isinstance(item.get("id"), str) or not item["id"]:
+        return "invalid_id"
+    if any(not isinstance(item.get(key), str) for key in ("quote", "anchor_prefix", "anchor_suffix", "note")):
+        return "invalid_string"
+    if not item["quote"]:
+        return "empty_quote"
+    if on_item and max(len(item["anchor_prefix"]), len(item["anchor_suffix"])) > ITEM_SIDE_CHARS:
+        return "side_too_long"
+    return None
+
+
+def _target(db: sqlite3.Connection, thread_id: str, item: dict) -> tuple[str, dict] | None:
+    """What the comment is on, as stored: its target id and the fields that name it, or None when it is gone.
+
+    A comment lives in the thread of what it marks; with none, it has no place to show. An item's
+    title and whether it waits for the person are read here, never taken from the client.
+    """
+    if item.get("item") is not None:
+        from plans.public import commented_item  # lazy: plans imports infra
+
+        found = commented_item(item["item"], thread_id, db=db)
+        return (item["item"], {
+            "item": item["item"], "item_title": found.title, "item_waiting": found.waiting,
+            # The person marked words that stood in more than one place: never search for them again.
+            **({"place_not_unique": True} if item.get("place_not_unique") is True else {}),
+        }) if found else None
+    row = db.execute(
+        f"SELECT id FROM messages WHERE thread_id=? AND seq=? AND role='assistant' AND {not_replaced_sql()}",
+        (thread_id, item["seq"]),
+    ).fetchone()
+    return (str(row[0]), {"seq": item["seq"]}) if row else None
+
+
+def _root_matches(db: sqlite3.Connection, thread_id: str, target_id: str, item: dict) -> bool:
+    """Whether a reply names a first comment on the same target, at the same place."""
+    root_sender, root_cid = item.get("root_user_message_id"), item.get("root_cid")
+    if not isinstance(root_sender, str) or not root_sender or not isinstance(root_cid, str) or not root_cid:
+        return False
+    row = db.execute(
+        "SELECT sender.metadata FROM chat_comments c "
+        "JOIN messages sender ON sender.id=c.user_message_id AND sender.thread_id=c.thread_id "
+        "WHERE c.thread_id=? AND c.user_message_id=? AND c.cid=? "
+        "AND c.root_user_message_id IS NULL AND c.target_message_id=?",
+        (thread_id, root_sender, root_cid, target_id),
+    ).fetchone()
+    try:
+        original = next((c for c in json.loads(row[0] or '{}').get('reply_context', {}).get('comments', [])
+                         if c.get('cid') == root_cid), None) if row else None
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return original is not None and all(item[key] == original.get(key) for key in _PLACE)
+
+
 def _comments(db: sqlite3.Connection, thread_id: str, raw: object, newest: int, input_order: int, dropped: list[dict]) -> list[dict]:
     if not isinstance(raw, list):
         dropped.append(_dropped("comments", "not_list"))
         return []
     comments = []
     for index, item in enumerate(raw):
-        reason = None
-        if not isinstance(item, dict):
-            reason = "not_object"
-        elif not _is_int(item.get("seq")) or not 1 <= item["seq"] <= newest:
-            reason = "invalid_seq"
-        elif (not _is_int(item.get("from_off")) or not _is_int(item.get("to_off"))
-              or not 0 <= item["from_off"] < item["to_off"]):
-            reason = "invalid_offsets"
-        elif not isinstance(item.get("id"), str) or not item["id"]:
-            reason = "invalid_id"
-        elif any(not isinstance(item.get(key), str) for key in (
-            "quote", "anchor_prefix", "anchor_suffix", "note",
-        )):
-            reason = "invalid_string"
-        elif not item["quote"]:
-            reason = "empty_quote"
-        root_sender = item.get('root_user_message_id') if isinstance(item, dict) else None
-        root_cid = item.get('root_cid') if isinstance(item, dict) else None
-        if not reason and db.execute(
-            "SELECT 1 FROM messages WHERE thread_id=? AND seq=? AND role='assistant' "
-            f"AND {not_replaced_sql()}", (thread_id, item['seq']),
-        ).fetchone() is None:
-            # A comment lives in the thread of the agent message it marks; with none, it has no place to show.
-            reason = 'not_agent_message'
-        if not reason and (root_sender is not None or root_cid is not None):
-            if not isinstance(root_sender, str) or not root_sender or not isinstance(root_cid, str) or not root_cid:
-                reason = 'invalid_root'
-            else:
-                row = db.execute(
-                    "SELECT sender.metadata FROM chat_comments c "
-                    "JOIN messages sender ON sender.id=c.user_message_id AND sender.thread_id=c.thread_id "
-                    "JOIN messages target ON target.id=c.target_message_id AND target.thread_id=c.thread_id "
-                    "WHERE c.thread_id=? AND c.user_message_id=? AND c.cid=? "
-                    "AND c.root_user_message_id IS NULL AND target.seq=? AND target.role='assistant'",
-                    (thread_id, root_sender, root_cid, item['seq']),
-                ).fetchone()
-                try:
-                    original = next((c for c in json.loads(row[0] or '{}').get('reply_context', {}).get('comments', [])
-                                     if c.get('cid') == root_cid), None) if row else None
-                except (ValueError, TypeError, AttributeError):
-                    original = None
-                if not original or any(item[key] != original.get(key) for key in (
-                    'from_off', 'to_off', 'quote', 'anchor_prefix', 'anchor_suffix',
-                )):
-                    reason = 'invalid_root'
-        if reason:
-            dropped.append(_dropped("comments", reason, index=index))
+        reason = _malformed(item, newest)
+        target = None if reason else _target(db, thread_id, item)
+        if not reason and target is None:
+            reason = "item_not_found" if item.get("item") is not None else "not_agent_message"
+        is_reply = not reason and (item.get("root_user_message_id") is not None or item.get("root_cid") is not None)
+        if target and is_reply and not _root_matches(db, thread_id, target[0], item):
+            reason = "invalid_root"
+        if reason or target is None:
+            dropped.append(_dropped("comments", str(reason), index=index))
             continue
         # Admission holds the write transaction until input order is incremented.
-        cid = comment_cid(input_order, index)
-        comment = {key: item[key] for key in (
-            "id", "seq", "from_off", "to_off", "quote", "anchor_prefix", "anchor_suffix", "note",
-        )} | {"cid": cid}
-        if root_sender is not None:
-            comment.update(root_user_message_id=root_sender, root_cid=root_cid)
+        comment = {key: item[key] for key in ("id", *_PLACE, "note")} | target[1] | {"cid": comment_cid(input_order, index)}
+        if is_reply:
+            comment.update(root_user_message_id=item["root_user_message_id"], root_cid=item["root_cid"])
         comments.append(comment)
     return comments
 
@@ -285,7 +317,8 @@ def validate_reply_context(
         if "comments" in stored:
             # Only a stored row carrying comments has a quote and note to render; a row stored
             # before this stamp renders as it always did (core.reply_context).
-            stored[REPLY_CONTEXT_RENDER_KEY] = REPLY_CONTEXT_RENDER
+            on_items = any("item" in comment for comment in stored["comments"])
+            stored[REPLY_CONTEXT_RENDER_KEY] = REPLY_CONTEXT_RENDER_ITEMS if on_items else REPLY_CONTEXT_RENDER
     if dropped:
         counts = Counter(f'{item["field"]}:{item["reason"]}' for item in dropped)
         logger.info("reply context: thread=%s dropped=%s", thread_id, dict(sorted(counts.items())))

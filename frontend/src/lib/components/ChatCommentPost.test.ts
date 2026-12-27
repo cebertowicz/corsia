@@ -601,3 +601,20 @@ describe('a chat opened with kept comments in it', () => {
 		expect(scrolled).not.toHaveBeenCalled();
 	});
 });
+
+// WebKit gives a pressed button no focus: it goes to the nearest focusable part around it, such as the pane the text sits in.
+it.each([['the pane around the text', true], ['a control the person moved to', false]])('after a post, focus on %s moves to the new card’s reply field: %s', async (_where, moves) => {
+	const pending = deferred();
+	setup(() => pending.promise);
+	host.tabIndex = -1;
+	host.insertAdjacentHTML('beforeend', '<div data-comment-uuid="posted"><textarea id="reply"></textarea></div><button id="elsewhere">Elsewhere</button>');
+	await openBox(); type('Keep my comment');
+	host.querySelector<HTMLButtonElement>('button.submit')!.click(); await settle();
+	const holder = moves ? host : host.querySelector<HTMLElement>('#elsewhere')!;
+	holder.focus();
+	expect(document.activeElement).toBe(holder);
+	messages.update((rows) => rows.map((row) => ({ ...row, chat_comments: [{ ...anchor, id: 'posted', cid: 'c1', user_message_id: 'u1', note: 'Keep my comment', created_at: '2026-11-05T00:00:00Z', answers: [] }] })) as never);
+	pending.resolve(); await settle();
+	expect(box()).toBeNull();
+	expect(document.activeElement).toBe(moves ? host.querySelector('#reply') : holder);
+});

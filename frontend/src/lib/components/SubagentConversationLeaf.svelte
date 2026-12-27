@@ -93,8 +93,8 @@
 			if (data?.thread_id !== subscribed || data?.error_type === 'stop_failed') return;
 			void load();
 		};
-		// A comment posted here, or its delivery changing, reloads the page so its thread shows the server's copy.
-		const offComments = on('chat_comments_changed', refreshLifecycle);
+		// A comment posted here, or its delivery changing, reloads the page so its thread shows the server's copy. One on a task or a decision shows with that item, not here.
+		const offComments = on('chat_comments_changed', (data: any) => { if (data?.target_seqs?.length || !data?.target_items?.length) refreshLifecycle(data); });
 		const offActivity = on('turn_activity', refreshLifecycle);
 		const offComplete = on('turn_complete', refreshLifecycle);
 		const offCancelled = on('turn_cancelled', refreshLifecycle);
