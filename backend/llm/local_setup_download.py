@@ -105,8 +105,8 @@ async def ended_unfinished(server_id: str, task_id: str) -> bool:
     return task is not None and str(task.get("status") or "").lower() in _ENDED_UNFINISHED
 
 
-async def being_downloaded(server_id: str, repository: str) -> bool:
-    """Whether oMLX says it is downloading ``repository`` now; False when it doesn't answer.
+async def being_downloaded(server_id: str, repository: str) -> bool | None:
+    """Whether oMLX says it is downloading ``repository`` now; None when it doesn't say.
 
     Letter case doesn't count: oMLX takes names that differ only in it for one model, and so does a Mac's disk.
     """
@@ -114,11 +114,13 @@ async def being_downloaded(server_id: str, repository: str) -> bool:
 
     try:
         response = await admin_request({"server_id": server_id}, "GET", "/hf/tasks", timeout=15.0)
-        tasks = response.json()["tasks"] if response.status_code == 200 else []
+        if response.status_code != 200:
+            raise RuntimeError(f"HTTP {response.status_code}")
+        tasks = response.json()["tasks"]
         return any(task["repo_id"].casefold() == repository.casefold() and task["status"] in _ACTIVE for task in tasks)
-    except Exception:  # noqa: BLE001 - a download that is writing still shows by its lock
+    except Exception:  # noqa: BLE001 - whatever went wrong, the answer is not known
         log.info("oMLX didn't say what it is downloading", exc_info=True)
-        return False
+        return None
 
 
 async def download_dir(server_id: str) -> Path | None:

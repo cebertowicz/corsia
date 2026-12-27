@@ -65,8 +65,7 @@ def _claim_operation(kind: str, model: LocalModel | None = None, *, onboarding: 
         if previous is not None and previous.in_flight:
             local_setup_operation.unlock(lock)
             return False
-        claimed = local_setup_operation.Operation.for_model(model, kind, onboarding=onboarding)
-        local_setup_operation.write(replace(claimed, delete_from=previous.delete_from) if previous else claimed)
+        local_setup_operation.write(local_setup_operation.Operation.for_model(model, kind, onboarding=onboarding))
     except Exception:
         local_setup_operation.unlock(lock)
         raise
@@ -80,9 +79,7 @@ def _record_model(model: LocalModel) -> None:
     """Persist the pick before any request to download it."""
     operation = local_setup_operation.read()
     picked = local_setup_operation.Operation.for_model(model, _flight.kind or "setup", onboarding=_flight.onboarding)
-    if operation is not None:
-        picked = replace(picked, flight_id=operation.flight_id, delete_from=operation.delete_from)
-    local_setup_operation.write(picked)
+    local_setup_operation.write(replace(picked, flight_id=operation.flight_id) if operation else picked)
     _flight.model = model
 
 
