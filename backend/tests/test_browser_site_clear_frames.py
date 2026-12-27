@@ -210,7 +210,8 @@ async def test_a_frame_is_read_before_the_page_around_it(chrome):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy", ["", "Target.closeTarget"])
 async def test_the_deletes_start_no_sooner_than_the_wait_after_the_scripts_stopped(chrome, monkeypatch, busy):
-    """Time the clear spends on closing pages counts toward the wait, and Chrome's list is read after it."""
+    """Time spent on closing pages counts toward the wait, time spent on stopping scripts and workers doesn't, and
+    Chrome's list is read after it."""
     chrome.add("f", f"{SITE}/account", KEY)
     clock, slept, listed, deleted = [100.0], [], [], []
 
@@ -231,9 +232,17 @@ async def test_the_deletes_start_no_sooner_than_the_wait_after_the_scripts_stopp
     async def read_list(_cdp, _domain):
         listed.append(clock[0])
     monkeypatch.setattr(browser_site_clear, "_stored", read_list)
+    stopping = []
+    for name in ("_stop_scripts", "_end_shared_workers"):
+        async def stop(*args, step=getattr(browser_site_clear, name)):
+            await step(*args)
+            stopping.append(step)
+            clock[0] += 2
+        monkeypatch.setattr(browser_site_clear, name, stop)
     chrome.before["Storage.clearDataForOrigin"] = lambda _params: deleted.append(clock[0])
     await browser_site_clear.clear("ws://test", SITE, ask_chrome=True)
-    assert listed == [101.0] and deleted[0] == 101.0 and slept[-1] == (0.25 if busy else 1.0)
+    assert len(stopping) == 2  # so the stop ended at 104
+    assert listed == [105.0] and deleted[0] == 105.0 and slept[-1] == (0.25 if busy else 1.0)
 
 
 @pytest.mark.asyncio

@@ -37,7 +37,8 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
 # The deletes start no sooner than this many seconds after the site's scripts were stopped, to give work they had
-# already started time to finish.
+# already started time to finish. One second is a chosen cost, not a measured threshold: every clear keeps its browser
+# busy for it. The pages that close themselves in test_browser_site_clear_frames_e2e run against it.
 DELETE_WAIT = 1.0
 # A storage key put together from Chrome's list in a form Chrome doesn't use.
 NO_SUCH_KEY = "Unable to deserialize storage key"
