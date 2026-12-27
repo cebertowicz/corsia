@@ -9,7 +9,7 @@ export type SetupReportRow = { key: 'claude-code' | 'codex' | 'omlx' | 'api'; na
 
 /** Save a report only where a reference gives the report log lines to find; the row's own action covers the rest. */
 export function withReportAction(row: AiRow, rows: () => SetupReportRow[]): AiRow {
-	return row.reportable && row.reference ? { ...row, more: [...(row.more ?? []), { label: 'Save a report', run: () => void saveSetupReport(rows()) }] } : row;
+	return row.reportable && row.reference ? { ...row, more: [...(row.more ?? []), { label: 'Save a report', run: () => saveSetupReport(rows()) }] } : row;
 }
 
 /** Saved in place of the details when the service can't give them, so the report says what's missing. */
