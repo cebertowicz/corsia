@@ -27,6 +27,7 @@ class CheckpointReading(NamedTuple):
     ran: int = 0
     seconds: float = 0.0
     completed: int = 0  # not busy, and every frame in the WAL is now in the database file
+    refused: int = 0  # turned away by a running checkpoint: counted here and nowhere else
     longest: float = 0.0  # this and the two below: since the last take
     frames_max: int = 0
     wal_bytes_max: int = 0
@@ -47,8 +48,12 @@ class CheckpointTotals:
         busy, frames, moved = result
         with self._lock:
             old = self._reading
+            # Refused: another checkpointer holds the lock, so the row is busy and has no frame counts (-1).
+            if busy and frames < 0:
+                self._reading = old._replace(refused=old.refused + 1)
+                return
             self._reading = CheckpointReading(
-                old.ran + 1, old.seconds + seconds, old.completed + (busy == 0 and moved == frames),
+                old.ran + 1, old.seconds + seconds, old.completed + (busy == 0 and moved == frames), old.refused,
                 max(old.longest, seconds), max(old.frames_max, frames), max(old.wal_bytes_max, wal_bytes),
             )
 
@@ -60,7 +65,7 @@ class CheckpointTotals:
         """Read, and start the next window's maxima in the same step, so they match its counts."""
         with self._lock:
             reading = self._reading
-            self._reading = CheckpointReading(reading.ran, reading.seconds, reading.completed)
+            self._reading = CheckpointReading(reading.ran, reading.seconds, reading.completed, reading.refused)
             return reading
 
 
@@ -70,7 +75,8 @@ totals = CheckpointTotals()
 def format_minute(started: CheckpointReading, now: CheckpointReading) -> str:
     """`` ckpt=<ran>/<seconds>/<longest> ...`` between two readings."""
     return (f" ckpt={now.ran - started.ran}/{now.seconds - started.seconds:.3f}s/{now.longest:.3f}s"
-            f" ckpt_full={now.completed - started.completed} ckpt_frames_max={now.frames_max}"
+            f" ckpt_full={now.completed - started.completed} ckpt_busy={now.refused - started.refused}"
+            f" ckpt_frames_max={now.frames_max}"
             f" wal_max_bytes={now.wal_bytes_max}")
 
 

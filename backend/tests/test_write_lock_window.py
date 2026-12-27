@@ -10,7 +10,7 @@ import infra.gc_totals as gc_totals
 from infra import database, db_wal_checkpoint, proc_rusage, write_admission, write_lock_window
 from infra.db_connection import PooledConnection
 
-NO_CHECKPOINT = " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0"
+NO_CHECKPOINT = " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_busy=0 ckpt_frames_max=0 wal_max_bytes=0"
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
             "short_held_seconds=0.20 max_held_seconds=1.20 waited_seconds=0.20 "
             "waited_writes=1 max_waited_seconds=0.20 top_scopes=[waiter 1/1.20s; holder 1/0.20s]"
             " proc_cpu_seconds=30.00 proc_core_wait_seconds=15.50 proc_low_class_cpu_seconds=1.25 gc=3/0.625s/0.500s"
-            " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0"
+            " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_busy=0 ckpt_frames_max=0 wal_max_bytes=0"
         ]
         assert window.writes == 0 and window.waited == 0
         clock.now = 120.5
@@ -87,7 +87,7 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
         # The next window starts where the last one ended, its longest collection included.
         assert lines[1].endswith(" proc_cpu_seconds=0.00 proc_core_wait_seconds=0.00"
                                  " proc_low_class_cpu_seconds=0.00 gc=0/0.000s/0.000s"
-                                 " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_frames_max=0 wal_max_bytes=0")
+                                 " ckpt=0/0.000s/0.000s ckpt_full=0 ckpt_busy=0 ckpt_frames_max=0 wal_max_bytes=0")
 
 
 def test_window_prints_no_scheduling_field_where_the_platform_has_none(measurement, monkeypatch, caplog):
@@ -182,7 +182,7 @@ def test_completed_checkpoint_is_counted_in_its_own_window_only(checkpoints, cap
         line = _minute_line(db, clock, caplog)
         [((busy, frames, moved), size)] = seen
         assert busy == 0 and moved == frames > 0
-        assert line.endswith(f" ckpt=1/0.250s/0.250s ckpt_full=1 ckpt_frames_max={frames} wal_max_bytes={size}")
+        assert line.endswith(f" ckpt=1/0.250s/0.250s ckpt_full=1 ckpt_busy=0 ckpt_frames_max={frames} wal_max_bytes={size}")
         assert _minute_line(db, clock, caplog).endswith(NO_CHECKPOINT)
 
 
@@ -201,7 +201,7 @@ def test_incomplete_checkpoint_is_counted_but_not_as_full(checkpoints, measureme
         (_, first_size), ((busy, frames, moved), size) = seen[:2]
         # The save that writes the line checkpoints after it: that one belongs to the next window.
         assert len(seen) == 3 and busy == 0 and moved < frames
-        assert line.endswith(f" ckpt=2/0.750s/0.500s ckpt_full=1 ckpt_frames_max={max(frames, seen[0][0][1])}"
+        assert line.endswith(f" ckpt=2/0.750s/0.500s ckpt_full=1 ckpt_busy=0 ckpt_frames_max={max(frames, seen[0][0][1])}"
                              f" wal_max_bytes={max(size, first_size)}")
     finally:
         reader.close()
@@ -215,3 +215,53 @@ def test_checkpoint_that_raises_is_not_counted(checkpoints, caplog):
         assert "SQLite post-commit checkpoint failed" in caplog.text
         clock.fail = False
         assert _minute_line(db, clock, caplog).endswith(NO_CHECKPOINT)
+
+
+def test_refused_checkpoint_is_not_counted_as_run(checkpoints, measurement, caplog):
+    db, clock, seen = checkpoints
+    path = measurement[0]
+    reader, holder = connection(path), connection(path)
+    probe = sqlite3.connect(str(path), timeout=0)
+    holder.execute("PRAGMA busy_timeout=30000")
+    # A FULL checkpoint that waits on the reader keeps the checkpoint lock until the reader ends.
+    full = threading.Thread(target=lambda: holder.execute("PRAGMA wal_checkpoint(FULL)").fetchone())
+    try:
+        with caplog.at_level(logging.WARNING):
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM payload").fetchone()
+            clock.takes = 0.25
+            _write(db, 5_000_000)
+            full.start()
+            for _ in range(1000):  # hang guard; FULL takes the checkpoint lock before the writer lock
+                try:
+                    probe.execute("BEGIN IMMEDIATE")
+                    probe.rollback()
+                except sqlite3.OperationalError:
+                    break
+                threading.Event().wait(0.01)
+            else:
+                pytest.fail("the other checkpoint never took its locks")
+            clock.takes = 5.0
+            db.wal_checkpoint.run(db)
+            reader.rollback()
+            full.join(30)
+            assert not full.is_alive()
+            line = _minute_line(db, clock, caplog)
+        ((_, frames, _), size), (refused, _) = seen[:2]
+        assert refused == (1, -1, -1)
+        assert line.endswith(f" ckpt=1/0.250s/0.250s ckpt_full=0 ckpt_busy=1 ckpt_frames_max={frames}"
+                             f" wal_max_bytes={size}")
+    finally:
+        reader.close()
+        if full.ident is not None:
+            full.join(30)
+        holder.close()
+        probe.close()
+
+
+def test_busy_row_is_never_counted_as_completed():
+    totals = db_wal_checkpoint.CheckpointTotals()
+    totals.add(5.0, 900, (1, -1, -1))  # refused
+    totals.add(0.25, 200, (1, 7, 7))  # busy with frame counts: it ran, and is not complete
+    assert totals.read() == db_wal_checkpoint.CheckpointReading(
+        ran=1, seconds=0.25, completed=0, refused=1, longest=0.25, frames_max=7, wal_bytes_max=200)
