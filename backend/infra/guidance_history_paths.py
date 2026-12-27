@@ -30,27 +30,17 @@ def write_bytes(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
-def stage_bytes(path: Path, data: bytes) -> Path | None:
-    """Write guidance bytes beside ``path``, with its permissions, ready to be renamed over it.
+def keep_copy(path: Path) -> Path | None:
+    """Copy a file, with its permissions, beside itself so a write to it can be undone; the copy is on disk.
 
-    None for the two kinds of file a rename can't replace, which are written in place: one with several
-    hard links, and one whose folder permits no new file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = None
+    None when there is no file, or when its folder takes no new file."""
+    data = read_regular(path)
+    if data is None:
+        return None
     try:
-        # A rename would replace a read-only file, so ask for write access to the file itself first.
-        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        pass
-    else:
-        held = os.fstat(fd)
-        os.close(fd)
-        if held.st_nlink > 1 or not os.access(path.parent, os.W_OK | os.X_OK):
-            return None
-        mode = stat.S_IMODE(held.st_mode)
-    from doceditor.comment_snapshots import adopt_before_write
-    adopt_before_write(path)
-    return stage_beside(path, data, mode=mode)
+        return stage_beside(path, data, mode=stat.S_IMODE(path.stat().st_mode))
+    except PermissionError:
+        return None
 
 
 def read_regular(path: Path) -> bytes | None:

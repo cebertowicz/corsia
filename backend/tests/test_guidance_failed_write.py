@@ -10,6 +10,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from infra.guidance_git import digest, save_with_history
 from infra.guidance_targets import HistoryTarget
@@ -82,6 +83,7 @@ def test_a_failure_after_the_first_file_is_in_place_puts_it_back(history_scope, 
             raise PermissionError(errno.EPERM, "refused", str(name))
 
     def replace(source, target, **kwargs):
+        refuse(source)
         refuse(target)
         return real_replace(source, target, **kwargs)
 
@@ -145,21 +147,111 @@ def test_a_file_in_a_folder_that_takes_no_new_file_is_still_saved_or_left(histor
         folder.chmod(0o755)
 
 
-def test_an_outside_edit_while_the_new_bytes_are_written_is_kept(history_scope, monkeypatch):  # noqa: F811
-    from infra import fs_durability, guidance_history_paths
+def test_an_outside_edit_while_the_old_files_are_copied_is_kept(history_scope, monkeypatch):  # noqa: F811
+    from infra import history_record
 
     workspace, _thread_id = history_scope
     folder = _folder(workspace)
+    real_copy = history_record.keep_copy
 
-    def edited_meanwhile(path: Path, data: bytes, **kwargs) -> Path:
-        (folder / "a.md").write_bytes(b"edited outside\n")
-        return fs_durability.stage_beside(path, data, **kwargs)
+    def edited_meanwhile(path: Path) -> Path | None:
+        copy = real_copy(path)
+        path.write_bytes(b"edited outside\n")
+        return copy
 
-    monkeypatch.setattr(guidance_history_paths, "stage_beside", edited_meanwhile)
+    monkeypatch.setattr(history_record, "keep_copy", edited_meanwhile)
     result = _save(workspace, {folder / "a.md": b"new a\n"}, expected={folder / "a.md": digest("old a.md\n")})
 
     assert result.outcome == "stale"
     assert _held(folder) == {"a.md": b"edited outside\n", "b.md": b"old b.md\n", "gone.md": b"old gone.md\n"}
+
+
+def test_a_stale_save_touches_nothing(history_scope):  # noqa: F811
+    """Its folder was removed since the caller read it, and another file can't be written: still only stale."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "b.md").chmod(0o444)
+    removed = workspace / "skills" / "one" / "notes.md"
+
+    result = _save(workspace, {removed: b"new\n", folder / "b.md": b"new b\n"}, expected={removed: digest("old\n")})
+
+    assert result.outcome == "stale"
+    assert not (workspace / "skills").exists()
+
+
+def test_a_save_that_works_writes_into_the_same_file(history_scope):  # noqa: F811
+    """So what the system keeps with a file (Finder tags, an access list, its group) stays with it."""
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    before = (folder / "a.md").stat().st_ino
+
+    assert _save(workspace, {folder / "a.md": b"new a\n"}).outcome == "written"
+    assert (folder / "a.md").stat().st_ino == before
+
+
+def test_a_deleted_file_comes_back_as_the_same_file(history_scope):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "gone.md").chmod(0o755)
+    inode = (folder / "gone.md").stat().st_ino
+    locked = workspace / "locked"
+    locked.mkdir()
+    (locked / "z.md").write_bytes(b"old z\n")
+    locked.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            _save(workspace, {}, {folder / "gone.md": digest("old gone.md\n"), locked / "z.md": digest("old z\n")})
+    finally:
+        locked.chmod(0o755)
+
+    back = (folder / "gone.md").stat()
+    assert (stat.S_IMODE(back.st_mode), back.st_ino) == (0o755, inode)
+    assert sorted(_held(folder)) == ["a.md", "b.md", "gone.md"]
+
+
+@pytest.mark.parametrize("copy_works", [True, False], ids=["its copy takes its place", "its copy is left beside it"])
+def test_one_file_that_cannot_be_put_back_stops_no_other(history_scope, monkeypatch, copy_works):  # noqa: F811
+    workspace, _thread_id = history_scope
+    folder = _folder(workspace)
+    (folder / "b.md").chmod(0o600)
+    before = _held(folder)
+    real_replace, real_write = os.replace, Path.write_bytes
+
+    def write(path, data):
+        if path.name == "gone.md":
+            raise OSError(errno.EIO, "the first failure")
+        if path.name == "b.md" and data == before["b.md"]:
+            real_write(path, b"")
+            raise OSError(errno.ENOSPC, "no room to put it back")
+        return real_write(path, data)
+
+    def replace(source, target, **kwargs):
+        if not copy_works:
+            raise OSError(errno.EIO, "no rename either")
+        return real_replace(source, target, **kwargs)
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(os, "replace", replace)
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(message.record["message"]), level="ERROR")
+    try:
+        with pytest.raises(OSError, match="the first failure"):
+            _save(workspace, {folder / name: b"new\n" for name in ("a.md", "b.md", "gone.md")})
+    finally:
+        logger.remove(sink)
+    monkeypatch.undo()
+
+    held = _held(folder)
+    assert held["a.md"] == before["a.md"]
+    if copy_works:
+        assert held == before
+        assert stat.S_IMODE((folder / "b.md").stat().st_mode) == 0o600
+        assert logged == []
+    else:
+        [copy] = set(held) - set(before)
+        assert held[copy] == before["b.md"]
+        [line] = logged
+        assert str(folder / "b.md") in line and copy in line
 
 
 def test_a_read_only_file_is_refused_not_replaced(history_scope):  # noqa: F811
