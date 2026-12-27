@@ -17,7 +17,7 @@ Where CORSIA's code and its dependencies come from, what is pinned or signed, ho
 | Google Workspace CLI | `gws` 0.22.5 from the maker's GitHub release, checked against a fixed SHA-256: bundled in the Mac app at build time, installed by `scripts/install.sh` on a Mac source checkout and on Linux, fetched when a source install starts without it, never downloaded when the tool runs | `backend/tools/gws_release.py` (version and Mac digest, shared with the bundle script), `backend/tools/managed_runtime.py` |
 | Homebrew (macOS, if missing) | Homebrew's own installer from its `HEAD` | `scripts/install.sh` |
 
-The lock files don't name everything in the Mac app. `desktop/scripts/shipped-components.json` lists the rest: the programs the app ships or downloads for itself, and the packages and libraries inside them and inside some Python packages. For each it gives where the version is set and where advisories for it are published. A version that couldn't be read from the built app is named as such.
+The lock files don't name everything in the Mac app. `desktop/scripts/shipped-components.json` lists the rest: the programs the app ships or downloads for itself, and the packages and libraries inside them and inside some Python packages. It gives where each version is set, and where to look up advisories if a lookup is known to work. A part whose version couldn't be read from the built app is named as such.
 
 No automated dependency-update service (Dependabot or Renovate) is configured.
 
