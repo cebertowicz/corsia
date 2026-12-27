@@ -3,7 +3,7 @@ import { chatComposer, createThread, openAppByUrl, sendButton, TEST_TOKEN, watch
 import { seedMockResponses } from '../support/mock';
 import { test } from '../support/test';
 
-/** The attachment viewer draws a sent file as the kind its attachment records, whatever the file's name says. */
+/** The attachment viewer draws a sent file as the kind the chat's attachment strip gives it, not one read from its address. */
 
 type SentFile = { name: string; mimeType: string; buffer: Buffer };
 
@@ -59,10 +59,13 @@ test.describe('@surface:chat attachment viewer', () => {
 		});
 	}
 
-	test('opens a PDF in the PDF frame', async ({ page, request }) => {
-		await send(page, request, [{ name: 'report.pdf', mimeType: 'application/pdf', buffer: pdf() }]);
-		await page.locator('.messages .bubble-pdf').click();
-		await expect(page.locator('.lightbox-overlay iframe.lightbox-pdf')).toBeVisible();
-		await expect(page.locator('.lightbox-overlay .lightbox-img')).toHaveCount(0);
-	});
+	// The second is a PDF only by the type the browser declared when it was sent, which the upload records.
+	for (const name of ['report.pdf', 'report']) {
+		test(`opens the PDF ${name} in the PDF frame`, async ({ page, request }) => {
+			await send(page, request, [{ name, mimeType: 'application/pdf', buffer: pdf() }]);
+			await page.locator('.messages .bubble-pdf').click();
+			await expect(page.locator('.lightbox-overlay iframe.lightbox-pdf')).toBeVisible();
+			await expect(page.locator('.lightbox-overlay .lightbox-img')).toHaveCount(0);
+		});
+	}
 });

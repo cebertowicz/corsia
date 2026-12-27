@@ -102,6 +102,7 @@ describe('image attachment previews', () => {
 	it.each([
 		['a picture named like a PDF', { ...image, filename: 'photo.pdf.gif', mime_type: 'image/gif' }, '.bubble-img-link', 'image'],
 		['a PDF', { ...image, filename: 'report.pdf', mime_type: 'application/pdf', is_image: false }, '.bubble-pdf', 'pdf'],
+		['a file recorded as a PDF, without .pdf in its name', { ...image, filename: 'report', mime_type: 'application/pdf', is_image: false }, '.bubble-pdf', 'pdf'],
 	])('tells the viewer the kind of %s', (_name, attachment, target, kind) => {
 		const onOpenLightbox = vi.fn();
 		components.push(mount(UserBubbleAttachments, { target: host, props: { attachments: [attachment], onOpenLightbox } }));
