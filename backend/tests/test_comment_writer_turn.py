@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -307,7 +308,14 @@ async def test_a_saved_write_starts_an_agent_whose_recovery_turn_a_second_crash_
 
     recovered, wakes, _ = await restart_startup.reconcile_startup_continuity(logger)
     assert (b, f"old-{b}") in recovered.ended_turns and b not in recovered.recovered_wake_threads
-    await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+    assert b in wakes
+    # Recovery reads the whole shared database; only this agent is driven, not chats other tests left.
+    recovered = replace(
+        recovered,
+        settlements=tuple(item for item in recovered.settlements if item.thread_id == b),
+        batches=tuple(item for item in recovered.batches if item.thread_id == b),
+    )
+    await restart_startup.drive_startup_continuity(recovered, (b,), logger)
 
     assert _line(root)[0]["state"] == "woken" and started.count(b) == 1
 
