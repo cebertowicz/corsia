@@ -87,9 +87,8 @@ function awaitConnection(opening: Opening): void {
 
 /** Opens this tab's session, or answers the one it has. One held read-only is opened again when the file can now be written. */
 export function openLiveDocument(target: DocViewerTarget, registeredArtifactId?: string, writable = false): Promise<LiveOpenOutcome> {
-	const existing = bindings.get(target.instanceId), held = existing?.session;
+	const binding: Binding = bindings.get(target.instanceId) ?? { target, session: null }, held = binding.session;
 	if (held && !(writable && !held.writable && held.connection === 'connected')) return Promise.resolve(held);
-	const binding = existing ?? { target, session: null };
 	bindings.set(target.instanceId, binding);
 	return new Promise((resolve, reject) => {
 		const opening: Opening = { binding, controller: new AbortController(), deadline: Date.now() + LIVE_OPEN_WAIT_MS, registeredArtifactId,
