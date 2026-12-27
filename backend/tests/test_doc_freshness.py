@@ -79,9 +79,9 @@ def test_never_verified_is_distinct_from_overdue_and_formats_separately():
 
     counts = Counter(row["state"] for row in rows)
     assert counts == {"never_verified": 1, "overdue": 1}
-    assert format_freshness(rows[0], "Documents & Artifacts") == (
-        "Owner: Documents & Artifacts · never verified"
+    assert format_freshness(rows[0], "Drawings & Archivists") == (
+        "Owner: Drawings & Archivists · never verified"
     )
-    assert format_freshness(rows[1], "Documents & Artifacts") == (
-        "Owner: Documents & Artifacts · verified 31 days ago · review overdue"
+    assert format_freshness(rows[1], "Drawings & Archivists") == (
+        "Owner: Drawings & Archivists · verified 31 days ago · review overdue"
     )
