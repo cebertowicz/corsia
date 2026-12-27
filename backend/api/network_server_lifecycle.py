@@ -104,6 +104,21 @@ async def lifecycle_action(server_id: str, action: str):
     return result
 
 
+@router.delete("/{server_id}")
+async def remove_server(server_id: str):
+    """Remove a server. CORSIA's own is stopped first, and kept if that can't be confirmed; a person's is never stopped."""
+    from llm.managed_omlx_binary import is_corsia_managed_server
+    from llm.providers.omlx_supervisor import stop_confirmed
+
+    server = await run_in_db(nd.get_server, server_id)
+    if server and is_corsia_managed_server(server) and not await stop_confirmed(server_id):
+        log.warning("Model server %s was not removed: its stop could not be confirmed", server_id)
+        raise HTTPException(500, detail="Couldn’t stop the model server. Try again.")
+    if not await run_in_db(nd.remove_server, server_id):
+        raise HTTPException(404, detail="Server not found")
+    return {"ok": True, "server_id": server_id}
+
+
 @router.get("/{server_id}/settings")
 async def get_daemon_settings(server_id: str):
     server = await run_in_db(nd.get_server, server_id)

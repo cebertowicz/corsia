@@ -261,9 +261,7 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
             if failure is not None:
                 return failure
             return {
-                "ok": True,
-                "pid": existing_pid,
-                "already_running": True,
+                "ok": True, "pid": existing_pid, "already_running": True,
                 "message": f"oMLX already running on {host}:{port} (pid {existing_pid})",
             }
         return {"ok": False, "pid": existing_pid,
@@ -322,6 +320,12 @@ async def stop_server(cfg: dict) -> dict[str, Any]:
     if not sid:
         return {"ok": False, "message": "stop_server: missing server_id in cfg"}
     return await restart.stop(_life, sid, lambda: _pid_path(sid).exists(), lambda: _stop_server(cfg))
+
+
+async def stop_confirmed(server_id: str) -> bool:
+    """Stop the server; true only once no process record is left, so nothing CORSIA started for it still runs."""
+    await stop_server({"server_id": server_id})
+    return not _pid_path(server_id).exists()
 
 
 async def _stop_server(cfg: dict) -> dict[str, Any]:
