@@ -258,7 +258,8 @@ def test_a_skill_file_that_is_not_utf8_is_an_error_and_the_other_skills_still_lo
 
     assert [row.name for row in resolved.included if row.scope != "system"] == ["review"]
     [error] = resolved.errors
-    assert error.name == "menu" and error.errors[0].startswith("skill file unreadable: 'utf-8' codec can't decode")
+    assert error.name == "menu"
+    assert error.errors == ["SKILL.md isn't saved as UTF-8 text. Save it again as UTF-8."]
     index = next(row for row in skill_context_sources(**asked) if row.source_id == "dynamic:skills-index")
     assert "review" in index.prompt_content
 
