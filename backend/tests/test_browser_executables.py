@@ -217,7 +217,7 @@ async def test_private_download_uses_fresh_private_home_and_reuses_only_complete
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path / 'private')
     homes = []
 
-    async def install(argv, *, socket_dir, config_path, home, timeout):
+    async def install(argv, *, socket_dir, config_path, home, timeout, pass_fds):
         assert argv == ('verified-native', 'install')
         assert home.is_relative_to(trusted.runtime_root())
         assert not list(home.iterdir())

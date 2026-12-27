@@ -96,7 +96,8 @@ def test_person_reply_joins_the_task_its_owner_is_working_and_wakes_the_owner(is
         (first,) = feedback_nodes(db, "owner")
         attempts = db.execute("SELECT id FROM plan_node_attempts WHERE node_id=?", (first["id"],)).fetchall()
 
-        reply = _person_reply(db, artifact_id, root["id"], "Also the second point. " + "detail " * 300)
+        said = "Also the second point. " + "detail " * 300 + "And this last point."
+        reply = _person_reply(db, artifact_id, root["id"], said)
 
         assert [node["id"] for node in feedback_nodes(db, "owner")] == [first["id"]]
         joined = service.get_node(first["id"], db=db)
@@ -119,9 +120,7 @@ def test_person_reply_joins_the_task_its_owner_is_working_and_wakes_the_owner(is
         assert line.endswith(INTENT_INPUT_ANSWER_REPLY.format(comment_id=reply["id"]))
         facts = json.loads(payload)["intent_input"]
         assert facts["node_id"] == first["id"] and facts["source_kind"] == "doc_comment"
-        assert facts["words"].startswith(f"Comment {reply['id']}") and "Also the second point." in facts["words"]
-        from plans.person_input import WORDS_MAX_BYTES
-        assert len(facts["words"].encode()) <= WORDS_MAX_BYTES
+        assert facts["words"].startswith(f"Comment {reply['id']}") and said in facts["words"]
         # Nothing notes a delivery as queued any more: the page claim decides who hears it.
         assert db.execute(
             "SELECT COUNT(*) FROM context_change_journal WHERE object_id='owner' AND summary LIKE '%is queued%'",
@@ -162,7 +161,7 @@ def test_tagged_reply_wake_keeps_action_after_bounded_context(isolated_db):
 
 def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
     from doceditor import comment_recipients
-    from plans.person_input import WORDS_MAX_BYTES
+    from plans.person_input import THREAD_CONTEXT_MAX_BYTES
 
     db = get_db()
     try:
@@ -183,8 +182,8 @@ def test_multiple_tagged_reply_contexts_name_each_root_when_cut(isolated_db):
         feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
         wake = db.execute("SELECT content FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'").fetchone()
         context = json.loads(wake[0].split("\n", 1)[1])["thread_context"]
-        assert len(context.encode("utf-8")) <= WORDS_MAX_BYTES
-        assert all(f'doc_comments_list(comment_id="{root["id"]}")' in context for root in roots)
+        assert len(context.encode("utf-8")) <= THREAD_CONTEXT_MAX_BYTES
+        assert all(f'doc_comments_list(artifact_id="{artifact_id}", comment_id="{root["id"]}")' in context for root in roots)
     finally:
         db.close()
 

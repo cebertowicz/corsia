@@ -4,72 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import signal
 
 import psutil
 
+from infra.process_group import OwnedProcessGroup
 
-class CodexProcessGroup:
-    """A private POSIX group; never signal a reused leader or a released group."""
 
-    def __init__(self, pid: int) -> None:
-        self.pid = pid
-        self.released = False
-        self.killed = False
-        try:
-            self.created: float | None = psutil.Process(pid).create_time()
-        except psutil.NoSuchProcess:
-            # A fast launcher can exit before binding; an absent leader is safe,
-            # but any later occupant must be rejected because it is unbound.
-            self.created = None
-
-    def _assert_binding(self) -> None:
-        try:
-            leader = psutil.Process(self.pid)
-            if self.created is None or leader.create_time() != self.created:
-                raise RuntimeError("Codex process group leader identity changed")
-            if os.getpgid(self.pid) != self.pid or os.getsid(self.pid) != self.pid:
-                raise RuntimeError("Codex process group ownership changed")
-        except (psutil.NoSuchProcess, ProcessLookupError):
-            # POSIX retains this group ID while its original children remain.
-            pass
-
-    def send(self, selected_signal: signal.Signals) -> None:
-        # A delivered SIGKILL is final; Darwin denies re-signalling the zombies.
-        if self.released or self.killed:
-            return
-        self._assert_binding()
-        try:
-            os.killpg(self.pid, selected_signal)
-        except ProcessLookupError:
-            self.released = True
-            return
-        self.killed = selected_signal == signal.SIGKILL
-
-    def _alive(self) -> bool:
-        if self.released:
-            return False
-        self._assert_binding()
-        # Query only the group we created; protected hosts can deny global
-        # process enumeration. Permission denial is not proof of cleanup.
-        try:
-            os.killpg(self.pid, 0)
-            return True
-        except PermissionError:
-            return True  # Still present or unverifiable; retain the deadline.
-        except ProcessLookupError:
-            pass
-        self.released = True
+def family_exited(session) -> bool:
+    """Whether the session's app-server and all its children are confirmed gone."""
+    group = getattr(session, "_process_group", None)
+    if group is None or session.returncode is None:
+        return False
+    try:
+        return not group._alive()
+    except (RuntimeError, OSError, psutil.Error):
         return False
 
-    async def wait(self, timeout: float) -> None:
-        async with asyncio.timeout(timeout):
-            while self._alive():
-                await asyncio.sleep(.02)
 
-
-def signal_process(proc, group: CodexProcessGroup | None, *, force: bool) -> None:
+def signal_process(proc, group: OwnedProcessGroup | None, *, force: bool) -> None:
     if group is not None:
         group.send(signal.SIGKILL if force else signal.SIGTERM)
     elif proc is not None and proc.returncode is None:

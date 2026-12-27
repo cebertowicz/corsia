@@ -46,7 +46,7 @@ def test_otel_roundtrip() -> None:
 
     trace_hex: str = ""
     with tracer.start_as_current_span(SPAN_TURN) as turn:
-        turn.set_attribute("turn.session_id", "smoke")
+        turn.set_attribute("turn.thread_id", "smoke")
         trace_hex = current_trace_id_hex() or ""
         with tracer.start_as_current_span(SPAN_LLM_CALL) as ll:
             ll.set_attribute("llm.iteration", 1)

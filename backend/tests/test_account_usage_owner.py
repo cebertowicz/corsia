@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
@@ -394,49 +393,6 @@ def _usage(**verdicts) -> dict:
     return {"vendor_verdicts": verdicts}
 
 
-def test_migration_moves_exact_r1_usage_once_without_guessing_old_spend():
-    from infra.migration_80_to_81_vendor_accounts import migrate_80_to_81
-    db = sqlite3.connect(":memory:")
-    db.executescript("""
-        CREATE TABLE connections(id TEXT PRIMARY KEY, provider TEXT UNIQUE, config TEXT,
-                                 created_at TEXT,updated_at TEXT);
-        CREATE TABLE threads(id TEXT PRIMARY KEY,model TEXT);
-        CREATE TABLE models(id TEXT PRIMARY KEY,litellm_model TEXT,harness TEXT);
-        CREATE TABLE active_turns(id TEXT PRIMARY KEY);
-        CREATE TABLE llm_usage(id TEXT PRIMARY KEY);
-        INSERT INTO active_turns VALUES ('old-turn');
-        INSERT INTO llm_usage VALUES ('old-spend');
-        INSERT INTO threads VALUES ('legacy','claude-code/opus');
-        INSERT INTO models VALUES ('claude-code/opus','claude-code/opus','claude-code');
-        INSERT INTO models VALUES ('shadow','claude-code/opus','native');
-        INSERT INTO threads VALUES ('unique-alias','alias-one');
-        INSERT INTO models VALUES ('catalog-one','alias-one','claude-code');
-        INSERT INTO threads VALUES ('ambiguous-alias','alias-two');
-        INSERT INTO models VALUES ('catalog-two','alias-two','claude-code');
-        INSERT INTO models VALUES ('catalog-three','alias-two','claude-code');
-        INSERT INTO threads VALUES ('unknown','future-model');
-    """)
-    usage = {"version": 1, "windows": {"five": {"used_percent": 19}}, "facts": {"plan": "max"},
-             "vendor_verdicts": {"null": {"state": "limited"}, "opus": {"state": "allowed"}},
-             "last_check": {"outcome": "unknown", "error": "timeout"}}
-    config = {"binary": "/bin/test", "usage": usage}
-    db.execute("INSERT INTO connections VALUES ('c','claude-code',?,'t0','t0')", (json.dumps(config),))
-    db.execute("INSERT INTO connections VALUES ('g','github','{}','t0','t0')")
-    migrate_80_to_81(db)
-    account_id, raw = db.execute("SELECT id,usage_json FROM vendor_accounts").fetchone()
-    assert json.loads(raw) == usage
-    assert json.loads(db.execute("SELECT config FROM connections WHERE id='c'").fetchone()[0]) == {"binary": "/bin/test"}
-    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='legacy'").fetchone()[0] == account_id
-    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='unique-alias'").fetchone()[0] == account_id
-    assert db.execute("SELECT COUNT(*) FROM thread_vendor_accounts WHERE thread_id IN ('ambiguous-alias','unknown')").fetchone()[0] == 0
-    assert db.execute("SELECT model FROM threads WHERE id='legacy'").fetchone()[0] == "claude-code/opus"
-    assert db.execute("SELECT vendor_account_id FROM active_turns").fetchone()[0] is None
-    assert db.execute("SELECT vendor_account_id FROM llm_usage").fetchone()[0] is None
-    migrate_80_to_81(db)
-    assert db.execute("SELECT COUNT(*) FROM vendor_accounts").fetchone()[0] == 1
-    assert db.execute("SELECT id,usage_json FROM vendor_accounts").fetchone() == (account_id, raw)
-
-
 @pytest.mark.parametrize("provider", ["claude-code", "codex"])
 def test_account_usage_isolation_default_compatibility_and_no_dual_read(isolated_db, provider):
     from connections import harness_usage
@@ -602,6 +558,162 @@ def test_model_scoped_rejection_limits_only_its_tier(isolated_db):
     assert (opus["usable"], opus["reason"]) == (False, "seven_day_opus_limit")
     assert [window["kind"] for window in opus["windows"]] == ["seven_day_opus"]
     assert harness_usage.active_limit(provider="claude-code", account_id=default_id("claude-code")) is None
+
+
+_FAR_RESET = "2100-01-01T00:00:00+00:00"
+
+
+def _tier_limited(tier: str = "fable", *, account: bool = False) -> Any:
+    """A login whose ``tier`` (and, with ``account``, whole plan) was refused until a far reset."""
+    _seed("claude-code")
+    receipt = default_receipt("claude-code")
+    for scope in (tier, None) if account else (tier,):
+        harness_usage.record_limited(provider="claude-code", reason="usage_limited", resets_at=_FAR_RESET,
+                                     source="turn_error", scope_model=scope, receipt=receipt)
+    return receipt
+
+
+def _usable(model: str) -> bool:
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    return harness_usage.project_for_model(usage, model=model, provider="claude-code")["usable"]
+
+
+def _reset_reply(**limits: object) -> dict:
+    return _report({"five_hour": {"utilization": 0}, "seven_day": {"utilization": 0}, **limits})
+
+
+@pytest.mark.parametrize(("tier", "limits"), [
+    ("fable", {"model_scoped": [{"display_name": "Fable", "utilization": 0, "resets_at": None}]}),
+    ("opus", {"seven_day_opus": {"utilization": 99, "resets_at": None}}),
+])
+def test_a_reply_showing_a_tier_with_room_reopens_it_after_an_early_reset(isolated_db, no_stops, tier, limits):
+    receipt = _tier_limited(tier, account=True)
+    assert not _usable(f"claude-code/{tier}")
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert _usable(f"claude-code/{tier}")
+    assert harness_usage.active_limit(provider="claude-code", account_id=default_id("claude-code")) is None
+
+
+@pytest.mark.parametrize("limits", [
+    {},
+    {"model_scoped": None},
+    {"model_scoped": []},
+    {"model_scoped": {"display_name": "Fable", "utilization": 0}},
+    {"model_scoped": ["Fable", {"utilization": 0}, {"display_name": None, "utilization": 0}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": None}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": True}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": "0"}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 100}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 4, "status": "rejected"}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 100}, {"display_name": "Fable", "utilization": 0}]},
+    {"model_scoped": [{"display_name": "Opus", "utilization": 0}]},
+    {"seven_day_fable": {"utilization": 100}, "model_scoped": [{"display_name": "Fable", "utilization": 0}]},
+])
+def test_a_tier_the_reply_does_not_show_with_room_stays_limited(isolated_db, no_stops, limits):
+    receipt = _tier_limited()
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert not _usable("claude-code/fable")
+    assert _usable("claude-code/sonnet")
+
+
+def test_a_tier_with_room_never_clears_the_accounts_own_limit(isolated_db, no_stops):
+    receipt = _tier_limited()
+    claude_usage.apply_usage_response(_report({
+        "seven_day": {"utilization": 100, "resets_at": _FAR_RESET},
+        "model_scoped": [{"display_name": "Fable", "utilization": 0}],
+    }), receipt=receipt)
+
+    assert not _usable("claude-code/fable") and not _usable("claude-code/sonnet")
+
+
+def test_reopening_a_tier_releases_the_work_it_held(isolated_db, no_stops, monkeypatch):
+    released = []
+    monkeypatch.setattr("infra.connection_limit_drive.schedule_scope_release",
+                        lambda subject: released.append(subject.scope_key))
+    receipt = _tier_limited()
+    reply = _reset_reply(model_scoped=[{"display_name": "Fable", "utilization": 0}])
+
+    claude_usage.apply_usage_response(reply, receipt=receipt)
+    claude_usage.apply_usage_response(reply, receipt=receipt)
+
+    assert released == ["fable"]
+
+
+_OPUS_SPENT = {
+    "event": lambda receipt: apply_rate_limit_event(
+        {"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": 4102444800}, receipt=receipt),
+    "reading": lambda receipt: claude_usage.apply_usage_response(
+        _reset_reply(seven_day_opus={"utilization": 100, "resets_at": _FAR_RESET}), receipt=receipt),
+}
+
+
+@pytest.mark.parametrize("spent", list(_OPUS_SPENT))
+@pytest.mark.parametrize("limits", [
+    {"seven_day_opus": {"utilization": 0, "resets_at": None}},
+    {"seven_day_opus": {"utilization": 0, "resets_at": "2100-01-08T00:00:00+00:00"}},
+    {"model_scoped": [{"display_name": "Opus", "utilization": 0, "resets_at": None}]},
+])
+def test_the_first_reply_after_a_reset_reopens_a_tier_whose_stored_window_was_spent(
+        isolated_db, no_stops, monkeypatch, spent, limits):
+    """Spending past the limit is off by default: the old 100% window must not limit the tier again."""
+    receipt = _tier_limited()
+    _OPUS_SPENT[spent](receipt)
+    assert not _usable("claude-code/opus")
+    stopped = []
+    monkeypatch.setattr("infra.connection_limit_release.apply_plan_limit_effect",
+                        lambda *args, **kwargs: stopped.append(args))
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert _usable("claude-code/opus") and not _usable("claude-code/fable")
+    assert stopped == []
+
+
+@pytest.mark.parametrize("reading", [
+    lambda percent: {"seven_day_opus": {"utilization": percent, "resets_at": _FAR_RESET}},
+    lambda percent: {"model_scoped": [{"display_name": "Opus", "utilization": percent, "resets_at": _FAR_RESET}]},
+], ids=["own window", "model_scoped"])
+def test_a_stored_tier_window_follows_every_later_reading(isolated_db, no_stops, reading):
+    """Both ways the reply can name a tier end alike: current on screen, limited once spent, open after a reset."""
+    receipt = _tier_limited()
+    _OPUS_SPENT["event"](receipt)
+    for percent in (0, 95, 100, 100, 3):
+        claude_usage.apply_usage_response(_reset_reply(**reading(percent)), receipt=receipt)
+
+        usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+        opus = [w for w in usage["windows"].values() if w["kind"] == "seven_day_opus"]
+        assert [w["used_percent"] for w in opus] == [percent]
+        assert _usable("claude-code/opus") is (percent < 100)
+        assert _usable("claude-code/sonnet") and not _usable("claude-code/fable")
+
+
+@pytest.mark.parametrize("rows", [
+    [{"display_name": "Opus", "utilization": None}],
+    [{"display_name": "Opus", "utilization": 4, "status": "rejected"}],
+    [{"display_name": "Opus", "utilization": 4}, {"display_name": "Opus", "utilization": "4"}],
+])
+def test_a_reading_that_cannot_be_trusted_leaves_the_stored_window_alone(isolated_db, no_stops, rows):
+    receipt = _tier_limited()
+    _OPUS_SPENT["event"](receipt)
+
+    claude_usage.apply_usage_response(_reset_reply(model_scoped=rows), receipt=receipt)
+
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    assert [w["used_percent"] for w in usage["windows"].values() if w["kind"] == "seven_day_opus"] == [100]
+    assert not _usable("claude-code/opus")
+
+
+def test_a_model_scoped_reading_adds_no_window_the_account_did_not_have(isolated_db, no_stops):
+    receipt = _tier_limited()
+    claude_usage.apply_usage_response(
+        _reset_reply(model_scoped=[{"display_name": "Fable", "utilization": 0}]), receipt=receipt)
+
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    assert {window["kind"] for window in usage["windows"].values()} == {"five_hour", "seven_day"}
 
 
 def test_untyped_rejection_is_an_observation_not_a_verdict(isolated_db):

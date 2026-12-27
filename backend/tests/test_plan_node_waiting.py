@@ -15,7 +15,7 @@ import uuid
 import pytest
 
 from infra.schema import SCHEMA_SQL
-from plans import archival, closure, decisions, mutations, node_cost, public, scheduled_wait, service
+from plans import archival, closure, decisions, mutations, node_cost, public, rejection, scheduled_wait, service
 from plans.boundary import PlanActor
 from tests.plan_writer_authorizer import raw_plan_seed
 
@@ -455,6 +455,34 @@ def test_closing_the_source_withdraws_its_decision_and_ends_the_users_time(db, c
     # The source's own settling also cuts everything after 50; the review step's
     # closing is the history that ends the user's 20..50.
     assert _waited(db, node, 90) == 20 * 60
+
+
+def test_a_question_moved_by_send_backs_is_still_the_users_time_on_each_task_it_was_on(db, clock):
+    """#3966: the question moves to the revision; the time it was owed on the sent-back task stays there."""
+    plan = service.ensure_plan("thread", "child", db=db)
+    _, first = _source_under_phase(db, plan)
+    raised = _decision(db, plan, first, clock, 20)
+    _move(db, first.id, "active", "review_requested", 40)
+    clock(50)
+    _, second, _ = rejection.reject_submission(first.id, feedback="Cover the rest.", actor_id="child", db=db)
+    _watch(db, second, 50)
+    _move(db, second.id, "pending", "review_requested", 60)
+    clock(70)
+    _, third, _ = rejection.reject_submission(second.id, feedback="And this.", actor_id="child", db=db)
+    _watch(db, third, 70)
+    clock(80)
+    decisions.answer(
+        raised["id"], option_id="A", expected_revision=raised["revision"],
+        mutation_id=uuid.uuid4().hex, actor=PlanActor(None, "user-1", None, kind="user"),
+        provenance="test.waiting", db=db,
+    )
+
+    # Its watch ran 0..50; the person owed the answer from 20 on.
+    assert _waited(db, first, 90) == 20 * 60
+    # The person owed the answer for the whole of the second task's life, 50..70.
+    assert _waited(db, second, 90) == 0
+    # The third waited on its own watch only after the answer, 80..90.
+    assert _waited(db, third, 90) == 10 * 60
 
 
 def test_archiving_the_review_step_ends_the_users_time_where_it_was_archived(db, clock):

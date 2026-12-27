@@ -265,6 +265,42 @@ describe('Send in the image viewer (DCOL-FR13.12)', () => {
 		expect(document.activeElement).toBe(retry);
 	});
 
+	const failedAtOnce = { id: 'b-9', item_count: 1, undelivered_reason: 'owner_unavailable', attempts: 1, delivery_policy: 'immediate' as const };
+	const retriesIn = (element: ParentNode) => [...element.querySelectorAll<HTMLButtonElement>('button')].filter((button) => /Retry/.test(button.textContent ?? ''));
+
+	it('offers Retry on an image\'s own bar for a comment that failed to go at once, and retries it once', async () => {
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: { ...pending(0), undelivered_batches: [failedAtOnce] } });
+		mocks.retry.mockReturnValue(new Promise(() => {}));
+		const shown = await imageTab();
+		const bar = shown.target.querySelector('.bar')!;
+		const [retry] = retriesIn(bar);
+		expect(retry?.getAttribute('aria-label')).toBe('Retry sending. 1 comment not delivered: its owner is unavailable');
+		expect(sendIn(bar)).toBeNull();
+		retry.click();
+		retry.click();
+		await settle();
+		expect(mocks.retry.mock.calls).toEqual([['art-img', 'image-held']]);
+	});
+
+	it('retries a failed delivery once when the document header and the viewer over it both offer Retry', async () => {
+		const doc = documentStatus('document-held');
+		const failed = { ...pending(0), undelivered_batches: [failedAtOnce] };
+		doc.component.sync('art-doc', failed);
+		mocks.fetchComments.mockResolvedValue({ comments: [onImage('here', 1)], feedback: failed });
+		mocks.retry.mockReturnValue(new Promise(() => {}));
+		flushSync();
+		const shown = await viewer({
+			src: SRC, alt: 'Mock', artifactId: 'art-doc', docName: 'notes.md', onBack: vi.fn(),
+			inDocument: { occurrence: { from: 10, to: 24 }, post: vi.fn(async () => 'new') }, feedback: doc.component.controller(),
+		});
+		const [inBar] = retriesIn(shown.target.querySelector('.bar')!);
+		const [inHeader] = retriesIn(doc.target);
+		inBar.click();
+		inHeader.click();
+		await settle();
+		expect(mocks.retry).toHaveBeenCalledOnce();
+	});
+
 	it('keeps the comments pill beside a held Send, which takes its short wording in the bar on a phone', async () => {
 		const doc = documentStatus();
 		doc.component.sync('art-doc', pending(3, { doc: 1, image: 2 }));

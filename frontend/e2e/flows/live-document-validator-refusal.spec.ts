@@ -3,6 +3,7 @@ import { test } from '../support/test';
 import { expect, type APIRequestContext, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
 import { createThread, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
+import { enterDocumentEdit } from '../support/documentReading';
 
 interface HeldFlush {
 	server: WebSocketRoute;
@@ -106,6 +107,8 @@ for (const [width, height, project] of [[1440, 960, 'chromium-desktop'], [393, 8
 			const flushes = await holdRepairedAutosave(context);
 			const page = await context.newPage();
 			await openLiveDocument(page, document, `name: ${name}`);
+			// A touch opening is Reading; press Edit before the first keystroke.
+			await enterDocumentEdit(page);
 			await replaceSkillName(page, 'name:');
 
 			const refusal = page.getByRole('status').filter({ hasText: 'Not saved to the file: Error: SKILL.md not saved — it would not load as a skill. The file is unchanged.' });

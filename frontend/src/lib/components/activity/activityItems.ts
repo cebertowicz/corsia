@@ -159,6 +159,27 @@ export function answerIsReady(decision: DecisionDetail | null, selected: string 
 	return selected !== OTHER_OPTION_ID || other.trim().length > 0;
 }
 
+/** What an answer sends: the one option chosen, the options chosen, or what the person wrote. */
+export function answerBody(
+	decision: DecisionDetail, selected: string | null, picked: readonly string[], other: string,
+) {
+	return { selected: isPickAny(decision) ? null : selected, picked: isPickAny(decision) ? [...picked] : null, other };
+}
+
+/** The option an agent recommends, read in the order the options are shown; a decision may recommend none. */
+export function recommendedOptionId(decision: DecisionDetail | null): string | null {
+	if (!decision) return null;
+	const recommended = decision.recommendation;
+	return decision.options.find((option) =>
+		Array.isArray(recommended) ? recommended.includes(option.id) : recommended === option.id)?.id ?? null;
+}
+
+/** Where the person is in a document's replies: its count, and the bar's line for them. */
+export function replyLines(at: number, of: number, read: boolean): { count: string; bar: string } {
+	const count = of === 1 ? '1 reply' : `${at} of ${of} replies`;
+	return { count, bar: read ? 'All replies read.' : of === 1 ? '1 reply to your comment' : `${count} to your comments` };
+}
+
 export { titleBreaks } from '$lib/hostAccess/leaseFormat';
 
 export const decisionOf = (item: ActivityQueueItem) =>

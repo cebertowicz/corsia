@@ -9,6 +9,7 @@ from connections.account_evidence import mark_discovery
 from connections.account_receipts import receipt_is_current
 from connections.vendor_accounts import get_account
 from infra.database import TransactionOwnershipError, write_transaction
+from infra.db_hold_spans import span
 from infra.write_effects import after_commit
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,8 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
                 (key, provider, provider, key[len(provider) + 1:], key,
                  versioned_name({'display_name': row.get('display_name') or key[len(provider) + 1:]}, row),
                  'cc' if provider == 'claude-code' else 'codex', now, now, now))
-        refresh_account_holds(context.account_id, db=connection)
+        with span('account_holds'):
+            refresh_account_holds(context.account_id, db=connection)
         from connections.account_rollover import offer_destination
 
         offer_destination(provider, context.account_id, db=connection)

@@ -1,17 +1,22 @@
 """Clear one site's browser data using the origins CDP can identify.
 
 Every page that shows the site closes, another site's page with one of its frames included. Other pages stay open.
-Closed origins are cleared when they were recorded or have a matching cookie.
+Closed origins are cleared when they were recorded or have a matching cookie, and a closed frame's saved data when its
+storage key was recorded. Asked to, the clear also reads Chrome's own list of what it holds for the site and deletes that.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from host_access import browser_cdp
+from host_access import browser_cdp, browser_stored_sites
+from host_access.browser_cdp_targets import SETTINGS_PAGE
 from host_access.browser_domain import registrable_domain, url_domain
 from host_access.browser_session_state import CdpCallError
+
+log = logging.getLogger(__name__)
 
 # Chrome for Testing 152.0.7977.75, disposable profile: Storage.setCookies filled
 # 25 domains x 180 cookies with 4,000-byte values. Chrome kept 3,296 plain cookies
@@ -26,6 +31,8 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 # The page or frame went away before the call reached it.
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
+# A storage key put together from Chrome's list in a form Chrome doesn't use.
+NO_SUCH_KEY = "Unable to deserialize storage key"
 # Run in a worker: closes it and returns the function that did, or false if that function returned anything.
 # "this" can't be replaced by a script; "self" can.
 CLOSE = "(close => close() === undefined && close)(this.close)"
@@ -150,8 +157,11 @@ async def _read(cdp, target: dict, domain: str) -> _Shown:
             if key and (origin := _origin(key.split("^")[0], domain)):
                 shown.origins.add(origin)
                 shown.storage_keys.add(key)
-    except CdpCallError as exc:
-        if exc.reason not in GONE or target_id in await _targets(cdp):
+    except (CdpCallError, TimeoutError) as exc:
+        # A page that has gone gives no answer. Its address still says whose it was. A frame or a blank page that gives
+        # no answer fails the clear.
+        unknown = isinstance(exc, TimeoutError) and not (named and target["type"] == "page")
+        if unknown or not await _went_away(cdp, target_id, exc):
             raise
         shown.session = None
     return shown
@@ -164,7 +174,8 @@ async def _look(cdp, domain: str) -> _Shown:
         raise RuntimeError("browser contexts could not be read")
     targets = await _targets(cdp)
     found, others = _Shown(), {}
-    for target_id, target in targets.items():
+    # Frames first, so a page that gives no answer doesn't hold up reading its frames.
+    for target_id, target in sorted(targets.items(), key=lambda item: item[1]["type"] != "iframe"):
         shown = await _read(cdp, target, domain)
         if shown.origins:
             found.origins |= shown.origins
@@ -198,8 +209,8 @@ async def _end_worker(cdp, session: str) -> None:
     the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
 
-    A worker that gives no answer fails the clear, even one that only waits for a slow response: nothing else shows
-    that it has ended.
+    A worker that gives no answer fails the clear, even one that only waits for a slow response, unless it or the page
+    or frame it belongs to has gone by then.
     """
     try:
         await _end_workers_of(cdp, session)
@@ -274,8 +285,47 @@ async def _close(cdp, page: str, frames: set[str]) -> None:
         await asyncio.sleep(0.02)
 
 
-async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
+async def _stored(cdp, domain: str) -> browser_stored_sites.Stored | None:
+    """What Chrome's settings page lists for the site, or None when it can't be read. The page is gone on return.
+
+    It is opened at its own address, in the background: agent-browser makes any other new page its current tab.
+    """
+    try:
+        page = (await _call(cdp, "Target.createTarget", url=SETTINGS_PAGE, background=True)).get("targetId")
+    except CdpCallError:
+        log.warning("Chrome's list of saved data could not be opened")
+        return None
+    if not isinstance(page, str):
+        raise RuntimeError("the page with Chrome's list has no id")
+    try:
+        return await browser_stored_sites.read(cdp, await _attach(cdp, page), domain)
+    except (CdpCallError, TimeoutError, browser_stored_sites.Unreadable) as exc:
+        log.warning("Chrome's list of saved data could not be read (%s)", type(exc).__name__)
+        return None
+    finally:
+        await asyncio.wait_for(_close(cdp, page, set()), browser_cdp.BROWSER_CALL_TIMEOUT)
+
+
+async def _delete_listed(cdp, session: str, keys: list[str]) -> bool:
+    """Delete what frames saved, by the keys made from Chrome's list; whether Chrome knew the form of every one."""
+    known = True
+    for key in keys:
+        try:
+            await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
+        except CdpCallError as exc:
+            if exc.reason != NO_SUCH_KEY:
+                raise
+            log.warning("Chrome did not take a storage key made from its list")
+            known = False
+    return known
+
+
+async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = (),
+                recorded_keys: tuple[str, ...] = (), ask_chrome: bool = False) -> bool:
     """Close the pages that show the site, delete its cookies and saved data, then look again.
+
+    ``ask_chrome`` also deletes what Chrome's settings page lists for the site, which opens that page for a moment. The
+    result says whether that list was read and all of it deleted; a list that can't be read doesn't fail the clear.
 
     Returning means every delete succeeded, and after the last one no page or frame of the site was open, no shared or
     service worker of it was running and no cookie of it was there. Anything else raises. An unrelated response can
@@ -293,7 +343,8 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         # would end it, so the clear works through a page that stays open. It makes a page only when none does,
         # and leaves that page open as the browser's tab: a page opened and closed again within the clear can
         # close under a client still attaching to it, and Chrome then drops that client's pending reply, so the
-        # agent's daemon waits on it for good (#3776).
+        # agent's daemon waits on it for good (#3776). The page _stored opens and closes is the exception: it is at
+        # Chrome's own address from the start, and the daemon attaches to no such page (the rounds test forces it).
         session = found.session
         if session is None:
             target_id = (await _call(cdp, "Target.createTarget", url="about:blank")).get("targetId")
@@ -306,8 +357,9 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             await asyncio.wait_for(_close(cdp, page, frames), browser_cdp.BROWSER_CALL_TIMEOUT)
         # After the pages, whose requests could start one again.
         await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
+        stored = await _stored(cdp, domain) if ask_chrome else None  # now that nothing of the site can save any more
         cookies = await _cookies(cdp, domain)
-        origins |= found.origins | _cookie_origins(cookies)
+        origins |= found.origins | _cookie_origins(cookies) | (stored.origins if stored else frozenset())
         await _call(cdp, "Network.enable", session=session)
         for cookie in cookies:
             params = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
@@ -316,10 +368,13 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             await _call(cdp, "Network.deleteCookies", session=session, **params)
         for origin in sorted(origins):
             await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
-        for key in sorted(found.storage_keys):
+        keys = found.storage_keys.union(recorded_keys)
+        for key in sorted(keys):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
+        listed = stored is not None and await _delete_listed(cdp, session, sorted(stored.keys - keys)) and stored.whole
         # Ending a service worker leaves it registered until the deletes, so something could have started it again.
         if (await _look(cdp, domain)).origins or await _workers(cdp, domain, "shared_worker", "service_worker"):
             raise RuntimeError("the site is still open after clearing")
         if await _cookies(cdp, domain):  # last, so a cookie set during that look is caught too
             raise RuntimeError("site cookies remain after clearing")
+    return listed

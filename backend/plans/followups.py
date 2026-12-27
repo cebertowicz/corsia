@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import plans.aggregates as aggregates
 import plans.errors as errors
 import plans.service as service
 from plans import workflow_fields
+from plans.node_order import open_position
 
 
 def _canonical_intent(connection, node_id: str) -> str:
@@ -43,13 +43,7 @@ def _source_spot(connection, source, parent_id: str | None) -> int | None:
         if anchor["parent_id"] is None:
             return None
         anchor = service._node_row(connection, anchor["parent_id"])
-    mark = (anchor["order_key"], str(anchor["id"]))
-    rows = connection.execute(
-        "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
-        f"AND {aggregates.open_siblings_sql(connection)}",
-        (source["plan_id"], parent_id),
-    ).fetchall()
-    return sum(1 for row in rows if (row["order_key"], str(row["id"])) <= mark)
+    return open_position(connection, anchor, after=True)
 
 
 def add_follow_up(

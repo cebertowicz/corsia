@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from tests.registry_helpers import ARTIFACT_REGISTRY_DDL, seed_artifact
 
 
@@ -255,6 +256,7 @@ def _summary_db():
         );
 
         """
+        + SCOPED_HISTORY_INDEX_SQL
     )
     now = datetime.now(timezone.utc).isoformat()
     current = "current-summary-target"

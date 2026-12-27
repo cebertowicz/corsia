@@ -43,7 +43,7 @@ def turn_span(
     cm = tracer.start_as_current_span(SPAN_TURN)
     span = cm.__enter__()
     set_attrs(span, {
-        "turn.session_id": thread_id,
+        "turn.thread_id": thread_id,
         "turn.model": turn_model,
         "turn.fresh_context": bool(fresh_context),
     })

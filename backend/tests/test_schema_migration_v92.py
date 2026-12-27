@@ -6,21 +6,15 @@ from contextlib import closing
 
 import pytest
 
-from infra.database_migrations import MIGRATIONS
-from infra.migration_91_to_92_deferred_move_receipt import migrate_91_to_92
-from infra.schema import SCHEMA_VERSION
+from tests.v041_database import fresh_database, upgraded_v041
 
 
-def test_v92_adds_nullable_json_deferred_move_idempotently():
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[91] is migrate_91_to_92
-    with closing(sqlite3.connect(':memory:')) as db:
-        db.execute('CREATE TABLE thread_vendor_accounts (thread_id TEXT, provider TEXT, account_id TEXT)')
-
-        migrate_91_to_92(db)
-        migrate_91_to_92(db)
-
-        db.execute("INSERT INTO thread_vendor_accounts VALUES ('t','codex','a',NULL)")
-        db.execute("INSERT INTO thread_vendor_accounts VALUES ('t','claude-code','b','{}')")
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute("INSERT INTO thread_vendor_accounts VALUES ('t','codex','c','not-json')")
+@pytest.mark.parametrize('build', [fresh_database, upgraded_v041])
+def test_a_deferred_account_move_is_empty_or_json(build):
+    insert = "INSERT INTO thread_vendor_accounts (thread_id,provider,account_id,deferred_move) VALUES (?,?,?,?)"
+    with closing(build()) as db:
+        db.execute('PRAGMA foreign_keys=OFF')
+        db.execute(insert, ('t', 'codex', 'a', None))
+        db.execute(insert, ('t', 'claude-code', 'b', '{}'))
+        with pytest.raises(sqlite3.IntegrityError, match='deferred_move'):
+            db.execute(insert, ('u', 'codex', 'c', 'not-json'))

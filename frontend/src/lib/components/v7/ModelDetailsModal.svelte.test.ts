@@ -39,6 +39,19 @@ describe('ModelDetailsModal checkpointing', () => {
 		vi.clearAllMocks();
 	});
 
+	it("has the model's name as its accessible name", async () => {
+		component = mount(ModelDetailsModal, {
+			target: document.body,
+			props: {
+				model: model('codex/gpt-5.6-luna'), providerLabel: 'Codex', providerName: 'codex',
+				labelEditable: true, onClose: () => {},
+			},
+		});
+		await settle();
+
+		expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('codex/gpt-5.6-luna');
+	});
+
 	it('saves a checkpoint window for a harness model', async () => {
 		vi.mocked(loadModelProfile).mockResolvedValue({ context_window_override: 262_144 } as never);
 		vi.mocked(updateModelProfile).mockResolvedValue(true);

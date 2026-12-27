@@ -22,7 +22,7 @@ from core.lesson_trials import PERMANENT_KINDS, lesson_id, parse_instant
 from core.thread_identity import thread_agent_identity
 from core.placement_decide import Decision, Destination, ThreadPlace
 from core.lesson_trial_targeting import (
-    TrialRefused, additive_only, same_case, target, target_from_lesson, target_trials,
+    TrialRefused, additive_only, kept_capture, same_case, target, target_from_lesson, target_trials,
 )
 
 #: A source a person wrote: citing one does not make the agent's rule theirs.
@@ -117,10 +117,7 @@ def admit(
     epoch = int(entry.get("history_epoch", row["history_epoch"]))
     capture_id = lesson_id(thread_id, epoch, int(entry["entry_id"]))
     revising = _revises(thread_id, destination.path)
-    capture = None
-    if place.tray is not None:
-        path = lesson_files.capture_path(place.tray, capture_id)
-        capture = lesson_files.read_capture(path.read_text(encoding="utf-8")) if path.exists() else None
+    capture = kept_capture(db, place, capture_id)
     pending = lesson_case.revised(
         capture.case_metadata if capture is not None else {}, decision.case_metadata,
     )
@@ -130,7 +127,7 @@ def admit(
     effective = lesson_case.revised(previous.lesson.case_metadata if previous is not None else {}, pending)
     target_decision = replace(decision, case_metadata=effective)
     has_target = bool(effective.get("target_file") or effective.get("new_target_path"))
-    opened, retired = target_trials(place, target_decision) if has_target else ([], [])
+    opened, retired = target_trials(db, place, target_decision) if has_target else ([], [])
     retired_match = next(((path, item) for path, item in retired if same_case(item, target_decision)), None)
     if "new_evidence" in decision.case_metadata and not (revising or retired_match):
         raise TrialRefused("invalid-output", "new_evidence is only for revising your own watch or trial lesson, or replacing a matching retired lesson")
@@ -157,7 +154,7 @@ def admit(
 
     rendered = lesson_files.read_trial(text)
     assert rendered is not None
-    additive_only(replace(decision, case_metadata=rendered.lesson.case_metadata))
+    additive_only(replace(decision, case_metadata=rendered.lesson.case_metadata), thread_id)
     payload = delivery_for_trial(rendered, write_path, text.encode(), _binding(rendered)).payload
     if _text_tokens(payload, None) > START_TOKEN_CAP:
         return Admission(identity, capture_id, "over-budget", case_metadata=pending)

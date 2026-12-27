@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from api.connected_app_access import audit_actor as _audit_actor, person_only, refusal as _refusal
 from api.connected_app_rows import app_reaches_project, local_app_notice as _local_app_notice, server_row
@@ -180,7 +180,10 @@ def _db():
 
 @connected_apps_router.post("/servers", status_code=201)
 async def create_server(body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
-    """Create an approved human config or an inert agent proposal."""
+    """Create an approved human config or an inert agent proposal.
+
+    A person gets the app's whole row, as the list shows it, because Settings draws the new row from it.
+    """
     name = body.get("name")
     config = _config(body)
     human = is_person_session(user)
@@ -198,7 +201,11 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
 
         def create() -> dict[str, object]:
             from connections.app_lifecycle import create_app
-            return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            from connections.app_reach import AppNameOverlapError
+            try:
+                return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            except AppNameOverlapError:  # the dialog has words for this class; the bare scope id says nothing
+                raise HTTPException(422, {"failure_class": "name_collision"}) from None
     else:
         def create() -> dict[str, object]:
             from connections.account_policy import AccountAdmissionError, thread_scope
@@ -223,9 +230,23 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
         result = await run_in_db(create)
     except Exception as exc:
         raise _app_error(exc) from None
-    runtime = await _run_app_runtime("connect", result["id"]) if human else {}
     notice = _local_app_notice(config)
-    return {**result, **runtime, **({"notice": notice} if notice else {})}
+    noticed = {"notice": notice} if notice else {}
+    if not human:
+        return {**result, **noticed}
+    runtime = await _run_app_runtime("connect", result["id"])
+
+    def created_row() -> dict[str, object]:
+        from connections.app_reach import get_app
+
+        db = _db()
+        return server_row(get_app(result["id"], db=db), on_here=True, full=True, db=db, person=True)
+
+    try:
+        row = await run_in_db(created_row)
+    except Exception as exc:  # removed while it was connecting
+        raise _app_error(exc) from None
+    return {**row, **runtime, **noticed}
 
 
 @connected_apps_router.patch("/servers/{app_id}")

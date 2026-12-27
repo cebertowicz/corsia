@@ -35,7 +35,6 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -198,8 +197,8 @@ def _prepare(row: Mapping[str, Any], run_input: Mapping[str, Any], shipped=None)
         raise inputs.StartRefused("refused: this chat has no model. Choose a model for this chat.")
     model_row = catalog_row(model, db=db)
     scope = dispatch_scope({}, project)
-    # A newer release leaves this chat's own model out of the list; the chat still runs on it.
-    rows = scoped_status_rows(**scope, named=(model_row or {}).get("id"))
+    # A newer release or a person can leave this chat's own model out of the list; the chat still runs on it.
+    rows = scoped_status_rows(**scope, own=(model_row or {}).get("id"))
     status_row = next((item for item in rows if model in (item.get("id"), item.get("litellm_model"))), None)
     name = (status_row or {}).get("display_name") or (model_row or {}).get("display_name") or model
     cause = locality_refusal(model_row, thread_local_only=bool(owner["local_only"]),
@@ -210,8 +209,14 @@ def _prepare(row: Mapping[str, Any], run_input: Mapping[str, Any], shipped=None)
     if cause == "project_cloud_off":
         raise inputs.StartRefused(f"refused: this project has cloud models off and your model {name} is a "
                                   "cloud model. Choose a local model, or allow cloud models for this project.")
-    if status_row is None:
+    if model_row is None:
         raise inputs.StartRefused("refused: this model can't be found. Choose another model for this chat.")
+    if status_row is None:  # withdrawn, so the chat can't run on it either
+        if not model_row["enabled"]:
+            raise inputs.StartRefused(f"refused: your model {name} is turned off. "
+                                      "Turn it on, or choose another model for this chat.")
+        raise inputs.StartRefused(f"refused: your model {name} can't run now. "
+                                  "Choose a model that is ready for this chat.")
     wait.check_runs(status_row, name, project, db)
     # A skill whose declared result fails validation is not included, so one found here is valid.
     if shipped is not None:
@@ -243,7 +248,7 @@ async def _enforce_limit(row: Mapping[str, Any]) -> None:
     ``no_result``, only when its turn ended by that stop. Anything else (a failed stop, a turn
     still queued, another turn) settles nothing: the next pass checks again."""
     check = json.loads(row["run_input"] or "{}")
-    limit = worker_settings.past_limit(check)
+    limit = await worker_settings.past_limit(check, row["worker_thread_id"])
     if limit is None or not await worker_settings.stop_worker(row["worker_thread_id"]):
         return
     await _end(row, check, NO_RESULT, f"the agent ran past its {limit}-minute limit")
@@ -301,7 +306,7 @@ async def _start(row: Mapping[str, Any], run_input: dict[str, Any]) -> int:
                 raise inputs.StartRefused(f"Couldn’t read the workflow result inputs. {worker_settle.NO_RESULT_NEXT}") from exc
         read_paths, task = await asyncio.to_thread(_write, found, row["id"], run_input)
         check = json.dumps({"workflow": found["workflow"], "schema": found["schema"],
-                            "settings": {**found["settings"], "started_at": datetime.now(timezone.utc).isoformat()},
+                            "settings": found["settings"],
                             "item_version": found["facts"].get(inputs.HEAD_SHA_FACT),
                             "result_context": run_input.get("result_context")})
 

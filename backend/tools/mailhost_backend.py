@@ -19,6 +19,7 @@ from connections.mail.conversation import ConversationEmail
 from connections.mail.email_document import build_message, parse_document
 from connections.mailhost import agenda, guard_read, outbound, read as mailhost_read, reply, smtp
 from tools.action_delivery import deliver_claimed
+from tools.action_gate import Approved
 from tools.reviewed_drafts import draft_target
 
 if TYPE_CHECKING:
@@ -114,11 +115,11 @@ class MailHostBackend:
             return NOT_COPIED
         return EARLIER_LEFT if copy.earlier_left else None
 
-    async def send_email(self, draft_id: str, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
+    async def send_email(self, approved: Approved, account: dict, message: EmailMessage, target: dict, gate: Gate) -> str:
         """Submit over SMTP; once accepted, a Sent copy is kept and the draft's Drafts copy removed."""
         account_id = str(account["id"])
         return await deliver_claimed(
-            draft_id, acquire=lambda: outbound.sender(account_id), provider_errors=(AccountError,),
+            approved, acquire=lambda: outbound.sender(account_id), provider_errors=(AccountError,),
             send=lambda sender: outbound.send(sender, message, draft_copy=target.get(COPY_ID)),
             result_id=lambda sent: sent.message_id,
             success=lambda sent, message_id: _email_sent(sent, message_id, account_id),
@@ -126,11 +127,11 @@ class MailHostBackend:
             still_sending=gate.still_sending, claim_error=gate.claim_error, unconfirmed=EMAIL_UNCONFIRMED, label=gate.label,
         )
 
-    async def send_invite(self, draft_id: str, account: dict, invite: Invite, gate: Gate) -> str:
+    async def send_invite(self, approved: Approved, account: dict, invite: Invite, gate: Gate) -> str:
         """Email an iCalendar request, then store the event on the organizer's CalDAV calendar."""
         account_id = str(account["id"])
         return await deliver_claimed(
-            draft_id, acquire=lambda: outbound.sender(account_id), provider_errors=(AccountError,),
+            approved, acquire=lambda: outbound.sender(account_id), provider_errors=(AccountError,),
             send=lambda sender: outbound.send_invite(sender, invite), result_id=lambda sent: sent.uid,
             success=_invite_sent, sign_in_error=_sign_in_error, request_error=str, never_sent=outbound.refused_before_send,
             still_sending=gate.still_sending, claim_error=gate.claim_error, unconfirmed=INVITE_UNCONFIRMED, label=gate.label,

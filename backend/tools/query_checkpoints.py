@@ -9,6 +9,7 @@ second identifier correctly.
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -30,7 +31,7 @@ def _format_exact(result: dict) -> str:
     user's checkpoint exists.
     """
     if "error_code" in result:
-        return f"{result['message']} (error_code={result['error_code']})"
+        return ToolResultText(f"{result['message']} (error_code={result['error_code']})", failed=True)
     historical = (
         f" | historical epoch: {result['history_epoch']}"
         if result["historical"] else ""
@@ -198,7 +199,7 @@ class GetCheckpointsTool(Tool):
             return _format_exact(result)
 
         if isinstance(result, RestrictedRead):
-            return result.reason
+            return ToolResultText(result.reason, failed=True)
         if not result:
             return "No retained checkpoint generations for this thread."
         lines = [f"{len(result)} retained generation(s), newest first:\n"]

@@ -34,7 +34,7 @@
 		expandedReasoning: Set<string>;
 		onToggleToolBlock: (id: string) => void;
 		onToggleReasoning: (id: string) => void;
-		onLoadToolResult?: (toolCallId: string) => void;
+		onLoadToolResult?: (messageId: string, toolCallId: string) => void;
 		onOpenLightbox: (url: string) => void;
 		threadId?: string | null;
 		renderedStreaming: boolean;

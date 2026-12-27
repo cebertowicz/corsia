@@ -8,7 +8,7 @@ import { hitBox } from '../support/hitBox';
 
 // The image viewer's control is the document's control: one rule, one look. It appears only while an unread pin is
 // off-frame, and steps aside the moment that pin is on screen, where the pin's own marker answers for it.
-// Both sessions are seeded against one backend that outlives the test, and both rows are opened by their title
+// Both threads are seeded against one backend that outlives the test, and both rows are opened by their title
 // text, so a fixed name lets a later test click an earlier test's row and read a document that is not its own.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;

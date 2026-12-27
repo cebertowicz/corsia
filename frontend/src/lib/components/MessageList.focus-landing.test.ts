@@ -147,9 +147,9 @@ describe('F7-F11 landing', () => {
 		expect(landed).toHaveLength(1);
 	});
 
-	it('keeps landing targets and the pinned header under the app header, below the phone safe area', () => {
+	it('keeps landing targets and the pinned header under the app header and any status notice, below the phone safe area', () => {
 		// jsdom has no layout: assert the one shared offset every pinned or landing element reads.
-		expect(messageListSource).toMatch(/--sticky-top: calc\(var\(--header-bottom\) \+ 8px\)/);
+		expect(messageListSource).toMatch(/--sticky-top: calc\(var\(--header-bottom\) \+ var\(--status-notices-height, 0px\) \+ 8px\)/);
 		expect(workBlockSource).toMatch(/top: var\(--sticky-top, 0px\)/);
 		expect(workBlockSource).toMatch(/scroll-margin-top: var\(--sticky-top, 0px\)/);
 		expect(messageListSource).toMatch(/position: sticky; top: var\(--sticky-top, 0px\); z-index: 5;/);
@@ -160,6 +160,14 @@ describe('F7-F11 landing', () => {
 		const messagesRules = messageListSource.slice(messageListSource.indexOf('.messages {'));
 		expect(messagesRules).toMatch(/\.messages::before \{ content: ''; display: block; flex: none; height: var\(--messages-lead\); \}/);
 		expect(messagesRules).not.toMatch(/padding-top:|padding: calc\(var\(--header-height\)/);
+	});
+
+	it("keeps a status notice's room in the lead-in while a phone's keyboard replaces the header's", () => {
+		// preserveNoticeScroll moves the offset by the notice's height. A lead-in without that room moves the text instead.
+		const leads = [...messageListSource.matchAll(/--messages-lead: ([^;]+);/g)].map(([, value]) => value);
+		expect(leads).toHaveLength(2);
+		// Added in the outer sum, never inside the fallback that --messages-pad-top replaces.
+		for (const lead of leads) expect(lead).toMatch(/ \+ var\(--status-reading-height, 0px\)(?: \+ 24px)?\)$/);
 	});
 });
 

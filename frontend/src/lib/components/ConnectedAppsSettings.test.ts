@@ -347,6 +347,36 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.querySelector('p')?.textContent).toContain('Connect the apps you already use');
 	});
 
+	it('keeps one row per app through a failed connect, a return to the window and a retry', async () => {
+		const reach = { mode: 'all', project_ids: [], outside_projects: true };
+		let servers: Record<string, unknown>[] = [];
+		let tries = 0;
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'DELETE') servers = [];
+			if (init?.method !== 'POST') return { ok: true, json: async () => ({ servers }) };
+			tries += 1;
+			const app = { id: `try-${tries}`, name: 'Tracker', revision: 1, reach, ...(tries === 1 ? { state: 'failed', failure_class: 'timed_out' } : { state: 'working', tool_count: 2 }) };
+			servers = [app];
+			return { ok: true, json: async () => app };
+		}));
+		const press = (label: string) => { ([...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === label).at(-1) as HTMLButtonElement).click(); flushSync(); };
+		const type = (label: string, value: string) => { const field = document.body.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement; field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); flushSync(); };
+		const trackers = () => [...host.querySelectorAll('[data-settings-row="Tracker"] .sub')].map((line) => line.textContent);
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.textContent).toContain('No connected apps.'));
+		press('Connect an app');
+		press('Continue');
+		type('Name', 'Tracker');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(trackers()).toEqual([expect.stringContaining('Couldn’t connect')]));
+		window.dispatchEvent(new Event('focus'));
+		await settle();
+		press('Retry');
+		await vi.waitFor(() => expect(trackers()).toEqual([expect.stringContaining('Connected · 2 actions')]));
+	});
+
 	it('renders Google accounts before hosted apps with their own state, reach and capabilities', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ servers: [{ ...awaiting, state: 'working' }], accounts: [googleAccount, { ...googleAccount, id: 'google-personal', address: 'sam@example.com' }] }) })));
 		component = mount(ConnectedAppsSettings, { target: host });

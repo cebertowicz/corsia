@@ -24,8 +24,8 @@ from contextlib import closing
 from core.lesson_report_boundaries import read_boundaries
 from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_95_to_96_learning_boundary_index import migrate_95_to_96
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 #: sqlite records an index's own statement text, minus its ``IF NOT EXISTS``;
 #: this value is one flattened line of that text.
@@ -139,11 +139,6 @@ def _selected(db: sqlite3.Connection) -> list[tuple]:
     )]
 
 
-def test_the_step_is_registered_at_95_and_96_is_current() -> None:
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[95] is migrate_95_to_96
-
-
 def test_fresh_install_carries_exactly_the_installed_boundary_index() -> None:
     assert _fresh_indexes() == {_INDEX: _EXPECTED_INDEX}
 
@@ -211,47 +206,29 @@ def test_the_reader_still_selects_the_same_rows_with_the_index_dropped() -> None
         assert statements and _KEY in statements[0]
 
 
-def test_v95_upgrade_lands_the_same_index_a_fresh_install_has(tmp_path) -> None:
-    path = tmp_path / "learning-boundary-index-v95.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
+def test_an_upgrade_lands_the_same_boundary_index_a_fresh_install_has() -> None:
+    with closing(v041_database()) as db:
         _seed(db)
-        db.execute(f"DROP INDEX {_INDEX}")
-        db.execute("PRAGMA user_version=95")
-        db.commit()
-        assert _index_rows(db) == {}
+        migrate_to_current(db, SCHEMA_VERSION)
 
-    with closing(sqlite3.connect(path)) as db:
-        db.row_factory = sqlite3.Row
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        assert (result.migrated, result.from_version, result.to_version) == (True, 95, SCHEMA_VERSION)
-        assert _index_rows(db) == _fresh_indexes()
+        assert _index_rows(db) == _fresh_indexes() == {_INDEX: _EXPECTED_INDEX}
         assert [row[0] for row in _selected(db)] == ["boundary-null-seq", "boundary-first"]
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated
 
 
-def test_the_step_skips_a_database_without_the_message_table() -> None:
-    """A partial database indexes what it has instead of failing the whole ladder."""
-    with closing(sqlite3.connect(":memory:")) as db:
-        migrate_95_to_96(db)
-        assert _index_rows(db) == {}
-
-
-def test_the_step_repeats_cleanly_and_never_claims_the_version(tmp_path) -> None:
-    """A half-applied 95 -> 96 must be safe to run again on the next startup."""
-    path = tmp_path / "learning-boundary-index-retry.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
+def test_the_history_index_step_repeats_cleanly_and_never_claims_the_version() -> None:
+    """A half-applied step must be safe to run again on the next startup."""
+    names = "SELECT name FROM sqlite_master WHERE type='index' ORDER BY name"
+    with closing(v041_database(version=185)) as db:
         _seed(db)
-        db.execute(f"DROP INDEX {_INDEX}")
-        db.execute("PRAGMA user_version=95")
+        before = [row[0] for row in db.execute(names)]
+        MIGRATIONS[185](db)
+        once = [row[0] for row in db.execute(names)]
+        MIGRATIONS[185](db)
         db.commit()
 
-        migrate_95_to_96(db)
-        migrate_95_to_96(db)
-        db.commit()
-
-        assert _index_rows(db) == {_INDEX: _EXPECTED_INDEX}
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 95
-        assert migrate_to_current(db, SCHEMA_VERSION).from_version == 95
+        assert once != before
+        assert [row[0] for row in db.execute(names)] == once
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 185
+        assert migrate_to_current(db, SCHEMA_VERSION).from_version == 185
+        assert _index_rows(db) == _fresh_indexes()

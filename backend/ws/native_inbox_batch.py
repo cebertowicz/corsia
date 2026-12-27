@@ -39,7 +39,7 @@ class _BoundaryWrite:
             started_at=utc_now_iso(),
         )
         if any(
-            bool(item.delivery_options.get("touch_session_on_insert"))
+            bool(item.delivery_options.get("touch_thread_on_insert"))
             for item in self.batch.items
         ):
             from infra.queries import touch_thread

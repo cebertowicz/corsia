@@ -29,22 +29,13 @@ from infra.platform_paths import (
     default_state_root,
     load_bootstrap,
     runtime_db_paths,
+    stat_bootstrap,
     write_bootstrap,
 )
 
 BOOTSTRAP_PATH = Path.home() / ".corsia" / "config.json"
 DEFAULT_WORKSPACE = "~/corsia"
 _SETUP_CHOICES = {"1": "local", "2": "server"}
-
-
-def _bootstrap_path_status() -> bool | None:
-    """Whether BOOTSTRAP_PATH exists: True/False, or None if a sandbox
-    denies even a stat of it (pathlib's ``exists()`` only swallows
-    ENOENT-class errnos, not EPERM)."""
-    try:
-        return BOOTSTRAP_PATH.exists()
-    except PermissionError:
-        return None
 
 
 def _sandboxed_bootstrap_denial_error() -> RuntimeError:
@@ -60,7 +51,7 @@ def _sandboxed_bootstrap_denial_error() -> RuntimeError:
 
 def cmd_init(args: argparse.Namespace) -> int:
     """Create or safely rewrite the selected-workspace bootstrap."""
-    bootstrap_status = _bootstrap_path_status()
+    bootstrap_status = stat_bootstrap(BOOTSTRAP_PATH)
     if bootstrap_status is None:
         print(str(_sandboxed_bootstrap_denial_error()), file=sys.stderr)
         return 2
@@ -244,7 +235,7 @@ def _runtime_paths_for_workspace(
 ) -> RuntimePaths:
     """Build a v2 selection, preserving an existing workspace identity."""
     root = workspace.expanduser().resolve()
-    bootstrap_status = _bootstrap_path_status()
+    bootstrap_status = stat_bootstrap(BOOTSTRAP_PATH)
     if bootstrap_status is None:
         raise _sandboxed_bootstrap_denial_error()
     existing = load_bootstrap(BOOTSTRAP_PATH) if bootstrap_status else None

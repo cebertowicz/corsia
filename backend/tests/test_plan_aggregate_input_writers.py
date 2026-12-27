@@ -182,7 +182,7 @@ ALLOWED: dict[str, tuple[str, str]] = {
         "hook", "UPDATE with caller-named columns from _TOUCH_COLUMNS; the single revision writer",
     ),
     "plans/node_creation.py::_insert_node_row": (
-        "hook", "the one creation path: two INSERTs, current shape and pre-v51 shape",
+        "hook", "the one creation path: the single INSERT of the current node shape",
     ),
     "plans/node_creation.py::_open_order_slot": (
         "exempt", "slot shift: order_key only, deliberately raw so siblings keep their revision",
@@ -210,9 +210,6 @@ KNOWN_INDIRECT: dict[str, str] = {
     ),
     "api/measurement_prepared.py::_restore": (
         "table comes from DDL/_ROOT_TABLES/_SCOPE_TABLES: measurement snapshot tables"
-    ),
-    "api/measurement_recent.py::measurement_key_figures.query": (
-        "table is PREPARED_SCOPE, the measurement scope temp table"
     ),
     "api/measurement_model_cost.py::materialize_chain": (
         "table is CHAIN_TABLE, the measurement task-chain temp table"

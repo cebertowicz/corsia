@@ -23,6 +23,8 @@ let extra: Record<string, unknown> = {};
 let queueReads = 0;
 let writes: { url: string; method: string; body: unknown }[] = [];
 let moveAnswer: () => Response;
+let settleAnswer: () => Response;
+let nodeRevision: number | null = null;
 
 function respond(status: number, body: unknown): Response {
 	return { ok: status < 400, status, json: async () => body } as Response;
@@ -81,6 +83,8 @@ beforeEach(() => {
 	queueReads = 0;
 	writes = [];
 	moveAnswer = () => respond(200, { key: 'x', replaced: { person_place: null, person_until: null, person_set_at: null } });
+	settleAnswer = () => respond(200, {});
+	nodeRevision = 7;
 	connectionState.set('connected');
 	for (const toast of get(toasts)) toasts.dismiss(toast.id);
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -91,9 +95,11 @@ beforeEach(() => {
 			return respond(200, body());
 		}
 		if (method !== 'GET') writes.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+		if (url.includes('/api/attention/places/nodes/')) return respond(200, { ask: null, node_revision: nodeRevision, server_now: SERVER_NOW, time_zone: 'UTC' });
+		if (url.includes('/mutations')) return settleAnswer();
 		if (url.endsWith('/api/attention/places')) return moveAnswer();
 		if (url.endsWith('/api/attention/places/restore')) return respond(200, { key: 'x' });
-		if (url.endsWith('/api/me/time-zone')) return respond(200, {});
+		if (url.endsWith('/api/me/time-zone') || url.endsWith('/comments/dismiss-all')) return respond(200, {});
 		return respond(404, {});
 	}));
 });
@@ -245,6 +251,193 @@ describe('Set aside', () => {
 		await settle();
 		expect(lastToast()).toMatchObject({ message: 'This is no longer waiting on you.', type: 'error' });
 		expect(rows()[1].textContent).toContain(second.title);
+	});
+});
+
+describe('A row’s own menu', () => {
+	const openMenu = async (title: string) => {
+		const row = rows().find((r) => r.textContent!.includes(title))!;
+		row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 30 }));
+		await settle();
+		return row;
+	};
+	const groups = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] :is([role="menuitem"], [role="separator"])')]
+		.reduce<string[][]>((all, el) => {
+			if (el.getAttribute('role') === 'separator') all.push([]);
+			else all.at(-1)!.push(el.dataset.menuId!);
+			return all;
+		}, [[]]);
+	const ASIDE = ['later', 'tomorrow', 'next-week', 'pick'];
+	const ofKind = (kind: string) => served.find((item) => item.kind === kind && item.place !== 'later')!;
+	const settled = () => writes.filter((write) => write.url.includes('/mutations'));
+
+	it('offers a task set aside, then Done and Won’t do; a question only Won’t do; the rest set aside only', async () => {
+		const expected: Record<string, string[][]> = {
+			task: [ASIDE, ['mark_done', 'close_node']], decision: [ASIDE, ['close_node']],
+			review: [ASIDE], draft: [ASIDE], message: [ASIDE], approval: [ASIDE],
+		};
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		const kinds = new Set(served.map((item) => item.kind));
+		expect(kinds.has('task') && kinds.has('decision')).toBe(true);
+		for (const kind of kinds) {
+			await openMenu(ofKind(kind).title);
+			expect(groups(), kind).toEqual(expected[kind]);
+			document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+			await settle();
+		}
+	});
+
+	const choose = async (id: string) => { menuItem(id)!.click(); await settle(); };
+	/** The server lets the item go as it answers. */
+	const leaves = (item: ActivityQueueItem) => { settleAnswer = () => { served = served.filter((row) => row !== item); return respond(200, {}); }; };
+
+	it.each([['mark_done'], ['close_node']])('sends %s for a task as its own row on the plan does, and moves focus on', async (action) => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		served = [ofKind('decision'), task, ...served.filter((item) => item.kind === 'review')];
+		const detail = task.detail as { plan_id: string; node_id: string; revision: number };
+		render();
+		await settle();
+		leaves(task);
+		await openMenu(task.title);
+		await choose(action);
+
+		expect(settled()).toHaveLength(1);
+		expect(settled()[0].url).toContain(`/api/plans/${detail.plan_id}/mutations`);
+		expect(settled()[0].body).toMatchObject({ operation: action, params: { node_id: detail.node_id, expected_revision: detail.revision } });
+		expect(rows().some((row) => row.textContent!.includes(task.title))).toBe(false);
+		expect(document.activeElement?.hasAttribute('data-activity-row')).toBe(true);
+	});
+
+	it.each([
+		['the open one', true],
+		['one that isn’t open', false],
+	])('keeps focus in the list when the last row finished is %s', async (_which, opened) => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		const last: ActivityQueueItem = opened ? task : { ...task, place: 'later' };
+		served = [last];
+		render();
+		await settle();
+		expect(Boolean(openRow())).toBe(opened);
+		if (!opened) {
+			host.querySelector<HTMLButtonElement>('.later-group button')!.click();
+			await settle();
+		}
+		leaves(last);
+		await openMenu(task.title);
+		await choose('mark_done');
+		expect(rows()).toHaveLength(0);
+		expect(document.activeElement?.id).toBe('activity-panel');
+	});
+
+	it('closes a question at its plan row’s revision, not the question’s own', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const question = ofKind('decision');
+		const detail = question.detail as { node_id: string };
+		render();
+		await settle();
+		leaves(question);
+		await openMenu(question.title);
+		await choose('close_node');
+		expect(settled()[0].body).toMatchObject({ operation: 'close_node', params: { node_id: detail.node_id, expected_revision: 7 } });
+	});
+
+	it('opens the next item when the open one is finished from its row', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		const other = served.find((item) => item.kind === 'review')!;
+		served = [task, other];
+		render();
+		await settle();
+		expect(openRow()!.textContent).toContain(task.title);
+		leaves(task);
+		await openMenu(task.title);
+		await choose('mark_done');
+		expect(openRow()!.textContent).toContain(other.title);
+	});
+
+	it('says why a refused Won’t do was refused, and leaves the row with focus', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		render();
+		await settle();
+		settleAnswer = () => respond(422, { detail: 'Another task still needs this one.' });
+		await openMenu(task.title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Another task still needs this one.');
+		expect(document.activeElement?.textContent).toContain(task.title);
+	});
+
+	it('names Won’t do when it could not be sent, and sends nothing for a question no longer waiting', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		settleAnswer = () => { throw new TypeError('offline'); };
+		await openMenu(ofKind('task').title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Couldn’t close this task. Try again.');
+		await openMenu(ofKind('decision').title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Couldn’t close this decision. Try again.');
+
+		writes = [];
+		nodeRevision = null;
+		await openMenu(ofKind('decision').title);
+		await choose('close_node');
+		expect(settled()).toHaveLength(0);
+		expect(lastToast()!.message).toBe('This decision isn’t waiting on you anymore.');
+	});
+
+	it('offers a document’s waiting comments Dismiss all, as their plan row does, never Done or Won’t do', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		const task = ofKind('task');
+		(task.detail as { comment_artifact_id?: string }).comment_artifact_id = 'doc-7';
+		render();
+		await settle();
+		await openMenu(task.title);
+		expect(groups()).toEqual([ASIDE, ['dismiss_comments']]);
+		const reads = queueReads;
+		await choose('dismiss_comments');
+		expect(settled()).toHaveLength(0);
+		expect(writes.map((write) => write.url)).toEqual([expect.stringContaining('/api/artifacts/doc-7/comments/dismiss-all')]);
+		expect(queueReads).toBeGreaterThan(reads);
+	});
+
+	it('marks the row its menu was opened from until the menu closes', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		await openMenu(ofKind('task').title);
+		expect(document.querySelector('[data-menu-open]')?.textContent).toContain(ofKind('task').title);
+		document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('hands focus back to the row when Pick a day, opened from its menu, is dismissed', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		const { title } = ofKind('task');
+		await openMenu(title);
+		await choose('pick');
+		const input = document.body.querySelector('#set-aside-day')!;
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.activeElement?.matches('[data-activity-row]')).toBe(true);
+		expect(document.activeElement?.textContent).toContain(title);
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('offers the clock button’s menu no way to finish', async () => {
+		render();
+		await settle();
+		asideOf(served[0].title).click();
+		await settle();
+		expect(groups()).toEqual([ASIDE]);
 	});
 });
 

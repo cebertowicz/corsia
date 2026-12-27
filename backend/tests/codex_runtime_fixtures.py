@@ -31,6 +31,7 @@ def _make_mock_app_session(thread_id: str = "app_thread_123"):
     s = MagicMock()
     s.codex_thread_id = thread_id
     s.returncode = None
+    s.closing = False
     s.transport_generation_id = str(uuid4())
     s.start = AsyncMock(return_value=True)
     s.start_turn = AsyncMock(return_value=True)
@@ -41,7 +42,8 @@ def _make_mock_app_session(thread_id: str = "app_thread_123"):
 
 
 def _reset_runtime():
-    from subagents import codex_runtime
+    from subagents import codex_runtime, codex_runtime_support
+    codex_runtime_support._SET_ASIDE_SESSIONS.clear()
     codex_runtime._LIVE.reset()
     codex_runtime._DEAD.clear()
     codex_runtime._CODEX_THREADS.clear()
@@ -143,10 +145,11 @@ def _active_live(thread_id: str, session: object, *, pending_tool: bool = True):
     """One registered Codex handle owning one durable active Turn."""
     from shared_send_fixtures import _insert_thread
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
     _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,

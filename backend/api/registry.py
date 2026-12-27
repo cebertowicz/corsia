@@ -28,7 +28,7 @@ from infra.auth import (
     may_access_artifact,
 )
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_project, get_thread_for_user
 from registry import models, pinning, service
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
@@ -175,7 +175,7 @@ async def register_artifact(token: str, body: RegisterBody):
         )
     except models.RetentionChangeDenied as exc:
         raise HTTPException(400, str(exc)) from exc
-    service.notify_changed(row or {
+    await run_read(service.notify_changed, row or {
         "integration": body.integration,
         "type": body.type,
         "external_id": body.external_id,
@@ -295,7 +295,7 @@ async def patch_artifact(artifact_id: str, token: str, body: ArtifactPatch):
     row = await run_in_db(_patch)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}
 
 
@@ -354,7 +354,7 @@ async def patch_artifact_display(
     row, changed, event = result
     if changed and event is not None:
         broadcast_artifact_removal_event(event)
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}
 
 
@@ -395,5 +395,5 @@ async def patch_artifact_pinned(
     row = await run_in_db(_patch)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}

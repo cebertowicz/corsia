@@ -464,7 +464,7 @@ async def _resolve_active_lease(thread_id: str) -> dict[str, Any] | None:
         # The model-visible message stays generic: lease internals must not
         # leak. The full cause goes to the server log for diagnosis.
         logger.exception(
-            "host-access lease resolution crashed for session={}", thread_id
+            "host-access lease resolution crashed for thread={}", thread_id
         )
         raise HostAccessBlocked("Host-access lineage could not be verified.") from exc
 
@@ -502,7 +502,7 @@ async def _workspace_write_requires_review(
         raise HostAccessBlocked(str(refusal)) from refusal
     except Exception as exc:
         logger.exception(
-            "workspace write-policy check crashed for path={} session={}",
+            "workspace write-policy check crashed for path={} thread={}",
             action.resolved_path,
             thread_id,
         )

@@ -88,7 +88,7 @@ def test_lists_both_tools_with_only_the_five_fields_newest_first(home):
     _claude_session(roots.claude, "-code-alpha", alpha, mtime=_ts(3))
     _codex_rollout(roots.codex, datetime.date(2026, 9, 29), beta, mtime=_ts(1))
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert [set(row) for row in rows] == [
         {"path", "name", "last_used", "sources", "is_git"},
@@ -106,7 +106,7 @@ def test_lists_both_tools_with_only_the_five_fields_newest_first(home):
 
 def test_missing_roots_list_nothing(home):
     roots, workspace, _tmp = home
-    assert discovery.discover(roots, excluded=[workspace], now=NOW) == []
+    assert discovery.discover(roots, excluded=[workspace]) == []
 
 
 def test_moved_folders_and_the_workspace_are_left_out(home):
@@ -119,7 +119,7 @@ def test_moved_folders_and_the_workspace_are_left_out(home):
     inner.mkdir(parents=True)
     _claude_session(roots.claude, "d", inner, mtime=_ts(1))
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert [row["path"] for row in rows] == [str(kept)]
 
@@ -133,7 +133,7 @@ def test_every_excluded_root_and_its_session_folders_are_left_out(home):
     _claude_session(roots.claude, "b", install, mtime=_ts(1))
     _claude_session(roots.claude, "c", install / "sessions" / "setup", mtime=_ts(1))
 
-    rows = discovery.discover(roots, excluded=[workspace, install], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace, install])
 
     assert [row["path"] for row in rows] == [str(kept)]
 
@@ -158,7 +158,7 @@ def test_a_folder_in_both_tools_is_one_row_at_its_newest_use(home):
     _codex_rollout(roots.codex, datetime.date(2026, 9, 27), both, mtime=_ts(3),
                    name="rollout-2.jsonl")
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert len(rows) == 1
     assert rows[0]["sources"] == ["claude-code", "codex"]
@@ -171,32 +171,31 @@ def test_only_the_newest_transcript_per_claude_project_is_read(home):
     _claude_session(roots.claude, "p", old, mtime=_ts(9), name="old.jsonl")
     _claude_session(roots.claude, "p", new, mtime=_ts(1), name="new.jsonl")
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert [row["name"] for row in rows] == ["new"]
 
 
-def test_at_most_fifty_rows(home):
+def test_every_folder_is_listed_newest_first(home):
     roots, workspace, tmp = home
-    for index in range(60):
+    for index in range(120):
         _claude_session(roots.claude, f"p{index}", _repo(tmp, f"r{index}"),
                         mtime=_ts(index))
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
-    assert len(rows) == discovery.MAX_RESULTS == 50
-    assert rows[0]["name"] == "r0"
+    assert [row["name"] for row in rows] == [f"r{index}" for index in range(120)]
 
 
-def test_codex_rollouts_older_than_the_horizon_are_skipped(home):
+def test_a_codex_folder_is_listed_however_old_its_session(home):
     roots, workspace, tmp = home
-    recent, stale = _repo(tmp, "recent"), _repo(tmp, "stale")
+    recent, old = _repo(tmp, "recent"), _repo(tmp, "old")
     _codex_rollout(roots.codex, datetime.date(2026, 9, 1), recent, mtime=_ts(29))
-    _codex_rollout(roots.codex, datetime.date(2026, 1, 1), stale, mtime=_ts(272))
+    _codex_rollout(roots.codex, datetime.date(2025, 1, 1), old, mtime=_ts(637))
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
-    assert [row["name"] for row in rows] == ["recent"]
+    assert [row["name"] for row in rows] == ["recent", "old"]
 
 
 def test_reads_at_most_64_kib_of_each_file(home, monkeypatch):
@@ -232,7 +231,7 @@ def test_reads_at_most_64_kib_of_each_file(home, monkeypatch):
 
     monkeypatch.setattr("builtins.open", _counting_open)
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert rows == []  # the cwd sits past the cap, so it is never read
     assert reads == [[discovery.HEAD_BYTES]]
@@ -244,7 +243,7 @@ def test_a_codex_first_line_longer_than_the_cap_still_yields_its_cwd(home):
     _codex_rollout(roots.codex, datetime.date(2026, 9, 29), big, mtime=_ts(1),
                    instructions="y" * (2 * discovery.HEAD_BYTES))
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert [row["path"] for row in rows] == [str(big)]
 
@@ -261,7 +260,7 @@ def test_is_git_is_a_stat_and_no_git_command_runs(home, monkeypatch):
     monkeypatch.setattr(subprocess, "run", _refuse)
     monkeypatch.setattr(subprocess, "Popen", _refuse)
 
-    rows = discovery.discover(roots, excluded=[workspace], now=NOW)
+    rows = discovery.discover(roots, excluded=[workspace])
 
     assert rows[0]["is_git"] is True
 

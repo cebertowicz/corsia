@@ -30,16 +30,16 @@ SERVER_STARTS_CHROME = sys.platform == "darwin"
 
 
 def _daemon_birth(binding: Any) -> float | None:
-    """The daemon's create time when the recorded process still runs, None when it is gone."""
+    """The daemon's start time when the recorded process still runs, None when it is gone."""
     try:
         if identity.is_zombie(binding.pid):
             return None
-        create_time = identity.process_create_time(identity.process_for_identity(binding.pid))
+        birth = identity.process_start_time(identity.process_for_identity(binding.pid))
     except identity.BrowserPidAbsent:
         return None
-    if identity.creation_fingerprint_material(binding.pid, create_time) != binding.birth:
+    if identity.creation_fingerprint_material(binding.pid, birth) != binding.birth:
         return None  # The pid was reused: the recorded daemon is gone.
-    return create_time
+    return birth
 
 
 def _still_recorded(binding: Any, birth: float, socket_dir: Any, session: str) -> bool | None:
@@ -48,7 +48,7 @@ def _still_recorded(binding: Any, birth: float, socket_dir: Any, session: str) -
     ``group_probe.holds_recorded_member`` says when SIGKILL follows."""
     try:
         process = identity.process_for_identity(binding.pid)
-        if (not process.is_running() or identity.process_create_time(process) != birth
+        if (not process.is_running() or identity.process_start_time(process) != birth
                 or process.uids().real != os.getuid() or os.getpgid(binding.pid) != binding.pid):
             return None
         if identity.executable_fingerprint_for_process(process)[1] != binding.executable:

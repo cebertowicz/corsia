@@ -10,7 +10,7 @@ import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$li
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
 import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
-import { closeLiveDocument } from '$lib/stores/liveDocuments';
+import { closeLiveDocument, liveDocumentBindings } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
 import { clearTabViewState } from '$lib/stores/tabViewState';
 import { isActivityWorkspace } from '$lib/stores/activityWorkspace';
@@ -254,7 +254,17 @@ export function applyTabLoadSignal(threadId: string, signal: TabLoadSignal): voi
 	mutateWithDraftAwareMerge(threadId, (ws) => applyLoadSignal(ws, signal, canMergeDuplicateTabs));
 }
 
+/**
+ * Whether a tab's text stays beside the message saying where its file went. Typing gets the refusal of its save.
+ * An open live document gets the file-gone line, which is never shown for a move CORSIA made itself.
+ */
+function tabKeepsText(instanceId: string, gone: RevisionCheck['gone']): boolean {
+	if (!gone) return false;
+	return draftBlocksMerge(instanceId) || (gone === 'missing' && !!get(liveDocumentBindings)[instanceId]);
+}
+
 export function applyTabRevisionCheck(threadId: string, instanceId: string, check: RevisionCheck): void {
+	if (!check.exists && tabKeepsText(instanceId, check.gone)) return;
 	mutateWithDraftAwareMerge(threadId, (ws) => applyRevisionCheck(ws, instanceId, check, canMergeDuplicateTabs));
 }
 

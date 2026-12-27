@@ -100,7 +100,7 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 		await saveEvidenceScreenshot(page, testInfo, `while-away-${testInfo.project.name}`);
 	});
 
-	test('empty session list shows "No chats here"', async ({ page, request }, testInfo) => {
+	test('empty thread list shows "No chats here"', async ({ page, request }, testInfo) => {
 		await loginByUrl(page);
 
 		if ((page.viewportSize()?.width ?? 0) <= 768) {

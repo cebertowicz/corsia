@@ -238,7 +238,7 @@
 		if (!point) return;
 		if (event.pointerType === 'touch' && !overlay) event.preventDefault();
 		if (event.type === 'pointerdown') {
-			if (!overlay) { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; if (!touchInput.focused) canvas.focus(); }
+			if (!overlay && !touchInput.focused) canvas.focus();
 			activePointer = event.pointerId;
 			if (!overlay) canvas.setPointerCapture(event.pointerId);
 			// Move before pressing because Chrome may use the last cursor position for a press.
@@ -376,7 +376,7 @@
 		{/if}
 		<!-- The host's own menu would swallow the right button's release and leave it held on the page. -->
 		<textarea bind:this={keyTarget} class="pane-keys" aria-label="Type into the shared browser" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={event => sendKey(event, true)} onkeyup={event => sendKey(event, true)} onpaste={pastePage} oninput={event => { const text = insertedText(keyTarget, event); if (text && socket?.readyState === WebSocket.OPEN) send({ type: 'clipboard_paste', text }); }}></textarea>
-		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={sendMouse} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
+		<canvas bind:this={canvas} tabindex="-1" aria-label="Shared browser" onfocus={() => { if (!touchFocus) keyTarget.focus({ preventScroll: true }); }} onpointerdown={event => { touchFocus = event.pointerType === 'touch' || event.pointerType === 'pen'; sendMouse(event); }} onpointerup={sendMouse} onpointercancel={sendMouse} onpointermove={sendMouse} oncontextmenu={event => event.preventDefault()} onwheel={sendWheel} onkeydown={event => sendKey(event)} onkeyup={event => sendKey(event)}></canvas>
 		<BrowserPageStatus status={pageStatus} {streaming} {ended} onreconnect={connect} onretry={() => void go()} onundo={paneErrors.canUndoCut ? () => { socket?.send(JSON.stringify({ type: 'clipboard_undo' })); paneErrors.resetUndo(); } : undefined} />
 		<!-- Once the person is typing into a page field, the field itself is what the notice asked for; on a short phone the notice would cover it. -->
 		{#if passwordNotice && !(keyboardOpen && fieldFocused)}<BrowserPasswordNotice top={keyboardOpen} />{/if}

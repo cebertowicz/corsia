@@ -89,6 +89,68 @@ def test_page_copied_old_backups_are_still_credited_in_full(tmp_path, monkeypatc
     assert newest.exists(), "the newest backup is never deleted"
 
 
+def _live_with_old_backups(folder: Path, count: int = 3) -> Path:
+    """A database file with full-size older backups; its room check never opens either."""
+    source = folder / "live.db"
+    source.write_bytes(b"x" * 8192)
+    for day in range(1, count + 1):
+        (folder / f"live.db.pre-migration-v3-2026010{day}T000000Z.bak").write_bytes(b"x" * 8192)
+    return source
+
+
+@pytest.mark.parametrize(("clones", "room"), [(True, 0), (False, 10 * 8192)])
+def test_the_update_check_reads_no_backups_freed_bytes_when_a_backup_already_fits(
+    tmp_path, monkeypatch, clones, room,
+):
+    """macOS took minutes to say what deleting a large cloned backup frees, and an update waits on
+    this check before it asks running work to stop. A clone or a copy that fits needs no such answer."""
+    source = _live_with_old_backups(tmp_path)
+    monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: clones)
+    read = []
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda path: read.append(path) or 0)
+    _free_space(monkeypatch, room=room)
+
+    migrations.require_backup_room(source, 3)
+
+    assert read == []
+
+
+def test_the_update_check_still_counts_old_copies_when_not_even_a_clone_fits(tmp_path, monkeypatch):
+    """With less than the reserve free, deleting older full copies can still make a copy's room."""
+    source = _live_with_old_backups(tmp_path)
+    monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: True)
+    _free_space(monkeypatch, room=-1)
+
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda path: path.stat().st_size)
+    migrations.require_backup_room(source, 3)
+
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda _path: 0)
+    with pytest.raises(migrations.BackupRoomError, match="share the database's disk blocks") as refused:
+        migrations.require_backup_room(source, 3)
+    assert refused.value.needed_bytes == migrations._clone_room(source)
+
+
+def test_a_clone_that_fits_once_the_old_backups_are_read_is_not_refused(tmp_path, monkeypatch):
+    """Running work goes on while macOS answers, so the write-ahead log can shrink meanwhile. The
+    clone's need must be weighed again then, not only named in a refusal its own figures contradict."""
+    source = _live_with_old_backups(tmp_path)
+    wal = Path(f"{source}-wal")
+    wal.write_bytes(b"x" * 4096)
+    monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: True)
+    _free_space(monkeypatch, room=1024)
+    read = []
+
+    def shrink_the_log(path):
+        read.append(path)
+        wal.write_bytes(b"")
+        return 0
+
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", shrink_the_log)
+    migrations.require_backup_room(source, 3)
+
+    assert read, "neither backup fitted at first, so the old backups had to be read"
+
+
 def test_the_unreadable_private_size_falls_back_on_the_folder_and_caps_at_the_size(tmp_path, monkeypatch):
     """Where the private size cannot be read: 0 in a clone-capable folder, else the file's size."""
     monkeypatch.setattr(sys, "platform", "darwin")

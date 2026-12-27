@@ -143,18 +143,30 @@ def document_project(path: Path | str, *, workspace: Path, db) -> tuple[Path, st
     workspace path, and a project folder no project row resolves to, belongs
     to the workspace scope.
     """
+    return project_holding(path, project_roots(workspace=workspace, db=db)) or (
+        workspace.expanduser().resolve(strict=False), None,
+    )
+
+
+def project_roots(*, workspace: Path, db) -> list[tuple[Path, str]]:
+    """Every project's resolved root and id, read once for a caller that places many paths."""
     from core.project_context import resolve_project_row_paths
 
     root = workspace.expanduser().resolve(strict=False)
-    resolved = Path(path).expanduser().resolve(strict=False)
-    holder: tuple[Path, str] | None = None
+    roots: list[tuple[Path, str]] = []
     for row in db.execute("SELECT id, name, path FROM projects").fetchall():
         with suppress(ValueError):
             _name, project_root = resolve_project_row_paths(root, project_name=row["name"], raw_path=row["path"])
-            if project_root is not None and resolved.is_relative_to(project_root):
-                if holder is None or len(project_root.parts) > len(holder[0].parts):
-                    holder = (project_root, str(row["id"]))
-    return (holder[0], holder[1]) if holder is not None else (root, None)
+            if project_root is not None:
+                roots.append((project_root, str(row["id"])))
+    return roots
+
+
+def project_holding(path: Path | str, roots: list[tuple[Path, str]]) -> tuple[Path, str] | None:
+    """The innermost of ``project_roots`` that contains ``path``."""
+    resolved = Path(path).expanduser().resolve(strict=False)
+    holding = [entry for entry in roots if resolved.is_relative_to(entry[0])]
+    return max(holding, key=lambda entry: len(entry[0].parts), default=None)
 
 
 def document_scope(path: Path | str, *, workspace: Path, db) -> tuple[Path, str | None]:
@@ -257,11 +269,12 @@ def person_owner_label(owner: str | None, *, db, user_id: str | None = None, own
 
 
 def shared_roots(*, workspace: Path, db) -> list[Path]:
-    """Return every workspace and project ``shared/`` root, resolved once."""
+    """Return every workspace and project ``shared/`` root, resolved once, from one read of the projects."""
+    from core.project_context import resolve_project_row_paths
+
     roots = [workspace.resolve(strict=False)]
-    rows = db.execute("SELECT id FROM projects").fetchall()
-    for row in rows:
-        root = resolve_project_root(workspace, str(row["id"]), db=db)
+    for row in db.execute("SELECT name, path FROM projects").fetchall():
+        _name, root = resolve_project_row_paths(workspace, project_name=row["name"], raw_path=row["path"])
         if root is not None:
             roots.append(root.resolve(strict=False))
     return [root / "shared" for root in roots]

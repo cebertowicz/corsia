@@ -24,7 +24,7 @@ def test_scoped_delegation_keeps_the_api_label_after_an_earlier_removal(monkeypa
     from llm.delegation_model import _account_label
 
     account = {
-        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/default",
+        "id": "default", "provider": "codex", "name": "Default", "source_home": "/home/example",
         "state": "signed_in", "is_default": True,
         "identity": {"plan": "Plus"},
     }
@@ -166,6 +166,32 @@ def test_a_ready_full_name_starts_when_the_short_name_is_hidden(deleg_db):
     for selector in ready:
         assert eligible_delegation_model(selector) == (selector, None)
     selected, refusal = eligible_delegation_model("claude-code/opus")
+    assert selected is None and "hidden" in refusal
+
+
+@pytest.mark.parametrize("own_model", ["claude-code/opus", "claude-code/claude-opus-5-6"])
+def test_a_chats_own_switched_off_model_starts_under_either_of_its_names(deleg_db, own_model):
+    """Switching off the listed name switches its second name off too; a chat set to either keeps its workers."""
+    from llm.catalog import update_model
+    from llm.delegation_model import eligible_delegation_model
+    from vendor_account_fixtures import seed_default_account
+
+    _register_full_name(deleg_db)
+    _list_models(deleg_db, seed_default_account("claude-code", db=deleg_db), _LISTS_OPUS)
+    assert update_model("claude-code/opus", {"enabled": 0})
+    assert _ready_claude_selectors() == set()
+
+    assert eligible_delegation_model(own_model, own=True) == (own_model, None)
+    selected, refusal = eligible_delegation_model(own_model)
+    assert selected is None and "hidden" in refusal
+
+
+def test_a_switched_off_native_model_is_withdrawn_even_from_its_own_chat(deleg_db):
+    from llm.delegation_model import eligible_delegation_model
+
+    deleg_db.execute("UPDATE models SET enabled = 0 WHERE id = ?", ("anthropic/claude-3-5-sonnet",))
+    deleg_db.commit()
+    selected, refusal = eligible_delegation_model("anthropic/claude-3-5-sonnet", own=True)
     assert selected is None and "hidden" in refusal
 
 

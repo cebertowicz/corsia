@@ -15,12 +15,13 @@ from unittest.mock import AsyncMock
 import psutil
 import pytest
 
-from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_owner_lock,
-                         browser_ports, browser_session_launch)
+from host_access import (browser_chrome, browser_cli, browser_download, browser_launch, browser_orphan,
+                         browser_owner_lock, browser_ports, browser_session_launch)
 from host_access.browser_identity import BrowserPidAbsent
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionRecord
 from tools.host_path_policy import ProtectedHostPathPolicy
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
+from tests.browser_restricted_ports_fixture import waiting_port
 
 
 def test_ports_are_distinct_reserved_and_free_checked(monkeypatch):
@@ -75,6 +76,33 @@ def test_reservation_skips_busy_ports(monkeypatch):
             second.close()
     finally:
         occupied.close()
+
+
+def test_ports_closed_browsers_left_waiting_are_taken_only_when_too_few_are_free(monkeypatch):
+    waiting = (waiting_port(), waiting_port())
+    free = _free_port_pair()
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (*waiting, *free))
+    pairs = []
+    try:
+        for expected in (free, waiting):
+            pairs.append(browser_ports.reserve_pair())
+            assert tuple(listener.getsockname()[1] for listener in pairs[-1]) == expected
+        # Every port is held now, and a held one is never given out again. The server log says so by name.
+        with pytest.raises(RuntimeError, match='listener ports are unavailable') as failure:
+            browser_ports.reserve_pair()
+        assert browser_orphan.startup_message(failure.value) == browser_ports.PORTS_UNAVAILABLE
+    finally:
+        for listener in (listener for pair in pairs for listener in pair):
+            listener.close()
+
+
+@pytest.mark.parametrize('address', ['0.0.0.0', '::'])
+def test_a_port_another_program_has_on_every_address_is_not_taken(monkeypatch, address):
+    with socket.create_server((address, 0), family=socket.AF_INET6 if address == '::' else socket.AF_INET,
+                              dualstack_ipv6=address == '::') as other:  # it sets SO_REUSEADDR, as most servers do
+        monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', (other.getsockname()[1], waiting_port()))
+        with pytest.raises(RuntimeError, match='listener ports are unavailable'):
+            browser_ports.reserve_pair()
 
 
 @pytest.mark.parametrize('platform', ['linux', 'darwin'])
@@ -362,7 +390,7 @@ def test_an_unreaped_chrome_is_not_recorded(tmp_path):
 def test_dead_chrome_is_not_recorded(tmp_path, monkeypatch, status):
     process = SimpleNamespace(status=lambda: status)
     monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
-    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_start_time', lambda _process: 1.0)
     chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
     with pytest.raises(BrowserPidAbsent):
         browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)
@@ -375,7 +403,7 @@ def test_inaccessible_chrome_is_not_recorded(tmp_path, monkeypatch):
 
     process = SimpleNamespace(status=denied)
     monkeypatch.setattr(browser_owner_lock.identity, 'process_for_identity', lambda _pid: process)
-    monkeypatch.setattr(browser_owner_lock.identity, 'process_create_time', lambda _process: 1.0)
+    monkeypatch.setattr(browser_owner_lock.identity, 'process_start_time', lambda _process: 1.0)
     chrome = SimpleNamespace(process=SimpleNamespace(pid=42), temporary_profile=tmp_path)
     with pytest.raises(browser_owner_lock.identity.BrowserIdentityError):
         browser_owner_lock.record_launched_chrome(tmp_path, 'test-session', chrome, None)

@@ -25,21 +25,20 @@ _REPORT_KIND = {
     "checkpoint": "checkpoint_side",
 }
 
-#: The 1-hour cache write relative to fresh input: an assumption, because the
-#: price table (``llm.list_prices``) has no 1-hour row.
-_ONE_HOUR_WRITE = 2.0
 #: The formula's coefficients for each Anthropic list row, drawn from that
-#: row's own 5-minute write and read rates over its input rate (the table is
-#: their one owner): the write premium on writes that happen under either
-#: cache life, and the rewrite-against-read saving on target calls. A Claude
-#: Code row records the alias it was called with, not the model that served
-#: it, so the report gives the formula across the list's rows: its lowest and
-#: highest value.
+#: row's own 1-hour write, 5-minute write and read rates over its input rate
+#: (``llm.list_prices`` is their one owner): the write premium on writes that
+#: happen under either cache life, and the rewrite-against-read saving on
+#: target calls. A Claude Code row records the alias it was called with, not
+#: the model that served it, so the report gives the formula across the list's
+#: rows: its lowest and highest value.
 _COEFFICIENTS = tuple(sorted({
-    (_ONE_HOUR_WRITE - price.cache_write_per_million / price.input_per_million,
+    ((price.one_hour_cache_write_per_million - price.cache_write_per_million)
+     / price.input_per_million,
      (price.cache_write_per_million - price.cache_read_per_million) / price.input_per_million)
     for price in LIST_PRICES
     if price.source_url == ANTHROPIC_PRICING and price.cache_write_per_million is not None
+    and price.one_hour_cache_write_per_million is not None
     and price.cache_read_per_million is not None
 }))
 
@@ -49,7 +48,7 @@ def _one_hour_minus_five_minute(w0: int, target_p: int, unread_p: int) -> dict[s
 
     The saving runs on the whole P term (every target read was a 1-hour read)
     and on ``unread_p`` (every target read was a prefix another sequence kept
-    warm on the 5-minute cache); which cache life ran is not recorded.
+    warm on the 5-minute cache); which cache life ran is not read here.
     """
     values = [premium * w0 - saving * p
               for premium, saving in _COEFFICIENTS for p in (target_p, unread_p)]

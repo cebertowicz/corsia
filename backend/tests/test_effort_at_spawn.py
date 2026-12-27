@@ -12,6 +12,7 @@ import time
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
+from tests.conftest import _wait
 from tests.rule_worker_helpers import OWNER, world  # noqa: F401
 
 CODEX_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"]
@@ -395,10 +396,15 @@ async def _wait_child_launch(world, child: str) -> list[str] | None:
     return None
 
 
-async def _exit_process(world) -> None:
-    """End the worker's Claude Code process, as a crash or an idle close would, and forget the argv."""
+async def _exit_process(world, child: str) -> None:
+    """End the worker's Claude Code process once its first turn is over, as an idle close would, and forget the argv.
+
+    This drops the live entry itself, so nothing would close a turn still open here, and a follow-up
+    would stay queued behind it.
+    """
     from subagents.cc_runtime_state import _LIVE
 
+    assert await _wait(lambda: _answers(child) == 1 and _all_done()), "the worker's first turn never finished"
     for thread_id in _LIVE.ids():
         live = _LIVE.pop(thread_id, None)
         terminate = getattr(getattr(live, "session", None), "terminate", None)
@@ -414,12 +420,34 @@ async def _follow_up(child: str) -> str:
     return await DelegateSendTool().execute(thread_id=child, message="and again", _thread_id=OWNER)
 
 
+def _answers(thread_id: str) -> int:
+    from infra.database import get_db
+
+    return get_db().execute(
+        "SELECT COUNT(*) FROM messages WHERE thread_id=? AND role='assistant'", (thread_id,)).fetchone()[0]
+
+
+def _all_done() -> bool:
+    """No input is queued, no turn is open and no process still has a turn's end to deliver."""
+    from infra.database import get_db
+    from subagents.cc_runtime_state import _LIVE
+
+    db = get_db()
+    if db.execute("SELECT 1 FROM messages WHERE delivery_state='queued' LIMIT 1").fetchone():
+        return False
+    if db.execute("SELECT 1 FROM active_turns WHERE status IN ('running','waiting_retry') LIMIT 1").fetchone():
+        return False
+    sessions = [live.session for live in map(_LIVE.get, _LIVE.ids()) if live is not None]
+    ends = [task for session in sessions for task in (session._terminal_event, session._terminal_driver)]
+    return all(task is None or task.done() for task in ends)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", ["low", "xhigh"])
 async def test_a_follow_up_after_the_process_exited_starts_it_at_the_saved_level(world, level):
     child = json.loads(await _task(effort=level))["thread_id"]
     assert await _wait_argv(world)
-    await _exit_process(world)
+    await _exit_process(world, child)
 
     assert not (await _follow_up(child)).startswith("Error")
     argv = await _wait_child_launch(world, child)
@@ -433,7 +461,7 @@ async def test_a_follow_up_to_a_worker_with_no_level_starts_its_process_as_today
     child = json.loads(await _task())["thread_id"]
     first = await _wait_argv(world)
     assert "--effort" not in first
-    await _exit_process(world)
+    await _exit_process(world, child)
 
     assert not (await _follow_up(child)).startswith("Error")
     argv = await _wait_child_launch(world, child)
@@ -443,8 +471,6 @@ async def test_a_follow_up_to_a_worker_with_no_level_starts_its_process_as_today
 
 @pytest.mark.asyncio
 async def test_a_follow_up_while_the_process_is_alive_reuses_it_and_starts_no_second_one(world):
-    import asyncio
-
     from subagents.cc_runtime_state import _LIVE
 
     child = json.loads(await _task(effort="low"))["thread_id"]
@@ -454,7 +480,9 @@ async def test_a_follow_up_while_the_process_is_alive_reuses_it_and_starts_no_se
     _argv_file(world).unlink()  # the fake rewrites it on every launch
 
     assert not (await _follow_up(child)).startswith("Error")
-    await asyncio.sleep(1.0)
+    # Each answer also wakes the owner. Ending while an input is still being written would kill the
+    # process mid-write, so wait until both chats are done.
+    assert await _wait(lambda: _answers(child) == 2 and _all_done()), "the follow-up never finished"
     assert _LIVE.get(child) is live
 
 

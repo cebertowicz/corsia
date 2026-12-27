@@ -115,8 +115,9 @@ async def test_input_claimed_under_a_live_writer_is_delivered_after_its_release(
 def _register_writer(turn_id: str = "turn-writer"):
     """A live Codex handle in this process, owned by a Turn other than the refused input's."""
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
 
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{THREAD}", session=None, parent_thread_id=None,
         name="codex", corsia_turn=SimpleNamespace(turn_id=turn_id), model="gpt-5-codex",
     )
@@ -339,7 +340,7 @@ async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> No
     session.revoke_dynamic_tool_admission = MagicMock()
     session.wait_dynamic_tool_requests_idle = AsyncMock()
     live = _active_live(THREAD, session, pending_tool=False)
-    real_release = codex_runtime._release_exact_live
+    real_release = codex_live_fence._release_exact_live
 
     def release_after_a_refused_successor(thread_id, exited):
         _refuse_successor_while_registered()  # between the terminal commit and the removal

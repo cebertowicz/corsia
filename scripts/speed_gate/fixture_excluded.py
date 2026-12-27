@@ -53,6 +53,8 @@ EXCLUDED: dict[str, str] = {
     "file_keep_generation": "singleton initialized by the schema; no production census for this new table",
     **{table: NOT_IN_CENSUS for table in (
         "file_keep_entry_facts", "file_keep_paths", "file_keeps", "file_removal_panes", "file_removals")},
+    "checkpoint_sizes": ("new in schema 236, so no production census; one row per checkpoint installed since, read only by an "
+                         "agent's restart_holds audit read, which the harness does not measure"),
     "doc_page_claims": ("new in schema 223, so no production census; at most one row per page task (node_id is "
                         "its key), only while a run of the agent has that task's page or the page is blocked after a "
                         "side run stopped at a usage limit; a run's row goes when that side run ends, the main run "

@@ -42,24 +42,12 @@ must never share a field.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-
-def _count(value: Any) -> int | None:
-    """Return a nonnegative integral count, or None when unusable.
-
-    Provider telemetry arrives as untrusted JSON: booleans, strings, NaN, and
-    negatives all appear in practice and none of them are token counts.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
-        return None
-    count = int(value)
-    return count if count >= 0 else None
+from infra.cache_write_split import add_split, cache_write_split_from, split_columns
+from infra.cache_write_split import nonnegative_count as _count
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +63,13 @@ class TokenUsage:
     cache_read: int = 0
     cache_write: int = 0
     output: int = 0
+    #: The vendor's own breakdown of ``cache_write`` into its 5-minute and
+    #: 1-hour prompt-cache write counts, or None when the vendor reported no
+    #: usable breakdown. One field, so half a split cannot exist. It is a
+    #: breakdown of ``cache_write``, never added to ``total`` or
+    #: ``input_total``; both numbers come from the vendor's usage block or
+    #: neither does.
+    cache_write_split: tuple[int, int] | None = None
     #: Bucket names the provider never reported. ``0`` means measured zero;
     #: membership here means unknown, and the ledger stores NULL. A payload
     #: may omit a count (Codex ``outputTokens``, for one), and storing it as
@@ -105,13 +100,16 @@ class TokenUsage:
             # A bucket is only known for the whole if it was known for every
             # part; one unreported call makes the accumulated bucket unknown.
             unreported=self.unreported | other.unreported,
+            cache_write_split=add_split(self, other),
         )
 
     def __sub__(self, other: TokenUsage) -> TokenUsage:
         """Difference two readings of a cumulative counter.
 
         Clamped at zero per field: a provider that resets or reorders its
-        counter must not produce negative usage.
+        counter must not produce negative usage. A difference carries no
+        ``cache_write_split``: clamped halves need not add up to the clamped
+        write total, and no cumulative counter reports a split.
         """
         if not isinstance(other, TokenUsage):
             return NotImplemented
@@ -146,6 +144,7 @@ class TokenUsage:
         }
         row["effective_input_tokens"] = self.input_total
         row["total_tokens"] = None if self.unreported else self.total
+        row.update(split_columns(self.cache_write_split))
         return row
 
 
@@ -169,6 +168,7 @@ def from_anthropic(usage: Mapping[str, Any] | None) -> TokenUsage | None:
         input_uncached=input_uncached,
         **{field: count or 0 for field, count in counts.items()},
         unreported=_absent(counts),
+        cache_write_split=cache_write_split_from(usage),
     )
 
 
@@ -179,7 +179,7 @@ def from_codex(usage: Mapping[str, Any] | None) -> TokenUsage | None:
     ``inputTokens`` (the protocol's ``totalTokens`` is input plus output), so
     the uncached remainder is what is left after both. Codex reads the write
     count from the Responses API's ``input_tokens_details.cache_write_tokens``.
-    The pinned release's protocol schema (0.179.0) gives
+    The pinned release's protocol schema (0.180.0) gives
     ``cacheWriteInputTokens`` a default of 0, so an omitted write count is
     Codex's own zero. ``cachedInputTokens`` and ``outputTokens`` have no such
     default -- a payload that omits one has not measured it.
@@ -345,7 +345,9 @@ def _disjoint(
     counts = {"cache_read": cache_read, "cache_write": cache_write, "output": output}
     return TokenUsage(
         input_uncached=prompt_tokens,
-        **{field: count or 0 for field, count in counts.items()},
+        cache_read=cache_read or 0,
+        cache_write=cache_write or 0,
+        output=output or 0,
         unreported=_absent(counts),
     )
 

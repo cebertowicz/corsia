@@ -360,7 +360,8 @@ async def sweep_once(runner: feed.GhRunner) -> None:
             )
         except Exception as exc:  # noqa: BLE001 — surfaced in status, next PR still swept
             error = getattr(exc, "error_class", type(exc).__name__)
-            log.warning("pr-quiet-watch: %s failed: %s", candidate.external_id, error)
+            cause = " ".join(str(exc).split()) if isinstance(exc, feed.FeedError) else error
+            log.warning("pr-quiet-watch: %s failed: %s", candidate.external_id, cause)
             continue
         affected += [f"{candidate.external_id} ({fault})" for fault in faults]
     await unfound.finish_sweep(_now(), POLL_INTERVAL_S)

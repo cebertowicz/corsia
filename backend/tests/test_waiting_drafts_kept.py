@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from core.thread_lifecycle import run_retention_sweep
-from tests.test_deleters_honor_keep import _now, _worker
+from tests.test_deleters_honor_keep import _now, _retire_purged_files, _worker
 from tests.test_keep_file_tool import _file, _thread, db, workspace  # noqa: F401  (fixtures and helpers)
 from tools import action_drafts, reviewed_drafts
 
@@ -40,7 +40,11 @@ async def _save(workspace: Path, thread_id: str, kind: str = "email", target: di
 
 
 def _unconfirmed(db, draft_id: str) -> None:
-    action_drafts.claim_for_send(draft_id, db=db)
+    row = db.execute(
+        "SELECT id, recorded_revision, target_json FROM action_drafts WHERE id=?", (draft_id,),
+    ).fetchone()
+    checked = {"id": row[0], "recorded_revision": row[1], "target_json": row[2]}
+    action_drafts.claim_for_send(checked, b"the bytes a send would go out with", db=db)
 
 
 def _done(db, draft_id: str) -> None:
@@ -150,15 +154,16 @@ async def test_an_unreadable_attachment_list_still_holds_the_draft(db, workspace
     assert report.working_trim_errors == 0
 
 
-async def test_the_archive_purge_leaves_a_waiting_draft(db, workspace):
+async def test_a_purged_folders_cleanup_leaves_a_waiting_draft(db, workspace):
     now = _now() + timedelta(days=30)
     worker = _worker(db, _thread(db, "owner"), now)
     loose = _file(workspace, worker, "loose.md")
     draft, path = await _save(workspace, worker)
     db.commit()
+    _retire_purged_files(db)
 
     run_retention_sweep(db, now=now, workspace=workspace)
-    assert not loose.exists(), "the purge did run"
+    assert not loose.exists(), "the cleanup did run"
     assert path.exists()
 
     action_drafts.withdraw_draft(draft, worker, db=db)

@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { createClaudeThread } from '../support/heldComments';
 
 // The model picker groups /api/models rows by account. The catalog and the vendor accounts are
 // mocked (a disposable backend has no Claude/Codex account to limit); auth, threads and the
@@ -95,6 +96,17 @@ async function serve(page: Page, rows: unknown[], accounts?: unknown[]) {
 	await page.route('**/api/models**', async (route) => {
 		if (route.request().method() === 'GET') await route.fulfill({ json: { models: rows, active_local_threads: 0 } });
 		else await route.continue();
+	});
+	// The disposable server has no local model service, so on a computer that could run one the picker adds
+	// its own "Set up" group. The mocked local rows come from a service that is set up; say so on every machine.
+	await page.route('**/api/providers/sources', async (route) => {
+		if (route.request().method() !== 'GET') return route.continue();
+		const response = await route.fetch();
+		const body = await response.json() as { sources: Array<{ source: string }> };
+		const sources = body.sources.map((row) => row.source === 'omlx'
+			? { ...row, state: 'ready', reason: null, fix: null, eligible: true, never_local: false, corsia_omlx: true, corsia_omlx_online: true }
+			: row);
+		await route.fulfill({ response, json: { ...body, sources } });
 	});
 	if (accounts !== undefined) {
 		await page.route('**/api/vendor-accounts**', async (route) => {
@@ -203,9 +215,7 @@ test.describe('model picker grouped by account', () => {
 
 	test('limited, thread bound to the account: its model stays current and disabled', async ({ page, request }, testInfo) => {
 		const title = `picker bound ${Date.now()}`;
-		const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
-		expect(created.ok()).toBeTruthy();
-		const threadId = (await created.json()).thread_id as string;
+		const threadId = await createClaudeThread(request, title);
 		await serve(page, [...claudeLimited(), ...codex(), ...local()], [ccLockedOut, cxAcct]);
 		await openThreadPicker(page, title);
 		const limited = page.locator('section[data-state="limited"]');

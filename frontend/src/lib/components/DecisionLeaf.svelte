@@ -11,6 +11,7 @@
 	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
+	import { ms } from '$lib/popoverMotion';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { decisionOpenRequest, returnDecisionFocus, takeDecisionOpen } from '$lib/decisionLeafFocus';
 	import type { DecisionDraft } from './activity/activityItems';
@@ -108,7 +109,7 @@
 	}
 	let tightMs = 120;
 	onMount(() => {
-		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
+		tightMs = ms('--dur-tight') || 120;
 		if (entering) void focusHeading();
 		else void readOnRestore();
 	});
@@ -190,7 +191,8 @@
 </div>
 
 <style>
-	.decision-leaf { height: 100%; min-height: 0; }
+	/* The leaf around it already makes room for a status notice, so the pane inside adds none. */
+	.decision-leaf { height: 100%; min-height: 0; --panel-notice-room: 0px; }
 	/* Focus lands here when the decision opens; from the keyboard it shows where the person now is. */
 	.decision-leaf :global(h1:focus-visible), .decision-leaf :global([data-decision-state]:focus-visible) {
 		outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs);

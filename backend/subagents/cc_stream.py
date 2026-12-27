@@ -288,8 +288,8 @@ class CCStreamSession:
         except (OSError, RuntimeError) as exc:  # pragma: no cover - defensive
             log.warning("cc_stream: wait() after exit failed: %s", exc)
         self._context_changed.set()
-        if crash and not stderr.strip():
-            stderr = f"CORSIA CC bridge error: {crash}"
+        if crash:  # last: the notice shows the last line, and that is what ended the Turn (#3658)
+            stderr = f"{stderr.rstrip()}\nCORSIA CC bridge error: {crash}".lstrip()
         if stderr.strip():
             log.log(logging.ERROR if self._proc.returncode not in (0, None) else logging.WARNING, "cc_stream: claude exited %s: %s", self._proc.returncode, stderr[:500])
         if not self._closing:

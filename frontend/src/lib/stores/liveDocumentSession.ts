@@ -64,10 +64,11 @@ export class LiveDocumentSession {
 		return this.ledger.rows;
 	}
 
+	get goneSaveLine(): string { return this.operationErrorKind === 'no_such_file' ? this.fileError : ''; }
 	get failureLines(): string[] {
 		const store = this.ledger.message('store_refused') ?? this.storeError;
 		const lines = store ? [`Not saved on the server: ${store}`] : [];
-		if (this.fileError) lines.push(this.operationErrorKind === 'publication_failed' || this.operationErrorKind === 'setup_failed'
+		if (this.fileError) lines.push(['publication_failed', 'setup_failed', 'no_such_file'].includes(this.operationErrorKind ?? '')
 			? this.fileError : `Not saved to the file: ${this.fileError}`);
 		for (const row of this.blockingFailures) if (row.kind !== 'store_refused' && !lines.includes(row.message)) lines.push(row.message);
 		return lines;

@@ -68,19 +68,6 @@ def _seed_event(db, *, actor="owner"):
     return source, event
 
 
-def test_migration_replays_once_and_ignores_non_thread_actor(db):
-    from infra.migration_150_to_151_self_caught_corrections import migrate_150_to_151
-
-    _, event = _seed_event(db, actor="worker")
-    _seed_event(db, actor="person")
-    migrate_150_to_151(db)
-    migrate_150_to_151(db)
-    facts = db.execute("SELECT subject_key, agent_thread_id FROM outcome_events").fetchall()
-    assert len(facts) == 1
-    assert facts[0][0] == f"plan-correction-created:{event}"
-    assert facts[0][1] == "owner"
-
-
 def test_sent_back_on_same_node_or_commitment_suppresses_self_caught(db, monkeypatch):
     from core.self_caught_corrections import record_self_caught_correction
     from core.sent_back_corrections import record_rejection_correction
@@ -120,30 +107,6 @@ def test_sent_back_on_another_node_of_the_commitment_suppresses(db, monkeypatch)
     assert not record_self_caught_correction(db, event)
 
 
-@pytest.mark.parametrize("rejection_first", [True, False])
-def test_backfill_matches_live_event_order(db, rejection_first, monkeypatch):
-    from core.self_caught_corrections import record_self_caught_correction
-    from core.sent_back_corrections import record_rejection_correction
-    from infra.migration_150_to_151_self_caught_corrections import migrate_150_to_151
-
-    early, late = "2000-01-01T00:00:00+00:00", "2000-01-02T00:00:00+00:00"
-    monkeypatch.setattr(service, "_now", lambda: late if rejection_first else early)
-    source, correction = _seed_event(db)
-    monkeypatch.setattr(service, "_now", lambda: early if rejection_first else late)
-    rejection = service._event(db, source.id, "review_rejected", actor_id="owner", provenance="test")
-    if rejection_first:
-        record_rejection_correction(db, rejection)
-        record_self_caught_correction(db, correction)
-    else:
-        record_self_caught_correction(db, correction)
-        record_rejection_correction(db, rejection)
-    live = {row[0] for row in db.execute("SELECT subject_key FROM outcome_events")}
-    assert len(live) == (1 if rejection_first else 2)
-    db.execute("DELETE FROM outcome_events WHERE subject_key LIKE 'plan-correction-created:%'")
-    migrate_150_to_151(db)
-    assert {row[0] for row in db.execute("SELECT subject_key FROM outcome_events")} == live
-
-
 def test_sent_back_at_same_timestamp_suppresses(db, monkeypatch):
     from core.self_caught_corrections import record_self_caught_correction
     from core.sent_back_corrections import record_rejection_correction
@@ -168,40 +131,3 @@ def test_self_caught_is_attributed_to_work_but_not_a_person_correction(db):
     assert (fact.source_kind, fact.source_id, fact.node_id, fact.is_correction) == (
         "self_caught", event, source.id, True,
     )
-
-
-def test_startup_migration_backfills_and_runs_only_once(db):
-    from infra.database_migrations import migrate_to_current
-    from infra.schema import SCHEMA_VERSION
-
-    _, event = _seed_event(db)
-    db.execute("PRAGMA user_version=150")
-    db.commit()
-    assert migrate_to_current(db, SCHEMA_VERSION).migrated
-    assert db.execute("SELECT subject_key FROM outcome_events").fetchone()[0] == (
-        f"plan-correction-created:{event}"
-    )
-    assert not migrate_to_current(db, SCHEMA_VERSION).migrated
-    assert db.execute("SELECT COUNT(*) FROM outcome_events").fetchone()[0] == 1
-
-
-def test_migration_failure_rolls_back_through_real_runner(db, monkeypatch):
-    from infra.database_migrations import MigrationError, migrate_to_current
-    from infra.schema import SCHEMA_VERSION
-
-    _seed_event(db)
-    db.execute("PRAGMA user_version=150")
-    db.commit()
-    before = list(db.iterdump())
-    from core import self_caught_corrections
-    original = self_caught_corrections.record_self_caught_correction
-
-    def fail_after_write(connection, event_id):
-        original(connection, event_id)
-        raise sqlite3.OperationalError("injected failure")
-
-    monkeypatch.setattr(self_caught_corrections, "record_self_caught_correction", fail_after_write)
-    with pytest.raises(MigrationError, match="injected failure"):
-        migrate_to_current(db, SCHEMA_VERSION)
-    assert list(db.iterdump()) == before
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 150

@@ -115,7 +115,7 @@ def _insert_model_switch_breadcrumb(
 
 
 def _strictly_newer_model_version(requested: str, current: str | None) -> str:
-    """Return an ISO timestamp strictly newer than the current session row."""
+    """Return an ISO timestamp strictly newer than the current thread row."""
 
     requested_dt = datetime.fromisoformat(requested.replace("Z", "+00:00"))
     if requested_dt.tzinfo is not None:
@@ -226,6 +226,8 @@ def _model_switch_transcript_version(
     ``idx_messages_retention_stub``, so the cost tracks the thread's rows rather
     than the number of statements (3.08 ms and 540 k VM steps against 26.14 ms
     and 1.88 M for a single whole-thread aggregate, on an 84,506-row thread).
+    The stub count forces its index by name: on a tie with another thread_id
+    index SQLite goes by the order they were built, which an upgrade can change.
     ``seq IS NOT NULL`` is on both message reads because an unpositioned row is
     outside the token.
     """
@@ -242,7 +244,8 @@ def _model_switch_transcript_version(
         (thread_id,),
     ).fetchone()
     stubs = db.execute(
-        "SELECT COUNT(*) AS retention_stub_count FROM messages WHERE thread_id = ? "
+        "SELECT COUNT(*) AS retention_stub_count "
+        "FROM messages INDEXED BY idx_messages_retention_stub WHERE thread_id = ? "
         f"AND seq IS NOT NULL AND role = 'tool' AND {TOOL_TRIM_CONTENT_SQL}",
         (thread_id,),
     ).fetchone()

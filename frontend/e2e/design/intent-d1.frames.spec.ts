@@ -26,7 +26,7 @@ for (const width of [393, 1440]) {
 				const entry = withPlanContract({
 					plan: { id: `plan-${thread}`, owner_kind: 'thread', owner_id: thread, state: 'active', revision: 1, updated_at: new Date().toISOString() },
 					owner: { label: 'Conversation', project_id: null, thread_id: thread },
-					progress: { done: 0, total: nodes.length, open: nodes.length, liveness: 'advancing' },
+					progress: { done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'advancing' },
 					current_node_ids: [], next_node_ids: [], nodes,
 				} as never);
 				await page.route(`**/api/plans/operator/threads/${thread}**`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

@@ -1,10 +1,11 @@
 """Lifecycle and matching for the shipped outside-PR screen."""
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 
 import pytest
 
-from events import connectors, observe_rules, rule_declarations, rules
+from events import connectors, observe_rules, rule_declarations, rule_runs, rules
 from events.connectors.github_screen import install
 from infra.conductor import set_project_conductor
 from infra.database import get_db, write_transaction
@@ -109,3 +110,80 @@ def test_screen_reconciles_full_set_and_conductor_changes(isolated_db, tmp_path,
     assert not _rows(db, "event_rules", "origin=? AND scope=?", (install.origin(), scope))
     assert not _rows(db, "automation_schedules", "id=?", (install._key("screen-project") + "_script",))
     assert rule_declarations.declared_event(db, namespace, "pr_staged") is None
+
+
+def test_retiring_the_screen_settles_its_waiting_script_runs_and_nothing_else(isolated_db, tmp_path, monkeypatch):
+    mk_thread("screen-owner", project_id="screen-project")
+    db = get_db()
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('screen-project','Screen','t','t')")
+    db.commit()
+    monkeypatch.setattr(install, "tracked_github_repositories", lambda project: ["example/repo"])
+    monkeypatch.setattr(install, "owner_root", lambda owner, project, conn: tmp_path / owner)
+    assert set_project_conductor("screen-project", "screen-owner", db=db)
+    key = install._key("screen-project")
+    for suffix, writer, outcome, run_input, identity in (
+            ("_opened", "screen-owner", "queued", "{}", None),
+            ("_opened", "earlier-owner", "queued", "{}", None),
+            ("_triage_issue_opened", "screen-owner", "ran", None, None),
+            ("_synchronize", "screen-owner", "running", None, None),
+            ("_start", "screen-owner", "queued", "{}", "request-1")):
+        db.execute("INSERT INTO event_route_decisions (at,event_id,connector,event_type,watch_event,rule_id,"
+                   "thread_id,outcome,via,run_input,request_identity) "
+                   "VALUES ('t','e','github','pr.opened','pr.opened',?,?,?,'rule',?,?)",
+                   (key + suffix, writer, outcome, run_input, identity))
+    db.commit()
+    assert set_project_conductor("screen-project", None, db=db)
+    assert not db.execute("SELECT 1 FROM event_rules WHERE id LIKE ?", (key + "%",)).fetchone()
+    skipped = ("skipped", rule_runs.TURNED_OFF, None)
+    assert [tuple(row) for row in db.execute(
+        "SELECT outcome, reason, run_input FROM event_route_decisions ORDER BY id")] == [
+        skipped, skipped, ("ran", None, None), ("running", None, None), ("queued", None, "{}")]
+
+
+def test_retiring_a_deep_backlog_settles_a_batch_to_a_transaction(isolated_db, tmp_path, monkeypatch):
+    mk_thread("screen-owner", project_id="screen-project")
+    db = get_db()
+    db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('screen-project','Screen','t','t')")
+    db.commit()
+    monkeypatch.setattr(install, "tracked_github_repositories", lambda project: ["example/repo"])
+    monkeypatch.setattr(install, "owner_root", lambda owner, project, conn: tmp_path / owner)
+    assert set_project_conductor("screen-project", "screen-owner", db=db)
+    key = install._key("screen-project")
+    for suffix, writer, waiting in (("_opened", "screen-owner", 5), ("_opened", "earlier-owner", 2),
+                                    ("_triage_issue_opened", "screen-owner", 3)):
+        for _ in range(waiting):
+            db.execute("INSERT INTO event_route_decisions (at,event_id,connector,event_type,watch_event,rule_id,"
+                       "thread_id,outcome,via,run_input) "
+                       "VALUES ('t','e','github','pr.opened','pr.opened',?,?,'queued','rule','{}')",
+                       (key + suffix, writer))
+    db.commit()
+
+    monkeypatch.setattr(rule_runs, "SETTLE_LIMIT", 2)
+    sizes, stranded, retired = [], [], []
+    count = "SELECT COUNT(*) FROM event_route_decisions WHERE outcome='skipped'"
+    real, real_retire = install.write_transaction, install._retire_declaration
+
+    @contextmanager
+    def watched(conn, *, scope):
+        with real(conn, scope=scope) as connection:
+            before = connection.execute(count).fetchone()[0]
+            yield connection
+            sizes.append(connection.execute(count).fetchone()[0] - before)
+            stranded.append(connection.execute(
+                "SELECT COUNT(*) FROM event_route_decisions d WHERE d.outcome='queued' AND NOT EXISTS "
+                "(SELECT 1 FROM event_rules r WHERE r.id=d.rule_id)").fetchone()[0])
+
+    monkeypatch.setattr(install, "write_transaction", watched)
+    monkeypatch.setattr(install, "_retire_declaration",
+                        lambda *args: (retired.append(args[1]), real_retire(*args)))
+
+    assert set_project_conductor("screen-project", None, db=db)
+
+    assert sizes == [2, 2, 2, 2, 2, 0]
+    assert stranded == [0] * 6
+    assert retired == ["screen-project"]
+    assert not db.execute("SELECT 1 FROM event_rules WHERE id LIKE ?", (key + "%",)).fetchone()
+    assert not db.execute("SELECT 1 FROM automation_schedules WHERE id LIKE ?", (key + "%",)).fetchone()
+    assert [tuple(row) for row in db.execute(
+        "SELECT outcome, reason, run_input FROM event_route_decisions")] == [
+        ("skipped", rule_runs.TURNED_OFF, None)] * 10

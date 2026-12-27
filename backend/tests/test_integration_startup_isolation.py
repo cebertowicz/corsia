@@ -44,3 +44,16 @@ def test_the_session_app_leaves_log_lines_written_directly(integration_client):
     stream = io.StringIO()
     assert service_log_writer.write_line(stream, "a log line\n") is True
     assert stream.getvalue() == "a log line\n"
+
+
+def test_a_test_that_uses_the_session_app_sees_its_live_documents(integration_client):
+    from doceditor import live_runtime
+
+    assert live_runtime.get_documents() is not None
+
+
+def test_a_later_test_does_not_see_the_session_apps_live_documents():
+    """The tests above started the app; its live documents belong to a loop this test does not run on."""
+    from doceditor import live_runtime
+
+    assert live_runtime.get_documents() is None

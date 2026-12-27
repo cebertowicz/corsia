@@ -151,7 +151,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     **WORKSPACE_GIT_CATALOG_ENTRIES,
     "conversation_set_project": _Entry(
         "projects", status="substrate", authority="project-scope",
-        summary="Attach this conversation to a project, or detach it",
+        summary="Move a chat to a project, or out of one (the CORSIA agent only)",
         activity="Setting project",
     ),
     "project_create": _Entry(

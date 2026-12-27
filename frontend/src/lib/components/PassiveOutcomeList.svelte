@@ -151,7 +151,7 @@
 {/snippet}
 
 <section class="passive-outcomes" aria-label={label}>
-	<button type="button" class="passive-toggle" bind:this={toggleButton} aria-expanded={expanded} aria-controls={id} onclick={() => { expanded = !expanded; if (!expanded) openCards = new Set(); }}>
+	<button type="button" class="passive-toggle press-tint" bind:this={toggleButton} aria-expanded={expanded} aria-controls={id} onclick={() => { expanded = !expanded; if (!expanded) openCards = new Set(); }}>
 		{@render glyph(completed === 0, completed === 0 && closed === 0 && failed > 0)}
 		<span>{lead}{lead && failure ? ' · ' : ''}{#if failure}<span class="failed-count">{failure}</span>{/if}</span>
 		<svg class="passive-chevron" class:expanded width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
@@ -162,7 +162,7 @@
 			{@const shown = isOpen ? view(card) : null}
 			<li data-update-id={card.id}>
 				{#if card.node_exists && card.node_id && shown?.state !== 'unplaced'}
-					<button type="button" class="row" aria-expanded={isOpen} aria-controls={`${id}-${card.id}`} onclick={() => toggle(card)}>
+					<button type="button" class="row press-tint" aria-expanded={isOpen} aria-controls={`${id}-${card.id}`} onclick={() => toggle(card)}>
 						{@render rowIcon(card)}{@render snapshot(card)}
 						<svg class="row-chevron" class:expanded={isOpen} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
 					</button>
@@ -204,6 +204,7 @@
 	li { padding: 0; }
 	.row { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 7px; padding: 4px 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
 	.row.deleted { cursor: default; }
+	.passive-toggle:active, .row:active { border-radius: var(--radius-sm); }
 	.node-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.row:hover .node-title { text-decoration: underline; }
 	.row.deleted:hover .node-title { text-decoration: none; }

@@ -275,8 +275,10 @@ export function reconnectConnectedApp(id: string): Promise<ReconnectedApp> {
 	return response(`/api/mcp/servers/${encodeURIComponent(id)}/reconnect`, { method: 'POST' });
 }
 
-export function removeConnectedApp(id: string): Promise<void> {
-	return response(`/api/mcp/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+/** An app that is already gone counts as removed: an earlier answer may have been lost, or another window removed it. */
+export async function removeConnectedApp(id: string): Promise<void> {
+	const result = await apiFetch(`/api/mcp/servers/${encodeURIComponent(id)}`, { method: 'DELETE', sessionInAddress: true });
+	if (!result.ok && result.status !== 404) throw new Error(await plainResponseError(result, 'Couldn’t update this app. Try again.'));
 }
 
 export function saveConnectedAppReach(app: ConnectedApp, reach: ConnectedApp['reach']): Promise<ConnectedApp> {

@@ -287,12 +287,19 @@ def unfit(spec: Mapping[str, Any]) -> str | None:
     missing = [field for field in ("num", "min_n", *_FORMULAS[formula][1]) if not _has(spec, field)]
     if missing:
         return f"formula {formula} needs {', '.join(missing)}; add {'it' if len(missing) == 1 else 'them'}"
+    if "den" in spec and not isinstance(spec["den"], Mapping):
+        return "den is empty or not a mapping; give it an event or a builtin, or remove it"
     return _cost_of_problem(spec)
 
 
 def _not_tracked(reason: str) -> dict[str, Any]:
     return {'value': None, 'n': 0, 'coverage': None, 'label': None, 'label_mix': {},
             'unknown': 0, 'status': 'not tracked', 'reason': reason, 'partial': False}
+
+
+def unfit_answer(problem: str) -> dict[str, Any]:
+    """The not-tracked answer for a KPI that ``unfit`` names ``problem`` for, a new dictionary each call."""
+    return _not_tracked(f"{problem} in the measures file, then run measure_sync")
 
 
 def day_attr_of(spec: Mapping[str, Any]) -> str | None:
@@ -370,13 +377,15 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
              days: tuple[date, date] | None = None) -> dict[str, Any]:
     """Compute one KPI in a period and optional version; None selects all versions.
 
+    Only tests call this, as the plain reference the page's read (``agent_kpi_eval.KpiRead``) must equal.
+
     ``thread_costs`` maps a thread id to its priced cost (None: unpriced), for a ``cost_of`` operand.
     ``days`` is the period's local first day and its local end day (exclusive) in the viewer's zone, for
     an operand that names its own day; without it such a KPI is not tracked rather than read as a time bucket.
     """
     problem = unfit(spec)
     if problem:
-        return _not_tracked(f"{problem} in the measures file, then run measure_sync")
+        return unfit_answer(problem)
     builtins = builtins or {}
     refused = preflight(spec, builtins, days)
     if refused:

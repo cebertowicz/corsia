@@ -93,12 +93,12 @@ def held_counts_for_thread(db, thread_id: str, policy: str) -> list[dict[str, An
     return [{"artifact_id": row["artifact_id"], "open_count": int(row["count"])} for row in rows]
 
 
-# A retry from one lane's control also retries the immediate batches that failed beside it, since a
-# document header is where those show; an image lane's retry stays image-only.
+# A retry from one lane's control also retries the immediate batches that failed beside it, since the
+# document header and an image viewer's bar both show those.
 RETRY_LANES = {
     "immediate": ("immediate",),
     "document-held": ("document-held", "immediate"),
-    "image-held": ("image-held",),
+    "image-held": ("image-held", "immediate"),
 }
 
 

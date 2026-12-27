@@ -85,7 +85,7 @@ def admit_input(
                 turn_id=turn_id,
                 boot_epoch=boot_epoch,
                 started_at=admitted_at,
-                db=connection,
+                db=connection, caller_fact_reads=True,
             )
         )
     return InputAdmission(accepted, batch, held_for_restart, passive)
@@ -316,20 +316,15 @@ def _claim_after_terminal(
         successor = None
         held_input = bool(idle_threads_with_held_input(connection, thread_id))
     else:
-        from connections.fact_memo import fact_reads
-
-        # The claim updates bindings and holds, but not the shared account,
-        # catalog, or policy facts reused by its admission checks.
-        with fact_reads():
-            successor = start_idle_turn(
-                thread_id,
-                turn_id=successor_turn_id,
-                boot_epoch=boot_epoch,
-                started_at=ended_at,
-                db=connection,
-                hold_expired_limit_at_startup=hold_expired_limit_at_startup,
-                lift_account=lift_account,
-            )
+        successor = start_idle_turn(
+            thread_id,
+            turn_id=successor_turn_id,
+            boot_epoch=boot_epoch,
+            started_at=ended_at,
+            db=connection,
+            hold_expired_limit_at_startup=hold_expired_limit_at_startup,
+            lift_account=lift_account,
+        )
     idle = _write_idle_marker(connection, idle_marker_due(
         connection, turn_id, outcome=outcome,
         successor_claimed=isinstance(successor, ClaimedBatch),
@@ -374,25 +369,3 @@ def consume_idle_checkpoint_marker(connection: sqlite3.Connection, turn_id: str)
         (turn_id,),
     )
     return updated.rowcount == 1
-
-
-def retire_legacy_waiting_retry_turns(conn: sqlite3.Connection) -> None:
-    """Migration-only: return legacy waiting-retry rows to dead-boot recovery."""
-
-    legacy_turn_ids = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM active_turns WHERE status='waiting_retry'"
-        ).fetchall()
-    ]
-    for turn_id in legacy_turn_ids:
-        conn.execute(
-            "UPDATE messages SET delivery_attempt_id=NULL,write_started_at=NULL,"
-            "write_outcome=NULL,next_attempt_at=NULL WHERE active_turn_id=? "
-            "AND delivery_state='queued' AND write_outcome='proved_no_write'",
-            (turn_id,),
-        )
-    conn.execute(
-        "UPDATE active_turns SET status='running',retry_at=NULL "
-        "WHERE status='waiting_retry'"
-    )

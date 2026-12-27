@@ -53,15 +53,17 @@
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
 	<div class="dsk" use:watchWidth>{@render svg(desktop)}</div>
-	<table class="sr-only">
-		<caption>{ariaLabel}</caption>
-		<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th>{#each ALIGNMENT_PARTS as part}<th scope="col">{part.label}</th>{/each}<th scope="col">n</th></tr></thead>
-		<tbody>
-			{#each periods.filter((p) => !p.empty) as period}
-				<tr><th scope="row">{period.start}</th>{#if period.shares}{#each period.shares as share}<td>{sharePercent(share)}</td>{/each}{:else}<td colspan="3">{period.issue}</td>{/if}<td>{period.n}{period.partial ? ', today so far' : ''}</td></tr>
-			{/each}
-		</tbody>
-	</table>
+	<div class="sr-only">
+		<table>
+			<caption>{ariaLabel}</caption>
+			<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th>{#each ALIGNMENT_PARTS as part}<th scope="col">{part.label}</th>{/each}<th scope="col">n</th></tr></thead>
+			<tbody>
+				{#each periods.filter((p) => !p.empty) as period}
+					<tr><th scope="row">{period.start}</th>{#if period.shares}{#each period.shares as share}<td>{sharePercent(share)}</td>{/each}{:else}<td colspan="3">{period.issue}</td>{/if}<td>{period.n}{period.partial ? ', today so far' : ''}</td></tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
 	<figcaption>{caption}</figcaption>
 </figure>
 

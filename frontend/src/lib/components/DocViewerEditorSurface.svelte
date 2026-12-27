@@ -30,6 +30,7 @@
 	import { docSaveDrafts } from '$lib/stores/docSaveQueue';
 	import { EDITOR_STALE_STATUS } from '$lib/stores/docSaveBase';
 	import { showsSaveBar } from '$lib/stores/docSaveBars';
+	import { readsGoneRefusal } from '$lib/stores/docSaveGone';
 	import type { ViewerContent } from '$lib/docViewerLoading';
 
 	type DocState = 'loading' | 'ready' | 'error';
@@ -197,6 +198,8 @@
 		return { top, above: placed.above, below: !placed.above };
 	});
 	const refusedStale = $derived(!!tabInstanceId && !!$docSaveDrafts[tabInstanceId]?.stale);
+	// A live document's bar says only that the save failed; its status above the text says why, and is read there.
+	const saysGone = $derived(!!tabInstanceId && $docSaveDrafts[tabInstanceId]?.failure?.generic === false);
 	const EDGE = 8;
 	let column: HTMLDivElement | undefined = $state();
 	let buttonWidth = $state(0);
@@ -214,7 +217,7 @@
 		<MarkdownEditor bind:this={editor} bind:value liveText={liveText} {typingAllowed} {previews} {highlights} {presence} {pendingComment} {scrollTo} {onSave} {onSelect} {onAnchorFocus} {onCaretAway} {cardMode} {onTyping} {onSuggestionHover} {onEdit} {onLayout} readOnly={readOnly || sendEnded} {reading} {imageBase} {onOpenImage} {tabInstanceId} {onDocumentPlace} {onSuggestionHistory} {onSuggestionHistoryRecovery} onOpenLink={imageBase ? (href) => void openDocumentLink(href, imageBase.path) : undefined} />
 		<!-- A refusal stays on screen while a choice's write runs (the draft is 'saving' then, with no error), so Details is not closed and rebuilt. -->
 		{#if saveError || refusedStale}
-			<div class="save-error" role="alert">{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
+			<div class="save-error" role="alert" use:readsGoneRefusal={{ key: saysGone ? tabInstanceId ?? '' : '', message: saveError }}>{saveError || EDITOR_STALE_STATUS}{#if tabInstanceId && refusedStale}<DocStaleChoice tabKey={tabInstanceId} {onUseFile} />{/if}</div>
 		{/if}
 	</div>
 {/snippet}

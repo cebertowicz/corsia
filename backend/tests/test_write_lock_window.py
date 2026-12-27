@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from infra import database, write_admission, write_lock_window
+import infra.gc_totals as gc_totals
+from infra import database, proc_rusage, write_admission, write_lock_window
 
 
 @pytest.fixture
@@ -26,6 +27,13 @@ def connection(path):
 
 def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplog):
     path, window = measurement
+    window._proc_started = proc_rusage.Counters(0, 0, proc_rusage.Scheduling(10.0, 50.0, 2.0))
+    reading = proc_rusage.Counters(0, 0, proc_rusage.Scheduling(40.0, 95.5, 3.25))
+    monkeypatch.setattr(proc_rusage, "counters", lambda: reading)
+    totals = gc_totals.GcTotals()
+    totals.count, totals.seconds, totals.longest = 5, 0.75, 0.5
+    monkeypatch.setattr(gc_totals, "totals", totals)
+    window._gc_started = (2, 0.125)
     clock = SimpleNamespace(now=59.0)
     clock.monotonic = lambda: clock.now
     monkeypatch.setattr(database, "time", clock)
@@ -59,6 +67,7 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
             "SQLite write lock window: window_seconds=60.4 writes=2 held_seconds=1.40 "
             "short_held_seconds=0.20 max_held_seconds=1.20 waited_seconds=0.20 "
             "waited_writes=1 max_waited_seconds=0.20 top_scopes=[waiter 1/1.20s; holder 1/0.20s]"
+            " proc_cpu_seconds=30.00 proc_core_wait_seconds=15.50 proc_low_class_cpu_seconds=1.25 gc=3/0.625s/0.500s"
         ]
         assert window.writes == 0 and window.waited == 0
         clock.now = 120.5
@@ -70,6 +79,22 @@ def test_window_real_transactions_wait_and_reset(measurement, monkeypatch, caplo
         assert len(lines) == 2
         assert "writes=1 held_seconds=0.20" in lines[1]
         assert "waited_seconds=0.00 waited_writes=0" in lines[1]
+        # The next window starts where the last one ended, its longest collection included.
+        assert lines[1].endswith(" proc_cpu_seconds=0.00 proc_core_wait_seconds=0.00"
+                                 " proc_low_class_cpu_seconds=0.00 gc=0/0.000s/0.000s")
+
+
+def test_window_prints_no_scheduling_field_where_the_platform_has_none(measurement, monkeypatch, caplog):
+    _, window = measurement
+    monkeypatch.setattr(proc_rusage, "counters", lambda: None)
+    window._started -= 61
+
+    with caplog.at_level(logging.WARNING):
+        window.hold("sample", 0.0, True)
+
+    [line] = [r.message for r in caplog.records if "SQLite write lock window:" in r.message]
+    assert "proc_" not in line
+    assert "top_scopes=[sample 1/0.00s] gc=" in line
 
 
 def test_other_and_memory_databases_are_excluded(measurement, tmp_path, caplog):

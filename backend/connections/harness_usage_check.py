@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from connections import harness_usage
-from connections.account_evidence import check_verdict, mark_check
+from connections.account_evidence import check_verdict, discovery_view, mark_check
 from connections.usage_windows import parse_time
 from connections.vendor_accounts import VENDORS
 from infra.db_async import run_in_db
@@ -55,6 +55,15 @@ def _no_reset_limit(usage) -> bool:
     return isinstance(usage, dict) and any(
         verdict.get("state") == "limited" and parse_time(verdict.get("resets_at")) is None
         for verdict in verdicts(usage).values()
+    )
+
+
+def _limits_a_model(usage, account: dict) -> bool:
+    """Whether a model the account lists is limited now, which the account's own projection does not show."""
+    models = discovery_view(account)['discovery'].get('models') or {}
+    return any(
+        not harness_usage.project_for_model(usage, model=model, provider=account['provider'])["usable"]
+        for model in models
     )
 
 
@@ -91,7 +100,7 @@ def limited_accounts(*, no_reset_only: bool = False, db=None) -> list[tuple[str,
                 and reset <= datetime.now(timezone.utc)
                 for window in projection.get("windows", ())
             )
-            if not projection.get("usable", True) or reset_passed:
+            if not projection.get("usable", True) or reset_passed or _limits_a_model(usage, account):
                 limited.append((account['provider'], account['id']))
         return limited
     finally:
@@ -287,11 +296,13 @@ def _commit_check(provider: str, receipt, ok: bool) -> None:
     """
     from connections.account_holds import refresh_account_holds
     from infra.database import write_transaction
+    from infra.db_hold_spans import span
 
     with write_transaction(None, scope='account_login_check') as connection:
         if not mark_check(receipt.account_id, receipt, ok=ok, db=connection):
             return
-        refresh_account_holds(receipt.account_id, db=connection)
+        with span('account_holds'):
+            refresh_account_holds(receipt.account_id, db=connection)
         if ok:
             # A login that answered is a destination again, for every scope waiting on one.
             from connections.account_rollover import offer_destination

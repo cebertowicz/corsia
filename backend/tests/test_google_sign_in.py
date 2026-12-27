@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import litellm  # noqa: F401  (main.py loads it first too; its first load fails while `google` has a function in place of httpx.AsyncClient)
 import pytest
 from auth_fixtures import OWNER_SESSION_TOKEN
 from fastapi import FastAPI

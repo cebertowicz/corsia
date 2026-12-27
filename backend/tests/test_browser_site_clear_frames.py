@@ -152,6 +152,59 @@ async def test_a_page_that_closes_itself_while_it_is_read_does_not_fail_the_clea
     assert ("Network.enable", "shop") in chrome.sessions  # not through the page that went away
 
 
+def no_answer(chrome, page, *, gone=True, check_answers=True):
+    """The page never answers. By the time that is noticed it has gone, unless `gone` is false."""
+    plain = chrome._answer
+    asked = []
+
+    async def answer(session, method, **params):
+        if method == "Page.getFrameTree" and session == page:
+            asked.append(page)
+            if gone:
+                chrome.remove(page)
+            await asyncio.Event().wait()
+        if method == "Target.getTargets" and asked and not check_answers:
+            await asyncio.Event().wait()
+        return await plain(session, method, **params)
+    chrome._answer = answer
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_has_gone_counts_as_closed_and_its_hosts_data_is_deleted(chrome):
+    chrome.workers = {"https://second.example.com", "https://other.org"}
+    chrome.pages.insert(0, {"type": "page", "targetId": "second", "url": "https://second.example.com/"})
+    no_answer(chrome, "second")
+    await browser_site_clear.clear("ws://test", SITE)
+    assert chrome.closed() == [] and chrome.workers == {"https://other.org"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", [{"gone": False}, {"check_answers": False}])
+@pytest.mark.parametrize("page", ["shop", "second"])
+async def test_a_page_that_gives_no_answer_and_is_not_shown_to_be_gone_fails_the_clear(chrome, page, how):
+    chrome.pages.insert(0, {"type": "page", "targetId": "second", "url": SITE})
+    no_answer(chrome, page, **how)
+    with pytest.raises(TimeoutError):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
+async def test_a_blank_page_that_gives_no_answer_fails_the_clear_even_when_it_has_gone(chrome):
+    chrome.pages.insert(0, {"type": "page", "targetId": "second", "url": "about:blank"})
+    no_answer(chrome, "second")
+    with pytest.raises(TimeoutError):
+        await browser_site_clear.clear("ws://test", SITE)
+
+
+@pytest.mark.asyncio
+async def test_a_frame_is_read_before_the_page_around_it(chrome):
+    chrome.add("f", f"{SITE}/account", KEY)  # listed after its page
+    no_answer(chrome, "shop")
+    await browser_site_clear.clear("ws://test", SITE)
+    assert not chrome.saved
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [refused("Internal error"), asyncio.TimeoutError()])
 async def test_a_frame_that_goes_away_with_any_other_error_fails_the_clear(chrome, error):

@@ -313,25 +313,11 @@ def test_distinct_workspace_rejects_explicit_legacy_prod_state(
 
 # --- Sandboxed bootstrap stat denial (EPERM, not ENOENT) -------------------
 #
-# A hard-denied home directory (e.g. CORSIA's agent sandbox) makes even
-# `Path.exists()` raise PermissionError instead of returning False. These
-# tests force that exact condition deterministically rather than relying on
-# the ambient environment actually being sandboxed.
+# In a hard-denied home directory (e.g. CORSIA's agent sandbox) the config can't
+# even be looked at. ``denied_bootstrap`` (conftest.py) really denies the folder.
 
 
-class _EPERMPath(type(Path())):
-    """A Path whose ``exists()`` raises PermissionError, simulating a sandbox
-    denying even a stat of the real home directory."""
-
-    def exists(self, *args, **kwargs):
-        raise PermissionError(1, "Operation not permitted", str(self))
-
-
-def _unreadable_bootstrap_path(tmp_path: Path) -> Path:
-    return _EPERMPath(str(tmp_path / "config.json"))
-
-
-def test_bootstrap_config_status_tri_state(monkeypatch, tmp_path):
+def test_bootstrap_config_status_tri_state(monkeypatch, tmp_path, denied_bootstrap):
     import infra.config as config
 
     monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", tmp_path / "missing.json")
@@ -341,17 +327,17 @@ def test_bootstrap_config_status_tri_state(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", existing)
     assert config._bootstrap_config_status() is True
 
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     assert config._bootstrap_config_status() is None
 
 
 def test_resolve_state_root_proceeds_when_bootstrap_unreadable_and_state_dir_set(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, denied_bootstrap
 ):
     import infra.config as config
 
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     monkeypatch.setattr(config, "default_state_root", lambda: state_dir)
     monkeypatch.setenv("CORSIA_STATE_DIR", str(state_dir))
     monkeypatch.delenv("CORSIA_WORKSPACE", raising=False)
@@ -360,11 +346,11 @@ def test_resolve_state_root_proceeds_when_bootstrap_unreadable_and_state_dir_set
 
 
 def test_resolve_state_root_raises_clear_error_when_bootstrap_unreadable_and_state_dir_unset(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, denied_bootstrap
 ):
     import infra.config as config
 
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     monkeypatch.delenv("CORSIA_STATE_DIR", raising=False)
     monkeypatch.delenv("CORSIA_WORKSPACE", raising=False)
 
@@ -372,12 +358,38 @@ def test_resolve_state_root_raises_clear_error_when_bootstrap_unreadable_and_sta
         config._resolve_state_root()
 
 
-def test_resolve_workspace_env_wins_even_when_bootstrap_unreadable(monkeypatch, tmp_path):
+def test_start_with_only_a_workspace_is_refused_when_bootstrap_unreadable(
+    monkeypatch, tmp_path, denied_bootstrap
+):
+    """Without CORSIA_STATE_DIR a start needs the saved config, so a denied one stops it."""
+    import infra.config as config
+
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
+    monkeypatch.setenv("CORSIA_WORKSPACE", str(tmp_path / "workspace"))
+    for name in ("CORSIA_STATE_DIR", "GITHUB_ACTIONS", "CI", "CORSIA_TEST_MODE"):
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(RuntimeError, match="permission denied"):
+        config._resolve_runtime_roots()
+
+
+def test_an_unexplained_error_is_raised_not_read_as_missing(tmp_path):
+    from infra.platform_paths import stat_bootstrap
+
+    loop = tmp_path / "config.json"
+    loop.symlink_to(loop)
+    with pytest.raises(OSError):
+        stat_bootstrap(loop)
+
+
+def test_resolve_workspace_env_wins_even_when_bootstrap_unreadable(
+    monkeypatch, tmp_path, denied_bootstrap
+):
     import infra.config as config
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     monkeypatch.setenv("CORSIA_WORKSPACE", str(workspace))
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("CI", raising=False)
@@ -388,11 +400,11 @@ def test_resolve_workspace_env_wins_even_when_bootstrap_unreadable(monkeypatch, 
 
 
 def test_resolve_workspace_raises_clear_error_when_bootstrap_unreadable_and_unset(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, denied_bootstrap
 ):
     import infra.config as config
 
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     monkeypatch.delenv("CORSIA_WORKSPACE", raising=False)
 
     with pytest.raises(RuntimeError, match="permission denied"):
@@ -400,20 +412,20 @@ def test_resolve_workspace_raises_clear_error_when_bootstrap_unreadable_and_unse
 
 
 def test_resolve_workspace_selection_falls_back_when_bootstrap_unreadable(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, denied_bootstrap
 ):
     import infra.config as config
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
 
     selection = config._resolve_workspace_selection(workspace)
     assert selection.root == workspace.resolve()
 
 
 def test_full_runtime_root_resolution_survives_sandboxed_bootstrap_denial(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, denied_bootstrap
 ):
     """End-to-end: the exact init sequence the reported crash hit, with the
     bootstrap stat denied but full isolation env vars set."""
@@ -422,7 +434,7 @@ def test_full_runtime_root_resolution_survives_sandboxed_bootstrap_denial(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     state_dir = tmp_path / "state"
-    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", _unreadable_bootstrap_path(tmp_path))
+    monkeypatch.setattr(config, "BOOTSTRAP_CONFIG_PATH", denied_bootstrap)
     monkeypatch.setenv("CORSIA_WORKSPACE", str(workspace))
     monkeypatch.setenv("CORSIA_STATE_DIR", str(state_dir))
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)

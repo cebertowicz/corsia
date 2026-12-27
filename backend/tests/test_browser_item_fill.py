@@ -313,7 +313,7 @@ async def test_clearing_the_entry_ends_the_grant_so_the_next_fill_asks_again(wor
 @pytest.mark.parametrize("name", ["server-box", "google-client-id", "saved-login-" + "0" * 32, "nope", 7])
 async def test_the_tool_refuses_an_ineligible_name_and_lists_names_and_labels_only(world, caplog, name):
     text = await browser_saved_login.fill_item(THREAD, name, "@e5", None)
-    assert text.startswith("No saved item has that name. Saved items you may ask for: ")
+    assert text.startswith("No saved item has that name.\nSaved items you may ask for: ")
     assert f'{NAME} ("{LABEL}")' in text and 'github-webhook ("GitHub webhook secret")' in text
     assert "locate @e5" not in world.steps
     _never_shown(world, caplog, text)

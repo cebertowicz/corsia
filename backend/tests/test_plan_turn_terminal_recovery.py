@@ -180,7 +180,7 @@ def test_idle_input_plan_failure_ends_the_exact_accepted_prefix(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_direct_send_broadcasts_its_committed_plan_failure(monkeypatch) -> None:
     """The ordinary Send path publishes the failed row after admission commits."""
-    from infra import input_preparation, send_service, turn_admission_driver
+    from infra import input_preparation, send_service, turn_admission_driver, turn_claim
     from infra.send_types import SendRejected
 
     db = _db()
@@ -208,6 +208,7 @@ async def test_direct_send_broadcasts_its_committed_plan_failure(monkeypatch) ->
         monkeypatch.setattr(send_service, "run_in_db", run_with_db)
         # Admission runs through the input-preparation entry point.
         monkeypatch.setattr(input_preparation, "run_in_db", run_with_db)
+        monkeypatch.setattr(turn_claim, "run_in_db", run_with_db)
         monkeypatch.setattr(turn_admission_driver, "broadcast_message_rows", broadcast)
         with pytest.raises(SendRejected) as caught:
             await send_service.send_thread_input(
@@ -255,7 +256,7 @@ async def test_direct_send_does_not_report_an_earlier_epoch_failure_as_its_own(
     monkeypatch,
 ) -> None:
     """A destination input stays queued while the failed source drains its switch."""
-    from infra import input_preparation, send_service, turn_admission_driver
+    from infra import input_preparation, send_service, turn_admission_driver, turn_claim
     from infra.input_admission import accept_thread_input
     from infra.model_switches import request_switch
     from infra.send_types import InboxQueuedInput
@@ -295,6 +296,7 @@ async def test_direct_send_does_not_report_an_earlier_epoch_failure_as_its_own(
         monkeypatch.setattr(send_service, "run_in_db", run_with_db)
         # Admission runs through the input-preparation entry point.
         monkeypatch.setattr(input_preparation, "run_in_db", run_with_db)
+        monkeypatch.setattr(turn_claim, "run_in_db", run_with_db)
         monkeypatch.setattr(turn_admission_driver, "broadcast_message_rows", broadcast)
         monkeypatch.setattr(model_pending, "drive_pending_model_switch", drive_switch)
 

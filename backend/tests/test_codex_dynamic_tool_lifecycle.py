@@ -27,6 +27,8 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_live_feed
+from subagents import codex_turn_spawn
 from subagents import codex_runtime_retire
 from subagents import codex_live_fence
 from subagents import codex_turn_settlement
@@ -78,16 +80,6 @@ class _EmergencyStopSession:
 
 
 async def _invoke_destructive(path: str, thread_id: str, live) -> object:
-    if path == "hard_preempt":
-        return await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=f"turn-replacement-{thread_id}",
-            text="replacement",
-            project_id=None,
-            model="gpt-5-codex",
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
     if path == "stop":
         return await codex_runtime.stop(
             thread_id,
@@ -124,7 +116,7 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
         old_session,
     )
     successor_session = _FenceSession("successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-successor",
         session=successor_session,
         parent_thread_id=None,
@@ -140,7 +132,7 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
         parent_thread_id=thread_id,
     )
 
-    await codex_runtime._finish_transport_exit(
+    await codex_turn_settlement._finish_transport_exit(
         thread_id,
         old_live,
         old_session,
@@ -171,7 +163,6 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("path", "keeps_resume"), [
-    ("hard_preempt", False),
     ("retire", False),
     ("mark_dead", False),
     ("shutdown", True),
@@ -183,12 +174,6 @@ async def test_destructive_callers_share_request_result_terminal_fence(
     thread_id = f"codex-fence-{path}"
     session = _FenceSession(thread_id)
     live = _active_live(thread_id, session)
-    monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
-    )
     monkeypatch.setattr(
         codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
     )
@@ -265,7 +250,7 @@ async def test_stop_settles_real_tool_debt_before_exact_runtime_retirement(
 
 
 @pytest.mark.asyncio
-async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
+async def test_natural_completion_wins_interrupt_race(isolated_db):
     _reset_runtime()
     thread_id = "codex-natural-terminal-race"
     session = _FenceSession(thread_id, request_idle=True)
@@ -280,19 +265,8 @@ async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
         return True
 
     session.interrupt = interrupt
-    monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
 
-    await codex_runtime._hard_preempt_live_turn(
-        thread_id,
-        live,
-        successor_turn_id=f"turn-replacement-{thread_id}",
-        text="replacement",
-        project_id=None,
-        model="gpt-5-codex",
-        held_lock=codex_runtime._LIVE.lock(thread_id),
-    )
+    await codex_runtime.retire(thread_id)
 
     from infra.database import get_db
 
@@ -409,7 +383,7 @@ async def test_stop_kills_before_lock_and_rejection_then_settles_interrupted(
 
     async def accept_while_locked():
         async with codex_runtime._LIVE.lock(thread_id):
-            return await codex_runtime._accept_app_server_input(
+            return await codex_turn_spawn._accept_app_server_input(
                 thread_id, live, start_input,
                 mark_accepted=None, bcast=lambda *_args: None,
             )
@@ -484,7 +458,7 @@ async def test_stop_waits_for_pending_transition_then_preempts_exact_live(
     identity = _admit_active_turn(thread_id, turn_id=turn_id)
     session = _EmergencyStopSession(thread_id)
     session.request_idle.set()
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=session.codex_thread_id,
         session=session,
         parent_thread_id=None,
@@ -559,7 +533,7 @@ async def test_stop_joins_accepted_delivery_tail_before_terminal(
             return ()
 
     monkeypatch.setattr(processes, "PROCESS_OWNER", _ProcessOwner())
-    codex_runtime._arm_delivery_event_barrier(live)
+    codex_live_feed._arm_delivery_event_barrier(live)
     live.delivery_event_gate.set()
     previous_tail = asyncio.create_task(held_tail())
     await tail_started.wait()
@@ -576,7 +550,7 @@ async def test_stop_joins_accepted_delivery_tail_before_terminal(
             ).fetchone()
         statuses_at_step.append(row["status"])
 
-    on_event = codex_runtime._make_on_event(live, thread_id, bcast)
+    on_event = codex_turn_spawn._make_on_event(live, thread_id, bcast)
     provider_task = asyncio.create_task(on_event({
         "kind": "assistant_text",
         "text": "accepted output before Stop",
@@ -627,7 +601,7 @@ async def test_stale_stop_cannot_touch_successor(isolated_db) -> None:
         turn_id="turn-successor",
     )
     successor_session = _EmergencyStopSession("successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id=successor_session.codex_thread_id,
         session=successor_session,
         parent_thread_id=None,
@@ -734,7 +708,7 @@ async def test_stale_generation_fails_closed_before_provider_terminal(isolated_d
     while "wait_request" not in session.calls and not task.done():
         await asyncio.sleep(0)
     assert task.done() is False
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id=live.codex_thread_id,
         session=session,
         parent_thread_id=None,
@@ -791,14 +765,14 @@ async def test_process_exit_missing_result_is_retryable_and_uses_caller_broadcas
     bcast = lambda _sid, payload: broadcasts.append(payload)
 
     with pytest.raises(RuntimeError, match="transient settlement failure"):
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, 7, "dead", bcast,
         )
     assert live.tool_step_ids == {"call-1": "step-1"}
     assert live.tools_settled.is_set() is False
     assert codex_runtime._LIVE.get(thread_id) is live
 
-    await codex_runtime._finish_transport_exit(
+    await codex_turn_settlement._finish_transport_exit(
         thread_id, live, session, 7, "dead", bcast,
     )
 
@@ -905,10 +879,10 @@ async def test_dead_process_waits_for_buffered_real_tool_result_before_recovery(
     monkeypatch.setattr(codex_turn_settlement, "_finish_process_exit", finish_exit)
 
     bcast = lambda _sid, payload: broadcasts.append(payload)
-    on_event = codex_runtime._make_on_event(live, thread_id, bcast)
+    on_event = codex_turn_spawn._make_on_event(live, thread_id, bcast)
 
     async def on_exit(code: int | None, stderr: str) -> None:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, code, stderr, bcast,
         )
 
@@ -1024,7 +998,7 @@ async def test_done_failed_reader_allows_missing_result_recovery_retry(
     bcast = lambda _sid, payload: broadcasts.append(payload)
 
     async def on_exit(code: int | None, stderr: str) -> None:
-        await codex_runtime._finish_transport_exit(
+        await codex_turn_settlement._finish_transport_exit(
             thread_id, live, session, code, stderr, bcast,
         )
 
@@ -1188,7 +1162,7 @@ async def test_natural_terminal_settles_missing_tool_result_before_removing_live
 
     monkeypatch.setattr("plans.notifications.drive_threads", capture_drive)
 
-    on_event = codex_runtime._make_on_event(
+    on_event = codex_turn_spawn._make_on_event(
         live, thread_id,
         lambda _sid, payload: broadcasts.append(payload),
     )
@@ -1262,7 +1236,7 @@ async def test_terminal_settlement_failure_retains_live_and_retries(
         return await original_run_in_db(function, *args, **kwargs)
 
     monkeypatch.setattr(codex_runtime_events, "run_in_db", flaky_run_in_db)
-    on_event = codex_runtime._make_on_event(
+    on_event = codex_turn_spawn._make_on_event(
         live, thread_id, lambda _sid, _payload: None,
     )
     terminal_event = {
@@ -1312,7 +1286,7 @@ async def test_tool_start_persistence_failure_creates_no_settlement_debt(
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fail_tool_start,
     )
-    on_event = codex_runtime._make_on_event(
+    on_event = codex_turn_spawn._make_on_event(
         live, thread_id, lambda _sid, _payload: None,
     )
 
@@ -1379,7 +1353,7 @@ async def test_fresh_rejected_start_is_unaccepted_and_not_reusable(
     )
 
     call = locked_spawn(
-        codex_runtime._spawn_app_server_turn,
+        codex_turn_spawn._spawn_app_server_turn,
         thread_id,
         "input",
         current_user_text="input",
@@ -1492,7 +1466,7 @@ async def test_fresh_malformed_post_drain_response_is_ambiguous_and_quarantined(
 
     with pytest.raises(Exception, match="did not return a turn id"):
         await locked_spawn(
-            codex_runtime._spawn_app_server_turn,
+            codex_turn_spawn._spawn_app_server_turn,
             thread_id,
             "input",
             current_user_text="input",
@@ -1542,7 +1516,7 @@ async def test_ambiguous_bookkeeping_failure_does_not_mask_cancellation():
         raise RuntimeError("tail write failed")
 
     with pytest.raises(asyncio.CancelledError, match="caller cancelled"):
-        await codex_runtime._causal_app_server_request(
+        await codex_live_feed._causal_app_server_request(
             cancelled_after_write,
             on_ambiguous=fail_bookkeeping,
         )
@@ -1665,11 +1639,11 @@ async def test_shutdown_raises_when_successor_appears_after_live_snapshot(
     original = _Session()
     _active_live(thread_id, original, pending_tool=False)
     successor_session = _Session()
-    successor: codex_runtime._LiveCodex | None = None
+    successor: codex_runtime_state._LiveCodex | None = None
 
     def insert_successor(*_args, **_kwargs) -> None:
         nonlocal successor
-        successor = codex_runtime._LiveCodex(
+        successor = codex_runtime_state._LiveCodex(
             codex_thread_id="provider-successor",
             session=successor_session,
             parent_thread_id=None,
@@ -1716,7 +1690,7 @@ async def test_shutdown_snapshot_never_terminates_later_successor(
     original_second = _Session("second-original")
     _active_live("codex-snapshot-second", original_second, pending_tool=False)
     successor_session = _Session("second-successor")
-    successor = codex_runtime._LiveCodex(
+    successor = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-second-successor",
         session=successor_session,
         parent_thread_id=None,
@@ -1829,7 +1803,7 @@ async def test_same_turn_steer_does_not_revoke_dynamic_admission(isolated_db):
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
 
-    assert await codex_runtime._feed_live(
+    assert await codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -1860,7 +1834,7 @@ async def test_steer_cancel_before_write_is_unaccepted(isolated_db):
     live = _active_live(thread_id, session, pending_tool=False)
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
-    task = asyncio.create_task(codex_runtime._feed_live(
+    task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -1906,7 +1880,7 @@ async def test_steer_post_write_failure_is_ambiguous_and_quarantined(
     live = _active_live(thread_id, session, pending_tool=False)
     accepted: list[bool] = []
     bind_input_turn = AsyncMock()
-    task = asyncio.create_task(codex_runtime._feed_live(
+    task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "steer",
         successor_turn_id="turn-unused-successor",
@@ -2016,7 +1990,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
     monkeypatch.setattr(
         session, "wait_dynamic_tool_requests_idle", observe_dynamic_tool_fence,
     )
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id=f"provider-{thread_id}",
         session=session,
         parent_thread_id=None,
@@ -2031,7 +2005,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
     codex_runtime._LIVE.put(thread_id, live)
     codex_runtime._APP_SESSIONS[thread_id] = session
     codex_runtime._CODEX_THREADS[thread_id] = live.codex_thread_id
-    provider_on_event = codex_runtime._make_on_event(
+    provider_on_event = codex_turn_spawn._make_on_event(
         live,
         thread_id,
         lambda *_args: None,
@@ -2070,7 +2044,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
     await asyncio.wait_for(
         started.wait(), timeout=_TEST_HANG_TIMEOUT_S,
     )
-    steer_task = asyncio.create_task(codex_runtime._feed_live(
+    steer_task = asyncio.create_task(codex_live_feed._feed_live(
         thread_id,
         "input B",
         successor_turn_id="turn-B",

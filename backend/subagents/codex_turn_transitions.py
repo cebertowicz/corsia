@@ -198,13 +198,13 @@ async def resume_same_turn_after_checkpoint_locked(
         terminal = await codex_turn_settlement._end_owned_turn(
             thread_id, expected_live, identity, outcome, error=str(error),
             bcast=codex_runtime_broadcast._default_broadcast, source="codex:checkpoint-replacement",
-            defer_drive=True,
+            defer_drive=True, failed_start=True,
         )
         assert isinstance(terminal, TerminalSettlement)
         raise CommittedTerminalFailure(terminal, error) from error
     if resumed != identity:
         raise RuntimeError("Codex checkpoint continuation changed Turn identity")
-    await run_in_db(codex_runtime_retire._retire_registered_thread_artifacts, thread_id,
+    await run_in_db(codex_runtime_retire._retire_registered_thread_artifacts, thread_id, held_lock=held_lock,
                     keep_thread_id=runtime._CODEX_THREADS.get(thread_id))
     return identity
 

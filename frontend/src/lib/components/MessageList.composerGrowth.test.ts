@@ -37,12 +37,16 @@ interface Panel {
 	scroller: HTMLElement;
 	floater: HTMLElement;
 	band: { height: number };
+	/** The rows and the band reserved under them, which is padding inside the scroller. */
+	content: { height: number };
 }
 
 let host: HTMLElement;
 let mounted: Record<string, unknown>[] = [];
-let frames: FrameRequestCallback[] = [];
+let frames = new Map<number, FrameRequestCallback>();
+let nextFrame = 1;
 let realRaf: typeof requestAnimationFrame;
+let realCancel: typeof cancelAnimationFrame;
 let realRO: typeof ResizeObserver;
 let observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
 
@@ -79,11 +83,12 @@ function mountPanel(besideMargin = false): Panel {
 	flushSync();
 
 	const scroller = container.querySelector<HTMLElement>('.messages')!;
-	Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => CONTENT });
+	const content = { height: CONTENT };
+	Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => content.height });
 	Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => VIEWPORT });
 
 	mounted.push(list, bar);
-	return { container, scroller, floater, band };
+	return { container, scroller, floater, band, content };
 }
 
 function mountTranscriptWithoutComposer(): Pick<Panel, 'container' | 'scroller'> {
@@ -119,8 +124,8 @@ function fireObservers(): void {
 }
 
 function runFrames(): void {
-	const pending = frames;
-	frames = [];
+	const pending = [...frames.values()];
+	frames.clear();
 	for (const frame of pending) frame(0);
 	flushSync();
 }
@@ -157,11 +162,13 @@ function userScrollsTo(el: HTMLElement, top: number): void {
 
 beforeEach(() => {
 	realRaf = globalThis.requestAnimationFrame;
-	frames = [];
+	realCancel = globalThis.cancelAnimationFrame;
+	frames = new Map();
 	globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-		frames.push(cb);
-		return frames.length;
+		frames.set(nextFrame, cb);
+		return nextFrame++;
 	}) as typeof requestAnimationFrame;
+	globalThis.cancelAnimationFrame = ((id: number) => { frames.delete(id); }) as typeof cancelAnimationFrame;
 
 	realRO = globalThis.ResizeObserver;
 	observers = [];
@@ -196,6 +203,7 @@ afterEach(() => {
 	mounted = [];
 	host.remove();
 	globalThis.requestAnimationFrame = realRaf;
+	globalThis.cancelAnimationFrame = realCancel;
 	globalThis.ResizeObserver = realRO;
 	activeThreadId.set(null);
 	messages.set([]);
@@ -249,6 +257,44 @@ describe('a keystroke that grows the composer', () => {
 		runFrames();
 
 		expect(writes).toEqual([]);
+	});
+});
+
+describe('a send that collapses the composer (#1973)', () => {
+	/** The composer collapses, the browser moves the view up to fit, and new rows land before its scroll event. */
+	function collapseThenRows(panel: Panel): void {
+		panel.scroller.scrollTop = CONTENT - VIEWPORT;
+		panel.band.height = BAND + 122;
+		fireObservers();
+		runFrames();
+		runFrames();
+
+		panel.band.height = BAND;
+		panel.content.height = CONTENT - 122;
+		panel.scroller.scrollTop = CONTENT - 122 - VIEWPORT;
+		fireObservers();
+		panel.content.height += 98;
+	}
+
+	it('still follows when rows land before the browser reports its own move', () => {
+		const panel = mountPanel();
+		collapseThenRows(panel);
+		panel.scroller.dispatchEvent(new Event('scroll'));
+		flushSync();
+		expect(panel.container.querySelector('.scroll-fab')).toBeNull();
+
+		runFrames();
+		expect(panel.scroller.scrollTop).toBe(panel.content.height);
+		expect(panel.container.querySelector('.scroll-fab')).toBeNull();
+	});
+
+	it('gives way to a reader who scrolls before that frame', () => {
+		const panel = mountPanel();
+		collapseThenRows(panel);
+		userScrollsTo(panel.scroller, 1200);
+
+		runFrames();
+		expect(panel.scroller.scrollTop).toBe(1200);
 	});
 });
 

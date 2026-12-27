@@ -120,7 +120,7 @@ async def _run_controlled_git(
         )
     finally:
         if profile_path is not None:
-            profile_path.unlink(missing_ok=True)
+            await run_off_db(profile_path.unlink, missing_ok=True)
 
 
 class BashTool(Tool):

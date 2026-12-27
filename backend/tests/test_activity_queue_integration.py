@@ -12,7 +12,7 @@ def test_activity_view_and_scope_order(db, monkeypatch):
     task = service.add_node(plan.id, kind='task', title='Person task',
                             acceptance_criteria='Done', assignee='user', db=db)
     db.execute("INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-               (json.dumps({'session_id':'root'}),))
+               (json.dumps({'thread_id':'root'}),))
     db.commit()
     client = _attention_client(db, monkeypatch)
     default = client.get('/api/attention/queue').json()

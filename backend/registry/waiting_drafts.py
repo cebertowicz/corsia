@@ -13,7 +13,8 @@ def waiting_drafts(db) -> list[dict]:
     """Every draft of any kind, in any thread, that still waits for its person."""
     return [dict(row) for row in db.execute(
         f"""SELECT d.id,d.thread_id,d.kind,d.path,d.target_json
-              FROM action_drafts d JOIN threads t ON t.id=d.thread_id WHERE {WAITING_DRAFT_SQL}""")]
+              FROM action_drafts d JOIN threads t ON t.id=d.thread_id WHERE {WAITING_DRAFT_SQL}
+              ORDER BY d.id""")]
 
 
 def draft_files(draft: dict, workspace: Path) -> list[Path]:
@@ -30,7 +31,7 @@ def draft_files(draft: dict, workspace: Path) -> list[Path]:
     return [own, *(own.parents[1] / path for path in paths if isinstance(path, str) and path)]
 
 
-def waiting_draft_marks(db, workspace: Path, memo: dict[Path, Path]) -> list[tuple[Path, None, str]]:
+def waiting_draft_marks(drafts: list[dict], workspace: Path, memo: dict[Path, Path]) -> list[tuple[Path, None, str]]:
     """One undated Keep record per file a waiting draft needs: it holds for as long as the draft waits."""
     return [(resolve_with_memo(path, memo), None, "waiting_draft")
-            for draft in waiting_drafts(db) for path in draft_files(draft, workspace)]
+            for draft in drafts for path in draft_files(draft, workspace)]

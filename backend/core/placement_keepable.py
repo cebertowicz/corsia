@@ -15,13 +15,12 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_answer import thread_place
+from core.placement_answer import open_destination, thread_place
 from core.placement_decide import (
     Decision,
     Destination,
     InvalidDecision,
     ThreadPlace,
-    map_destination,
     validate_decision,
 )
 
@@ -32,10 +31,11 @@ def check_keepable(
     """Refuse now an answer whose file the workspace's Git ignores.
 
     Only an answer that would write is checked: proposal and stays write
-    nothing there, and a ``duplicate_of`` the file already says settles
-    ``already`` with no save. It asks Git, so it runs before the write
-    transaction opens and off the database workers; a fault or a path outside
-    the repository is only a warning, and the save's gate still guards the write.
+    nothing there, and a ``duplicate_of`` the file already says, or a lesson
+    already on its own line, settles ``already`` with no save. It asks Git, so
+    it runs before the write transaction opens and off the database workers; a
+    fault or a path outside the repository is only a warning, and the save's
+    gate still guards the write.
     """
     from infra.config import WORKSPACE
     from infra.continuity_store import ContinuityError
@@ -45,7 +45,7 @@ def check_keepable(
     try:
         decision = validate_decision(params.get("placement"))
         place = thread_place(db, thread_id)
-        destination = map_destination(place, decision)
+        destination = open_destination(db, place, decision)
     except InvalidDecision:
         return  # a malformed answer goes back through ``stage``'s own report
     entry_id = int(params["entry_id"])

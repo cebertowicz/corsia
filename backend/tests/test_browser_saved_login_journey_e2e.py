@@ -551,15 +551,18 @@ async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, e
     endpoint = await bounded("get agent page", owner.page_endpoint(thread))
     await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
     await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent, approved already, opened the cross-site sign-in page"))
-    # Approved, the sign-in page is the agent's to fill: looking at it first names the login and asks the person for nothing.
-    outputs.append(await bounded("agent looks before filling", scripted_call(registry, thread, identity, "browser_snapshot", {}, 3)))
-    if browser_control.PASSWORD_SAVED_LOGIN.format(site=origin, username=USERNAME) not in outputs[-1]:
-        # Name the fixed refusal that came back, never the output itself: a snapshot can show a field's value.
-        fixed = ("PASSWORD_PAGE", "PASSWORD_PAGE_NO_STEP", "PASSWORD_PAGE_UNRECORDED", "PAGE_CHECK_REFUSED")
-        came = [name for name in fixed if getattr(browser_control, name) in outputs[-1]] or "no fixed refusal"
-        pytest.fail(f"The snapshot of an approved login's page did not name the fill; it gave {came}", pytrace=False)
-    assert not browser_step_lifecycle.has_step(thread)
-    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 4)))
+    # Approved, the sign-in page is the agent's to fill: listing tabs or looking at it first names the login and
+    # asks the person for nothing.
+    for number, (label, look) in enumerate((("tab list", {"list_tabs": True}), ("snapshot", {})), 3):
+        outputs.append(await bounded(f"agent {label} before filling",
+                                     scripted_call(registry, thread, identity, "browser_snapshot", look, number)))
+        if browser_control.PASSWORD_SAVED_LOGIN.format(site=origin, username=USERNAME) not in outputs[-1]:
+            # Name the fixed refusal that came back, never the output itself: a snapshot can show a field's value.
+            fixed = ("PASSWORD_PAGE", "PASSWORD_PAGE_NO_STEP", "PASSWORD_PAGE_UNRECORDED", "PAGE_CHECK_REFUSED")
+            came = [name for name in fixed if getattr(browser_control, name) in outputs[-1]] or "no fixed refusal"
+            pytest.fail(f"The {label} on an approved login's page did not name the fill; it gave {came}", pytrace=False)
+        assert not browser_step_lifecycle.has_step(thread)
+    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 5)))
     await bounded("agent sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
     assert await bounded("check top frame", page_value(endpoint, "document.querySelector('#top-field').value")) == ""
     await bounded("capture filled sign-in", evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in"))

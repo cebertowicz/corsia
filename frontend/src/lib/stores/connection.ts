@@ -6,6 +6,8 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export const connectionState = writable<ConnectionState>('disconnected');
 export const connectionError = writable<string | null>(null);
+/** A signed-in person's socket was lost, or never got through, and none has authenticated since. */
+export const connectionInterrupted = writable(false);
 
 export type DrainTurnBlocker = {
 	threadId: string;
@@ -98,6 +100,7 @@ export type SecurityAlert = {
 } | null;
 
 export const securityAlert = writable<SecurityAlert>(null);
+let dismissingSession: string | null = null;
 
 export async function checkSecurityAlert(): Promise<void> {
 	if (!get(token)) {
@@ -112,9 +115,23 @@ export async function checkSecurityAlert(): Promise<void> {
 	} catch {}
 }
 
-export async function dismissSecurityAlert(): Promise<void> {
+export async function dismissSecurityAlert(beforeClear?: () => void): Promise<boolean> {
+	const session = get(token);
+	const alert = get(securityAlert);
+	if (!session || !alert || dismissingSession === session) return false;
+	dismissingSession = session;
+	const isCurrent = () => get(token) === session && get(securityAlert) === alert;
 	try {
-		await apiFetch(`/api/security/alert`, { sessionInAddress: true, method: 'DELETE' });
+		const response = await apiFetch('/api/security/alert', { sessionInAddress: true, method: 'DELETE' });
+		if (!isCurrent()) return false;
+		if (!response.ok) throw new Error(`security notice dismissal request failed: ${response.status}`);
+		beforeClear?.();
 		securityAlert.set(null);
-	} catch {}
+		return true;
+	} catch (error) {
+		if (!isCurrent()) return false;
+		throw error;
+	} finally {
+		if (dismissingSession === session) dismissingSession = null;
+	}
 }

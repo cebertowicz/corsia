@@ -148,7 +148,7 @@ for (const viewport of viewports) {
 			await capture(page, testInfo, `needs-token-${viewport.name}-${theme}`);
 			await dialog.getByRole('button', { name: 'Set key', exact: true }).click();
 			if (viewport.name === '1440') await expect(page.locator('.desktop-nav [data-settings-section="keys"][aria-current="page"]')).toBeVisible();
-			else await expect(page.locator('.shell-header .h-title')).toHaveText('Keys');
+			else await expect(page.locator('.shell-header .h-title')).toHaveText('Credentials');
 			await openSettingsSection(page, 'Connected apps');
 			await page.getByRole('button', { name: 'Connect an app', exact: true }).click();
 			const signInDialog = page.getByRole('dialog');

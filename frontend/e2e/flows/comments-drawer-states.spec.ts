@@ -5,7 +5,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 import { TEST_TOKEN } from '../support/corsia';
 import { closeResolved, openComments, openResolved, resolvedEntry } from '../support/commentDrawer';
 import { isolatedDb } from '../support/imageRegionComments';
-import { comment, deleteSeededThreads, journey, open, seed, settled, shot, type Case, type Doc } from '../support/reviewFixtures';
+import { anchorPassage, comment, deleteSeededThreads, journey, open, seed, settled, shot, type Case, type Doc } from '../support/reviewFixtures';
 
 /**
  * The comments drawer in each state a person can reach, on the real composed canvas: the inline drawer
@@ -47,17 +47,29 @@ async function resolve(request: APIRequestContext, commentId: string) {
 	const patched = await request.patch(`/api/comments/${commentId}`, { params: { token: TEST_TOKEN }, data: { resolved: true } });
 	expect(patched.ok(), await patched.text()).toBeTruthy();
 }
-/** A document the files API reports as not writable: a workspace bootstrap file under the workspace's context folder. */
+/** A document the files API reports as not writable: a generated System projection file under the workspace's .corsia folder. */
+let readOnlyFileCursor = 0;
 async function seedReadOnly(request: APIRequestContext, baseTitle: string): Promise<Doc> {
 	const doc = await seed(request, baseTitle);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
-	const name = `${doc.name.replace(/\s+/g, '-')}`, docPath = path.join(workspace, 'context', name);
-	fs.mkdirSync(path.dirname(docPath), { recursive: true });
-	fs.writeFileSync(docPath, doc.text);
+	// The projection's own files: the files API reports every generated System resource under the
+	// workspace's .corsia folder as not writable, which is the state this fixture needs.
+	const contextDir = path.join(workspace, '.corsia', 'context');
+	const projected = fs.readdirSync(contextDir).filter((entry) => entry.endsWith('.md')).sort();
+	expect(projected.length, 'the workspace holds a projected System context file').toBeGreaterThan(0);
+	// Each case takes the next projected file: registering the same path twice reuses one artifact,
+	// and an earlier case's comments would then show in this case's drawer.
+	expect(readOnlyFileCursor, 'every read-only case has its own projected file').toBeLessThan(projected.length);
+	const name = projected[readOnlyFileCursor++], docPath = path.join(contextDir, name);
+	const text = fs.readFileSync(docPath, 'utf8');
 	const registered = await request.post('/api/files/register', { params: { token: TEST_TOKEN }, data: { path: docPath, thread_id: doc.threadId } });
 	expect(registered.ok(), await registered.text()).toBeTruthy();
-	return { ...doc, name, docPath, artifactId: (await registered.json()).artifact.id as string };
+	// The fixture's own premise, checked where it is built: the files API must answer that this path is not writable.
+	const revision = await request.get(`/api/files/revision?token=${TEST_TOKEN}&path=${encodeURIComponent(docPath)}`);
+	expect(revision.ok(), await revision.text()).toBeTruthy();
+	expect((await revision.json()).writable, `${docPath} is a System projection file`).toBe(false);
+	return { ...doc, name, docPath, text, artifactId: (await registered.json()).artifact.id as string };
 }
 journey('filters, replies and a jump near the end of the document', FINE_AND_PHONE, async ({ page, request, info, mode, theme }) => {
 	const doc = await seed(request, `Drawer states ${mode} ${theme}`);
@@ -199,7 +211,8 @@ journey('with nothing resolved the drawer shows an empty Resolved view and no fi
 
 journey('a read-only document lists comments without writing controls', [['1440 light pane closed', 'closed', 'light'], ['393 light', 'phone', 'light']], async ({ page, request, info, mode, theme }) => {
 	const doc = await seedReadOnly(request, `Drawer read only ${mode} ${theme}`);
-	const first = await comment(request, doc, 'Ring two should wait.', 2);
+	// The comment anchors into a passage that is really in the projection file.
+	const first = await comment(request, doc, 'Ring two should wait.', anchorPassage(doc.text));
 	await reply(request, doc, first, 'Agreed, ring two waits for the canary.');
 	await open(page, doc, mode, theme);
 	await openComments(page);

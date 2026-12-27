@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from doceditor import writer_turns
 from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_text import clone
@@ -188,3 +189,6 @@ async def test_actual_join_routes_receive_later_delta_and_keep_unacked_local_edi
         await asyncio.gather(call, return_exceptions=True)
         await asyncio.gather(*tuple(control._commits.values()), return_exceptions=True)
         await manager.close()
+        # This test's writer turn is its own; left held, it makes every later
+        # test that releases an unhashable page raise instead of finding nothing.
+        writer_turns.reset()

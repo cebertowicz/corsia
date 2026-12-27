@@ -13,7 +13,7 @@ const clearanceConsumers = [
 	'lib/components/SettingsView.svelte',
 	'lib/components/ThreadSettingsView.svelte',
 	'lib/components/PaneShell.svelte',
-	'lib/components/StatusBanners.svelte',
+	'lib/components/StatusNotices.svelte',
 	'lib/components/HostAccessLeaseControl.svelte',
 	'lib/components/attention/ChatAttentionStack.svelte',
 ];

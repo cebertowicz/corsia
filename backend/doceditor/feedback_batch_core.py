@@ -17,7 +17,7 @@ IMMEDIATE = "immediate"
 DOCUMENT_HELD = "document-held"
 IMAGE_HELD = "image-held"
 HELD_POLICIES = (DOCUMENT_HELD, IMAGE_HELD)
-# The lanes a person may name for a document comment; an image-region comment is forced into IMAGE_HELD server-side.
+# The lanes a person may name for a document comment. The server puts a held image-region comment in IMAGE_HELD.
 # Typing owns the one spelling (a Literal cannot name the constants above), so requests and handlers import it from here.
 PersonDocumentLane = Literal["immediate", "document-held"]
 
@@ -27,8 +27,8 @@ def utc_now() -> str:
 
 
 def person_comment_lane(requested: str, *, region: bool) -> str:
-    """The lane a person's new comment or re-open queues in: an image-region comment is always image-held, whatever lane was asked for."""
-    return IMAGE_HELD if region else requested
+    """The lane a person's new comment or re-open queues in: an image-region comment that is to be held waits in the image lane."""
+    return IMAGE_HELD if region and requested == DOCUMENT_HELD else requested
 
 
 def _after(value: str, seconds: int) -> str:

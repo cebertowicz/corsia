@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Generic, Literal, TypeVar
 
 from core.turn_core import TurnIdentity
@@ -30,10 +31,11 @@ class StaleTransition(RuntimeError):
 class _Generation(asyncio.Lock):
     """One thread's transition lock; its waiters fail fenced once abandoned."""
 
-    def __init__(self, generations: dict[str, asyncio.Lock], thread_id: str) -> None:
+    def __init__(self, generations: dict[str, _Generation], thread_id: str) -> None:
         super().__init__()
         self._generations = generations
         self._thread_id = thread_id
+        self.abandoned_at: str | None = None
 
     def _current(self) -> bool:
         return self._generations.get(self._thread_id) is self
@@ -136,7 +138,7 @@ class LiveRegistry(Generic[H]):
 
     def __init__(self) -> None:
         self._live: dict[str, H] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, _Generation] = {}
 
     def lock(self, thread_id: str) -> asyncio.Lock:
         """The per-thread transition lock (created on first use)."""
@@ -170,6 +172,10 @@ class LiveRegistry(Generic[H]):
         if not self.holds(thread_id, held):
             raise StaleTransition(thread_id)
 
+    def abandoned_at(self, held: asyncio.Lock) -> str | None:
+        """When Stop abandoned ``held`` (UTC, ISO 8601), or None while it never did."""
+        return held.abandoned_at if isinstance(held, _Generation) else None
+
     def publish(self, thread_id: str, handle: H, *, held: asyncio.Lock) -> None:
         """Track a live handle for the holder of the current lock generation."""
         self.require_held(thread_id, held)
@@ -188,6 +194,7 @@ class LiveRegistry(Generic[H]):
         """
         lock = self._locks.get(thread_id)
         if lock is not None and lock.locked():
+            lock.abandoned_at = datetime.now(UTC).isoformat()
             del self._locks[thread_id]
             lock.release()
         live = self._live.get(thread_id)

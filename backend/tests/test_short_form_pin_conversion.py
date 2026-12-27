@@ -237,8 +237,6 @@ def test_startup_runs_the_conversion(
     import app_lifecycle
     import automation.stored_error_conversion as stored_errors
     import core.project_path_conversion as path_conversion
-    import core.skill_data_conversion as skill_data_conversion
-    import core.skill_key_conversion as skill_key_conversion
     import core.system_projection as system_projection
     import infra.config as config
     import infra.guidance_git as guidance_git
@@ -266,12 +264,6 @@ def test_startup_runs_the_conversion(
     )
     monkeypatch.setattr(
         system_projection, "ensure_system_projection", record("projection"),
-    )
-    monkeypatch.setattr(
-        skill_key_conversion, "convert_legacy_skill_keys", record("skill_keys"),
-    )
-    monkeypatch.setattr(
-        skill_data_conversion, "convert_legacy_skill_data", record("skill_data"),
     )
     monkeypatch.setattr(guidance_git, "startup_sweep", record("sweep"))
     # The other startup conversion (#4212) is recorded here; its own tests run it.

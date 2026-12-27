@@ -425,7 +425,7 @@
       "expected_kind": "other"
     },
     {
-      "name": "system session seed",
+      "name": "system thread seed",
       "role": "system",
       "content": "starting context",
       "metadata_raw": "{\"type\": \"seed\"}",

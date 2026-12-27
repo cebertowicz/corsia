@@ -8,6 +8,7 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "how": enum_attr("clean", "out_of_time", "usage_limit", "failed", "interrupted", "not_started",
                              "withdrawn"),
             "minutes_claimed": numeric_attr(),
+            "wrapped_up": enum_attr("true", "false"),
         },
         "document.comment.received": {
             "comment_id": id_attr(), "task_id": id_attr(), "from": enum_attr("person", "agent"),
@@ -44,6 +45,12 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         # A draft still waits for the person and a file it needs is gone.
         "document.waiting_draft.file_missing": {
             "draft_id": id_attr(), "kind": enum_attr("email", "invite", "message"),
+        },
+        # One attempt at a night's file cleanup, with the night's counts so far. Never a path or a name.
+        "document.file_cleanup.attempted": {
+            "result": enum_attr("ok", "failed"), "attempt": count_attr(), "seconds": numeric_attr(),
+            "removed": count_attr(), "put_back": count_attr(), "kept": count_attr(), "held": count_attr(),
+            "unread": count_attr(), "refused": count_attr(), "stuck": count_attr(),
         },
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),

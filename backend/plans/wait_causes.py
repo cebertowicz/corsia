@@ -58,7 +58,8 @@ def stalled_sql(thread: str) -> str:
 
     ``'model'``, ``'locality'`` or ``'account'``: its FIFO head is held for that cause.
     ``'error'``: its last Turn failed and nothing runnable is queued. Either way no
-    Turn runs. ``thread`` is a column or a named parameter, never caller text.
+    Turn runs. The last Turn is the last one inserted, which the thread index gives
+    in one row. ``thread`` is a column or a named parameter, never caller text.
     """
     from infra.unavailable_model_recovery import held_head_kind_sql
 
@@ -67,7 +68,7 @@ def stalled_sql(thread: str) -> str:
                      AND live.status IN ('running','waiting_retry')) THEN NULL
       WHEN ({held_head_kind_sql(thread)}) IS NOT NULL THEN {held_head_kind_sql(thread)}
       WHEN (SELECT last.status FROM active_turns AS last WHERE last.thread_id={thread}
-             ORDER BY last.started_at DESC, last.rowid DESC LIMIT 1)='error'
+             ORDER BY last.rowid DESC LIMIT 1)='error'
        AND NOT EXISTS (SELECT 1 FROM messages AS queued
              WHERE queued.thread_id={thread} AND queued.input_order IS NOT NULL
                AND queued.delivery_state='queued') THEN 'error'

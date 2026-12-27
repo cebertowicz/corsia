@@ -11,14 +11,17 @@ from typing import Any
 from loguru import logger
 
 from infra.database import get_db, write_transaction
+from infra.db_async import run_in_db
 from infra.llm_usage_events import emit_llm_usage_recorded
 
 
+from infra.cache_write_split import split_columns, split_from_columns
 from infra.usage_row import MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
 
-# One pass can recover a full maximum-length Native Turn (200 provider calls)
-# plus headroom without making service startup proportional to retained history.
-STARTUP_USAGE_RECEIPT_LIMIT = 256
+# One batch can recover a full maximum-length Native Turn (200 provider calls)
+# plus headroom. Startup waits for one batch, so it is not proportional to
+# retained history; the rest follow in batches once the service is up.
+USAGE_RECEIPT_BATCH = 256
 
 
 class UsageReceiptError(RuntimeError):
@@ -43,8 +46,16 @@ class UsageProjection:
 
 
 def _normalized_measurement(measured: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep canonical nullable provider fields without inventing zeros."""
-    return {field: measured.get(field) for field in MEASURED_FIELDS}
+    """Keep canonical nullable provider fields without inventing zeros.
+
+    The cache-write split rides along when the caller reported it and is
+    absent otherwise: a receipt stored before the split existed must still
+    match the same call re-measured with the split.
+    """
+    return {
+        **{field: measured.get(field) for field in MEASURED_FIELDS},
+        **split_columns(split_from_columns(measured)),
+    }
 
 
 def _receipt_id(turn_id: str, usage_key: str) -> str:
@@ -86,10 +97,17 @@ def _receipt_payload(
 
 
 def _same_receipt_truth(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    """Compare paid account truth and measurements, excluding observation time."""
+    """Compare paid account truth and measurements, excluding observation time.
+
+    ``measured`` is compared over ``MEASURED_FIELDS`` only: the cache-write
+    split is a breakdown a receipt may not have reported, so its absence in a
+    stored receipt is not a different measurement.
+    """
     fields = ("thread_id", "turn_id", "usage_key", "model", "ttft_ms", "source", "vendor_account_id")
-    return all(left.get(field) == right.get(field) for field in fields) and (
-        left.get("measured") == right.get("measured")
+    left_measured = left.get("measured") or {}
+    right_measured = right.get("measured") or {}
+    return all(left.get(field) == right.get(field) for field in fields) and all(
+        left_measured.get(field) == right_measured.get(field) for field in MEASURED_FIELDS
     )
 
 
@@ -264,12 +282,16 @@ def attribute_unbound_turn_usage(
 
     Called once, right after a mid-Turn binding is written (selection or review
     verification), so the bound attempt carries the whole Turn's cost.
+
+    It runs while the write lock is held, so it must read one Turn's calls. The
+    ``+`` keeps SQLite off the ``thread_id`` index, which it otherwise prefers
+    and which reads every call the thread ever made.
     """
     db.execute(
         """UPDATE llm_usage
            SET plan_id=?,plan_node_id=?,plan_attempt_id=?,
                plan_commitment_id=?,plan_usage_role=?
-           WHERE turn_id=? AND thread_id=? AND plan_id IS NULL""",
+           WHERE turn_id=? AND +thread_id=? AND plan_id IS NULL""",
         (*(binding[field] for field in PLAN_FIELDS), turn_id, thread_id),
     )
     row = db.execute(
@@ -313,47 +335,66 @@ def project_thread_usage_before_turn_deletion(db: Any, thread_id: str) -> int:
 
 
 def reconcile_pending_turn_usage(db: Any | None = None) -> int:
-    """Run one bounded startup pass over durable pending Turn receipts."""
+    """Project the first batch of pending Turn receipts, before the service opens."""
+    return _project_batch((0, ""), db)[0]
+
+
+async def finish_pending_turn_usage() -> None:
+    """Project every receipt still pending after start, one batch at a time.
+
+    The position only moves forward, so a receipt that fails here is passed
+    over and kept for the next startup; one that failed before the service
+    opened is tried again. A live Turn's receipt is safe to meet here: each is
+    consumed in one transaction, by whoever reaches it first.
+    """
+    position: tuple[int, str] | None = (0, "")
+    projected = 0
+    while position is not None:
+        inserted, position = await run_in_db(_project_batch, position)
+        projected += inserted
+    if projected:
+        logger.info("llm_usage: projected {} pending receipt(s) after startup", projected)
+
+
+def _project_batch(
+    after: tuple[int, str], db: Any | None = None,
+) -> tuple[int, tuple[int, str] | None]:
+    """Project one batch past ``after`` (turn order, receipt id).
+
+    Returns how many ledger rows it wrote and the position to go on from, or
+    None when nothing is left past it. Older SQLite sorts every receipt it is
+    given, so it gets only the next Turns: each holds one or more and only the
+    first can be used up, so one Turn more than the batch always fills it.
+    """
     own_connection = db is None
     connection = db or get_db()
+    order, last_receipt = after
     try:
-        pending = [
-            (str(row["turn_id"]), str(row["receipt_id"]))
-            for row in connection.execute(
-                """SELECT turns.id AS turn_id, receipts.key AS receipt_id
-                   FROM active_turns AS turns,
-                        json_each(turns.usage_receipts_json) AS receipts
-                   WHERE turns.usage_receipts_json <> '{}'
-                   ORDER BY turns.turn_order,receipts.key
-                   LIMIT ?""",
-                (STARTUP_USAGE_RECEIPT_LIMIT,),
-            ).fetchall()
-        ]
+        pending = connection.execute(
+            """SELECT turns.turn_order, turns.id, receipts.key
+               FROM (SELECT turn_order, id, usage_receipts_json FROM active_turns
+                     WHERE usage_receipts_json <> '{}' AND turn_order >= ?
+                     ORDER BY turn_order LIMIT ?) AS turns,
+                    json_each(turns.usage_receipts_json) AS receipts
+               WHERE turns.turn_order > ? OR receipts.key > ?
+               ORDER BY turns.turn_order,receipts.key LIMIT ?""",
+            (order, USAGE_RECEIPT_BATCH + 1, order, last_receipt, USAGE_RECEIPT_BATCH),
+        ).fetchall()
         projected = 0
-        for turn_id, identity in pending:
+        for _, turn_id, identity in pending:
             try:
-                projection = project_turn_usage_receipt(connection, turn_id, identity)
+                projection = project_turn_usage_receipt(connection, str(turn_id), str(identity))
                 if projection is not None and projection.inserted:
                     projected += 1
                     emit_llm_usage_recorded(
-                        projection.thread_id,
-                        projection.model,
-                        projection.measured,
-                        source=projection.source,
-                        ttft_ms=projection.ttft_ms,
+                        projection.thread_id, projection.model, projection.measured,
+                        source=projection.source, ttft_ms=projection.ttft_ms,
                     )
             except Exception:
-                logger.exception(
-                    "llm_usage: retained pending receipt {} for next startup",
-                    identity,
-                )
-        if len(pending) == STARTUP_USAGE_RECEIPT_LIMIT:
-            logger.warning(
-                "llm_usage: startup reconciliation reached receipt limit {}; "
-                "any remaining receipts are retained for a later startup",
-                STARTUP_USAGE_RECEIPT_LIMIT,
-            )
-        return projected
+                logger.exception("llm_usage: kept pending receipt {}", identity)
+        if len(pending) < USAGE_RECEIPT_BATCH:
+            return projected, None
+        return projected, (int(pending[-1][0]), str(pending[-1][2]))
     finally:
         if own_connection:
             connection.close()

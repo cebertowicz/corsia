@@ -19,13 +19,39 @@ from subagents.cc_runtime_state import (
 log = logging.getLogger("subagents.cc_runtime")
 
 
-def _unlink_ephemeral(path: str | None) -> None:
-    if not path:
-        return
+#: Launch files whose delete was asked for and has not finished.
+_DELETING: set[str] = set()
+
+
+def launch_file_present(path: str | None) -> bool:
+    """Whether a launch's private file exists and no close has asked for its delete."""
+    return path is not None and path not in _DELETING and os.path.isfile(path)
+
+
+def _unlink(path: str) -> None:
     try:
         os.unlink(path)
     except OSError as exc:
         log.debug("cc_runtime: ephemeral-file unlink failed: %s", exc)
+    finally:
+        _DELETING.discard(path)
+
+
+def _unlink_ephemeral(path: str | None) -> None:
+    """Delete one launch's private file without holding the loop or adding a wait to the close it is part of.
+
+    ``launch_file_present`` calls it gone from here on. Its name is never used again, and the
+    startup sweep removes what a dying backend leaves.
+    """
+    if not path:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _unlink(path)
+    else:
+        _DELETING.add(path)
+        loop.run_in_executor(None, _unlink, path)
 
 
 def revoke_tool_access(live: _Live, *, thread_id: str | None = None) -> None:
@@ -102,16 +128,31 @@ def fence_tool_failure(
 async def finish_tool_failure(
     child_thread_id: str, live: _Live, identity: TurnIdentity,
 ) -> None:
-    """Use the retained terminal driver once the failing callback unregisters."""
+    """Settle a remembered exit from a retained driver, once its tool tasks end.
+
+    A tool waiting on a write in a DB worker cannot be cancelled, only waited for,
+    and nothing else returns to an exit whose process is already gone. The wait has
+    no limit only because no lock is held here and a Stop does not join this driver.
+    """
     from core.turn_core import drive_turn_settlement
     from subagents.cc_handle_close import _close_and_finalize
     from subagents.cc_process_exit import _CommittedTerminalFailure
     from subagents.cc_runtime_helpers import _default_broadcast
 
+    timeout: float | None = _CLOSE_LIVE_TIMEOUT_S
+    while live.admitted_tool_tasks:
+        ended, _ = await asyncio.wait(tuple(live.admitted_tool_tasks), timeout=timeout)
+        if not ended:
+            timeout = None  # said once
+            log.error(
+                "cc_runtime: %s exited with a tool still running; turn %s settles when the tool ends",
+                child_thread_id, identity.turn_id,
+            )
     settlement = None
     try:
         async with _LIVE.lock(child_thread_id):
-            if _LIVE.get(child_thread_id) is not live or live.corsia_turn != identity:
+            if (_LIVE.get(child_thread_id) is not live or live.corsia_turn != identity
+                    or live.pending_process_exit is None):  # a Stop or a close settled it first
                 return
             finalized, settlement = await _close_and_finalize(
                 child_thread_id, live, _default_broadcast,
@@ -126,6 +167,18 @@ async def finish_tool_failure(
         raise failure.publication_error
     if settlement is not None:
         await drive_turn_settlement(settlement)
+
+
+def settle_exit_after_tools(
+    child_thread_id: str, live: _Live, identity: TurnIdentity | None,
+) -> None:
+    """Hand a remembered exit to a retained driver: a Stop joins the exit callback, so it cannot wait."""
+    pending = live.pending_process_exit
+    if identity is None or pending is None or pending.identity != identity:
+        return
+    from subagents.cc_stream_control import retain_terminal_driver
+
+    retain_terminal_driver(live.session, finish_tool_failure(child_thread_id, live, identity))
 
 
 async def halt_exact_live_before_transition(

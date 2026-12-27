@@ -296,4 +296,7 @@ it('marks a file gone outside CORSIA and keeps it in view when other failures fo
 	expect(lines[0].textContent).toBe(gone);
 	expect(lines.map(line => line.classList.contains('gone'))).toEqual([true, false, false]);
 	expect(lines[2].textContent).toBe('+1 more');
+	// Each line reads apart from the next.
+	const text = lines[0].closest('.live-block')!.textContent!.replace(/\s+/g, ' ');
+	expect(text).toContain(`${gone} ${lines[1].textContent} +1 more`);
 });

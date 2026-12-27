@@ -1,7 +1,8 @@
 """Durable site records for saved-login fill grants, and the agent fence while a site is cleared.
 
 A record is one site in ``<profile>.grant-sites.json``, with the origins on its domain seen while it was
-recorded; never a cookie, value or login. Each recorded (profile, domain) is in one ``SiteState``:
+recorded; never a cookie, value or login. The storage keys of its frames go in a file beside it
+(``browser_grant_frames``), written only from here. Each recorded (profile, domain) is in one ``SiteState``:
 
 | State   | Entered by | Left by | On failure |
 |---------|------------|---------|------------|
@@ -29,10 +30,11 @@ import enum
 import json
 import logging
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from host_access import browser_grant_frames as frame_file
 from host_access.browser_domain import url_domain
 
 log = logging.getLogger(__name__)
@@ -51,9 +53,14 @@ _states: dict[Key, SiteState] = {}
 _grants: dict[Key, int] = {}  # active grants on the site in this process
 _generation: dict[Key, int] = {}  # changes with each end, and with an origin recorded while PENDING
 _fences: dict[Key, int] = {}  # ends whose clear has not released the fence
+# Sites recorded in this process whose watch has run since and knows of nothing it missed. After a restart none is:
+# the browser may have run on.
+_watched: set[Key] = set()
+_listeners: dict[str, list[Callable[[frozenset[str]], None]]] = {}  # by profile; told its recorded domains
 
 
-def _site(site: str) -> str:
+def site_origin(site: str) -> str:
+    """An http address reduced to its scheme, host and port; ValueError for any other."""
     parts = urlsplit(site)
     if parts.scheme not in ("http", "https") or not parts.hostname or not url_domain(site):
         raise ValueError("invalid site")
@@ -64,7 +71,7 @@ def _site(site: str) -> str:
 
 
 def _key(profile: str, site: str) -> tuple[str, Key]:
-    site = _site(site)
+    site = site_origin(site)
     domain = url_domain(site)
     assert domain is not None
     return site, (profile, domain)
@@ -84,7 +91,7 @@ def _data(profile: str) -> tuple[list[str], list[str]]:
     sites, origins = data.get("sites"), data.get("origins", [])
     if not isinstance(sites, list) or not isinstance(origins, list):
         raise ValueError("invalid browser site journal")
-    if any(not isinstance(item, str) or _site(item) != item for item in [*sites, *origins]):
+    if any(not isinstance(item, str) or site_origin(item) != item for item in [*sites, *origins]):
         raise ValueError("invalid browser site journal")
     if any(url_domain(origin) not in {url_domain(site) for site in sites} for origin in origins):
         raise ValueError("invalid browser site journal")
@@ -119,7 +126,7 @@ def _state(key: Key) -> SiteState:
 
 
 def observe(profile: str, url: object) -> None:
-    """Record a new matching origin without interrupting the navigation on failure."""
+    """Record a new matching origin. A failure doesn't interrupt the navigation; the site then counts as partly watched."""
     from host_access.browser_site_clear import _origin
     if not isinstance(url, str):
         return
@@ -135,6 +142,7 @@ def observe(profile: str, url: object) -> None:
             if _state((profile, domain)) is SiteState.PENDING:
                 _generation[(profile, domain)] = _generation.get((profile, domain), 0) + 1
     except Exception as exc:
+        frame_missed(profile, domain)
         log.warning("could not record origin for %s (%s)", domain, type(exc).__name__)
 
 
@@ -155,12 +163,98 @@ def origins(profile: str, domain: str) -> list[str]:
         return [origin for origin in _data(profile)[1] if url_domain(origin) == domain]
 
 
+def _frame_keys(profile: str) -> frame_file.Keys:
+    """The profile's frame keys. A file that can't be read stops nothing: its sites no longer count as fully watched."""
+    try:
+        return frame_file.load(profile)
+    except (OSError, ValueError) as exc:
+        log.warning("browser frame record could not be read (%s)", type(exc).__name__)
+        _watched.difference_update({key for key in _watched if key[0] == profile})
+        return {}
+
+
+def _drop_frame_keys(profile: str, domain: str) -> None:
+    keys = _frame_keys(profile)
+    keys.pop(domain, None)
+    frame_file.save(profile, keys)
+
+
+def observe_frames(profile: str, seen: Iterable[str]) -> None:
+    """Record the storage keys of frames on recorded sites, in one write; any other site's are dropped."""
+    named = {key: domain for key in seen if (domain := frame_file.key_domain(key))}
+    try:
+        with _records_lock:
+            recorded, keys = _domains(_read(profile)), _frame_keys(profile)
+            known = {key for rows in keys.values() for key in rows}
+            new = [key for key, domain in named.items() if domain in recorded and key not in known]
+            if not new:
+                return
+            for key in new:
+                keys.setdefault(named[key], []).append(key)
+            frame_file.save(profile, keys)
+            for domain in {named[key] for key in new}:
+                if _state((profile, domain)) is SiteState.PENDING:
+                    _generation[(profile, domain)] = _generation.get((profile, domain), 0) + 1
+    except Exception as exc:
+        for domain in set(named.values()):
+            frame_missed(profile, domain)
+            log.warning("could not record a frame for %s (%s)", domain, type(exc).__name__)
+
+
+def frame_missed(profile: str, domain: str) -> None:
+    """Note that a frame of a recorded site may have gone unseen, so its clear says so."""
+    with _records_lock:
+        _watched.discard((profile, domain))
+
+
+def frames(profile: str, domain: str) -> tuple[tuple[str, ...], bool]:
+    """The storage keys recorded for the site's frames, and whether the watch ran throughout and knows of nothing it missed."""
+    with _records_lock:
+        keys = tuple(_frame_keys(profile).get(domain, ()))
+        return keys, (profile, domain) in _watched
+
+
+def _domains(sites: Iterable[str]) -> frozenset[str]:
+    return frozenset(domain for site in sites if (domain := url_domain(site)))
+
+
+def listen(profile: str, listener: Callable[[frozenset[str]], None]) -> None:
+    """Tell ``listener`` the profile's recorded domains, now and after each ``arm`` and each site cleared.
+
+    ``end`` tells it nothing, also for a site it is the first to record: the clear it leads to reads what is open.
+    It is called under the records lock, on whichever thread made the change, so it must only pass the domains on.
+    """
+    with _records_lock:
+        domains = _domains(_read(profile))
+        _listeners.setdefault(profile, []).append(listener)
+        listener(domains)
+
+
+def unlisten(profile: str, listener: Callable[[frozenset[str]], None]) -> None:
+    with _records_lock:
+        listeners = [item for item in _listeners.pop(profile, []) if item != listener]
+        if listeners:
+            _listeners[profile] = listeners
+
+
+def _tell(profile: str, sites: Iterable[str]) -> None:
+    for listener in _listeners.get(profile, ()):
+        listener(_domains(sites))
+
+
 def arm(profile: str, site: str) -> None:
     """Write the record before a grant becomes active: ARMED, or still PENDING if a clear is owed."""
     site, key = _key(profile, site)
     with _records_lock:
         sites = _read(profile)
         _write(profile, [*sites, site])
+        if key[1] not in _domains(sites):
+            try:
+                _drop_frame_keys(profile, key[1])  # any an earlier record left
+                _watched.add(key)
+            except Exception as exc:  # The site doesn't count as fully watched; the approval goes on.
+                log.warning("could not start the frame record for %s (%s)", key[1], type(exc).__name__)
+        _tell(profile, [*sites, site])
         if not _grants.get(key, 0) and any(url_domain(old) == key[1] for old in sites):
             _states[key] = SiteState.PENDING  # left by an earlier process or an unfinished clear
         _states.setdefault(key, SiteState.ARMED)
@@ -248,10 +342,14 @@ def complete(profile: str, domain: str, generation: int) -> bool:
     with _records_lock:
         if _generation.get(key, 0) != generation:
             return False
-        if _grants.get(key, 0):
+        if _grants.get(key, 0):  # Its frames' keys stay: one may have saved again under the same key since the deletes.
             _states[key] = SiteState.ARMED
             return True
-        _write(profile, [site for site in _read(profile) if url_domain(site) != domain])
+        _drop_frame_keys(profile, domain)
+        sites = [site for site in _read(profile) if url_domain(site) != domain]
+        _write(profile, sites)
+        _watched.discard(key)
         _states.pop(key, None)
         _grants.pop(key, None)
+        _tell(profile, sites)
         return True

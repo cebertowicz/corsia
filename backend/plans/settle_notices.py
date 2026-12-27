@@ -1,4 +1,4 @@
-"""Who hears about a settle run that brought no verdict.
+"""Who hears about a settle run that settled nothing: no verdict, or one on work that has moved on.
 
 ``plans.review_settle_script`` records the outcome; this decides who can act on it and how
 often they hear it. A step's own cause stays its author's, with the two ways on and no
@@ -15,6 +15,14 @@ from __future__ import annotations
 import json
 
 import plans.service as service
+
+#: The author's sentence when the work changed after its review read it: no failure, one way on.
+MOVED_ON_LINE = (
+    "[CORSIA plan] The review of {title} was sent back, not failed: the work changed after the reviewer "
+    "read it, so its verdict does not count. When the current version is ready for review, restart the "
+    "review with delegate_send(thread_id={reviewer}, plan_node_id={revision_id}, "
+    "version=<commit or revision>, message=what changed since the version it read)."
+)
 
 
 def report_no_result(
@@ -52,6 +60,41 @@ def report_no_result(
         about=attempt_id,
         delegated_step_id=node_id,
         delegated_worker=_attempt_reviewer(connection, node_id=node_id, attempt_id=attempt_id),
+    )
+
+
+def report_moved_on(
+    connection, *, node_id: str, revision_id: str, attempt_id: str, reviewer: str | None,
+) -> None:
+    """Tell the author their review was sent back because the work changed after it was read.
+
+    The wake names the revision, which waits not started: nothing selects it, so this is the
+    only word the author gets that the review is theirs to restart. It stays worth a Turn
+    while that revision is open, and carries the attempt in its identity like a no-result.
+    """
+    from plans import plan_wake
+
+    node = service._node_row(connection, node_id)
+    plan = service._plan_row(connection, node["plan_id"])
+    if plan["owner_kind"] != "thread":
+        return
+    plan_id, author = str(plan["id"]), str(plan["owner_id"])
+    plan_wake.append(
+        connection,
+        recipient=author,
+        kind=plan_wake.REVIEW_MOVED_ON,
+        subject_id=node_id,
+        revision=int(node["revision"]),
+        plan_id=plan_id,
+        content=plan_wake.with_next(
+            connection, plan_id, author,
+            MOVED_ON_LINE.format(
+                title=str(node["title"]), reviewer=reviewer, revision_id=revision_id,
+            ),
+            review={"reviewer": reviewer, "revision_id": revision_id},
+        ),
+        about=attempt_id,
+        open_node_id=revision_id,
     )
 
 

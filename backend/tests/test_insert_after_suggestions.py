@@ -8,7 +8,6 @@ from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import applied_text, suggestion_span
 from doceditor.comment_batch_actions import _batch_text, _reread_open
 from doceditor.comment_validation import validate_create
-from infra.migration_149_to_150_doc_insert_after import migrate_149_to_150
 
 
 def row(identifier, text, created):
@@ -116,12 +115,3 @@ def test_lost_anchor_is_not_mistaken_for_an_applied_insertion():
     suggestion = row("one", " one", "1")
     assert not _applied(suggestion, " one\n")
     assert _named(suggestion) == "“one” (one)"
-
-
-def test_migration_adds_default_for_existing_rows():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE doc_comments (id TEXT PRIMARY KEY)")
-    db.execute("INSERT INTO doc_comments VALUES ('old')")
-    migrate_149_to_150(db)
-    migrate_149_to_150(db)
-    assert db.execute("SELECT insert_after FROM doc_comments").fetchone() == (0,)

@@ -1,4 +1,5 @@
 """Canonical validated document load shared by HTTP and live WebSocket opens."""
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from registry.identity_bridge import written_row
 
 #: Typed ``detail.code`` of the 415 a text open answers for an image file.
 IMAGE_FILE_CODE = "image_file"
+log = logging.getLogger(__name__)
 
 
 def _live_open_setup(p: Path, project_id: str | None, thread_id: str | None, db) -> None:
@@ -51,6 +53,12 @@ def _live_open_setup(p: Path, project_id: str | None, thread_id: str | None, db)
         raise OpenRefused("setup_failed", f"Document setup failed; open it again to retry ({error})") from error
 
 
+def missing_file(exc: Exception) -> HTTPException:
+    """The 404 for a path that doesn't resolve. The system's reason names a local path, so only the log keeps it."""
+    log.warning("No such file: %s", exc)
+    return HTTPException(404, "No such file")
+
+
 def checked_read_path(path: str, project_id: str | None, db) -> tuple[Path, list[Path]]:
     """The read-scope gate (``checked_read``) for one project's roots, answered over HTTP.
 
@@ -61,7 +69,7 @@ def checked_read_path(path: str, project_id: str | None, db) -> tuple[Path, list
         return checked_read(path, bases, db=db), bases
     except ReadRefused as exc:
         if exc.reason == "missing":
-            raise HTTPException(404, f"No such file: {exc}") from exc
+            raise missing_file(exc) from exc
         detail = "Path is outside this scope's roots" if exc.reason == "outside" else "Not a file"
         raise HTTPException(400, detail) from exc
 

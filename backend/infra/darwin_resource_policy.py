@@ -1,21 +1,24 @@
-"""The macOS I/O and QoS policy the startup probe reads, and the probe itself.
+"""Read macOS resource policies and temporarily lower the calling thread's disk priority.
 
-Nothing here changes a policy: the probe reports what the kernel already
-decided for this process and its startup thread. Every constant is the value
-macOS defines, cited to the SDK header that defines it, so a number in the log
-line can be checked against the header instead of trusted.
+Policy values come from the SDK headers named below.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import ctypes
+from functools import cache
 import sys
+
+from loguru import logger
 
 from infra.thread_cpu import KERN_RETURN_T, KERN_SUCCESS, MACH_MSG_TYPE_NUMBER_T, MACH_PORT_T
 
 _IOPOL_TYPE_DISK = 0  # <sys/resource.h> IOPOL_TYPE_DISK: the disk I/O policy
 _IOPOL_SCOPE_PROCESS = 0  # <sys/resource.h> IOPOL_SCOPE_PROCESS: this process
 _IOPOL_SCOPE_THREAD = 1  # <sys/resource.h> IOPOL_SCOPE_THREAD: the calling thread
+_IOPOL_THROTTLE = 3  # <sys/resource.h> IOPOL_THROTTLE: background disk I/O
 # <sys/resource.h> IOPOL_DEFAULT to IOPOL_STANDARD, in that order.
 _IO_POLICY_NAMES = {0: "DEFAULT", 1: "IMPORTANT", 2: "PASSIVE", 3: "THROTTLE", 4: "UTILITY", 5: "STANDARD"}
 
@@ -40,16 +43,59 @@ _TASK_ROLE_NAMES = {
 _INTEGER_T_MASK = 0xFFFFFFFF  # <mach/vm_types.h>: integer_t is a signed 32-bit int, printed unsigned
 
 
+def _disk_policy_reader(libc: ctypes.CDLL):
+    # int getiopolicy_np(int type, int scope), <sys/resource.h>.
+    get_io = libc.getiopolicy_np
+    get_io.argtypes = [ctypes.c_int, ctypes.c_int]
+    get_io.restype = ctypes.c_int
+    return get_io
+
+
+@cache
+def _thread_disk_policy_libc() -> ctypes.CDLL:
+    libc = ctypes.CDLL(None, use_errno=True)
+    _disk_policy_reader(libc)
+    # int setiopolicy_np(int type, int scope, int policy), <sys/resource.h>.
+    libc.setiopolicy_np.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    libc.setiopolicy_np.restype = ctypes.c_int
+    return libc
+
+
+@contextmanager
+def background_disk_io() -> Iterator[None]:
+    """Throttle file work on this thread and restore its prior disk policy before returning."""
+    if sys.platform != "darwin":
+        yield
+        return
+
+    changed = False
+    try:
+        libc = _thread_disk_policy_libc()
+        previous = libc.getiopolicy_np(_IOPOL_TYPE_DISK, _IOPOL_SCOPE_THREAD)
+        if previous < 0:
+            raise OSError(ctypes.get_errno(), "getiopolicy_np failed")
+        if previous != _IOPOL_THROTTLE:
+            if libc.setiopolicy_np(_IOPOL_TYPE_DISK, _IOPOL_SCOPE_THREAD, _IOPOL_THROTTLE) != 0:
+                raise OSError(ctypes.get_errno(), "setiopolicy_np failed")
+            changed = True
+    except (AttributeError, OSError) as error:
+        logger.warning("background disk priority unavailable: {}", type(error).__name__)
+
+    try:
+        yield
+    finally:
+        if changed and libc.setiopolicy_np(_IOPOL_TYPE_DISK, _IOPOL_SCOPE_THREAD, previous) != 0:
+            # The cleanup worker must stop before opening another write transaction.
+            raise SystemExit("file cleanup worker could not restore disk priority")
+
+
 def log_darwin_resource_policy(logger) -> None:
     """Observe the process and startup thread without changing their policies."""
     if sys.platform != "darwin":
         return
     try:
         libc = ctypes.CDLL(None, use_errno=True)
-        get_io = libc.getiopolicy_np
-        # int getiopolicy_np(int type, int scope), <sys/resource.h>.
-        get_io.argtypes = [ctypes.c_int, ctypes.c_int]
-        get_io.restype = ctypes.c_int
+        get_io = _disk_policy_reader(libc)
         policies = []
         for scope in (_IOPOL_SCOPE_PROCESS, _IOPOL_SCOPE_THREAD):
             value = get_io(_IOPOL_TYPE_DISK, scope)

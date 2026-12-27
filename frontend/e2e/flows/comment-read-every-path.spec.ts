@@ -366,7 +366,6 @@ test('document margin 1440: a suggestion opened by a press on its struck-out tex
 });
 
 // ---------------------------------------------------------------- reading view: a reply that arrives while a card is open
-const READ_ONLY_DOC = ['# Notes', '', 'Intro paragraph above the tables.', '', 'More text below it.', ''].join('\n');
 test('reading view 1440: a reply that arrives while a pressed card is open is read when Escape closes it', async ({ page, request }, info) => {
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
@@ -377,14 +376,15 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	const ownerId = await createThread(request, ownerTitle);
 	const reviewerId = await createThread(request, `read-every-path-reviewer-${stamp}`);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
-	// A file under the workspace's context folder is one the files API reports as not writable: it opens in reading view.
-	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, 'context', `read-every-path-${stamp}.md`);
-	fs.mkdirSync(path.dirname(docPath), { recursive: true });
-	fs.writeFileSync(docPath, READ_ONLY_DOC);
+	// Only the generated System projection under .corsia/context is read-only (#3615). Seed on a projection file the disposable workspace already generated — read it, never write it.
+	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, '.corsia', 'context', '10-HOW-TO-WORK.md');
+	expect(fs.existsSync(docPath), 'the disposable workspace has the generated projection').toBeTruthy();
+	const READ_ONLY_DOC = fs.readFileSync(docPath, 'utf8');
+	const quote = READ_ONLY_DOC.split('\n').find((line) => line.trim().length > 40)!;
 	const registered = await request.post('/api/files/register', { params, data: { path: docPath, thread_id: ownerId } });
 	expect(registered.ok(), await registered.text()).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
-	const created = await request.post('/api/delegation/docs/comments', { params, data: { artifact_id: artifactId, quote: 'Intro paragraph above the tables.', body: 'A note on the prose.', as_session_id: reviewerId } });
+	const created = await request.post('/api/delegation/docs/comments', { params, data: { artifact_id: artifactId, quote, body: 'A note on the prose.', as_session_id: reviewerId } });
 	expect(created.ok(), await created.text()).toBeTruthy();
 	const id = ((await created.json()).comment ?? {}).id as string;
 	// An agent's comment is unread for the person once it answers them: they reply, then the agent does.
@@ -399,7 +399,7 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	}, { ownerId, docPath, artifactId });
 	await openAppPastLanding(page);
 	await chooseThread(page, ownerTitle);
-	await expect(page.locator('.cm-content')).toContainText('Intro paragraph', { timeout: 20_000 });
+	await expect(page.locator('.cm-content')).toContainText(quote.slice(0, 40), { timeout: 20_000 });
 	await expect(page.locator('.cm-content')).toHaveAttribute('aria-readonly', 'true');
 	await widen(page, { artifactId, ids: [id] } as never);
 	expect(await threadUnread(request, artifactId, id), 'setup: the new comment is unread').toBe(true);
@@ -722,7 +722,8 @@ for (const width of [1440, 393] as const) {
 		const sidebarRow = page.locator('aside.sidebar').getByRole('listitem').filter({ hasText: title });
 		const plan = page.getByRole('list', { name: 'Plan steps' });
 		const taskRow = plan.getByRole('listitem').filter({ hasText: 'Launch plan.md' }).filter({ has: page.locator('.count-text') }).first();
-		const bar = page.locator('.review-bar');
+		// While Details is closed, the count of what waits behind it lives in the Details button's label.
+		const bar = page.getByRole('button', { name: /^Document details · / });
 		const unreadPill = page.getByRole('button', { name: /\d+ comments?, \d+ unread/ }).first();
 
 		// Every count shows it: the workspace (the phone's menu toggle) or the chat's row, the plan's task row, and the document.
@@ -746,7 +747,7 @@ for (const width of [1440, 393] as const) {
 		await taskRow.getByRole('button').first().click();
 		if (narrow) await page.getByRole('button', { name: 'Done', exact: true }).click();
 		await expect(page.locator('.cm-content')).toContainText('Launch plan details');
-		await expect(bar).toContainText('1 comment to review');
+		await expect(bar, 'the Details button names the comment waiting to review').toHaveAttribute('aria-label', 'Document details · 1 comment to review');
 		await expect(unreadPill).toBeVisible();
 		await page.waitForTimeout(SEEN_FOR_MS);
 		expect(await unread(), 'opening the document from its task reads nothing').toBe(true);
@@ -762,8 +763,8 @@ for (const width of [1440, 393] as const) {
 			await expect(page.getByRole('dialog')).toHaveCount(0);
 		} else await page.keyboard.press('Escape');
 
-		// Every count lets it go together.
-		await expect(bar).toHaveCount(0);
+		// Every count lets it go together: the Details button keeps its name but drops the count clause, and the unread pill is gone.
+		await expect(page.getByRole('button', { name: 'Document details', exact: true })).toBeVisible();
 		await expect(unreadPill).toHaveCount(0);
 		if (!(await card.isVisible())) await page.getByRole('button', { name: /^1 comment\b/ }).first().click();
 		await expect(card).toBeVisible();

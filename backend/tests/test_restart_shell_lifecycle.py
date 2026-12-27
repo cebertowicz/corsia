@@ -147,7 +147,6 @@ ok() { :; }
 BACKEND_PORT=9999
 CORSIA_TOKEN=fixture-token
 source scripts/corsia.d/runtime.sh
-acquire_restart_operation() { return 0; }
 runtime_epoch_seconds() {
     now=$(cat "$CLOCK")
     now=$((now + 1))

@@ -17,8 +17,8 @@ class Answer:
     declined: bool = False
     # The password fields the person finished (a done answer only); they stay theirs until seen hidden (R14).
     nodes: frozenset[int] = frozenset()
-    # A password step ended on this visit (done, declined, or its field hidden: R3, R4, R6), so what the person
-    # typed may still be on the page. Kept for the visit even once the field is gone: a show-password control can
+    # A password step ended on this visit (done, declined, the page left, or its field hidden: R3-R6), so what the
+    # person typed may still be on the page. Kept for the visit even once the field is gone: a show-password control can
     # swap it for a text input holding what they typed (browser_control).
     finished: bool = False
 
@@ -80,12 +80,17 @@ def decide(state: StepState, event: Event) -> Decision:
     probe's shown fields (browser_shown), never its box-visible ones: a field the person can't see opens no step
     and ends one. No writes, clock, task scheduling or plan reads."""
     decision = _decide_rules(state, event)
-    if event.ready_login is not None and decision.open_kind == "password":
+    if event.ready_login is not None and asks_for_sign_in(decision):
         # An approved saved login the agent may fill: the page stays the agent's, and the refusal names the fill.
         decision = replace(decision, open_kind=None, refusal="password_saved_login", ready_login=event.ready_login)
     if (result := event.result) is not None and not result.shown_nodes:
         decision = replace(decision, forget_done=result.visit)
     return decision
+
+
+def asks_for_sign_in(decision: Decision) -> bool:
+    """Whether the refusal sends the agent to the person for a password: by the step it opens, or a tab list's own words."""
+    return decision.open_kind == "password" or decision.refusal == "password_no_step"
 
 
 def _decide_rules(state: StepState, event: Event) -> Decision:
@@ -111,11 +116,9 @@ def _decide_rules(state: StepState, event: Event) -> Decision:
         if end is not None:
             assert rule is not None
             done_nodes = step.nodes if end == "done" and isinstance(step, PasswordStep) else frozenset()
-            # A password step that ends on its own visit (done, declined, or its field hidden) leaves what the
-            # person typed on that page; R5 means the visit changed, so it is gone with it.
-            finished = (isinstance(step, PasswordStep) and rule != "R5"
-                        or state.answers.get((_kind(step), step.visit), Answer(0)).finished)
-            answer = Answer(step.occurrence, end == "declined", done_nodes, finished)
+            # However a password step ends, the page it was on stays restricted. A changed visit (R5) is no exception:
+            # the same document can be shown again later under the same visit.
+            answer = Answer(step.occurrence, end == "declined", done_nodes, finished=isinstance(step, PasswordStep))
             answers = dict(state.answers)
             answers[(_kind(step), step.visit)] = answer
             following = _decide_rules(StepState(answers=answers, session=state.session), event)

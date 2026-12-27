@@ -69,14 +69,6 @@ def _load_script(run_name: str = "seed_worktree_db_test"):
     return module.__dict__
 
 
-class _EPERMPath(type(Path())):
-    """A Path whose ``exists()`` raises PermissionError, simulating a sandbox
-    denying even a stat of the real home directory."""
-
-    def exists(self, *args, **kwargs):
-        raise PermissionError(1, "Operation not permitted", str(self))
-
-
 # --- Zero production-state dependency ---------------------------------------
 
 
@@ -112,7 +104,7 @@ def test_seed_worktree_db_runs_with_no_home_bootstrap_at_all(tmp_path, monkeypat
 
 
 def test_seed_worktree_db_refuses_sandboxed_denial_without_confirmation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, denied_bootstrap
 ):
     """A sandbox-denied bootstrap stat (the exact #852 PermissionError) must
     not be silently treated as safe — it must fail loud without an explicit
@@ -132,18 +124,14 @@ def test_seed_worktree_db_refuses_sandboxed_denial_without_confirmation(
     )
 
     script = _load_script()
-    # runpy returns a plain dict of module globals — mutate the entry
-    # directly to simulate the sandbox denying even a stat of the real path.
-    script["_HOME_BOOTSTRAP_PATH"] = _EPERMPath(
-        str(tmp_path / "nonexistent-home" / ".corsia" / "config.json")
-    )
+    script["_HOME_BOOTSTRAP_PATH"] = denied_bootstrap
 
     with pytest.raises(SystemExit, match="cannot verify"):
         script["main"]()
 
 
 def test_seed_worktree_db_proceeds_on_sandboxed_denial_with_confirmation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, denied_bootstrap
 ):
     """The trusted-caller escape hatch: with an explicit confirmation, a
     sandbox-denied bootstrap stat no longer blocks seeding."""
@@ -162,9 +150,7 @@ def test_seed_worktree_db_proceeds_on_sandboxed_denial_with_confirmation(
     )
 
     script = _load_script()
-    script["_HOME_BOOTSTRAP_PATH"] = _EPERMPath(
-        str(tmp_path / "nonexistent-home" / ".corsia" / "config.json")
-    )
+    script["_HOME_BOOTSTRAP_PATH"] = denied_bootstrap
 
     script["main"]()
 
@@ -609,7 +595,7 @@ def test_seed_worktree_db_measurement_fixture_reaches_the_attention_estimate(tmp
     """The fixture gives settled weeks recorded presence, so the proxy Attention
     series serves values, and the thin week stays withheld."""
     from api.measurement import _row
-    from api.measurement_presence import first_presence_period
+    from api.measurement_presence import presence_coverage
     from api.measurement_queries import prepare_outcome_periods as _prepare_outcome_periods, query_family as _query_family
 
     db_path = _seed_with_measurement_fixture(tmp_path, monkeypatch, enabled=True)
@@ -619,11 +605,11 @@ def test_seed_worktree_db_measurement_fixture_reaches_the_attention_estimate(tmp
               "grain": _seed_grain()}
     _prepare_outcome_periods(conn, params)
     active = {r["period"]: r for r in _query_family(conn, "active", params)}
-    first_presence = first_presence_period(conn, _SEED_OWNER, params["grain"])
+    first_presence = presence_coverage(conn, _SEED_OWNER, params["grain"].zone).start_period(params["grain"])
     conn.close()
 
     rows = {period: _row("active_hours_per_outcome", period, active.get(period), False,
-                         grain=params["grain"], first_presence_period=first_presence)
+                         first_presence_period=first_presence)
             for period in ("2026-09-07", "2026-09-14", "2026-09-21")}
     assert rows["2026-09-07"]["value"] is None
     # The fixture records 60 and 120 minutes of presence, divided by that week's accepted outcomes.

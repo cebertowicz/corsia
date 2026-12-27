@@ -24,7 +24,7 @@ from doceditor.document_scope import (
 from infra import config
 from infra.auth import owns_thread
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 from infra.guidance_git import save_with_history
 from infra.guidance_targets import HistoryTarget, guidance_target, history_target
 from infra.guidance_messages import saver_author
@@ -341,7 +341,7 @@ async def save_document_text(
     ``by_agent`` saves as ``body.thread_id``, not as the user: guidance history is authored
     by that thread, and the scope-structure rules apply as they do to its file tools.
     """
-    in_process = current_internal_user() is not None  # read here: the DB pool drops context variables
+    in_process = current_internal_user() is not None  # who asked, settled before any job runs
     resolved = await run_in_db(lambda: _validate_document_write(body, user_id, moved_notice=not by_agent, in_process=in_process))
     from doceditor.live_admission import falls_back_to_plain
     from doceditor.live_runtime import get_documents
@@ -382,7 +382,7 @@ async def _save_legacy_document(
     )
     notification = result.pop("_notification")
     if notification is not None:
-        registry_service.notify_changed(notification)
+        await run_read(registry_service.notify_changed, notification)
     return result
 
 

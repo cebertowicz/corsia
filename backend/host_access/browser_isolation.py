@@ -12,7 +12,7 @@ from infra.db_async import run_in_db
 async def _close_user_model_browsers(user_id: str) -> None:
     """Prove all model-owned browser sessions are closed before prompting."""
 
-    def session_ids() -> tuple[str, ...]:
+    def thread_ids() -> tuple[str, ...]:
         from infra.database import get_db
 
         db = get_db()
@@ -27,7 +27,7 @@ async def _close_user_model_browsers(user_id: str) -> None:
 
     from host_access.processes import PROCESS_OWNER
 
-    owned = await run_in_db(session_ids)
+    owned = await run_in_db(thread_ids)
     results = await asyncio.gather(
         *(PROCESS_OWNER.close_browser(thread_id) for thread_id in owned),
         return_exceptions=True,

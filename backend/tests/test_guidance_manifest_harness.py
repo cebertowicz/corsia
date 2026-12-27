@@ -500,6 +500,8 @@ async def test_codex_checkpoint_at_first_boundary_rebinds_turn_to_cold_start(
         codex_turn_transitions,
         harness_checkpoint_resume,
     )
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
     from subagents.codex_destination import build_prepared_codex_destination
 
     model = HARNESS_MODELS["codex"]
@@ -521,7 +523,7 @@ async def test_codex_checkpoint_at_first_boundary_rebinds_turn_to_cold_start(
         expected_reported_model=None,
     )
     identity = TurnIdentity("boundary-2", 1)
-    live = codex_runtime._LiveCodex(
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="provider-old", session=SimpleNamespace(binary="codex"),
         parent_thread_id=None, name="old", model="next",
         catalog_model_id=selected, corsia_turn=identity,
@@ -561,7 +563,7 @@ async def test_codex_checkpoint_at_first_boundary_rebinds_turn_to_cold_start(
     monkeypatch.setattr(
         codex_turn_transitions, "_require_provider_fit", lambda *_args: None)
     monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fenced)
-    monkeypatch.setattr(codex_runtime, "_spawn_app_server_turn", cold_start)
+    monkeypatch.setattr(codex_turn_spawn, "_spawn_app_server_turn", cold_start)
     monkeypatch.setattr(
         "llm.resolution.resolve_thread_target", lambda *_a, **_k: target)
     try:

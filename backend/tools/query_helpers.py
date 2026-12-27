@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from array import array
+from collections.abc import Iterator
+from heapq import merge
+from itertools import islice
+
 # Re-exported for the query tools that already import it from here. The
 # definition lives with the index definitions in infra so that memory/ can
 # use it without importing back up into the tool layer.
@@ -67,6 +73,57 @@ def _history_filters(db, reader, fence, thread_id, sender):
     return filters, params
 
 
+# Ranked matches whose rows one read opens. A database read keeps the write log from being
+# reused until it ends, so a search that reads many rows does it as many short reads: at the
+# stored average of 4 KB a message this is under 1 MB each. It bounds a read, never the search.
+_MATCHES_PER_READ = 200
+
+# Matches one sort call puts in stored order. Every other thread can have to wait for a sort to
+# end: for the interpreter lock where Python has one, and for a garbage collection where it has
+# none. So a long stretch is sorted in runs of this many, a few milliseconds each, and the runs are
+# merged as they are read. It bounds a pause, never the search.
+_MATCHES_PER_SORT = 10_000
+
+
+def _ranked_matches(db, fts_query: str, thread_id: str | None) -> tuple[array, array]:
+    """Every match's message rowid and score, best first, from the indexes alone.
+
+    A common word matches a large share of all messages, so no message row is read here: the
+    two arrays hold 16 bytes a match. ``+r`` keeps the thread filter out of the text index,
+    which would otherwise be searched once for every message of the thread.
+    """
+    in_thread = "WHERE +r IN (SELECT rowid FROM messages WHERE thread_id = ?) " if thread_id else ""
+    rowids, scores = array("q"), array("d")
+    for rowid, score in db.execute(
+        "SELECT r, coalesce(message_score, score) FROM ("
+        "SELECT r, min(src) AS src, min(score) AS score, "
+        "min(CASE WHEN src = 0 THEN score END) AS message_score FROM ("
+        "SELECT rowid AS r, 0 AS src, bm25(messages_fts) AS score FROM messages_fts "
+        "WHERE messages_fts MATCH ? "
+        "UNION ALL SELECT cm.rowid, 1, bm25(comment_fts) FROM comment_fts "
+        "JOIN chat_comments cc ON cc.rowid = comment_fts.rowid "
+        "JOIN messages cm ON cm.id = cc.user_message_id WHERE comment_fts MATCH ?"
+        f") {in_thread}GROUP BY r"
+        ") ORDER BY src, coalesce(message_score, score)",
+        (fts_query, fts_query, *([thread_id] if thread_id else [])),
+    ):
+        rowids.append(rowid)
+        scores.append(score)
+    return rowids, scores
+
+
+def _in_stored_order(rowids: array, start: int, end: int) -> Iterator[list[int]]:
+    """The ranks from start to end in the order their rows are stored, one read's worth at a time."""
+    stored = rowids.__getitem__
+    runs = [
+        array("q", sorted(range(at, min(at + _MATCHES_PER_SORT, end)), key=stored))
+        for at in range(start, end, _MATCHES_PER_SORT)
+    ]
+    ordered = merge(*runs, key=stored)
+    while ranks := list(islice(ordered, _MATCHES_PER_READ)):
+        yield ranks
+
+
 def search_messages_fts(
     db,
     query: str,
@@ -87,32 +144,19 @@ def search_messages_fts(
     Message hits come first, in their own bm25 order; a message found both ways ranks by,
     and shows, its message score; inputs found only by a comment follow, by their comment
     score. The two indexes' scores don't compare, so a row shows the one that ordered it.
+
+    Matches are ranked from the indexes, then their rows are read best first, a few at a
+    time, until ``limit`` of them pass the filters.
     """
     sender_expression = _sender_expression()
     fts_query = fts5_escape(query)
     filters, filter_params = _history_filters(db, reader, fence, thread_id, sender)
-    params = [fts_query, fts_query, *filter_params, limit]
     fields = ("m.rowid, m.id, m.content, m.role" if identities_only else
               "m.id, m.thread_id, m.role, m.content, m.metadata, m.created_at, t.title, "
               f"{sender_expression} AS sender")
 
     try:
-        sql = (
-            f"SELECT {fields}, coalesce(h.message_score, h.score) as bm25_score "
-            "FROM (SELECT r, min(src) AS src, min(score) AS score, "
-            "min(CASE WHEN src = 0 THEN score END) AS message_score FROM ("
-            "SELECT rowid AS r, 0 AS src, bm25(messages_fts) AS score FROM messages_fts "
-            "WHERE messages_fts MATCH ? "
-            "UNION ALL SELECT cm.rowid, 1, bm25(comment_fts) FROM comment_fts "
-            "JOIN chat_comments cc ON cc.rowid = comment_fts.rowid "
-            "JOIN messages cm ON cm.id = cc.user_message_id WHERE comment_fts MATCH ?"
-            ") GROUP BY r) h "
-            "JOIN messages m ON m.rowid = h.r "
-            "JOIN threads t ON t.id = m.thread_id "
-            f"WHERE 1{filters} "
-            "ORDER BY h.src, coalesce(h.message_score, h.score) LIMIT ?"
-        )
-        return db.execute(sql, params).fetchall()
+        rowids, scores = _ranked_matches(db, fts_query, thread_id)
     except Exception:
         like_params = [f"%{query}%", f"%{query}%", *filter_params, limit]
         sql = (
@@ -123,6 +167,28 @@ def search_messages_fts(
             "ORDER BY m.created_at DESC LIMIT ?"
         )
         return db.execute(sql, like_params).fetchall()
+
+    # Each stretch of ranks is as long as all before it, and its rows are opened in stored order:
+    # when the filters pass almost nothing, the search nears one ordered pass over the messages
+    # instead of a scattered look-up for every match.
+    found: list = []
+    start = 0
+    while start < len(rowids) and len(found) < limit:
+        end = min(max(2 * start, _MATCHES_PER_READ), len(rowids))
+        best: list = []
+        for ranks in _in_stored_order(rowids, start, end):
+            rows = db.execute(
+                f"SELECT {fields}, json_extract(hit.value, '$[1]') AS bm25_score, "
+                "json_extract(hit.value, '$[2]') AS match_rank FROM json_each(?) AS hit "
+                "CROSS JOIN messages m ON m.rowid = json_extract(hit.value, '$[0]') "
+                "JOIN threads t ON t.id = m.thread_id "
+                f"WHERE 1{filters}",
+                (json.dumps([(rowids[rank], scores[rank], rank) for rank in ranks]), *filter_params),
+            ).fetchall()
+            best = sorted([*best, *rows], key=lambda row: row["match_rank"])[:limit - len(found)]
+        found += best
+        start = end
+    return found
 
 
 def history_match_digest(message_id: str, content: str | None, role: str | None) -> str:
@@ -145,8 +211,6 @@ def hydrate_history_matches(db, matches, reader, thread_id=None, sender=None, fe
     if not matches:
         return []
     filters, params = _history_filters(db, reader, fence, thread_id, sender)
-    import json
-
     rowids = [match[0] for match in matches]
     rows = db.execute(
         "SELECT m.rowid AS search_rowid, m.id, m.thread_id, m.role, m.content, "

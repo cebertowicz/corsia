@@ -86,6 +86,31 @@ async def test_response_pipe_failure_during_intentional_close_is_benign() -> Non
     await response
 
 
+async def test_session_reads_as_closing_before_its_process_has_exited() -> None:
+    session = CodexAppServerSession(binary="codex", task=None, codex_thread_id="provider-thread")
+    exited = asyncio.Event()
+
+    class _Proc:
+        returncode = None
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            await exited.wait()
+            return -9
+
+    session._proc = _Proc()
+    assert session.closing is False
+    stopping = asyncio.create_task(session.terminate())
+    await asyncio.sleep(0)
+
+    assert session.closing is True
+    assert session.returncode is None
+    exited.set()
+    await stopping
+
+
 async def test_queued_turn_start_does_not_write_after_termination_request() -> None:
     """A Stop latched while waiting for the pipe lock must win prewrite."""
     writes: list[bytes] = []

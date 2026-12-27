@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from infra.platform_paths import default_state_root
 
 
@@ -165,6 +167,39 @@ def test_backup_uses_platform_state_for_env_only_runtime(tmp_path: Path) -> None
     _write_marker_database(state_root / "corsia.db", "platform-state")
 
     assert _run_backup(home, CORSIA_WORKSPACE=str(workspace)) == "platform-state"
+
+
+def test_backup_stops_when_the_bootstrap_file_cannot_be_checked(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can search any folder")
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    corsia_dir = home / ".corsia"
+    corsia_dir.mkdir(parents=True)
+    (corsia_dir / "config.json").write_text("{}", encoding="utf-8")
+    state_root = default_state_root(env={}, platform=sys.platform, home=home)
+    _write_marker_database(state_root / "corsia.db", "platform-state")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "corsia-backup-db"
+    environment_vars = os.environ.copy()
+    environment_vars.pop("CORSIA_STATE_DIR", None)
+    environment_vars.update({"HOME": str(home), "CORSIA_WORKSPACE": str(workspace)})
+
+    corsia_dir.chmod(0o000)
+    try:
+        result = subprocess.run(
+            [str(script)],
+            env=environment_vars,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        corsia_dir.chmod(0o755)
+
+    assert result.returncode == 1
+    assert "Failed to resolve" in result.stderr
+    assert list((home / "backups" / "corsia").glob("corsia-*.db")) == []
 
 
 def _backup_with_keys(home: Path, state_root: Path, *extra: str) -> subprocess.CompletedProcess:

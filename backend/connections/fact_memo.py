@@ -14,6 +14,12 @@ and every other bound argument (keyword names sorted; lists converted to tuples)
 An unhashable argument fails loudly inside the scope; a missing or ``None`` connection
 bypasses it, so a reader that opens its own connection cannot cache a stale snapshot.
 
+A scope belongs to the thread that opened it and ends with its block. It is thread-local,
+not a context variable, on purpose: a context is copied into every task, database job and
+(on a free-threaded build) thread started inside the block, and that work outlives the
+transaction that held these facts still. Open it only in synchronous code, never across an
+``await``, where other tasks on the same thread would read it.
+
 Only facts that do not vary by thread are wrapped: project policy, project
 existence, account rows, the account an identity resolves to, whether an account's
 home can launch, and a model's vendor and catalog row. A thread's own binding, project scope, pending account
@@ -31,24 +37,30 @@ from __future__ import annotations
 
 import functools
 import inspect
+import threading
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 
-#: The open scope's answers, or None outside one.
-_answers: ContextVar[dict[tuple, Any] | None] = ContextVar("corsia_fact_reads", default=None)
+
+class _Scope(threading.local):
+    """This thread's open scope: its answers, or None outside one."""
+
+    answers: dict[tuple, Any] | None = None
+
+
+_scope = _Scope()
 
 
 @contextmanager
 def fact_reads():
-    """Answer wrapped readers from their first read until this block exits."""
-    token = _answers.set({})
+    """Answer wrapped readers from their first read, on this thread, until this block exits."""
+    outer, _scope.answers = _scope.answers, {}
     try:
         yield
     finally:
-        _answers.reset(token)
+        _scope.answers = outer
 
 
 def memoized(key: tuple, read: Callable[[], _T]) -> _T:
@@ -60,7 +72,7 @@ def memoized(key: tuple, read: Callable[[], _T]) -> _T:
     and leave the read-only facts alone; the invariant test digests every stored
     answer around a whole projection and fails on any in-scope mutation.
     """
-    scope = _answers.get()
+    scope = _scope.answers
     if scope is None:
         return read()
     if key not in scope:
@@ -107,7 +119,7 @@ def memoized_reader(reader: Callable[..., _T]) -> Callable[..., _T]:
         db = arguments.get("db")
         if db is None:
             return reader(*args, **kwargs)
-        scope = _answers.get()
+        scope = _scope.answers
         if scope is None:
             # The answer cannot be stored, so its other arguments need no key here.
             return memoized((reader.__module__, reader.__qualname__, id(db)), lambda: reader(*args, **kwargs))
@@ -133,4 +145,4 @@ def _normalise(value: Any) -> Any:
 
 def in_scope() -> bool:
     """Whether a read would be served from the scope, for the tests that bound it."""
-    return _answers.get() is not None
+    return _scope.answers is not None

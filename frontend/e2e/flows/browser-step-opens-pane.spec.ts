@@ -97,7 +97,7 @@ test('marking the sign-in step done wakes the agent and leaves the page to it', 
 		]);
 		const planRow = page.locator('.tree-row').filter({ hasText: 'Enter your password' }).first();
 		await planRow.click({ button: 'right' });
-		await page.getByRole('menuitem', { name: 'Mark done' }).click();
+		await page.getByRole('menuitem', { name: 'Done', exact: true }).click();
 		// Focus folds the woken turn's plain reply into its own work group, after the first turn's.
 		await expect(page.getByRole('button', { name: /Expand Worked/ })).toHaveCount(2, { timeout: 45_000 });
 		await revealWorked(page);

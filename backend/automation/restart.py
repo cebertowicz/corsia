@@ -70,7 +70,7 @@ async def _steer_turn(turn: dict, message: str) -> bool:
         from core.native_turn_control import request_native_restart
 
         return request_native_restart(
-            turn["thread_id"], turn["turn_id"], message,
+            turn["thread_id"], turn["turn_id"], turn["operation_id"], message,
         )
     if execution.startswith("cc_"):
         from subagents.cc_runtime import steer_restart_pending
@@ -206,7 +206,8 @@ async def begin_restart_drain(
         await run_in_db(drain.start_drain_projection, reason)
         excluded = exclude_thread_ids or set()
         turns = [
-            turn for turn in await run_in_db(_snapshot_active_turns)
+            {**turn, "operation_id": operation_id}
+            for turn in await run_in_db(_snapshot_active_turns)
             if turn["thread_id"] not in excluded
             and (
                 include_thread_ids is None

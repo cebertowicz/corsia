@@ -24,6 +24,23 @@ test.describe('@flow:settings @surface:settings settings panel opens', () => {
 		expect(summaryRequests).toEqual([]);
 	});
 
+	test('a press on the arrow at the end of a settings row opens it', async ({ page }) => {
+		await page.setViewportSize({ width: 393, height: 852 }); // The phone list, where every section is such a row.
+		await loginByUrl(page);
+		await openSettings(page);
+		const list = page.locator('.settings-view .mobile-root');
+		// The press area lies under the name, so hovering a name that is cut off still shows it whole.
+		const hovered = await list.locator('[data-settings-row="System"] .name').evaluate((name) => {
+			const box = name.getBoundingClientRect();
+			return document.elementFromPoint(box.x + 4, box.y + box.height / 2)?.closest('[title]')?.getAttribute('title');
+		});
+		expect(hovered).toBe('System');
+		const arrow = await list.locator('[data-settings-row="System"] .chev').boundingBox();
+		await page.mouse.click(arrow!.x + arrow!.width / 2, arrow!.y + arrow!.height / 2);
+		await expect(list).toBeHidden();
+		await expect(page.getByRole('combobox', { name: 'Reviewer model', exact: true })).toBeVisible();
+	});
+
 	test('opens to providers, navigates through sections, raises zero console errors', async ({ page }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
 		// Host-access settings change only for a signed-in person (api/system.py require_human_user),

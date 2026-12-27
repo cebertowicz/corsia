@@ -10,6 +10,7 @@ import { emit } from '$lib/ws/events';
 import { COMMENT_POST_TIMEOUT_MS } from '$lib/api/boundedRequest';
 import { token } from '$lib/stores/auth';
 import { threads } from '$lib/stores/threads';
+import { clearDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { uiScope } from '$lib/stores/uiScope';
 import { subagentMeta } from '$lib/stores/subagents';
 import { activeThreadId } from '$lib/stores/activeThreadId';
@@ -440,6 +441,16 @@ describe('artifact revision watch', () => {
 				await releaseAll();
 			}
 		});
+	});
+
+	it.each([['missing', 'ready'], [null, 'unavailable']] as const)('keeps typed text on screen only when the server says why the file is gone (%s)', async (gone, status) => {
+		const instanceId = openLoaded('thread-a', 'art-1', '/a.md');
+		seedDraft({ instanceId, path: '/a.md', name: 'a', projectId: null, threadId: 'thread-a', artifactId: 'art-1' }, 'saved');
+		setDraftText({ instanceId }, 'typed');
+		mocks.fetchRevision.mockResolvedValue({ ...revision('r0'), exists: false, revision: null, writable: false, artifact_id: null, gone });
+		await checkThreadRevisions('thread-a');
+		expect(get(threadWorkspaces)['thread-a'].tabs[0].status).toBe(status);
+		clearDraft({ instanceId });
 	});
 
 	it('treats an unchanged hint as a no-op for the changed dot', async () => {

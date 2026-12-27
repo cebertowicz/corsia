@@ -136,7 +136,7 @@ class _GatedCalendarTool(Tool):
                 return await calendar.update_event(account, event_id, body, token=token)
 
             return await deliver_claimed(
-                draft_id,
+                verdict,
                 acquire=lambda: client.access_token(account),
                 provider_errors=(MicrosoftError,),
                 send=send,

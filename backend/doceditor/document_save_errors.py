@@ -1,5 +1,8 @@
 """Domain refusals shared by document save adapters."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 MISSING_DOCUMENT_MESSAGE = "This document is deleted, so nothing changed."
@@ -24,6 +27,17 @@ class DocumentSaveError(ValueError):
         self.message = message
         self.detail = detail
         super().__init__(message)
+
+
+@contextmanager
+def missing_document_refused(path: Path) -> Iterator[None]:
+    """A live write whose own file is gone is refused as ``no_such_file``; any other missing file keeps its error."""
+    try:
+        yield
+    except FileNotFoundError as exc:
+        if exc.filename != str(path):
+            raise
+        raise DocumentSaveError("no_such_file", MISSING_DOCUMENT_MESSAGE) from exc
 
 
 class FileChangedOutside(DocumentSaveError):

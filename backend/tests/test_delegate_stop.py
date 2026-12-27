@@ -68,6 +68,72 @@ async def test_parent_stops_worker_and_subtree(tree):
     assert tree.woken == []  # the direct parent called: it is not woken
 
 
+@pytest.fixture
+def spawns_during_stop(tree, monkeypatch):
+    """While ``worker`` is being stopped, ``grand`` starts ``late``, which has a standing agent beneath it."""
+    events = []
+    monkeypatch.setattr("infra.product_events.emit_product_event",
+                        lambda category, action, **kw: events.append(kw["properties"]))
+    stopped = []
+
+    async def stop(sid, turn_id, *, plan_limit=True):
+        if sid == "worker":
+            _thread(tree.db, "late", "grand")
+            _run_turn(tree.db, "late")
+            _thread(tree.db, "late-standing", "late", standing=1)
+            _thread(tree.db, "under-late-standing", "late-standing")
+        stopped.append(sid)
+        return SimpleNamespace(outcome="stopped")
+
+    monkeypatch.setattr("ws.stop_control.stop_turn_for_cause", stop)
+    _run_turn(tree.db, "worker")
+    _run_turn(tree.db, "grand")
+    return SimpleNamespace(db=tree.db, woken=tree.woken, stopped=stopped, events=events)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_started_during_the_stop_is_stopped_too(spawns_during_stop):
+    out = await _stop("root", "worker")
+    assert _state(spawns_during_stop.db, "late") == ("archived", "stopped_by_delegator")
+    assert spawns_during_stop.stopped == ["worker", "grand", "late"]
+    assert [line.split(":")[0] for line in out.splitlines()[:3]] == ["worker", "grand", "late"]
+    assert "already archived" not in out  # each thread is handled once
+    assert "Could not check" not in out  # only a refused look says that
+    assert spawns_during_stop.woken == ["worker"]
+    assert [(e["workers"], e["mid_turn"], e["not_stopped"]) for e in spawns_during_stop.events] == [(3, 3, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_standing_agent_beneath_a_late_worker_is_left_alone_and_named(spawns_during_stop):
+    out = await _stop("parent", "worker")
+    assert out.count("late-standing: skipped, a standing agent") == 1
+    assert [e["standing_skipped"] for e in spawns_during_stop.events] == [1]
+    assert _state(spawns_during_stop.db, "late")[0] == "archived"
+    assert _state(spawns_during_stop.db, "late-standing")[0] == "active"
+    assert _state(spawns_during_stop.db, "under-late-standing")[0] == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_on_a_later_look_is_said_and_keeps_the_result(tree, monkeypatch, caplog):
+    from tools import delegation_stop
+
+    plan, calls = delegation_stop._stop_plan, []
+
+    def refuse_later(*args):
+        calls.append(args)
+        return plan(*args) if len(calls) == 1 else ([], [], None, "Error: refused")
+
+    monkeypatch.setattr(delegation_stop, "_stop_plan", refuse_later)
+    with caplog.at_level("WARNING", logger=delegation_stop.__name__):
+        out = await _stop("parent", "worker")
+    assert len(calls) == 2
+    assert ("Could not check for workers started beneath worker during the stop, so one may still be running."
+            in out.splitlines())
+    assert "refused" not in out and "Error" not in out  # the refusal's own words go only to the log
+    assert "Error: refused" in caplog.text
+    assert "worker: was idle" in out and "grand: was idle" in out
+
+
 @pytest.mark.asyncio
 async def test_archive_happens_before_the_turn_stop(tree):
     _run_turn(tree.db, "worker")
@@ -166,6 +232,9 @@ async def test_idle_worker_with_queued_input_starts_nothing_after_stop(tree):
     from infra.thread_inputs import _claimable_prefix
 
     accept_thread_input("worker", role="user", content="more", intent="apply_now", message_id="q1", db=tree.db)
+    # A digest waits with it but starts no turn, so the reply doesn't count it as held.
+    accept_thread_input("worker", role="system", content="digest", intent="queue_after_turn", message_id="q2", db=tree.db,
+                        metadata={"type": "context_event", "event_disposition": "passive"})
     tree.db.commit()
     with write_transaction(tree.db, scope="before"):
         assert _claimable_prefix(tree.db, "worker") is not None

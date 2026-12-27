@@ -1,10 +1,10 @@
-"""The user steers any open row: move it, pause or resume it; Mark done and Won't do settle it.
+"""The user steers any open row: move it, pause or resume it; Done and Won't do settle it.
 
 The plan pane's right-click menu posts the ordinary ``pause_node``,
 ``resume_node`` and ``close_node`` operations, plus the user's ``mark_done``,
 so an agent's tool and the user share one vocabulary. A drag or a Move item
 posts the ordinary ``reorder``; the owner hears of it from
-``plans.plan_top.tell_owner_moved``, as of any move but its own. Mark done and Won't do
+``plans.plan_top.tell_owner_moved``, as of any move but its own. Done and Won't do
 go to ``plans.user_settle``; pause and resume take ``plans.boundary_dispatch``'s
 normal path, and this module adds only what the user's word adds:
 
@@ -75,29 +75,34 @@ def _pause_control(
 
 def offered(
     node: dict, review: dict | None, causes, *,
-    plan_state: str, worker_plan_state: str | None,
+    plan_state: str, worker_plan_state: str | None, waits_on_person: bool = False,
 ) -> list[str]:
     """Return the controls the pane shows on this row, in display order.
 
     Every open row offers Move (``reorder`` among its open siblings; plan order
-    is priority), Mark done and Won't do, whoever it is assigned to and
+    is priority), Done and Won't do, whoever it is assigned to and
     whatever holds it (``plans.user_settle``). A task adds Pause, or Resume
     when a pause holds it; a task handed to a live worker offers Pause while the
     worker's plan is active and Resume while it is paused and this plan is not.
-    A question put to the user offers Pause (or Resume) and Won't do, never
-    Mark done: answering it, in the attention queue, is what finishes it.
+    The user's own task, or a question put to them, offers no Pause while its ask is open
+    (``ask_open``: Activity lists it, in Today or Later): the same menu sets it aside, which
+    keeps the ask and places no hold on the plan. One Activity doesn't list, because it isn't
+    waiting on them yet or has open work under it, has nothing to set aside, so it keeps
+    Pause; a paused one offers Resume.
+    A question never offers Done: answering it, in the attention queue, is what finishes it.
     """
     if node["state"] not in _OPEN_STATES:
         return []
     if review is not None and review["kind"] == "human_decision":
-        pause = "resume_node" if placed_pause(causes) is not None else "pause_node"
-        return ["reorder", pause, "close_node"]
+        if placed_pause(causes) is not None:
+            return ["reorder", "resume_node", "close_node"]
+        return ["reorder", *([] if waits_on_person else ["pause_node"]), "close_node"]
     actions = ["reorder", "mark_done"]
     control = (
         _pause_control(causes, worker_plan_state, plan_state)
         if node["kind"] == "task" else None
     )
-    if control is not None:
+    if control is not None and not (control == "pause_node" and node["assignee"] == "user" and waits_on_person):
         actions.append(control)
     return [*actions, "close_node"]
 

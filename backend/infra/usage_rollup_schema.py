@@ -34,7 +34,8 @@ USAGE_ROLLUP_TABLES: dict[str, str] = {
         records INTEGER NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER,
         cache_creation_tokens INTEGER, cache_read_tokens INTEGER, total_tokens INTEGER,
         fresh_tokens INTEGER, fresh_unknown_records INTEGER,
-        cost_usd REAL, cost_records INTEGER NOT NULL, first_at TEXT NOT NULL
+        cost_usd REAL, cost_records INTEGER NOT NULL, first_at TEXT NOT NULL,
+        cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
     )""",
     "idx_llm_usage_hourly_hour": """
     CREATE INDEX IF NOT EXISTS idx_llm_usage_hourly_hour ON llm_usage_hourly(hour, thread_id)""",
@@ -76,9 +77,8 @@ def invalidate_rollup(db: Any) -> None:
     """Make Measurement read raw until the normal refresh has rebuilt the cache.
 
     Migrations call this in their existing transaction immediately after changing
-    ``llm_usage``. The state table did not exist before schema 100, so historical
-    migrations safely no-op while later ones clear coverage without rebuilding or
-    aggregating inside the migration transaction.
+    ``llm_usage``. It clears coverage without rebuilding or aggregating inside the
+    migration transaction.
     """
     state_table = db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_usage_hourly_state'"

@@ -16,7 +16,7 @@ import json
 import logging
 from typing import Any
 
-from connections import account_cleanup, account_login_wait, account_signin_prompt
+from connections import PINNED_HARNESSES, account_cleanup, account_login_wait, account_signin_prompt
 from connections.account_verify_refresh import account_with_home, refresh_models, signin_recheck
 from connections.account_identity import codex_identity
 from connections.account_lifecycle import change_state, sign_out_expired
@@ -28,6 +28,7 @@ from connections.account_evidence import readiness_reason
 from connections.account_signin_commit import SameAccount, commit_signed_in
 from connections.corsia_agent_account import FirstRunBind, finish_signin
 from connections.harness_process import killed_on_exit
+from connections.pinned_harness import start_install
 from connections.vendor_accounts import VENDORS, AccountError, get_account
 from infra.db_async import run_in_db
 
@@ -172,6 +173,9 @@ async def _hold(operation: SignIn, home: str, binary: str) -> None:
             return
         operation.status, operation.cause = "completed", None
         await finish_signin(operation, receipt, binary)
+        if operation.provider in PINNED_HARNESSES:
+            # An updated version is not fetched while nobody is signed in: this login may have run on the previous one.
+            start_install(operation.provider)
     except _SigninWaitExpired:  # the vendor process was killed on the way out
         operation.status, operation.cause = "failed", "signin_timed_out"
     except Exception as exc:  # noqa: BLE001 - nobody may be left waiting on a sign-in nothing is waiting on

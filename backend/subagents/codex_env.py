@@ -245,6 +245,7 @@ def _write_governed_model_catalog(*, source: Path, destination: Path,
                 model["tool_mode"] = "direct"
                 model["supports_search_tool"] = False
                 model["use_responses_lite"] = False
+                model["defer_environment_context"] = False
             if model.get("tool_mode") == _FORCED_CODE_MODE_TOOL_MODE:
                 model["tool_mode"] = None
 

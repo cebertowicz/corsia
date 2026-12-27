@@ -65,12 +65,15 @@ def node_paused(execution: dict) -> bool:
     return pause is not None and user_steering.is_user_pause(pause)
 
 
-def ask_deferred(*, plan_paused: bool = False, node_paused: bool = False, later: bool = False) -> bool:
+def ask_deferred(
+    *, plan_paused: bool = False, node_paused: bool = False, later: bool = False, later_asks: bool = False,
+) -> bool:
     """The one rule for suppressing a plan-owned ask's attention until resume.
 
-    A task in Later asks no one (Later design PS1): look and attention.
+    A task in Later asks no one (Later design PS1): look and attention. ``later_asks`` leaves
+    only the pauses, as in ``ask_deferred_sql``: the ask stays open while its task is in Later.
     """
-    return plan_paused or node_paused or later
+    return plan_paused or node_paused or (later and not later_asks)
 
 
 def review_deferred(
@@ -92,9 +95,15 @@ def node_paused_sql(node_id_sql: str) -> str:
     )"""
 
 
-def ask_deferred_sql(node_id_sql: str, *, plan_state_sql: str) -> str:
-    """SQL twin of ``ask_deferred`` for a linked plan node and its plan."""
-    return f"({plan_state_sql}='paused' OR {node_paused_sql(node_id_sql)} OR EXISTS (SELECT 1 FROM plan_nodes later_node WHERE later_node.id={node_id_sql} AND later_node.later=1))"
+def ask_deferred_sql(node_id_sql: str, *, plan_state_sql: str, later_asks: bool = False) -> str:
+    """SQL twin of ``ask_deferred`` for a linked plan node and its plan.
+
+    ``later_asks`` leaves only the pauses: Activity's own list keeps an ask whose agent set
+    its task aside and places it in the person's Later (``plans.ask_place_read``).
+    """
+    later = "" if later_asks else (
+        f" OR EXISTS (SELECT 1 FROM plan_nodes later_node WHERE later_node.id={node_id_sql} AND later_node.later=1)")
+    return f"({plan_state_sql}='paused' OR {node_paused_sql(node_id_sql)}{later})"
 
 
 def asks_user_from_facts(
@@ -138,6 +147,16 @@ def row_asks_user(node: dict, review: dict | None, execution: dict) -> bool:
         has_attention=any(link.get("asks_person") for link in node.get("artifact_links", [])),
         causes=execution["causes"],
     )
+
+
+def row_ask_listed(node: dict, review: dict | None, execution: dict, *, parent: bool) -> bool:
+    """Whether Activity lists this row's ask, in Today or Later (``ask_open``).
+
+    The person's own task is listed only as a leaf (``activity_rows._due_person_tasks``); a
+    question or a document asked from a ``parent`` keeps its row.
+    """
+    asks = row_asks_user({**node, "assignee": None} if parent else node, review, execution)
+    return asks and not ask_deferred(plan_paused=plan_paused(execution), node_paused=node_paused(execution))
 
 
 def display_from_facts(

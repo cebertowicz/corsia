@@ -139,31 +139,33 @@ def open_ask_artifacts(db, artifact_id: str | None = None) -> list[dict]:
     return [dict(row) for row in db.execute(sql, () if artifact_id is None else (artifact_id,))]
 
 
-def ask_exists_sql(artifact_id_sql: str, node_id_sql: str | None = None, *, paused=True) -> str:
-    """EXISTS an open ask on the artifact (from that node); ``paused=False`` drops one a paused plan defers.
+def ask_exists_sql(artifact_id_sql: str, node_id_sql: str | None = None, *, paused=True, later_asks=False) -> str:
+    """EXISTS an open ask on the artifact (from that node); ``paused=False`` drops one ``ask_deferred_sql`` defers.
 
     The person's own Later never feeds this: it changes only where the ask sits in Activity
     (``plans.ask_place``), so an ask he set aside still reads as raised everywhere else.
     """
     where = f"ask.owner_id={artifact_id_sql}" + ("" if node_id_sql is None else f" AND ask.node_id={node_id_sql}")
     if not paused:
-        where += f" AND NOT {operator_display_state.ask_deferred_sql('ask.node_id', plan_state_sql='ask.plan_state')}"
+        deferred = operator_display_state.ask_deferred_sql(
+            'ask.node_id', plan_state_sql='ask.plan_state', later_asks=later_asks)
+        where += f" AND NOT {deferred}"
     asks = open_asks_sql("h.id AS hold_id, h.node_id, h.owner_id, p.state AS plan_state", by="all")
     return f"EXISTS (SELECT 1 FROM ({asks}) ask WHERE {where})"
 
 
-def ask_attention_state_sql(artifact_id_sql: str, *, node_id_sql: str | None = None) -> str:
+def ask_attention_state_sql(artifact_id_sql: str, *, node_id_sql: str | None = None, later_asks=False) -> str:
     """Return the one SQL scalar for an ask's derived attention state.
 
     ``node_id_sql`` keeps link projections scoped to their own asking node;
     without it, the scalar summarizes every open ask for the artifact.
     """
-    raised = ask_exists_sql(artifact_id_sql, node_id_sql, paused=False)
+    raised = ask_exists_sql(artifact_id_sql, node_id_sql, paused=False, later_asks=later_asks)
     return f"""CASE WHEN {raised} THEN 'raised'
         WHEN {ask_exists_sql(artifact_id_sql, node_id_sql)} THEN 'deferred' ELSE 'cleared' END"""
 
 
-def ask_attention_state(db, artifact_id: str) -> str | None:
+def ask_attention_state(db, artifact_id: str, *, later_asks: bool = False) -> str | None:
     """Return an ask-linked artifact's derived state, or ``None`` for non-asks."""
     linked = db.execute(
         "SELECT 1 FROM artifact_identities i WHERE i.id=?"
@@ -172,7 +174,7 @@ def ask_attention_state(db, artifact_id: str) -> str | None:
     if linked is None:
         return None
     state = db.execute(
-        f"SELECT {ask_attention_state_sql('?')}", (artifact_id, artifact_id),
+        f"SELECT {ask_attention_state_sql('?', later_asks=later_asks)}", (artifact_id, artifact_id),
     ).fetchone()[0]
     return str(state)
 

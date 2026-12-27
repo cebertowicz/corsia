@@ -20,6 +20,7 @@ from app_startup_runtime import (
 from app_stop_signals import chain_stop_signals
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
+import infra.child_launch as child_launch
 import infra.startup_progress as startup_progress
 from infra.background_tasks import remaining as background_remaining
 from infra.darwin_resource_policy import log_darwin_resource_policy
@@ -70,10 +71,9 @@ async def _startup_network_discovery() -> None:
 async def _begin_startup(app: FastAPI, logger) -> None:
     """Start log capture, run startup init off the loop, then bind loop services.
 
-    Capture starts first, so startup's own phase timings and errors reach the
-    conductor log store. It never raises: a failure leaves capture off. This
-    runs before ``lifespan``'s ``try``, so a failure here stops capture itself,
-    draining the writer so the failure's own records reach the store.
+    Capture starts first, so startup's own phase timings and errors reach the conductor log
+    store. It never raises: a failure leaves capture off. This runs before ``lifespan``'s ``try``, so a
+    failure here stops capture itself, draining the writer so the failure's own records reach the store.
     """
     await asyncio.to_thread(start_corsia_logs)
     try:
@@ -82,8 +82,8 @@ async def _begin_startup(app: FastAPI, logger) -> None:
         with startup_progress.publishing():
             await app_startup_init.initialize_startup_off_loop(logger)
         app_loop.capture(asyncio.get_running_loop())
+        child_launch.install(asyncio.get_running_loop())
         from connections.mail.draft_format_conversion import convert_open_drafts
-
         await convert_open_drafts()
         from llm.live_cost_map import start_refresh
 
@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
         from llm.lifecycle import autostart_local_providers
         from tools.agent_shell_tools import start_prefetch
         from tools.mcp_runtime import start_connected_app_runtime
-        from host_access.browser_orphan import close_dead_sessions
+        from host_access import browser_copy_sweep, browser_download, browser_orphan
         from host_access.processes import PROCESS_OWNER
 
         try:
@@ -121,9 +121,9 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning(f"oMLX startup reconciliation failed: {exc}")
         try:
-            await asyncio.to_thread(close_dead_sessions, PROCESS_OWNER.browser_sessions().socket_dir)
-            from host_access.browser_copy_sweep import sweep
-            await asyncio.to_thread(sweep)
+            await asyncio.to_thread(browser_orphan.close_dead_sessions, PROCESS_OWNER.browser_sessions().socket_dir)
+            await asyncio.to_thread(browser_copy_sweep.sweep)
+            await asyncio.to_thread(browser_download.sweep_abandoned)
         except Exception:
             logger.warning("browser orphan cleanup failed; startup continues", exc_info=True)
         await remove_startup_leftovers()

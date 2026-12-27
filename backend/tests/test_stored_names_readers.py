@@ -10,14 +10,14 @@ import contextlib
 import sqlite3
 import uuid
 from contextlib import closing
+from infra.database import initialize_schema
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from loguru import logger
 
-from infra.database_migrations import migrate_to_current
-from infra.schema import SCHEMA_VERSION
+from stored_names_fixtures import dead_letter, installed_metadata, message, registration_event, restart_registration
 from stored_names_fixtures import (
     ARTIFACT_ID,
     DEAD_LETTER_SEED,
@@ -29,19 +29,40 @@ from stored_names_fixtures import (
     SCOPE_ID,
     SYSTEM_BODY,
     THREAD_ID,
-    build_store,
     derived,
 )
 
 
 @contextlib.contextmanager
 def _store(tmp_path: Path):
-    """The pre-rename store, migrated and opened by the renamed build."""
-    path = tmp_path / "stored-names.db"
-    build_store(path)
-    with closing(sqlite3.connect(path)) as db:
-        assert migrate_to_current(db, SCHEMA_VERSION).migrated
+    """A store whose rows carry the names and ids today's writers use."""
+    with closing(sqlite3.connect(tmp_path / "stored-names.db")) as db:
+        initialize_schema(db)
         db.row_factory = sqlite3.Row
+        db.execute(
+            "INSERT INTO threads (id,user_id,title,model,next_message_seq,created_at,updated_at) "
+            "VALUES (?,'u','T','m',9,'t0','t0')",
+            (THREAD_ID,),
+        )
+        message(db, "m-installed", installed_metadata(NEW), seq=1)
+        dead_letter(db, derived(NEW, DEAD_LETTER_SEED, "delivery-old"), "delivery-old")
+        db.execute(
+            "INSERT INTO artifact_identities (id,integration,type,external_id,created_at,updated_at) "
+            "VALUES (?,'workspace','document','workspace://w/a.md','t0','t0')",
+            (ARTIFACT_ID,),
+        )
+        db.execute(
+            "INSERT INTO artifact_registrations (id,artifact_id,parent_thread_id,created_at,updated_at) "
+            "VALUES (?,?,'thread-b','t0','t0')",
+            (SCOPE_ID, ARTIFACT_ID),
+        )
+        for event_type, causal, scope in _CAUSAL_EVENTS:
+            key = ":".join(part for part in (ARTIFACT_ID, event_type, causal, scope) if part)
+            registration_event(db, derived(NEW, REGISTRATION_SEED, key), event_type, causal)
+        restart_registration(
+            db, derived(NEW, RESTART_SEED, f"external:{THREAD_ID}:{RESTART_TURN}"), RESTART_TURN, "pending",
+        )
+        db.commit()
         yield db
 
 
@@ -86,7 +107,7 @@ def _dead_letters(db: sqlite3.Connection, delivery_id: str) -> int:
     ).fetchone()[0]
 
 
-def test_a_retried_dead_letter_finds_its_converted_row(tmp_path: Path, monkeypatch) -> None:
+def test_a_retried_dead_letter_finds_its_stored_row(tmp_path: Path, monkeypatch) -> None:
     with _store(tmp_path) as db:
         _dead_letter_again(db, monkeypatch, "delivery-old")
         assert _dead_letters(db, "delivery-old") == 1
@@ -112,7 +133,7 @@ def _events(db: sqlite3.Connection) -> int:
 
 
 @pytest.mark.parametrize(("event_type", "causal", "scope"), _CAUSAL_EVENTS)
-def test_a_repeated_causal_event_finds_its_converted_row(
+def test_a_repeated_causal_event_finds_its_stored_row(
     tmp_path: Path, event_type: str, causal: str, scope: str | None,
 ) -> None:
     with _store(tmp_path) as db:
@@ -121,7 +142,7 @@ def test_a_repeated_causal_event_finds_its_converted_row(
         assert _events(db) == before
 
 
-def test_a_continuation_registered_again_finds_its_converted_row(tmp_path: Path) -> None:
+def test_a_continuation_registered_again_finds_its_stored_row(tmp_path: Path) -> None:
     from automation.restart_wakes import register_hard_recovery
 
     with _store(tmp_path) as db:

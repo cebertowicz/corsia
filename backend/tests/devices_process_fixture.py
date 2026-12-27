@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import faulthandler
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import threading
 
@@ -16,6 +18,8 @@ from starlette.responses import StreamingResponse
 
 
 def main() -> None:
+    # A stop that hangs is asked for every thread's stack.
+    faulthandler.register(signal.SIGUSR2, all_threads=True)
     # Refuse ambient/default state before importing any CORSIA module.
     assert os.environ["CORSIA_TEST_MODE"] == "1"
     assert os.environ["CORSIA_ANALYTICS_DISABLE"] == "1"

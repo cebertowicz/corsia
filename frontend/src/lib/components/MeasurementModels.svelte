@@ -2,8 +2,10 @@
 	import {
 		loadMeasurementModels, MODEL_SIZE_CLASSES, type ModelRateReason, type ModelSizeCell, type ModelsState,
 	} from '$lib/stores/measurementModels';
+	import type { CostMark } from '$lib/stores/measurementCost';
 	import { periodName } from '$lib/stores/measurementPeriod';
 	import { humanTokens } from '$lib/format';
+	import { stackWhenTooWide } from '$lib/actions/stackWhenTooWide';
 	import Button from './ui/Button.svelte';
 
 	type Row = ModelsState['rows'][number];
@@ -16,7 +18,11 @@
 	/** Show the blended $ per accepted task beside the size columns; off, it shows only for a row with no size cell. */
 	const BLENDED_COLUMN = false;
 
-	let { state }: { state: ModelsState } = $props();
+	/**
+	 * `notCompared` is Cost's own decision for the same scope and windows: the mark its headline names while the windows
+	 * don't compare, null when they do, undefined until Cost has answered. A size class prints its percentage only on null.
+	 */
+	let { state, notCompared }: { state: ModelsState; notCompared: CostMark | null | undefined } = $props();
 	/** The Other row is dropped when no model fell under the floor. */
 	const rows = $derived(state.rows.filter((row) => !(row.other && row.tasks === 0)));
 	const sizeColumns = $derived(MODEL_SIZE_CLASSES.filter((size) => rows.some((row) => row.sizes.some((cell) => cell.size === size))));
@@ -57,11 +63,12 @@
 	function cell(row: Row, size: string): ModelSizeCell | undefined {
 		return row.sizes.find((entry) => entry.size === size);
 	}
-	/** One class's figure and its change: "$1.07 -7%", or "new" when the previous week had too few of the class. */
+	/** One class's figure and its change: "$1.07 -7%", "new" when the previous week had too few of the class, or the reason Cost gives for not comparing. */
 	function sizeRate(entry: ModelSizeCell): string {
 		const amount = `${entry.recording_gap ? 'at least ' : ''}${usd.format(entry.cost_per_task)}${entry.partial ? '*' : ''}`;
 		if (entry.change_reason === 'new') return `${amount} new`;
-		if (entry.cost_change === null) return amount;
+		if (entry.cost_change === null || notCompared === undefined) return amount;
+		if (notCompared) return `${amount} ${notCompared.reason}`;
 		return `${amount} ${entry.cost_change >= 0 ? '+' : ''}${Math.round(entry.cost_change * 100)}%`;
 	}
 	function firstTry(entry: ModelSizeCell): string {
@@ -94,7 +101,7 @@
 	{:else}
 		<div class="body">
 			<div class="table-wrap">
-				<table>
+				<table use:stackWhenTooWide>
 					<thead>
 						{#if sizeColumns.length}
 							<tr>
@@ -134,7 +141,7 @@
 										{#each sizeColumns as size (size)}
 											{@const entry = cell(row, size)}
 											{#if entry}
-												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
+												<td class="size" class:lead={size === leadSize(row)}><span class="size-label">{size}</span> <span class:reason={notCompared}>{sizeRate(entry)}</span> <span class="first-try"><span class="sep">{'· '}</span>{firstTry(entry)}</span></td>
 											{:else}
 												<td class="size none">—</td>
 											{/if}
@@ -190,8 +197,9 @@
 </section>
 
 <style>
-	/* No card of its own: the Cost card around it supplies the surface. */
+	/* No card of its own: the Cost card around it supplies the surface. It is a container because the side navigation changes its width in the same window. */
 	.models {
+		container: models / inline-size;
 		display: grid;
 		gap: 10px;
 		min-width: 0;
@@ -211,11 +219,10 @@
 	td {
 		overflow-wrap: break-word;
 		text-align: left;
-		padding: 10px 10px 10px 0;
-		border-top: 1px solid var(--border-subtle);
+		padding: var(--space-3) 10px var(--space-3) 0;
 		vertical-align: middle;
 	}
-	thead th { color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-top: 0; padding-top: 0; padding-bottom: 6px; vertical-align: bottom; }
+	thead th { color: var(--text-secondary); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding-top: 0; padding-bottom: 6px; vertical-align: bottom; }
 	thead tr.sub th { padding-top: 0; }
 	thead th.by-size { padding-bottom: 2px; }
 	thead th.model,
@@ -226,6 +233,8 @@
 	td.tasks { width: 8%; }
 	tbody th { font-weight: 700; }
 	.size span { white-space: nowrap; }
+	/* A reason is words, not a figure: it wraps, so it makes a size column no wider than its longest word. */
+	.size .reason { white-space: normal; }
 	/* Wide: the rate, then its first-try share on its own line, so the table fits beside the pie. */
 	.first-try { display: block; color: var(--text-secondary); }
 	.first-try .sep { display: none; }
@@ -235,7 +244,7 @@
 	.qualifier { display: block; font-size: var(--text-footnote); font-weight: 400; color: var(--text-secondary); }
 	.share { min-width: 0; align-self: start; }
 	/* The approved chart-heading style, as the other Measurement charts. */
-	.share h4 { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
+	.share h4 { margin: 0 0 var(--space-2); color: var(--text-secondary); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; overflow-wrap: anywhere; }
 	.pie-row { display: grid; gap: 14px; align-items: center; min-width: 0; }
 	.pie {
 		width: min(300px, 100%);
@@ -251,7 +260,7 @@
 		font-size: 13px;
 		color: var(--text-primary);
 	}
-	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; padding: 4px 0; border-top: 1px solid var(--border-subtle); }
+	.legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-2); min-height: var(--list-row-min-height); }
 	.legend span { overflow-wrap: anywhere; }
 	.legend i { width: 12px; height: 12px; }
 	.legend b { font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -267,13 +276,16 @@
 	.note,
 	.refreshing { font-size: var(--text-footnote); }
 	@keyframes pulse { to { opacity: 0.55; } }
+	/* The legend goes beside the pie in a window of 760px or more, as before, but only where that leaves it about 200px: with less, its names break inside a word. */
 	@media (min-width: 760px) {
-		.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
-		.pie { margin: 0; }
+		@container models (min-width: 530px) {
+			.pie-row { grid-template-columns: 320px minmax(0, 1fr); }
+			.pie { margin: 0; }
+		}
 	}
-	/* Narrow: each model is a block, its name and task count on one line, then one short line per size class. */
-	@media (max-width: 600px) {
-		table,
+	/* On a phone, or where the table doesn't fit (stackWhenTooWide): each model is a block, its name and task count on one line, then one short line per size class. */
+	table:global(.stacked) {
+		&,
 		tbody { display: block; }
 		thead {
 			position: absolute;
@@ -283,9 +295,9 @@
 			clip-path: inset(50%);
 		}
 		/* A model is a block: its name, the labelled Share and Tasks pair, then its size cells. */
-		tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+		tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: var(--space-3) 0; }
 		tbody th,
-		tbody td { display: block; border: 0; width: auto; padding: 0; min-width: 0; }
+		tbody td { display: block; width: auto; padding: 0; min-width: 0; }
 		tbody th { grid-column: 1 / -1; }
 		td.spend,
 		td.tasks { width: auto; font-weight: 650; }

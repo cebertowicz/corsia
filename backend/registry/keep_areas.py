@@ -7,17 +7,31 @@ import logging
 import os
 import sqlite3
 
-from core.project_context import project_row_folder
+from core.project_context import project_row_folder, project_slug
 from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
+from registry.entry_index import EntryIndex
+from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.shared_principals import UI_PRINCIPAL
 
 log = logging.getLogger(__name__)
 
-PLATFORM_ENTRIES = frozenset({"context", "skills", "working", "uploads", "confined", "measures.yaml", "time-to-agent.md"})
+#: The folders of an agent whose direct contents are each an entry of their own; the folders themselves are none.
+AGENT_WORK_FOLDERS = ("working", "scratch")
+PLATFORM_ENTRIES = frozenset({
+    "context", "skills", "uploads", "confined", "measures.yaml", "time-to-agent.md", *AGENT_WORK_FOLDERS,
+})
+#: Also the platform's, so the nightly cleanup never removes them and the Files list gives them no date. They
+#: stay entries, because the cleanup of an already purged agent's folder removes them and must honor a Keep in them.
+PURGE_ONLY_ENTRIES = frozenset({"shared", "workers"})
+
+
+def is_purge_only(entry: Path) -> bool:
+    """Whether this cleanup entry is one of an agent's own folder that goes only once the agent is purged."""
+    return entry.name in PURGE_ONLY_ENTRIES and entry.parent.parent.name == ".threads"
 
 
 def _raise(error: OSError) -> None:
@@ -82,6 +96,45 @@ def _repo_inventory(db, workspace: Path, policies=None) -> list[Path]:
     return protected
 
 
+def project_scope_rows(db) -> list:
+    """Inputs to the work-area project fence, without consulting the filesystem."""
+    return db.execute("SELECT id,name,path FROM projects ORDER BY rowid").fetchall()
+
+
+def _has_no_folder(workspace: Path, row) -> bool:
+    """Whether a project row names no folder and nothing stands where its folder would be.
+
+    True also when the name gives no usable folder name, or the folder has another name.
+    The cleanups find folders through the same resolver, so they don't reach such a
+    project. One renamed since they listed its folder is answered by ``covers_place``:
+    the listed paths are in no scope, so nothing there may be removed.
+
+    A stored path that does not resolve, or a link or file in the folder's place, is not
+    that: files may be there that cannot be placed. A place that cannot be read raises.
+    """
+    if row["path"]:
+        return False
+    slug = project_slug(row["name"])
+    if slug is None:
+        return True
+    try:
+        (workspace / "projects" / slug).lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def person_owned_paths(db) -> list[str]:
+    states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
+    return [row[0] for row in db.execute(
+        f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
+            WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
+              AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
+              AND i.path != '' AND instr(i.path, '://')=0""",
+        (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
+    )]
+
+
 class WorkAreas:
     """A request's snapshot of scope roots and protected repository inventory."""
 
@@ -89,17 +142,20 @@ class WorkAreas:
         self.db = db
         self.workspace = (workspace or config.WORKSPACE).resolve(strict=False)
         self.valid = False
-        self.scopes: list[Path] = []
+        self.scopes: list[Path] = [self.workspace]
+        self.project_rows: list = []
         self.repos: list[Path] = []
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
         try:
-            self.scopes = [self.workspace]
-            for row in db.execute("SELECT name,path FROM projects"):
-                root = project_row_folder(self.workspace, row)
-                if root is None:
+            self.project_rows = project_scope_rows(db)
+            for row in self.project_rows:  # Keep the roots that resolved before a failure.
+                scope = project_row_folder(self.workspace, row)
+                if scope is None:
+                    if _has_no_folder(self.workspace, row):
+                        continue
                     raise ValueError("project root is unavailable")
-                self.scopes.append(root.resolve(strict=False))
+                self.scopes.append(scope.resolve(strict=False))
             if policy_invalid:
                 raise RepoPolicyQueryError("repository policy is malformed")
             self.repos = _repo_inventory(db, self.workspace, policies)
@@ -136,10 +192,8 @@ class WorkAreas:
                 return root, root / parts[1]
             if len(parts) >= 3 and parts[0] == ".threads":
                 thread_root = scope / ".threads" / parts[1]
-                if parts[2] == "working":
-                    if len(parts) < 4:
-                        return None
-                    root = thread_root / "working"
+                if parts[2] in AGENT_WORK_FOLDERS and len(parts) >= 4:
+                    root = thread_root / parts[2]
                     return root, root / parts[3]
                 if platform or parts[2] not in PLATFORM_ENTRIES:
                     return thread_root, thread_root / parts[2]
@@ -147,39 +201,52 @@ class WorkAreas:
         return None
 
     def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None,
-                    protected: set[str] | None = None) -> dict[str, tuple[Path, Path]]:
+                    protected: set[str] | None = None,
+                    index: EntryIndex | None = None) -> dict[str, tuple[Path, Path]]:
         """Resolve rows once and check person-owned paths in batches of entries.
 
         A path left out of the answer is one cleanup cannot reach, which is not the
         same as one nothing holds. ``protected``, when given, receives ``str(path)``,
         the key the answer itself uses, for each path left out because cleanup must
         never remove it: a registered repository overlaps it or its entry, the person owns
-        something at or under it, or it is an uploads folder holding a file.
+        something at or under it, it is an uploads folder holding a file, or it is or is
+        in a holding folder, which only the removal that made it may touch.
+
+        A caller that compares other spellings, or reads again for the same entries,
+        passes its ``index``.
         """
         if not self.valid:
             return {}
-        locations = {}
-        unreached: dict[str, tuple[Path, Path]] = {}
-        never: set[str] = set()
-        memo: dict[Path, Path] = {}
-        for path in paths:
-            candidate = resolved[str(path)] if resolved is not None else resolve_with_memo(path, memo)
-            result = self._entry(candidate)
-            if result is None:
-                if protected is not None:
-                    self._no_entry(str(path), candidate, never, unreached)
-            elif self._meets_repository(result[1]):
-                never.add(str(path))
-            else:
-                locations[str(path)] = result
+        index = index or EntryIndex()
+        if resolved is None:
+            resolved = {str(path): resolve_with_memo(path, index.memo) for path in paths}
+        locations, unreached, never = self._sorted_out(paths, resolved, platform=protected is not None)
         asked = {**locations, **unreached}
-        owned = self._person_owned(list(dict.fromkeys(asked.values())), memo)
+        owned = self._person_owned(list(dict.fromkeys(asked.values())), index)
         if owned is None:
             return {}
         never.update(path for path, location in asked.items() if location[1] in owned)
         if protected is not None:
             protected.update(never)
         return {path: location for path, location in locations.items() if location[1] not in owned}
+
+    def _sorted_out(self, paths: list[str | Path], resolved: dict[str, Path], *, platform: bool,
+                    ) -> tuple[dict[str, tuple[Path, Path]], dict[str, tuple[Path, Path]], set[str]]:
+        """Each path's entry; with ``platform``, also the platform's own; and the paths never to remove."""
+        locations: dict[str, tuple[Path, Path]] = {}
+        unreached: dict[str, tuple[Path, Path]] = {}
+        never: set[str] = set()
+        for path in paths:
+            candidate = resolved[str(path)]
+            result = self._entry(candidate)
+            if result is None:
+                if platform:
+                    self._no_entry(str(path), candidate, never, unreached)
+            elif has_holding_prefix(result[1].name) or self._meets_repository(result[1]):
+                never.add(str(path))
+            else:
+                locations[str(path)] = result
+        return locations, unreached, never
 
     def _no_entry(self, key: str, candidate: Path, never: set[str],
                   unreached: dict[str, tuple[Path, Path]]) -> None:
@@ -198,40 +265,23 @@ class WorkAreas:
         if location is not None:
             unreached[key] = location
 
-    def _person_owned(self, unique: list[tuple[Path, Path]], memo: dict[Path, Path]) -> set[Path] | None:
-        """The entries holding something the person owns; None when that cannot be read."""
-        owned_entries: set[Path] = set()
+    def _person_owned(self, unique: list[tuple[Path, Path]], index: EntryIndex) -> set[Path] | None:
+        """The entries holding something the person owns, or inside it; None when that cannot be read."""
         if not unique:
-            return owned_entries
+            return set()
         try:
-            states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
-            rows = self.db.execute(
-                f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
-                    WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
-                      AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
-                      AND i.path != '' AND instr(i.path, '://')=0""",
-                (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
-            ).fetchall()
+            paths = person_owned_paths(self.db)
         except sqlite3.Error as error:
             self.error = error
             log.warning('WorkAreas ownership lookup failed: %r', error)
             self.valid = False
             return None
-        # Set lookups in place of a test of every owned path against every entry:
+        # The index's lookups in place of a test of every owned path against every entry:
         # that test took 20.8 s for 600 entries against 2,000 owned paths, where the
         # whole ask now takes 0.4 s (measured for cebertowicz/corsia#4264).
-        owned_paths = {resolve_with_memo(row[0], memo) for row in rows}
-        entries = {entry for _root, entry in unique}
-        for owned in owned_paths:  # The entry is what is owned, or holds it.
-            owned_entries.update(path for path in (owned, *owned.parents) if path in entries)
-        for root, entry in unique:  # Something owned holds the entry, inside its root.
-            above = entry
-            while above != root and above != above.parent:
-                above = above.parent
-                if above in owned_paths:
-                    owned_entries.add(entry)
-                    break
-        return owned_entries
+        index.include(unique)
+        asked = set(unique)
+        return {location[1] for path in paths for location in index.touched(path, follow=True) if location in asked}
 
     def is_working_root(self, root: Path) -> bool:
         """Whether this is a scope or agent's designated working folder."""
@@ -245,6 +295,11 @@ class WorkAreas:
             if len(parts) == 3 and parts[0] == '.threads' and parts[2] == 'working':
                 return True
         return False
+
+    def covers_place(self, path: Path, index: EntryIndex) -> bool:
+        """Whether a scope read here holds the place ``path`` sits, wherever a link there points."""
+        place = resolve_with_memo(path.parent, index.memo) / path.name
+        return self._entry(place, platform=True) is not None
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))

@@ -16,6 +16,7 @@ import sqlite3
 
 import pytest
 
+from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
 from history.types import (
     PORTABLE_HISTORY_FORMAT_VERSION,
     HistoryBoundary,
@@ -73,6 +74,7 @@ def _db() -> sqlite3.Connection:
             boot_epoch TEXT NOT NULL
         );
         """
+        + SCOPED_HISTORY_INDEX_SQL
     )
     db.execute(
         "INSERT INTO threads (id, history_epoch) VALUES ('thread-1', ?)",
@@ -211,7 +213,7 @@ def assert_provider_acceptable(messages: list[dict]) -> None:
     """Assert the structural rules a provider rejects a history for.
 
     Mirrors the invariants this codebase already honours: a user-role anchor
-    first (see ``thread_history._trim_to_window``), and no unpaired tool call
+    first, and no unpaired tool call
     or orphan tool result in either direction.
     """
     assert messages, "provider history cannot be empty"

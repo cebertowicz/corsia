@@ -269,6 +269,28 @@ describe('document history', () => {
 		render(); await flush(); await open(1);
 		expect(host.textContent).toContain('Changes are too long to show.');
 	});
+	it('leaves an Escape that another layer already used, then goes back, then closes', async () => {
+		const onClose = vi.fn();
+		render({ onClose }); await flush(); await open(1);
+		const escape = async () => {
+			document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+			await flush();
+		};
+		const taken = (event: Event) => event.preventDefault();
+		document.addEventListener('keydown', taken);
+		await escape();
+		document.removeEventListener('keydown', taken);
+		expect(rows()).toHaveLength(0);
+		await escape();
+		expect(rows()).toHaveLength(4);
+		expect(onClose).not.toHaveBeenCalled();
+		document.addEventListener('keydown', taken);
+		await escape();
+		document.removeEventListener('keydown', taken);
+		expect(onClose).not.toHaveBeenCalled();
+		await escape();
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
 	it('goes back before closing the phone sheet on Escape', async () => {
 		const onClose = vi.fn();
 		render({ narrow: true, onClose }); await flush(); await open(1);

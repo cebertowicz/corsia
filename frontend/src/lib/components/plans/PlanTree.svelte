@@ -193,7 +193,7 @@
 			     document or a shared browser opens that instead): status, title and subline are one control. A branch's
 			     done/total count and chevron are its separate expand control, a sibling. -->
 			<button
-				class="row-body"
+				class="row-body press-tint"
 				type="button"
 				aria-expanded={step.kind === 'details' ? detailsExpanded(node.id) : undefined}
 				aria-controls={step.kind === 'details' ? rowControls.detailsId(node.id) : undefined}
@@ -267,7 +267,7 @@
 			{/if}
 		{/if}
 		{#if boundaryParents.has(node.id)}
-			<button class="drill-row" style={depthStyle(depthOffset + node.depth + nest + 1)} onclick={() => onDrill(node.id)}>
+			<button class="drill-row press-tint" style={depthStyle(depthOffset + node.depth + nest + 1)} onclick={() => onDrill(node.id)}>
 				View deeper steps →
 			</button>
 		{/if}
@@ -371,10 +371,9 @@
 	/* A disclosed title may wrap; all furniture stays on its first line. */
 	.tree-row.details-open, .tree-row.details-open .row-body { align-items: flex-start; }
 	button.row-body { cursor: pointer; }
+	.tree-row[data-menu-open] .row-body { background: var(--bg-active); }
 	/* A folding row's inert copy, laid over the tree while it travels. */
-	.plan-tree :global(.fold-ghost) {
-		z-index: 1; pointer-events: none; box-shadow: var(--shadow-chip); will-change: transform, opacity;
-	}
+	.plan-tree :global(.fold-ghost) { z-index: 1; pointer-events: none; box-shadow: var(--shadow-chip); will-change: transform, opacity; }
 	@media (hover: hover) {
 		button.row-body:hover { background: var(--bg-hover); }
 		.tree-row.drag-live button.row-body:hover { background: transparent; } /* A lifted row is one surface; rows easing aside take no hover. */

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import socket
 import warnings
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -16,6 +17,23 @@ from host_access import browser_cdp, browser_ports
 from host_access.browser_session_state import BrowserSessionError
 
 _SENTINEL = 'DISPOSABLE_LISTENER_OK'
+
+
+def assert_waiting(port):
+    """The case under test: nothing listens on ``port``, but a plain bind is still refused."""
+    with socket.socket() as plain, pytest.raises(OSError):
+        plain.bind(('127.0.0.1', port))
+
+
+def waiting_port():
+    """A port whose server closed its one connection first, as Chrome does when it exits."""
+    with socket.create_server(('127.0.0.1', 0)) as server:  # it sets SO_REUSEADDR, without which Linux never reuses
+        port = server.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port)) as client:
+            server.accept()[0].close()
+            assert client.recv(1) == b''
+    assert_waiting(port)
+    return port
 
 
 async def _serve(reader, writer, requests):

@@ -116,12 +116,14 @@ async def test_active_checkpoint_coalesces_without_another_admission(
     from core import checkpoint_runtime as runtime
 
     _seed("thread-1")
+    started = asyncio.Event()
     release = asyncio.Event()
     calls = 0
 
     async def invoke(_request, cancel):
         nonlocal calls
         calls += 1
+        started.set()
         await _wait_for(release, cancel)
         return ProviderForkResult("body", None)
 
@@ -131,9 +133,12 @@ async def test_active_checkpoint_coalesces_without_another_admission(
     )
     joined = await runtime.request_checkpoint(_checkpoint("thread-1", "cp-2"), None)
 
-    assert (first.id, joined.id, calls) == ("cp-1", "cp-1", 1)
+    assert (first.id, joined.id) == ("cp-1", "cp-1")
+    # The launched task may not have run yet when the requests return.
+    await asyncio.wait_for(started.wait(), timeout=10)
     release.set()
     assert (await runtime.await_checkpoint("cp-1")).status == "installed"
+    assert calls == 1
 
 
 @pytest.mark.asyncio
@@ -258,7 +263,7 @@ async def test_result_is_captured_before_install_and_then_wakes_thread(
 async def test_checkpoint_persists_one_per_call_usage_shape_for_all_harnesses_and_modes(
     isolated_db, monkeypatch, harness, mode, provider_usage, expected_usage,
 ):
-    """A durable checkpoint never exposes a flat session-total usage map."""
+    """A durable checkpoint never exposes a flat thread-total usage map."""
     from core import checkpoint_runtime as runtime
 
     _seed("thread-1")

@@ -64,23 +64,25 @@ async def test_a_codex_thread_whose_handle_was_reset_starts_fresh_with_plan_upda
     isolated_db, tmp_path,
 ):
     """The handle a resumed thread used is gone; the next start sends current tools."""
-    from infra.migration_14_to_15_codex_handles import migrate_14_to_15
     from registry.service import register_codex_thread
     from subagents.codex_destination_render import _tool_surface
     from subagents.codex_runtime_state import _CODEX_THREADS
     from subagents.codex_runtime_support import restore_thread_id
 
-    thread_id = mk_thread("codex-before-v15")
+    thread_id = mk_thread("codex-before-reset")
     register_codex_thread(
-        thread_id, "provider-before-v15", rollout_path="/rollouts/before-v15.jsonl",
+        thread_id, "provider-before-reset", rollout_path="/rollouts/before-reset.jsonl",
     )
     try:
-        assert await restore_thread_id(thread_id, None) == "provider-before-v15"
+        assert await restore_thread_id(thread_id, None) == "provider-before-reset"
         _CODEX_THREADS.pop(thread_id, None)
 
         db = get_db()
         try:
-            migrate_14_to_15(db)
+            db.execute(
+                "UPDATE artifact_identities SET state='archived' "
+                "WHERE integration='codex' AND external_id='provider-before-reset'"
+            )
             db.commit()
         finally:
             db.close()

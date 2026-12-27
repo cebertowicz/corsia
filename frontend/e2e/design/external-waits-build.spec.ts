@@ -18,12 +18,19 @@ import { waitForMainSlideToSettle } from '../support/sidebar';
 import { setFocusMode } from '../support/focusMode';
 import path from 'node:path';
 
-process.env.TZ = 'America/Los_Angeles';
+/** The zone where it is midday now, so a wait that ends at 11:46 PM is always hours away and still today. */
+function middayZone(): string {
+	const ahead = 12 - new Date().getUTCHours();
+	// Etc zones carry the opposite sign: Etc/GMT-5 is five hours ahead of UTC.
+	return ahead === 0 ? 'Etc/GMT' : `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
+}
+const ZONE = middayZone();
+process.env.TZ = ZONE;
 
 const OUT = process.env.WAITS_OUT;
 const AFTER = true;
 
-test.use({ timezoneId: 'America/Los_Angeles', locale: 'en-US', seedPerTest: true });
+test.use({ timezoneId: ZONE, locale: 'en-US', seedPerTest: true });
 // Each frame sets its own viewport; under the touch profile a 1440 viewport sends with Enter, which a touch composer ignores.
 test.beforeEach(({}, info) => test.skip(info.project.name === 'chromium-mobile', 'the frames set their own viewports on the desktop project'));
 
@@ -161,7 +168,7 @@ function planEnvelope(tpl: any, m: Made, nodes: any[]) {
 	entry.root_count = nodes.length;
 	entry.display = { label_key: 'waiting', tone_key: 'waiting' };
 	entry.progress = {
-		done: 0, total: nodes.length, open: nodes.length, liveness: 'waiting',
+		done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'waiting',
 		distribution: { ...entry.progress.distribution, done: 0, active: 1, pending_ready: nodes.length - 1, waiting: 1 },
 	};
 	env.target = { kind: 'thread', id: m.id, label: m.title };
@@ -350,7 +357,7 @@ test('frame 2: Focus chip at 1440, label opens the document', async ({ page, req
 	await view(page, 1440, 900, 'light');
 	await shot(page, '2-focus-chip-1440');
 	await chip.locator('.wait-link').click();
-	await expect(page.getByText('release-checks.md').first()).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByRole('tab', { name: 'release-checks.md', exact: true, selected: true })).toBeVisible({ timeout: 10_000 });
 	console.log('FRAME2 OPEN: document tab visible');
 });
 
@@ -435,17 +442,20 @@ test('plan copy: open-agent control and missing-task notice', async ({ page, req
 	await r2Chat(page, request, by('Docs refresh'));
 	const open = page.getByRole('button', { name: 'Open the agent working on Draft release notes beside this chat' });
 	await expect(open).toHaveAttribute('title', 'Open the agent beside this chat');
-	for (const width of [1920, 393]) {
+	const notice = page.getByText('That task isn’t in this plan.');
+	// Phone width first: focusing a plan task on a wide window leaves the Workspace panel over the chat once it narrows (#4812).
+	for (const width of [393, 1920]) {
 		await view(page, width, width === 393 ? 852 : 1080, 'light');
 		if (width === 393) await page.getByRole('button', { name: /^Open plan —/ }).click();
 		await open.hover();
 		await shot(page, `copy-20-${width}`);
+		await expect(notice).toHaveCount(0);
 		await page.evaluate(async (threadId) => {
 			const path = '/src/lib/planNodeFocus.ts';
 			const { focusPlanNode } = await import(/* @vite-ignore */ path);
 			await focusPlanNode(threadId, 'missing-task');
 		}, by('Docs refresh').id);
-		await expect(page.getByText('That task isn’t in this plan.')).toBeVisible();
+		await expect(notice).toBeVisible();
 		await shot(page, `copy-2-${width}`);
 	}
 });
@@ -467,7 +477,7 @@ test('plan copy: oversize count and resolved decision', async ({ page, request }
 		if (width === 393) await page.getByRole('button', { name: /^Open plan —/ }).click();
 		if (width === 1920) {
 			const count = page.locator('.plan-head-controls .progress.oversize');
-			await expect(count).toHaveAttribute('title', 'This plan has more than 40 open tasks. Use Mark done or Won’t do on any that don’t need doing.');
+			await expect(count).toHaveAttribute('title', 'This plan has more than 40 open tasks. Use Done or Won’t do on any that don’t need doing.');
 			await count.hover();
 			await shot(page, 'copy-4-1920');
 		}
@@ -504,6 +514,11 @@ test('plan copy: task details, read-only discussion, task menu, empty pane', asy
 				} else if (selected === 15) {
 					const { default: Component } = await load('/src/lib/components/Pane.svelte');
 					const { activeThreadId } = await load('/src/lib/stores/threads.ts');
+					// The /_design page selects its own demo chat as it starts; clear it only after that, or the page puts it back.
+					let current: string | null = null;
+					const stop = activeThreadId.subscribe((id: string | null) => { current = id; });
+					while (current !== 'design-thread-context') await new Promise(requestAnimationFrame);
+					stop();
 					activeThreadId.set(null);
 					mount(Component, { target: host, props: { sections: [{ title: 'Plan', kind: 'plan' }] } });
 				} else {

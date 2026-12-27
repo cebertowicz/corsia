@@ -15,49 +15,18 @@ if _BACKEND_DIR not in sys.path:
 from infra.schema import SCHEMA_SQL
 
 
-class _NoClose:
-    def __init__(self, c):
-        self._c = c
-
-    def execute(self, *a):
-        return self._c.execute(*a)
-
-    def commit(self):
-        self._c.commit()
-
-    def rollback(self):
-        self._c.rollback()
-
-    def __getattr__(self, name):
-        return getattr(self._c, name)
-
-    def close(self):
-        self._c.rollback()
-
-
 @pytest.fixture
-def delete_db(tmp_path, monkeypatch):
-    conn = sqlite3.connect(str(tmp_path / "delete.db"))
+def delete_db(tmp_path, monkeypatch, use_database):
+    from infra import database
+
+    use_database(tmp_path / "delete.db")
+    conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
     conn.commit()
-    wrapper = _NoClose(conn)
 
     import api.thread_deletion as deletion_mod
     import api.thread_mutations as threads_mod
-    import infra.database as database
-    from registry import models as registry_models
-    from subagents import cc_runtime, child_thread, codex_runtime
-
-    # These runtime modules retain imported database helpers. Load them before
-    # replacing the canonical writer seam so one fixture cannot leak its closed
-    # connection factory into the next test.
-    _ = cc_runtime, codex_runtime
-    factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(threads_mod, "get_db", factory)
-    monkeypatch.setattr(database, "get_db", factory)
-    monkeypatch.setattr(registry_models, "get_db", factory)
-    monkeypatch.setattr(child_thread, "get_db", factory)
 
     async def _inline(fn, *a, **kw):
         return fn(*a, **kw)
@@ -82,8 +51,7 @@ def delete_db(tmp_path, monkeypatch):
     monkeypatch.setattr(threads_mod, "emit_product_event",
                         lambda *a, **kw: None)
 
-    yield wrapper
-    conn.close()
+    return conn
 
 
 def test_patch_and_delete_thread_routes_register_once():

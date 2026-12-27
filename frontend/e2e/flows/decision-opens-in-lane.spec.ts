@@ -186,3 +186,45 @@ test('answering it in the lane leaves the receipt there @surface:plans', async (
 		.poll(() => page.evaluate(() => document.activeElement?.matches('[data-decision-count], [role="textbox"][aria-label="Message CORSIA"]') ?? false))
 		.toBe(true);
 });
+
+test('a status notice arriving over an open decision leaves its words where they were @surface:plans', async ({ page, request }) => {
+	test.setTimeout(180_000);
+	let restarting = false;
+	await page.route('**/api/system/drain*', (route) => route.fulfill({ json: restarting ? { active: true, reason: 'restart', activeTurns: 1 } : { active: false } }));
+	const { row } = await laneWithADecision(page, request);
+	await row.click();
+	const option = page.getByText('Riverside hall', { exact: true });
+	await expect(option).toBeVisible({ timeout: 20_000 });
+	const notice = page.locator('.status-notices .notice.restart');
+	const readRestart = () => page.evaluate(async () => {
+		const { refreshDrainStatus } = await import('/src/lib/stores/connection.ts');
+		await refreshDrainStatus();
+	});
+
+	// Reduce Motion gives everything a near-zero transition, which can hold a height back for a frame, so both are read.
+	const cases = [[1440, 900], [393, 852]].flatMap(([width, height]) => (['reduce', 'no-preference'] as const).map((motion) => ({ width, height, motion })));
+	for (const { width, height, motion } of cases) {
+		await view(page, width, height, 'light');
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: motion });
+		const before = (await option.boundingBox())!.y;
+		restarting = true;
+		await readRestart();
+		await expect(notice).toBeVisible();
+		await page.waitForTimeout(400);
+		const box = (await notice.boundingBox())!;
+		expect(Math.abs((await option.boundingBox())!.y - before), `the option stays put at ${width}, motion ${motion}`).toBeLessThan(1);
+		// Beside the chat the notice ends before the pane starts. A pane that fills the window makes room for it once:
+		// its own tab row starts right below, not a second notice's height down.
+		const strip = (await page.locator('.decision-leaf .panel-strip').boundingBox())!;
+		if (width === 1440) expect(strip.x, 'the notice covers no part of the pane').toBeGreaterThanOrEqual(box.x + box.width - 0.5);
+		else expect(strip.y).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
+		const canvas = (await page.locator('.decision-leaf .canvas').boundingBox())!;
+		expect(canvas.y - strip.y, `one notice's room at ${width}`).toBeLessThan(box.height + strip.height);
+		if (motion === 'reduce') await shot(page, `notice-${width}`);
+		restarting = false;
+		await readRestart();
+		await expect(notice).toHaveCount(0);
+		await page.waitForTimeout(400);
+		expect(Math.abs((await option.boundingBox())!.y - before), `and after it leaves at ${width}, motion ${motion}`).toBeLessThan(1);
+	}
+});

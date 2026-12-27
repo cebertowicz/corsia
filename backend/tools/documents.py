@@ -86,12 +86,13 @@ class DocCommentsListTool(Tool):
                     user_id=actor["user_id"],
                     db=db,
                     allow_register=False,
+                    comment_id=comment_id,
                 )
                 if aid is None:
                     return {"found": False, "comments": [], "closed_count": 0}
                 comments, anchors_checked = anchored_threads(aid, path, db)
-                reader = ({'model': kwargs['_review_reader_model'], 'pending_model': None}
-                          if '_review_reader_model' in kwargs else None)
+                reader = ({'model': kwargs['_reader_model'], 'pending_model': None}
+                          if '_reader_model' in kwargs else None)
                 comments = visible_comment_threads(db, comments, actor_thread_id, reader=reader)
                 return {"found": True, "artifact_id": aid, "anchors_checked": anchors_checked,
                         **select_comment_threads(comments, status, comment_id)}
@@ -100,8 +101,8 @@ class DocCommentsListTool(Tool):
 
         try:
             return _json(await run_in_db(_list))
-        except PermissionError:
-            return "Error: Artifact not found"
+        except PermissionError as e:
+            return f"Error: {e}"
         except Exception as e:
             return f"Error listing document comments: {e}"
 
@@ -181,7 +182,7 @@ class DocCommentCreateTool(Tool):
             try:
                 authoring = get_thread_for_user(actor_thread_id, actor["user_id"], db=db)
                 if authoring is None:
-                    raise PermissionError("current session is not owned by the authenticated principal")
+                    raise PermissionError("current thread is not owned by the authenticated principal")
                 author = (authoring["title"] or "").strip() or actor_thread_id
                 return author, _resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs)
             finally:

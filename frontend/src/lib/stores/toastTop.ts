@@ -2,8 +2,8 @@ import { writable } from 'svelte/store';
 
 /**
  * Where the toast slot starts: the lowest bottom edge, in viewport pixels, among the surfaces that
- * own the top of the main column (the header and each status banner). Toasts sit under them, so a
- * banner that appears or goes moves the slot with it.
+ * own the top of the main column (the header and each status notice). Toasts sit under them, so a
+ * notice that appears or goes moves the slot with it.
  */
 export function createToastTopStore() {
 	const store = writable(0);

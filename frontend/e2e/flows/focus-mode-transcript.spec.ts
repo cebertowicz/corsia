@@ -204,7 +204,7 @@ test('@surface:focus-proof Focus mode folds background work and reveals it on de
 	await page.getByRole('button', { name: 'System', exact: true }).click();
 	const focusToggle = page.getByRole('button', { name: 'Focus mode', exact: true });
 	await expect(focusToggle).toHaveAttribute('aria-pressed', 'true');
-	expect(await page.locator('.theme-card').evaluate((element) =>
+	expect(await page.locator('[data-settings-row="Theme"]').evaluate((element) =>
 		element.nextElementSibling?.textContent?.includes('Focus mode') ?? false)).toBe(true);
 	await saveEvidenceScreenshot(page, testInfo, 'focus-setting-desktop', { fullPage: false });
 	await focusToggle.click();

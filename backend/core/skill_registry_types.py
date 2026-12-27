@@ -32,6 +32,9 @@ class SkillRow:
     trial: TrialFile | None = None
     raw_sha256: str | None = None
     source_data: bytes | None = None
+    # The SKILL.md a scan validated, links not followed: its corsia.yaml is beside this one, while
+    # ``path`` is what a link points at. None on a row no scan made.
+    found_at: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the API-safe dictionary projection for this skill row."""

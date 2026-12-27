@@ -126,6 +126,7 @@ async function freshSession(frame: DocumentFrame, signal: AbortSignal, previous?
 	try {
 		device = new DeviceDocument(session.artifactId, session.storeId, doc);
 		await whileOpening(device.ready, signal);
+		session.durability.deviceReplayed();
 		let recovery: DeviceRecovery[] = [];
 		let error = '';
 		try { recovery = await whileOpening(readDeviceRecovery(session.artifactId, session.storeId), signal); }

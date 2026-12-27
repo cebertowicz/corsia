@@ -131,10 +131,13 @@ def _one_line(db, row) -> str:
 
     A worker's completion names the worker, the first line of its result and
     where the whole result is: its row is cancelled, so this line is all the
-    agent gets of it (#1971 review).
+    agent gets of it (#1971 review). Plan news is kept whole for the same reason.
     """
     metadata = json.loads(row["metadata"] or "{}")
     metadata = metadata if isinstance(metadata, dict) else {}
+    news = _plan_news(metadata, str(row["content"] or ""))
+    if news is not None:
+        return news
     lines = [line.strip() for line in str(row["content"] or "").splitlines() if line.strip()]
     if metadata.get("completion") and metadata.get("from_thread"):
         from infra.thread_driver import PARENT_COMPLETION_HEADING
@@ -150,6 +153,46 @@ def _one_line(db, row) -> str:
         return (f"worker {name} finished: {result[:160]}"
                 f" (whole result: delegate_status(thread_id='{worker}'))")
     return (str(metadata.get("summary") or "").strip() or (lines or [""])[0])[:200]
+
+
+def _plan_news(metadata: dict, content: str) -> str | None:
+    """What a held plan wake told the agent, uncut, or ``None`` for any other input (#4487).
+
+    The wake is the agent's sentence, then most often one line of plan facts
+    (``plan_wake.with_next``). Its next task is out of date by the time the agent
+    reads this, so it goes. News of a worker or a review keeps the rest, which is
+    what the worker or reviewer said; other news keeps the reason a task closed. The
+    person's transcript line stands in for a sentence another plan's rule withheld.
+    The task is named by id where nothing else names it.
+    """
+    from plans import plan_wake, wake_currency
+    from prompts.plan_wakes import WAKE_ASK_RELEASED
+
+    kind = str(metadata.get("event_type") or "").removeprefix("plan.")
+    said = wake_currency.is_worker_news(kind) or kind in {
+        plan_wake.REVIEW_PASSED, plan_wake.REVIEW_FAILED, plan_wake.REVIEW_MOVED_ON,
+    }
+    if not said and kind not in {
+        plan_wake.ASK_RELEASED, plan_wake.CONDUCTOR_TASK_SETTLED, plan_wake.INTENT_REVISED,
+        plan_wake.PREREQUISITE_SETTLED, plan_wake.TASK_CLOSED,
+    }:
+        return None
+    sentence, _, tail = content.rpartition("\n")
+    try:
+        facts = json.loads(tail)
+    except ValueError:  # a settle script's missing result is the sentence alone
+        sentence, facts = content, {}
+    facts.pop("next", None)
+    prefix = WAKE_ASK_RELEASED.format(summary="")
+    line = sentence.removeprefix(prefix) if sentence.startswith(prefix) else str(metadata["summary"])
+    if said and facts:
+        line += f" {json.dumps(facts, sort_keys=True)}"
+    # Facts that name the step come with a subject that is the worker's Turn, not a node.
+    if not (said and "node_id" in facts) and str(metadata["node_id"]) not in line:
+        line += f" (node {metadata['node_id']})"
+    if not said and facts.get("reason"):
+        line += f" Reason: {facts['reason']}"
+    return " ".join(line.split())
 
 
 def require(operation: str, params, actor, *, provenance: str) -> None:

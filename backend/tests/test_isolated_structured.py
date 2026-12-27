@@ -157,6 +157,7 @@ def _assert_telemetry(telemetry, target, **expected: Any) -> None:
         "cost_usd": None,
         "cost_source": None,
         "usage_available": True,
+        "cache_write_split": None,
     }
     baseline.update(expected)
     assert values == baseline

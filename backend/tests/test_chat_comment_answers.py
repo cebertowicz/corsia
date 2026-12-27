@@ -16,6 +16,7 @@ from infra.queries import insert_message
 from infra.reply_context import RejectedComments, require_every_comment
 from infra.schema import SCHEMA_VERSION
 from infra.sidebar_preview import sidebar_update
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 
 @pytest.fixture
@@ -122,17 +123,10 @@ def test_malformed_cid_is_rejected():
 
 
 def test_fresh_and_upgraded_schema():
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-    db.execute("DROP TABLE chat_comment_answers")
-    db.execute("DROP TABLE chat_comment_views")
-    db.execute("PRAGMA user_version=148")
-    db.commit()
-    migrate_to_current(db, SCHEMA_VERSION)
-    assert {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'chat_comment_%'")} == {
-        "chat_comment_answers", "chat_comment_views", "chat_comments"
-    }
+    assert_upgrade_matches_fresh("chat_comments", "chat_comment_answers", "chat_comment_views")
+    db = upgraded_v041()
+    rows = db.execute("SELECT user_message_id,cid,assistant_message_id FROM chat_comment_answers").fetchall()
+    assert [tuple(row) for row in rows] == [("message-4", "c1.1", "message-5")]
     db.close()
 
 
@@ -344,12 +338,9 @@ def test_viewing_one_answer_to_several_replies_clears_it_once(isolated_db):
         db.close()
 
 
-@pytest.mark.parametrize("operation", ["purge", "delete"])
-def test_thread_teardown_removes_only_its_chat_comment_rows(isolated_db, operation):
-    from datetime import datetime, timezone
-
+def test_deleting_a_thread_removes_only_its_chat_comment_rows(isolated_db):
     from core.thread_family import delete_thread_family
-    from core.thread_lifecycle import _apply_purge
+    from infra.database import write_transaction
 
     db = get_db()
     try:
@@ -371,14 +362,9 @@ def test_thread_teardown_removes_only_its_chat_comment_rows(isolated_db, operati
             (OWNER_USER, "question", "c1.1", "t"),
             (OWNER_USER, "other-question", "c1.1", "t"),
         ])
-        if operation == "purge":
-            _apply_purge(db, "thread", datetime.now(timezone.utc))
-        else:
-            from infra.database import write_transaction
-
-            db.commit()
-            with write_transaction(db, scope="test_delete_comment_thread") as conn:
-                delete_thread_family(conn, ["thread"])
+        db.commit()
+        with write_transaction(db, scope="test_delete_comment_thread") as conn:
+            delete_thread_family(conn, ["thread"])
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comment_answers")] == ["other"]
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comments")] == ["other"]
         assert [row[0] for row in db.execute("SELECT user_message_id FROM chat_comment_views")] == ["other-question"]

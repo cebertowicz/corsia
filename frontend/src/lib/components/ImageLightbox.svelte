@@ -12,7 +12,7 @@
 		stepScale, type Point, type Size,
 	} from '$lib/imageZoom';
 	import { isMobile, prefersReducedMotion } from '$lib/stores/viewport';
-	import { observeImageViewportPlace, resetImageViewportPlace, restoreImageViewportPlace } from '$lib/imageViewportPlace';
+	import { imageViewportOverflow, observeImageViewportPlace, resetImageViewportPlace, restoreImageViewportPlace } from '$lib/imageViewportPlace';
 	import type { ImageViewportPlace } from '$lib/artifactTabs';
 	import type { ImageRegion } from '$lib/imageRegions';
 	import { attachImageWheel, imageViewerPointer } from '$lib/imageViewerPointer';
@@ -64,7 +64,7 @@
 	const atFit = $derived(Math.abs(scale - fit) < 1e-6);
 	const shown = $derived(natural ? { width: natural.width * scale, height: natural.height * scale } : null);
 	const loaded = $derived(natural !== null && failure === null);
-	let overflowing = $state(false);
+	let overflow = $state({ pans: false, absorbsNotice: false });
 	/** Keep a revealed place centred through resize until the reader moves the view. */
 	let held: (Point & { width?: number; height?: number; scale?: number; subject?: ImageRegion; visible?: ImageRegion }) | null = null;
 	let heldViewport = $state<Size | null>(null);
@@ -89,7 +89,7 @@
 		if (!el) return;
 		const measure = () => {
 			viewportSize = { width: el.clientWidth, height: el.clientHeight };
-			overflowing = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+			overflow = imageViewportOverflow(el);
 			if (held && !regionVisible()) settleReveal('auto');
 		};
 		measure();
@@ -102,7 +102,7 @@
 	$effect(() => {
 		shown;
 		const el = viewportEl;
-		if (el) overflowing = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+		if (el) overflow = imageViewportOverflow(el);
 	});
 
 	$effect(() => {
@@ -256,7 +256,7 @@
 	let panning = $state(false);
 	const pointer = imageViewerPointer({
 		viewport: () => viewportEl, image: () => imgEl, loaded: () => loaded,
-		overflowing: () => overflowing, reducedMotion: () => $prefersReducedMotion,
+		overflowing: () => overflow.pans, reducedMotion: () => $prefersReducedMotion,
 		scale: () => scale, releaseReveal, placeScale, setPanning: (value) => { panning = value; },
 	});
 
@@ -280,7 +280,7 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <div class="lightbox image-lightbox">
-	<div class="bar">
+	<div class="bar" data-notice-controls>
 		{#if onBack}
 			<button type="button" class="control back" onclick={onBack} aria-label={docName ? `Back to ${docName}` : 'Back'}>
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
@@ -317,7 +317,8 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div
 			class="viewport"
-			class:pannable={overflowing}
+			data-notice-scroll={overflow.absorbsNotice ? '' : undefined}
+			class:pannable={overflow.pans}
 			class:panning
 			class:pending={natural === null || !natural.restored || pendingReveal}
 			bind:this={viewportEl}
@@ -377,13 +378,15 @@
 		background: var(--bg-secondary); border-radius: var(--radius-sm);
 		touch-action: none; overscroll-behavior: contain;
 	}
+	/* The pan has its own room: a notice shrinks this box as much as it moves it. The shell's added room would make a fitted image pan. */
+	.viewport::after { display: none; }
 	.viewport.pending { visibility: hidden; }
 	.viewport.pannable { cursor: grab; }
 	.viewport.panning { cursor: grabbing; user-select: none; }
-	/* Auto margins centre a smaller image and, unlike justify-content, never clip the start of a larger one. */
-	.pad { --pad-min-width: 100%; --pad-min-height: 100%; --image-margin: 0px; --covered-height: 0px; display: flex; box-sizing: border-box; width: max-content; min-width: var(--pad-min-width); min-height: var(--pad-min-height); padding: var(--image-margin); padding-bottom: calc(var(--image-margin) + var(--covered-height)); }
+	/* Auto margins centre a smaller image and, unlike justify-content, never clip the start of a larger one. No transition: Reduce Motion's near-zero one would leave the pan measured at the last zoom. */
+	.pad { --pad-min-width: 100%; --pad-min-height: 100%; --image-margin: 0px; --covered-height: 0px; display: flex; box-sizing: border-box; width: max-content; min-width: var(--pad-min-width); min-height: var(--pad-min-height); padding: var(--image-margin); padding-bottom: calc(var(--image-margin) + var(--covered-height)); transition-property: none; }
 	.frame {
-		position: relative; flex: none; margin: auto;
+		position: relative; flex: none; margin: auto; transition-property: none;
 		border-radius: 2px; box-shadow: 0 0 0 1px var(--border), 0 1px 4px color-mix(in srgb, #000 28%, transparent);
 	}
 	.frame img { display: block; width: 100%; height: 100%; max-width: none; border-radius: inherit; user-select: none; -webkit-user-drag: none; }

@@ -48,6 +48,9 @@ function envelope(
       done,
       total: options.total ?? nodes.length,
       open: nodes.length - done,
+      // The real server sends the count above the line; this fixture has no Later fold, so it
+      // equals the open rows, and the header reads "N left" from it.
+      open_above: (options.total ?? nodes.length) - done,
       liveness: "advancing",
     },
     display: planDisplay("working", "active"),

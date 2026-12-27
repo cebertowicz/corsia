@@ -36,7 +36,7 @@ def get_model_by_litellm(litellm_model: str) -> dict | None:
     For ``omlx@<server_id>/<model_id>`` strings we also try a
     server_id-agnostic fallback, since a physical install keeps the same
     ``instance_id`` but can be represented by different server rows (and
-    thus different server_ids) across restarts / DB moves. Old session rows
+    thus different server_ids) across restarts / DB moves. Old thread rows
     reference an outdated server_id; this lets them resolve cleanly. The
     fallback resolves only when one server serves the model: with several,
     it returns None rather than choose a machine.

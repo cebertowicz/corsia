@@ -34,12 +34,16 @@ def end(connection, run_id: str, *, verdict: dict[str, str] | None = None,
     if row is None:
         return False
     connection.execute("DELETE FROM step_script_runs WHERE run_id = ?", (run_id,))
-    plans.public.settle_step_from_script(
-        connection, node_id=row["node_id"], attempt_id=row["attempt_id"], run_id=run_id,
-        verdict=verdict["result"] if verdict else None,
-        findings=verdict["findings"] if verdict else None,
-        version=verdict["version"] if verdict else None, cause=cause, package_wide=package_wide,
-    )
+    # The sweep that ran the script drives only the script's owner; whoever the settlement woke is driven here.
+    woken: list[str] = []
+    with plans.public.collect_wake_recipients(connection, woken):
+        plans.public.settle_step_from_script(
+            connection, node_id=row["node_id"], attempt_id=row["attempt_id"], run_id=run_id,
+            verdict=verdict["result"] if verdict else None,
+            findings=verdict["findings"] if verdict else None,
+            version=verdict["version"] if verdict else None, cause=cause, package_wide=package_wide,
+        )
+    plans.public.drive_after_commit(connection, woken)
     return True
 
 

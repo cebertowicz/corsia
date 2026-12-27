@@ -85,6 +85,23 @@ def _refuse_outside_local_only_project(db, spawned_by: str | None, project_id: s
         )
 
 
+def _check_spawner(db, spawned_by: str | None, user_id: str, actor_thread_id: str | None) -> None:
+    """A subagent's parent is the thread that creates it, owned by the same user."""
+    if not spawned_by:
+        return
+    if actor_thread_id and spawned_by != actor_thread_id:
+        raise SpawnVisibilityRejected(
+            "a subagent's parent is the thread that creates it; leave the parent out. "
+            "To have another agent run a worker, ask that agent."
+        )
+    if not db.execute(
+        "SELECT id FROM threads WHERE id = ? AND user_id = ?", (spawned_by, user_id),
+    ).fetchone():
+        raise SpawnVisibilityRejected(
+            "spawned_by: thread not found or not owned by the authenticated user"
+        )
+
+
 def create_fresh_thread(
     *,
     user_id: str,
@@ -197,13 +214,7 @@ async def create_visible_fresh_thread(
 
     def _create() -> dict:
         with write_transaction(None, scope="create_visible_fresh_thread") as db:
-            if spawned_by and not db.execute(
-                "SELECT id FROM threads WHERE id = ? AND user_id = ?",
-                (spawned_by, user_id),
-            ).fetchone():
-                raise SpawnVisibilityRejected(
-                    "spawned_by: thread not found or not owned by the authenticated user"
-                )
+            _check_spawner(db, spawned_by, user_id, actor_thread_id)
             created = create_fresh_thread(
                 user_id=user_id,
                 thread_id=thread_id,

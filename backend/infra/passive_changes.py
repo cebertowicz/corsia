@@ -17,7 +17,7 @@ from infra.time import utc_now_iso
 def append_corsia_agent_contact_change(
     db: sqlite3.Connection, *, user_id: str, summary: str, thread_id: str | None = None,
 ) -> None:
-    """Journal one corsia-agent contact change for a user's project agents."""
+    """Journal one corsia-agent contact change for a user's agents."""
     append_change(
         db,
         object_kind="agent_roster",
@@ -189,14 +189,13 @@ def _latest_roster_change(
 ) -> sqlite3.Row | None:
     return db.execute(
         "SELECT * FROM context_change_journal WHERE object_kind='agent_roster' "
-        "AND (object_id=? OR (object_id=? AND ? IS NOT NULL)) "
+        "AND (object_id=? OR object_id=?) "
         "AND seq>? AND seq<=? "
         "AND (actor_thread_id IS NULL OR actor_thread_id<>?) "
         "ORDER BY seq DESC LIMIT 1",
         (
             agent_roster_scope_id(user_id, project_id),
             corsia_agent_contact_scope_id(user_id),
-            project_id,
             after,
             through,
             thread_id,

@@ -1,2 +1,5 @@
 # Test fixture, not a key: the RFC 6455 sample Sec-WebSocket-Key nonce in a WebSocket upgrade test.
 294b6a719ea6122ee731d3eda4a2cada1c514ed0:backend/tests/test_devices_server.py:generic-api-key:357
+
+# An import of two names, not a key: the constant _KEYS_DDL followed by the function migrate_167_to_168.
+bba20e27f5e33ec46fce37cdbcc09eb7f36978da:backend/tests/test_doc_feedback_migration_transaction.py:generic-api-key:34

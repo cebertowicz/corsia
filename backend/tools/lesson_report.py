@@ -1,12 +1,30 @@
 """Read-only lesson report; the registry supplies the caller identity."""
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 from core.lesson_report_pool import report_for_tool
+from infra.database import get_db
+from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+from tools.tool_execution_context import native_turn_stop
+
+
+def _readable(caller: str, report: dict[str, Any]) -> dict[str, Any]:
+    """``report`` without the words of Local only work this caller may not read, as ``corsia_api`` returns it."""
+    from plans.public import Withheld
+    from tools.conductor_api_measurement_words import lessons
+    from tools.withheld_documents import document_words
+
+    db = get_db()
+    try:
+        return lessons(Withheld(caller, db=db), report, documents=document_words(caller, db=db))
+    finally:
+        db.close()
 
 
 class LessonReportTool(Tool):
@@ -47,12 +65,24 @@ class LessonReportTool(Tool):
         }
 
     async def execute(self, **kwargs: Any) -> str:
+        from core.fork_native_tools import await_or_cancel
+        from core.turns_steps import USER_INTERRUPTION_TOOL_RESULT
+
+        stop = native_turn_stop(kwargs)
         thread = kwargs.pop("_thread_id", None)
         kwargs.pop("_thread_project_id", None)
         kwargs.pop("_host_access_turn_identity", None)
 
         try:
-            result = await report_for_tool(workspace=self._workspace, caller_thread_id=thread, **kwargs)
+            report = report_for_tool(workspace=self._workspace, caller_thread_id=thread, **kwargs)
+            result = await (report if stop is None else await_or_cancel(report, stop))
+        except asyncio.CancelledError:
+            # A native Stop ends the report, not this task, so the loop still records a result.
+            # It is a failed one: the report was cut off and returned nothing.
+            task = asyncio.current_task()
+            if stop is None or not stop.is_set() or (task is not None and task.cancelling()):
+                raise
+            return ToolResultText(USER_INTERRUPTION_TOOL_RESULT, failed=True)
         except (ValueError, PermissionError) as exc:
             if isinstance(exc, PermissionError):
                 next_step = "Caller identity comes from the runtime; restore the caller's existing thread identity."
@@ -62,5 +92,5 @@ class LessonReportTool(Tool):
                 next_step = "Refresh without cursor using the same scope and filters."
             else:
                 next_step = "Use the reported cause and tool schema to correct the request."
-            return json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":"))
-        return json.dumps(result, separators=(",", ":"))
+            return ToolResultText(json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":")), failed=True)
+        return json.dumps(await run_in_db(_readable, thread, result), separators=(",", ":"))

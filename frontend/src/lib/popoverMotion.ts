@@ -6,8 +6,14 @@ import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
 
 export const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-/** A duration token in milliseconds (`--dur-standard`), read from the document so the tokens stay the one source. */
-export const ms = (name: string) => Number.parseFloat(cssVar(name)) || 0;
+/**
+ * A duration token in milliseconds (`--dur-standard`), read from the document so the tokens stay the one source. The only
+ * place a script parses one: the production build's minifier rewrites `120ms` as `.12s`, so the unit is read too.
+ */
+export function ms(name: string): number {
+	const value = cssVar(name);
+	return (Number.parseFloat(value) || 0) * (/\ds$/.test(value) ? 1000 : 1);
+}
 
 type Direction = { direction: 'in' | 'out' | 'both' };
 

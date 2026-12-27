@@ -169,8 +169,8 @@
 	[aria-sort='ascending'] .sort::after { content: ' \2191'; } [aria-sort='descending'] .sort::after { content: ' \2193'; }
 	.table-wrap { overflow-x: auto; }
 	table { width: 100%; min-width: 320px; border-collapse: collapse; color: var(--text-primary); font-size: var(--text-subhead); }
-	th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border-subtle); vertical-align: baseline; }
-	thead th { font-size: var(--text-footnote); color: var(--text-secondary); font-weight: 600; vertical-align: bottom; }
+	th, td { text-align: left; padding: var(--space-3) 4px; vertical-align: baseline; }
+	thead th { padding-block: 6px; font-size: var(--text-footnote); color: var(--text-secondary); font-weight: 600; vertical-align: bottom; }
 	tbody th, tbody td { white-space: nowrap; font-weight: 400; }
 	tr.thin td, tr.thin .filter { color: var(--text-secondary); }
 	.n { text-align: right; font-variant-numeric: tabular-nums; }
@@ -188,7 +188,7 @@
 	/* Phone: keep columns in view, giving the dated header room; long agent names may break within their column. */
 	@media (max-width: 430px) {
 		table { width: 100%; min-width: 0; table-layout: auto; font-size: var(--text-footnote); }
-		th, td { padding: 6px 3px; }
+		th, td { padding-inline: 3px; }
 		tbody th { white-space: normal; }
 		.filter { max-width: 100%; white-space: normal; overflow-wrap: anywhere; word-break: normal; }
 		thead th { white-space: normal; overflow-wrap: normal; word-break: normal; font-size: var(--text-caption); }
@@ -201,7 +201,7 @@
 	}
 	/* The narrowest phones: tighter padding leaves more room for each column. */
 	@media (max-width: 380px) {
-		th, td { padding: 6px 2px; }
+		th, td { padding-inline: 2px; }
 	}
 	@keyframes pulse { to { opacity: .55; } }
 </style>

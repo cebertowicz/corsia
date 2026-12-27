@@ -42,7 +42,7 @@ def _community_card() -> dict:
 
 def _make_corsia_agent(db, thread_id: str) -> None:
     db.execute("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
-               (SETTINGS_KEY, json.dumps({"session_id": thread_id}), "t"))
+               (SETTINGS_KEY, json.dumps({"thread_id": thread_id}), "t"))
     db.commit()
 
 

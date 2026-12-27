@@ -42,6 +42,12 @@ def _no_scaffold_ownership(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_folder_check(monkeypatch):
+    """The same schemas omit the records it reads; test_project_setup_fence covers it on a real one."""
+    monkeypatch.setattr("tools.project_fence.setup_refusal", lambda *_args, **_kwargs: None)
+
+
 def _select_workspace(monkeypatch, api_scaffolding, workspace, *, workspace_id="test"):
     from infra.platform_paths import WorkspaceSelection
 

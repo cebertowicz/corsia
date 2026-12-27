@@ -26,15 +26,15 @@ def reset_records(monkeypatch):
 
 def outcomes(events):
     assert all(args == ("browser_signout", "site_clear") and set(kwargs) == {"properties"}
-               and set(kwargs["properties"]) == {"outcome", "cause"} for args, kwargs in events)
+               and set(kwargs["properties"]) - {"frames"} == {"outcome", "cause"} for args, kwargs in events)
     return [kwargs["properties"]["outcome"] for _args, kwargs in events]
 
 
 def runtime(profile):
-    return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread",
+    return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread", show_window=True,
                                                   binding=None),
                            action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
-                           chrome=SimpleNamespace(endpoint="ws://test", closed=False))
+                           chrome=SimpleNamespace(endpoint="ws://test", closed=False, frames=None))
 
 
 def owner(item):
@@ -56,7 +56,8 @@ async def test_running_clear_fences_then_removes_record(tmp_path, monkeypatch, r
     await cleanup.clear_running(parent, profile, "example.com", "revoked")
     assert not records.fenced(profile)
     assert not records.pending(profile)
-    assert reset_records == [(("browser_signout", "site_clear"), {"properties": {"outcome": "cleared", "cause": "revoked"}})]
+    assert reset_records == [(("browser_signout", "site_clear"), {"properties": {"outcome": "cleared", "cause": "revoked",
+                                                                              "frames": "partly_watched"}})]
 
 
 @pytest.mark.asyncio
@@ -461,9 +462,9 @@ def _copy_and_holder(tmp_path, monkeypatch, calls, cleared=None):
     holder = runtime(profile)
     holder.record.terminal_state = "running"
     copy = runtime(profile)
-    copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
+    copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy", show_window=True,
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None, temporary_profile=tmp_path / "copy")
     parent = owner(holder)
     parent._sessions["copy"] = copy
 
@@ -551,9 +552,9 @@ async def test_a_copy_sign_in_never_replaces_one_the_holder_made_after_the_copy_
     holder = runtime(profile)
     holder.record.terminal_state = "running"
     copy = runtime(profile)
-    copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
+    copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy", show_window=True,
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None, temporary_profile=tmp_path / "copy")
     parent = owner(holder)
     parent._sessions["copy"] = copy
     started = tmp_path / "copy.json"
@@ -610,13 +611,13 @@ async def test_the_fence_stays_while_anything_still_needs_it(tmp_path, monkeypat
     parent = owner(item)
     if case == "holder_running":
         other = runtime(profile)
-        other.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="other",
+        other.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="other", show_window=True,
                                        terminal_state="running")
         parent._sessions["other"] = other
     elif case == "launched":
-        item.chrome = SimpleNamespace(endpoint="ws://test", closed=False)
+        item.chrome = SimpleNamespace(endpoint="ws://test", closed=False, frames=None)
     elif case == "copy":
-        item.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="other", thread_id="thread")
+        item.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="other", thread_id="thread", show_window=True)
     elif case == "not_pending":
         monkeypatch.setattr(records, "pending", lambda _profile: {})
     await cleanup.lift_stranded_fence(parent, item, pane=case == "pane")
@@ -631,7 +632,7 @@ async def test_a_holder_a_failed_close_left_unverified_is_reaped_before_the_fenc
     item = _fresh(profile)
     parent = owner(item)
     stale = runtime(profile)
-    stale.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="stale",
+    stale.record = SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="stale", show_window=True,
                                    terminal_state="death_unverified")
     parent._sessions["stale"] = stale
     reaped = []

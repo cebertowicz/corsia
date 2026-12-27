@@ -18,7 +18,7 @@ from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
     COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
     BrowserSessionError as BrowserSessionError, BrowserSessionRecord,
-    BrowserSetupError as BrowserSetupError, error_name,
+    BrowserSetupError as BrowserSetupError, error_name, raise_cleanup_failures,
 )
 
 logger = logging.getLogger(__name__)
@@ -384,7 +384,7 @@ class BrowserSessionOwner(BrowserSessionIO):
             self._closed_leases.add(lease_id)
             runtimes = tuple(runtime for runtime in self._sessions.values() if runtime.record.lease_id == lease_id)
         failures = await asyncio.gather(*(self._close_one(runtime, shutdown=shutdown) for runtime in runtimes))
-        browser_session_commands.raise_cleanup_failures(failures)
+        raise_cleanup_failures(failures)
 
     async def shutdown(self) -> None:
         """Report current unresolved responsibility, never historical failures."""
@@ -392,7 +392,7 @@ class BrowserSessionOwner(BrowserSessionIO):
             self._shutting_down = True
             runtimes = tuple(self._sessions.values())
         failures = await asyncio.gather(*(self._close_one(runtime, shutdown=True) for runtime in runtimes))
-        browser_session_commands.raise_cleanup_failures(failures)
+        raise_cleanup_failures(failures)
         if self._lifetime_lock is not None:
             from host_access.browser_owner_lock import release
             release(self._lifetime_lock)

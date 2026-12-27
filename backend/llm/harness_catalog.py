@@ -145,16 +145,20 @@ def off_only_by_default(row: dict) -> bool:
     return not row['enabled'] and bool(json.loads(row.get('metadata_json') or '{}').get('superseded'))
 
 
-def catalog_rows(stored: list[dict], *, named: str | None = None) -> list[dict]:
+def catalog_rows(stored: list[dict], *, named: str | None = None, own: str | None = None) -> list[dict]:
     """Project stored rows and append listed models with no stored row, harness rows in discovery order.
 
     A harness row that is off is left out, except ``named``: a model something already names
-    stays readable when only a newer release switched it off.
+    stays readable when only a newer release switched it off. ``own`` is the model a chat is
+    set to: it stays readable whoever switched it off, as the chat's own turns keep running.
     """
     from infra.database import get_db
 
     db = get_db()
     try:
+        if own is not None and own not in {row['id'] for row in stored}:
+            stored = [*stored, *db.execute(
+                "SELECT * FROM models WHERE id = ? AND harness IN ('claude-code','codex')", (own,))]
         existing = {row[0] for row in db.execute(
             "SELECT id FROM models WHERE harness IN ('claude-code','codex')")}
         projected = account_rows(db=db)
@@ -164,7 +168,7 @@ def catalog_rows(stored: list[dict], *, named: str | None = None) -> list[dict]:
         db.close()
     rank = {'claude-code': 1, 'codex': 2}
     rows = [row for row in rows if row['harness'] not in rank or row['enabled']
-            or (row['id'] == named and off_only_by_default(row))]
+            or row['id'] == own or (row['id'] == named and off_only_by_default(row))]
     return [row for row in rows if row['harness'] not in rank] + sorted(
         (row for row in rows if row['harness'] in rank),
         key=lambda row: (rank[row['harness']], json.loads(row['metadata_json'] or '{}').get(

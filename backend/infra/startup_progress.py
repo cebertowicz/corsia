@@ -37,7 +37,8 @@ and post-commit checkpoints a scoped observer therefore also beats when the
 database or WAL changed on disk or, before ``recovering``, when this process
 read from the disk. It counts reads and not writes because each beat writes this
 file. It never beats while neither moves, and is joined when the observed work
-exits. Work that does none of this between two marks does not beat.
+exits. Deleting an old backup beats as its blocks are freed. Work that does none
+of this between two marks does not beat.
 
 Writes are no-ops until ``begin`` and after ``finish`` or ``fail``, so code
 shared with tools and tests (``migrate_to_current``) publishes nothing outside
@@ -53,7 +54,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,26 @@ _lock = threading.RLock()
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class StepTimes:
+    """Run start-up steps and say each one's seconds, for a log line. Temporary diagnosis for #3978.
+
+    A step's time runs from the end of the one before, so the figures add up to the whole.
+    """
+
+    def __init__(self) -> None:
+        self._taken: list[str] = []
+        self._last = time.monotonic()
+
+    def __call__(self, name: str, step: Callable[..., object], *args: object) -> None:
+        step(*args)
+        now = time.monotonic()
+        self._taken.append(f"{name} {now - self._last:.1f}s")
+        self._last = now
+
+    def __str__(self) -> str:
+        return ", ".join(self._taken)
 
 
 def path(runtime_dir: Path) -> Path:

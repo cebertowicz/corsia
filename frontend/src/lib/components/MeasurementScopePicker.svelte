@@ -131,7 +131,7 @@
 
 <div class="scope-picker">
 	<button
-		class="picker-trigger"
+		class="picker-trigger press-tint"
 		bind:this={trigger}
 		aria-haspopup="listbox"
 		aria-expanded={open}
@@ -164,7 +164,7 @@
 					<div class="picker-list" bind:this={listbox} id={LISTBOX_ID} role="listbox" aria-label="Projects and agents">
 						{#each groups.all as option (option.id)}
 							{@const active = option.id === activeOption?.id}
-							<button id={option.id} class="picker-option" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
+							<button id={option.id} class="picker-option press-tint" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
 								<span class="option-label">{option.label}</span>
 							</button>
 						{/each}
@@ -172,14 +172,14 @@
 							{@const projectChoice = projectOption(group.project)}
 							{@const projectActive = projectChoice.id === activeOption?.id}
 							<div class="picker-group" role="group" aria-label={group.project.name}>
-								<button id={projectChoice.id} class="picker-option is-project" class:active={projectActive} role="option" aria-selected={projectActive} data-active={projectActive} tabindex="-1" onclick={() => choose(projectChoice)}>
+								<button id={projectChoice.id} class="picker-option is-project press-tint" class:active={projectActive} role="option" aria-selected={projectActive} data-active={projectActive} tabindex="-1" onclick={() => choose(projectChoice)}>
 									<span class="option-label">{projectChoice.label}</span>
 									<span class="option-detail">All agents in this project</span>
 								</button>
 								{#each group.ownAgents as row (row.id)}
 									{@const option = agentOption(row)}
 									{@const active = option.id === activeOption?.id}
-									<button id={option.id} class="picker-option is-nested" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
+									<button id={option.id} class="picker-option is-nested press-tint" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
 										<span class="option-label">{option.label}</span>
 										<span class="option-detail">{option.detail}</span>
 									</button>
@@ -188,7 +188,7 @@
 						{/each}
 						{#each groups.orphans as option (option.id)}
 							{@const active = option.id === activeOption?.id}
-							<button id={option.id} class="picker-option" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
+							<button id={option.id} class="picker-option press-tint" class:active role="option" aria-selected={active} data-active={active} tabindex="-1" onclick={() => choose(option)}>
 								<span class="option-label">{option.label}</span>
 								<span class="option-detail">{option.detail}</span>
 							</button>

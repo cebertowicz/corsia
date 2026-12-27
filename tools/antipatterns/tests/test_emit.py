@@ -12,6 +12,11 @@ just the dev-tool emit-point contract.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from antipatterns import cli as ap_cli
@@ -119,6 +124,58 @@ def test_real_helper_skips_when_disabled(monkeypatch):
         findings_count=2,
         severity_counts={"error": 1, "warn": 1},
     )
+
+
+def _scan(tmp_path, source, config=None, deny=None):
+    """Run the real command on one file, as a clone with no CORSIA variables does."""
+    target = tmp_path / "sample.py"
+    target.write_text(source)
+    home = tmp_path / "home"
+    (home / ".corsia").mkdir(parents=True)
+    if config is not None:
+        (home / ".corsia" / "config.json").write_text(config)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CORSIA_")}
+    env |= {"HOME": str(home), "PYTHONPATH": str(Path(ap_cli.__file__).parents[1])}
+    if deny is not None:
+        deny.chmod(0)
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+        )
+    finally:
+        if deny is not None:
+            deny.chmod(0o700)
+
+
+@pytest.mark.parametrize(("source", "exit_code"), [
+    ("x = 1\n", 0),
+    ("try:\n    x = 1\nexcept Exception:\n    pass\n", 1),
+])
+def test_exit_code_reflects_findings_with_no_workspace(tmp_path, source, exit_code):
+    """A plain clone has nowhere to record the event, so the command says nothing about it (#4169)."""
+    done = _scan(tmp_path, source)
+
+    assert done.returncode == exit_code, done.stderr
+    assert done.stderr == ""
+
+
+def test_a_broken_config_is_reported_and_does_not_fail_a_clean_scan(tmp_path):
+    done = _scan(tmp_path, "x = 1\n", config="{not json")
+
+    assert done.returncode == 0, done.stderr
+    assert "antipatterns_invoked not recorded" in done.stderr and "Failed to read" in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_a_config_it_may_not_read_is_reported_and_does_not_fail_a_clean_scan(tmp_path):
+    """A sandbox that denies the home folder is not a plain clone: the lost event is named."""
+    private = tmp_path / "home" / ".corsia"
+    done = _scan(tmp_path, "x = 1\n", config="{}", deny=private)
+
+    assert done.returncode == 0, done.stderr
+    assert "antipatterns_invoked not recorded" in done.stderr
+    assert "Traceback" not in done.stderr
 
 
 def test_detect_mode_pre_commit(monkeypatch):

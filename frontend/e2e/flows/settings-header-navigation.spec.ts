@@ -42,7 +42,7 @@ test('@surface:navigation project and conductor settings use their own header ge
 		await expect(page.locator('.shell-header').getByRole('button', { name: 'Designated conductor settings' })).toBeVisible();
 		await page.locator('.shell-header').getByRole('button', { name: 'Designated conductor settings' }).click();
 		await expect(page.locator('.shell-header')).toContainText('Designated conductor settings');
-		await expect(page.getByText('Thread skills', { exact: true })).toBeVisible();
+		await expect(page.getByText('Chat skills', { exact: true })).toBeVisible();
 		await saveEvidenceScreenshot(page, testInfo, `conductor-settings-${width}`);
 		await page.locator('.shell-header .h-back').click();
 	}

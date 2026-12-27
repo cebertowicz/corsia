@@ -16,6 +16,7 @@
 	import HeaderDocTitle from './HeaderDocTitle.svelte';
 	import { haptic } from '$lib/haptic';
 	import { toastTopSurface } from '$lib/stores/toastTop';
+	import { statusNoticeLayout } from '$lib/stores/statusNotices';
 	import { inlineReach } from '$lib/actions/inlineReach';
 	import { openMeasurementFromThread } from '$lib/stores/measurementNavigation';
 	import type { HeaderProps } from '$lib/headerProps';
@@ -130,7 +131,7 @@
 	{/if}
 {/snippet}
 
-<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} class:phone-document={phoneDocument} class:links={isTakeover && h?.links} data-document-bar-row data-tauri-drag-region use:toastTopSurface>
+<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} class:phone-document={phoneDocument} class:links={isTakeover && h?.links} class:with-notices={$statusNoticeLayout.height > 0} class:notice-beside={artifactHeaderInset !== null && $statusNoticeLayout.readingHeight > 0} data-document-bar-row data-tauri-drag-region use:toastTopSurface>
 	<div
 		class="chat-header"
 		class:with-canvas={artifactHeaderInset !== null}
@@ -212,35 +213,48 @@
 	.shell-header {
 		position: absolute; top: 0; left: 0; right: 0;
 		width: 100%; min-width: 0; box-sizing: border-box;
-		z-index: 10;
-		height: var(--header-height);
+		z-index: 10; height: var(--header-height);
 		--header-inline-end: 12px;
 		padding: 0 var(--header-inline-end) 0 max(12px, env(titlebar-area-x, 12px));
-		display: flex; align-items: center; gap: 8px;
-		flex-shrink: 0;
+		display: flex; align-items: center; gap: 8px; flex-shrink: 0;
 		box-shadow: var(--glass-rim);
 		-webkit-app-region: drag; app-region: drag;
 	}
-	.shell-header::before {
+	/* The header band reaches --notice-gap below the active notice (--status-notices-height), once the view has made room
+	   for it (--status-reading-height): before that it would hide controls. Its fade is half the header height, or --notice-gap below
+	   a notice. Over a pane beside the chat or list (.notice-beside::after) it keeps the header's own height. */
+	.shell-header.notice-beside::after, .shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+		--band-notice: min(var(--status-notices-height, 0px), var(--status-reading-height, 0px));
+		bottom: calc(-1 * var(--band-notice));
+		--band-fade: max(var(--notice-gap), var(--header-height) / 2 - var(--band-notice));
 		background-image: linear-gradient(
 			180deg,
 			var(--header-gradient-top) 0%,
-			var(--glass-thin) 50%,
-			color-mix(in srgb, var(--glass-thin) 50%, transparent) 80%,
+			var(--glass-thin) calc(var(--header-height) / 2),
+			var(--glass-thin) calc(100% - var(--band-fade)),
+			color-mix(in srgb, var(--glass-thin) 50%, transparent) calc(100% - 0.4 * var(--band-fade)),
 			transparent 100%
 		);
 		backdrop-filter: var(--glass-blur);
 		-webkit-backdrop-filter: var(--glass-blur);
-		-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 50%, rgba(0,0,0,0.5) 80%, transparent 100%);
-		mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 50%, rgba(0,0,0,0.5) 80%, transparent 100%);
+		/* The header's mask is 0.95; from --band-step down it is --band-below (the same 0.95 with no notice). */
+		--mask-solid: rgba(0,0,0,1); --mask-header: rgba(0,0,0,0.95); --mask-half: rgba(0,0,0,0.5);
+		--band-step: calc(100% - var(--band-fade)); --band-below: var(--mask-header);
+		--band-mask: linear-gradient(180deg, var(--mask-solid) 0%, var(--mask-header) calc(var(--header-height) / 2), var(--mask-header) var(--band-step), var(--band-below) calc(var(--band-step) + var(--band-ramp, 0px)), var(--band-below) calc(100% - var(--band-fade)), var(--mask-half) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
+		-webkit-mask-image: var(--band-mask); mask-image: var(--band-mask);
+	}
+	.shell-header.notice-beside::before { right: var(--artifact-header-inset); }
+	.shell-header.notice-beside::after { left: calc(100% - var(--artifact-header-inset)); --band-notice: 0px; }
+	/* The band ramps to opaque across the top gap, hiding content beside the notice, and starts higher while it grows. */
+	@media (min-width: 769px) {
+		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--notice-gap); }
 	}
 	:global(html[data-shell="tauri"]) .shell-header.shell-inset { padding-left: 99px; }
 	.shell-header :global(button) { -webkit-app-region: no-drag; app-region: no-drag; }
 
 	.chat-header { display: flex; align-items: center; flex: 1; min-width: 0; }
-	/* The canvas keeps its own segment in the shared header. The title stays in the remaining
-	   segment; the right controls stay at the header's end and the canvas tabs stop before them. */
+	/* The canvas keeps its own segment: the title stays in the rest, the canvas tabs stop before the right controls. */
 	.chat-header.with-canvas .h-leading {
 		flex: 0 1 calc(100% - var(--artifact-header-inset));
 		max-width: calc(100% - var(--artifact-header-inset));

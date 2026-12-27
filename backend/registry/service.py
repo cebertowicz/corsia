@@ -13,6 +13,7 @@ from registry import file_identity_reads, models, priorities_ownership, registra
 from registry.cc_session import notify_cc_session, persist_cc_session
 from registry.file_identity import FileIdentity, PreparedFileWrite, external_identity_for_path
 from registry.file_types import extension_type, image_media_type
+from registry.holding import surely_gone
 from registry.identity_bridge import OWNER_REGISTRATION_STATES, PANE_REGISTRATION_STATES, written_row
 from registry.identity_metadata import last_written_sha256, merge_identity_metadata, parse_metadata
 from registry.notifications import notify_changed
@@ -86,9 +87,8 @@ def register_write(
     """Register a confirmed file write to its thread (L5). Best-effort; never
     raises. Returns an artifact identity reference when registration succeeds.
 
-    ``notify=False`` defers the WS nudge to the caller: the broadcast layer
-    schedules onto the running event loop, so off-loop callers (the observer
-    inside the DB worker) must fire it from their loop-side seam instead.
+    ``notify=False`` leaves the WS nudge to the caller, for example until its own
+    transaction has committed. The nudge reads the database, so it belongs on a worker.
     """
     if not thread_id:
         return None
@@ -228,15 +228,13 @@ def _missing_temporary_rows(rows, scopes: Mapping[str, Path]) -> list[dict]:
     missing: list[dict] = []
     for row in rows:
         raw_path = row["path"]
-        if "://" in raw_path:
-            continue
         scope = scopes.get(row["parent_thread_id"])
-        if scope is None:
+        if scope is None or "://" in raw_path:
             continue
         candidate = Path(raw_path).expanduser().resolve(strict=False)
         if candidate != scope and not candidate.is_relative_to(scope):
             continue
-        if not candidate.exists():
+        if not candidate.exists() and surely_gone(candidate):
             missing.append(dict(row))
     return missing
 

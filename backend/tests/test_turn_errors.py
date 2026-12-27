@@ -225,7 +225,7 @@ def test_recovered_next_step_uses_the_real_recovery_stamp():
         )
         claim = db.execute("SELECT * FROM messages WHERE id='claim'").fetchall()
 
-        assert stamp_at_turn_start(db, "t", claim) == ["error"]
+        assert stamp_at_turn_start(db, "t", "now", claim) == ["error"]
         history = [{
             "id": "error",
             "metadata": db.execute(
@@ -252,7 +252,7 @@ def test_limit_result_keeps_existing_error_recovery_barrier():
             "VALUES ('claim','t','system','wake','{\"type\":\"context_event\"}','z',3)"
         )
         claim = db.execute("SELECT * FROM messages WHERE id='claim'").fetchall()
-        assert stamp_at_turn_start(db, "t", claim) == []
+        assert stamp_at_turn_start(db, "t", "now", claim) == []
 
 
 def test_held_applies_only_to_the_error_of_the_latest_failed_turn():

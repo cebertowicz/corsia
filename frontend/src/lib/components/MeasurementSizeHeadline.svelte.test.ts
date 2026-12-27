@@ -96,7 +96,7 @@ describe('MeasurementSizeHeadline', () => {
 		expect(el.querySelectorAll('.mob svg .xl')).toHaveLength(8);
 		// The n row is its label and one n for each of the three weeks from the first recorded one on.
 		expect([...el.querySelectorAll('.mob svg text.nn')].map((n) => n.textContent)).toHaveLength(4);
-		expect([...el.querySelectorAll('figure.chart table.sr-only tbody th')].map((n) => n.textContent)).toEqual([periodAt(1), periodAt(2), periodAt(3)]);
+		expect([...el.querySelectorAll('figure.chart .sr-only > table tbody th')].map((n) => n.textContent)).toEqual([periodAt(1), periodAt(2), periodAt(3)]);
 		expect(bars(el)).toHaveLength(2);
 		expect(el.querySelectorAll('.mob svg path.none')).toHaveLength(1);
 		// Enough outcomes stand behind that week; what is missing is the person's time, and the legend says so.

@@ -38,11 +38,10 @@ function seedCodexThread(threadId: string, suffix: string, bindClaude: boolean):
 	return JSON.parse(runFixture(`
 import json
 import sys
-from connections.account_evidence import mark_discovery
 from connections.account_policy import select_account
-from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import default_account
+from e2e_mock_harnesses import publish_discovery, sign_in_default, signed_in_account
 from infra.database import get_db
 
 thread_id, suffix, bind_claude = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
@@ -58,15 +57,18 @@ try:
            VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
            (model_id, harness, harness, 'e2e-cross-vendor', model_id,
             'E2E cross vendor ' + harness, harness, now, now))
+    rows = {harness: [(harness + '/e2e-cross-vendor', harness, 'e2e-cross-vendor', harness + '/e2e-cross-vendor',
+                       'E2E cross vendor ' + harness, harness, 128000)] for harness in ('codex', 'claude-code')}
+    # A default Claude account must exist before First and Second sign in, or one of them
+    # becomes the account the next turn resolves to and the picker shows it selected.
+    for harness in rows:
+        sign_in_default(harness, rows[harness], db=db)
     codex = default_account('codex', db=db)
-    first = add_account('claude-code', 'Claude First ' + suffix, db=db)
-    second = add_account('claude-code', 'Claude Second ' + suffix, db=db)
-    first = set_account_state(first['id'], 'signed_in', expected_revision=first['revision'], db=db)
-    second = set_account_state(second['id'], 'signed_in', expected_revision=second['revision'], db=db)
-    for account, model_id in ((codex, 'codex/e2e-cross-vendor'), (first, 'claude-code/e2e-cross-vendor'), (second, 'claude-code/e2e-cross-vendor')):
-        receipt = capture_receipt(account['provider'], account_id=account['id'], db=db)
-        assert receipt is not None
-        assert mark_discovery(account['id'], receipt=receipt, status='ready', models={model_id: {'available': True}}, db=db)
+    first = signed_in_account('claude-code', 'Claude First ' + suffix, db=db)
+    second = signed_in_account('claude-code', 'Claude Second ' + suffix, db=db)
+    # The defaults may be from an earlier test on this instance, so they list this test's model too.
+    for account in (codex, default_account('claude-code', db=db), first, second):
+        publish_discovery(account, rows[account['provider']], db=db)
     db.execute('UPDATE threads SET model=? WHERE id=?', ('codex/e2e-cross-vendor', thread_id))
     select_account(thread_id, 'codex', account_id=codex['id'], model='codex/e2e-cross-vendor', db=db)
     if bind_claude:
@@ -82,7 +84,7 @@ finally:
 `, threadId, suffix, bindClaude ? '1' : '0')) as Seed;
 }
 
-// Everything the Codex side owns: its binding, the thread's epoch/session fields and its active turns.
+// Everything the Codex side owns: its binding, the thread's epoch fields and its active turns.
 function snapshot(threadId: string): Snapshot {
 	return JSON.parse(runFixture(`
 import json
@@ -94,7 +96,7 @@ db = get_db()
 try:
     codex = db.execute('SELECT * FROM thread_vendor_accounts WHERE thread_id=? AND provider=?', (thread_id, 'codex')).fetchone()
     thread = db.execute('SELECT * FROM threads WHERE id=?', (thread_id,)).fetchone()
-    keep = [k for k in thread.keys() if 'epoch' in k or 'session' in k or k in ('model', 'lifecycle_state')]
+    keep = [k for k in thread.keys() if 'epoch' in k or k in ('model', 'lifecycle_state')]
     turns = db.execute("SELECT COUNT(*) FROM active_turns WHERE thread_id=? AND status='running'", (thread_id,)).fetchone()[0]
     print(json.dumps({'codex': dict(codex) if codex else None, 'thread': {k: thread[k] for k in keep}, 'turns': turns}, default=str))
 finally:

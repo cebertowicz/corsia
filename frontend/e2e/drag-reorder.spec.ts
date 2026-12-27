@@ -16,7 +16,7 @@ async function openPlan(page: Page, request: APIRequestContext, width: number, r
   const entry = withPlanContract({
     plan: { id: `plan-${threadId}`, owner_kind: 'thread', owner_id: threadId, state: 'active', revision: 1, updated_at: '2026-08-13T00:00:00Z' },
     owner: { label: 'Conversation', project_id: null, thread_id: threadId },
-    progress: { done: 0, total: nodes.length, open: nodes.length, liveness: 'advancing' },
+    progress: { done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'advancing' },
     current_node_ids: [], next_node_ids: [], nodes,
   });
   let calls: unknown[] = [];
@@ -109,7 +109,10 @@ for (const width of [1440, 393]) {
       });
       const cdp = await context.newCDPSession(page);
       const x = box.x + box.width / 2, y = box.y + box.height / 2;
-      await cdp.send('Input.synthesizeScrollGesture', { x, y, yDistance: -200, speed: 800, gestureSourceType: 'touch' });
+      // Touch points, not synthesizeScrollGesture: with that the list never scrolled in CI's Linux runs.
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (let moved = 40; moved <= 200; moved += 40) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - moved }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await expect(source).toHaveAttribute('data-test-cancelled', 'yes');
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
       expect(calls).toHaveLength(0);

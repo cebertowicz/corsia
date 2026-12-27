@@ -4,10 +4,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from infra.cache_write_split import CACHE_WRITE_SPLIT_FIELDS
 from infra.usage_rollup_schema import mark_late_insert
 
 PLAN_FIELDS = ("plan_id", "plan_node_id", "plan_attempt_id", "plan_commitment_id", "plan_usage_role")
 MEASURED_FIELDS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost_usd")
+# ``CACHE_WRITE_SPLIT_FIELDS`` stay out of ``MEASURED_FIELDS``: replays compare
+# those, and a receipt stored before the split existed must still match the
+# same call's new measurement.
 
 
 def write_usage_row(
@@ -28,13 +32,15 @@ def write_usage_row(
                cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd,
                ttft_ms,plan_id,plan_node_id,plan_attempt_id,
                plan_commitment_id,plan_usage_role,source,created_at,
-               context_manifest_id,vendor_account_id,reasoning_effort
-           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               context_manifest_id,vendor_account_id,reasoning_effort,
+               cache_creation_5m_tokens,cache_creation_1h_tokens
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             usage_id, thread_id, turn_id, model,
             *(measured.get(field) for field in MEASURED_FIELDS), ttft_ms,
             *(binding[field] for field in PLAN_FIELDS),
             source, now_iso, context_manifest_id, vendor_account_id, reasoning_effort,
+            *(measured.get(field) for field in CACHE_WRITE_SPLIT_FIELDS),
         ),
     )
     mark_late_insert(db, now_iso)

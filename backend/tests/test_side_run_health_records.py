@@ -40,8 +40,8 @@ def test_claim_end_records_one_outcome(db, how):
     assert attrs["run_id"] == fork_id
     assert attrs["task_id"] == page
     assert attrs["how"] == how
-    # Not measured until the wrap-up line ships, so not stored as a value.
-    assert "wrapped_up" not in attrs
+    # The wrap-up line ships: none of these runs heard it, so each records false.
+    assert attrs["wrapped_up"] == "false"
     assert attrs["minutes_claimed"] >= 0
     assert not ({"text", "name", "path", "tokens", "cost"} & attrs.keys())
     with write_transaction(db, scope="test_health_retry") as connection:
@@ -116,7 +116,8 @@ def _review_holding_page(review_env, monkeypatch):
 
 @pytest.mark.parametrize(("reason", "how"), [
     ("interrupted", "interrupted"),
-    ("limit", "out_of_time"),
+    ("time_limit", "out_of_time"),
+    ("limit", "failed"),
     ("usage_limit", "usage_limit"),
     ("missing_credentials", "not_started"),
     ("binary_resolution", "not_started"),

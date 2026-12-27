@@ -6,7 +6,7 @@ import asyncio
 import io
 import logging
 import os
-import socket
+import re
 import subprocess
 import sys
 import threading
@@ -245,11 +245,9 @@ def test_a_real_server_answers_while_its_log_cannot_be_written_and_quits_with_ev
     (tmp_path / "workspace").mkdir()
     env = {**os.environ, "CORSIA_WORKSPACE": str(tmp_path / "workspace"), "CORSIA_STATE_DIR": str(tmp_path / "state"),
            "CORSIA_TEST_MODE": "1", "CORSIA_ANALYTICS_DISABLE": "1"}
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    # Port 0: the server takes a free port itself and logs which, so no other process can answer for it.
     process = subprocess.Popen(
-        [sys.executable, *command, str(port)],
+        [sys.executable, *command, "0"],
         cwd=BACKEND, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     output, emptied = bytearray(), threading.Event()
@@ -263,14 +261,12 @@ def test_a_real_server_answers_while_its_log_cannot_be_written_and_quits_with_ev
     reader.start()
     try:
         deadline = time.monotonic() + 45
-        while True:
+        while not (listening := re.search(rb"Uvicorn running on http://127\.0\.0\.1:(\d+) ", bytes(output))):
             assert process.poll() is None, "the server exited before it was ready"
-            try:
-                assert _status(port, "/api/health") == 200
-                break
-            except urllib.error.URLError:
-                assert time.monotonic() < deadline, "the server did not become ready"
-                time.sleep(0.2)
+            assert time.monotonic() < deadline, "the server did not become ready"
+            time.sleep(0.2)
+        port = int(listening[1])
+        assert _status(port, "/api/health") == 200
         emptied.clear()
         for index in range(100):  # 200 KB of access lines; the pipe holds 64 KB
             assert _status(port, f"/api/missing-{index}-{'x' * 2000}") in (401, 403, 404)

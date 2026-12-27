@@ -61,6 +61,7 @@ COLUMNS = (
     "admission", "input_tier", "idle_hours",
     "records", "prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens",
     "total_tokens", "fresh_tokens", "fresh_unknown_records", "cost_usd", "cost_records", "first_at",
+    "cache_creation_1h_tokens",
 )
 _GROUP_BY = (
     "GROUP BY hour,thread_id,model,source,context_manifest_id,vendor_account_id,admission,input_tier,idle_hours"
@@ -84,7 +85,8 @@ def _grouped_select(minutes: bool = False) -> str:
         "SUM(u.cache_creation_tokens) AS cache_creation_tokens,"
         "SUM(u.cache_read_tokens) AS cache_read_tokens,SUM(u.total_tokens) AS total_tokens,"
         f"SUM({FRESH_TOKEN_SQL}) AS fresh_tokens,SUM({FRESH_TOKEN_UNKNOWN_SQL}) AS fresh_unknown_records,"
-        "SUM(u.cost_usd) AS cost_usd,COUNT(u.cost_usd) AS cost_records,MIN(u.created_at) AS first_at"
+        "SUM(u.cost_usd) AS cost_usd,COUNT(u.cost_usd) AS cost_records,MIN(u.created_at) AS first_at,"
+        "SUM(COALESCE(u.cache_creation_1h_tokens,0)) AS cache_creation_1h_tokens"
     )
 
 
@@ -128,17 +130,21 @@ def usage_params(db, params: dict[str, Any]) -> dict[str, Any]:
     return {**bound, "rollup_through": rollup_bound(db, str(bound["from_ts"]), str(bound["to_ts"])) if hourly else ""}
 
 
-def usage_source(scope_threads: str | None, grain=None) -> str:
+def usage_source(scope_threads: str | None, grain=None, *, wide_scope: bool = False) -> str:
     """A subquery of hourly usage groups for the scope and window, aliased by the caller.
 
     Covered clean hours come from the rollup; hours past ``:rollup_through`` and
     dirty hours are grouped from the raw ledger by the same SQL. Rows carry
     ``COLUMNS``; a reader sums ``records`` where it used to count rows.
     ``scope_threads=None`` reads every thread's usage, including rows with none.
+    ``wide_scope`` says the scope is every thread a person owns: raw rows are then
+    found by time and checked against the scope, not looked up thread by thread.
     """
     def in_scope(column: str) -> str:
         return f" AND {column} IN (SELECT id FROM {scope_threads})" if scope_threads else ""
 
+    # The unary + keeps SQLite from choosing the per-thread index for this term.
+    raw_scope = in_scope("+u.thread_id" if wide_scope else "u.thread_id")
     raw = _grouped_select(grain is not None and grain.precision != 13)
     return f"""(
         SELECT {",".join(f"h.{column}" for column in COLUMNS)} FROM llm_usage_hourly h
@@ -147,12 +153,12 @@ def usage_source(scope_threads: str | None, grain=None) -> str:
         UNION ALL
         {raw} FROM llm_usage u
         WHERE u.created_at>=:from_ts AND u.created_at<:to_ts AND u.created_at>=:rollup_through
-          {in_scope("u.thread_id")}
+          {raw_scope}
         {_GROUP_BY}
         UNION ALL
         {raw} FROM llm_usage_hourly_dirty d
         JOIN llm_usage u ON u.created_at>=d.hour AND u.created_at<d.hour||':60'
-        WHERE d.hour>=:from_ts AND d.hour<:to_ts AND d.hour<:rollup_through{in_scope("u.thread_id")}
+        WHERE d.hour>=:from_ts AND d.hour<:to_ts AND d.hour<:rollup_through{raw_scope}
         {_GROUP_BY}
     )"""
 

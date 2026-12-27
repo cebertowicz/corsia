@@ -141,7 +141,9 @@ class DelegateSendTool(Tool):
         if refused is not None:
             return refused
         text = with_task_line(message.strip(), step, from_thread_id)
-        if await delegation.run_in_db(send_needs_hold, current, target):
+        if await delegation.run_in_db(send_needs_hold, current, target) or await delegation.run_in_db(
+            held_replies.was_taken_back, from_thread_id, thread_id, kwargs.get("idempotency_key"),
+        ):
             held = await delegation.run_in_db(partial(
                 held_replies.hold,
                 user_id=current["user_id"], sender_thread_id=from_thread_id,

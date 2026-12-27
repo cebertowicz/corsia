@@ -69,11 +69,14 @@ async def _read(runner: Any, repo: str, path: str) -> Any:
     from events.connectors import github_repo_activity as poller
 
     try:
-        response, _reason = await poller.gated_read(runner, repo, path)  # counted even if cancelled
+        response, reason = await poller.gated_read(runner, repo, path)  # counted even if cancelled
     except Exception:
         log.warning("github-pr-facts: read failed for %s", path, exc_info=True)
         return None
-    return response.body if response is not None and response.status == 200 else None
+    if response is not None and response.status == 200:
+        return response.body
+    log.warning("github-pr-facts: read failed for %s: %s", path, reason)
+    return None
 
 
 async def _pull(runner: Any, repo: str, number: int) -> Mapping[str, Any] | None:

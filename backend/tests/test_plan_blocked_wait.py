@@ -772,9 +772,11 @@ def test_the_owner_clears_a_wait_the_schema_step_armed_then_accepts(db):
 
     The schema step that moved old blockers armed their waits as nobody, and
     resolve_watch refused the owner for not being that nobody, so finished
-    work could not be accepted until the wait ran out.
+    work could not be accepted until the wait ran out. The setup below builds
+    such a wait through the writers that step used, with the same values.
     """
-    from plans import holds
+    from automation import watches
+    from plans import holds, watch_operations
 
     plan = service.ensure_plan("thread", "owner", db=db)
     node = service.add_node(
@@ -794,7 +796,28 @@ def test_the_owner_clears_a_wait_the_schema_step_armed_then_accepts(db):
         "SELECT * FROM plan_node_holds WHERE node_id=? AND cleared_at IS NULL", (node.id,),
     ).fetchone()
     deadline = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
-    blocked_wait.convert_hold(db, hold, deadline=deadline, provenance="migration.57_to_58")
+    provenance = "migration.57_to_58"
+    holds.clear_write(
+        node.id, str(hold["id"]), expected_kind="blocked", actor_id=None,
+        provenance=provenance, db=db,
+    )
+    plan_row = db.execute(
+        """SELECT p.id,p.owner_kind,p.owner_id FROM plans p
+           JOIN plan_nodes n ON n.plan_id=p.id WHERE n.id=?""",
+        (node.id,),
+    ).fetchone()
+    watch = watches.arm_watch(
+        node.id, {"type": "deadline", "value": deadline},
+        owner_thread=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None,
+        plan_id=str(plan_row["id"]), plan_node_id=node.id, db=db,
+    )
+    watch_operations.record_armed(
+        db, node.id, watch, actor_id=None, provenance=provenance,
+        blocked={
+            "reason_key": hold["reason_key"], "reason": hold["reason"],
+            "owner_kind": hold["owner_kind"], "owner_id": hold["owner_id"],
+        },
+    )
     db.commit()
     [watch_id] = [row[0] for row in db.execute(
         "SELECT id FROM expected_event_watches WHERE plan_node_id=? AND status='armed'"

@@ -16,9 +16,8 @@ from registry.promoted_path import moved_message
 from tools.base import Tool
 from tools.file_write_completion import (
     GUIDANCE_PARAMETERS,
-    announce_published_write,
     managed_write,
-    save_guided_write_and_announce,
+    save_guided_write,
 )
 from tools.filesystem_effects import list_bound_directory, open_bound_text
 from tools.filesystem_gate import _resolve_path_for_action
@@ -128,14 +127,11 @@ class EditFileTool(Tool):
                     return success
                 write_args = {"reviewed": authorized.reviewed, "producer": self.name, "success": success}
                 if target is None:
-                    return announce_published_write(
-                        await run_off_db(
-                            managed_write, file_path, new_content, kwargs,
-                            notify=False, handle=handle, **write_args,
-                        )
+                    return await run_off_db(
+                        managed_write, file_path, new_content, kwargs, handle=handle, **write_args,
                     )
-            return await save_guided_write_and_announce(
-                file_path, new_content, target, kwargs, expected=expected, **write_args,
+            return await run_off_db(
+                save_guided_write, file_path, new_content, target, kwargs, expected=expected, **write_args,
             )
         except FileNotFoundError:
             return await _not_found(path, file_path)
@@ -234,14 +230,11 @@ class MultiEditTool(Tool):
                     return success
                 write_args = {"reviewed": authorized.reviewed, "producer": self.name, "success": success}
                 if target is None:
-                    return announce_published_write(
-                        await run_off_db(
-                            managed_write, file_path, content, kwargs,
-                            notify=False, handle=handle, **write_args,
-                        )
+                    return await run_off_db(
+                        managed_write, file_path, content, kwargs, handle=handle, **write_args,
                     )
-            return await save_guided_write_and_announce(
-                file_path, content, target, kwargs, expected=expected, **write_args,
+            return await run_off_db(
+                save_guided_write, file_path, content, target, kwargs, expected=expected, **write_args,
             )
         except FileNotFoundError:
             return await _not_found(path, file_path)

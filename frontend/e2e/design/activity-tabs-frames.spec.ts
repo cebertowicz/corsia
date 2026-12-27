@@ -13,7 +13,7 @@ for (const width of [1440, 393]) {
  test(`Activity tabs frame capture at ${width}`, async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium-desktop');
   test.setTimeout(150_000);
-  if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+  test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
   fs.mkdirSync(out, { recursive: true });
   const doc = await seed(request, `Activity frame ${width}`);
   doc.text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, i) =>
@@ -171,7 +171,7 @@ for (const width of [1440, 393]) {
 test('five replies from three agents, dark desktop', async ({ page, request }, info) => {
  test.skip(info.project.name !== 'chromium-desktop');
  test.setTimeout(150_000);
- if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+ test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
  fs.mkdirSync(out, { recursive: true });
  const doc = await seed(request, 'Multiple replies');
  const agentB = await createThread(request, 'Second agent');
@@ -212,7 +212,7 @@ for (const width of [1440, 393] as const) {
  test(`paired document frame ${width}`, async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium-desktop');
   test.setTimeout(150_000);
-  if (!out) throw new Error('Set ACTIVITY_TABS_OUT to a disposable evidence directory');
+  test.skip(!out, 'Set ACTIVITY_TABS_OUT to a disposable evidence directory');
   fs.mkdirSync(out, { recursive: true });
   const doc = await seed(request, 'Multiple replies');
   doc.text = '# Rollout plan\n\n' + Array.from({ length: 12 }, (_, i) =>

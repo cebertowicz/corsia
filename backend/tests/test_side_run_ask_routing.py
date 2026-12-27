@@ -21,11 +21,6 @@ WAKES = "SELECT id FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:
 
 @pytest.fixture
 def db(isolated_db, monkeypatch):
-    from doceditor import live_runtime
-
-    # The side run's replies are durable writes, not a live editor's owner-loop path; a manager kept by
-    # the session's integration app belongs to another loop.
-    monkeypatch.setattr(live_runtime, "_manager", None)
     started: list[str] = []
     monkeypatch.setattr(page_claims, "start_side_run", started.append)
     connection = get_db()

@@ -14,6 +14,7 @@ from infra.document_viewing import (
     resolve_viewing_source, viewing_document_target, viewing_shown_line,
 )
 from infra.thread_driver import admit_input
+from infra.turn_claim import run_claiming
 
 
 def _viewing_target(role, metadata):
@@ -75,9 +76,10 @@ async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db
         if isinstance(source, ViewingDocumentSource)
         else source
     )
-    admission = await run_in_db(
+    admission = await run_claiming(
         admit_input, thread_id, role=role, message_id=message_id, metadata=metadata,
         viewing_document=viewing_document, db=db, **kwargs,
+        claim_of=lambda committed: committed.batch,
     )
     outcome = viewing_document.outcome if viewing_document is not None else None
     if outcome is not None and not admission.accepted.duplicate:
