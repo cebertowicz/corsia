@@ -114,6 +114,7 @@
   --radius-circle: 50%;
   --sidebar-width: 280px;
   --transcript-max-width: 760px;
+  --item-max-width: 600px; /* a task's or decision's text beside its comment column: its 40rem at 15px text */
   --needs-you-tile-max-width: 480px;
   --artifact-tile-size: 36px;
   --plan-state-icon-size: 18px;
