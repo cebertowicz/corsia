@@ -7,13 +7,16 @@ rest of the file as it is, byte for byte.
 
 It runs at startup, before anything can save an entry, until one pass has dealt with every damaged
 entry; the setting below records that, and later starts skip it. An entry that can't be read or
-written, or that a link takes elsewhere, is logged and left as it is, and the next start tries again.
+written is logged and left as it is, and the next start tries again. So is a link that leads out of
+the knowledge folder, and the folder itself when it is behind one: the pass runs for no agent, and
+only an agent's own access opens a link.
 
 Remove this module once the oldest version an upgrade can start from contains it
 (owner: Context, Memory & Learning).
 """
 from __future__ import annotations
 
+import os
 import re
 import stat
 from contextlib import closing
@@ -25,22 +28,25 @@ from infra.time import utc_now_iso
 from memory import knowledge_base
 
 _MARKER = "knowledge_base:hand_joined_headers_repaired"
+_VALUE = r"([^\s#][^#'\"\n]*?)[ \t]*"  # no save put quotes or a comment here
 # Only a hand-joined header has its last date without quotes, so one saved since never matches.
 _HAND_JOINED = re.compile(
-    r"---\nid: (.+)\ncategory: (.+)\ntags: \[((?:.|\n(?!created_at: ))*)\]\ncreated_at: (.+)\nupdated_at: (\d.*)\n---\n"
+    rf"---\nid: {_VALUE}\ncategory: {_VALUE}\ntags: \[((?:.|\n(?!created_at: ))*)\]\n"
+    rf"created_at: {_VALUE}\nupdated_at: {_VALUE}\n---\n"
 )
+# A tag that starts with a quote, a line break or a comment: how a person may lay out a list that reads.
+_LAID_OUT = re.compile(r"(?:^|,)[ \t]*['\"]|[\r\n]|[ \t]#")
 
 
 def repaired_text(text: str) -> str | None:
-    """``text`` with its header written again, or None when its tags already read as they were saved."""
+    """``text`` with its header written again, or None when it reads as it was saved or as someone laid it out."""
     header = _HAND_JOINED.match(text)
     if header is None:
         return None
     entry_id, category, line, created_at, updated_at = header.groups()
-    tags = [tag.strip(" ") for tag in line.split(",") if tag.strip(" ")]
+    tags = [tag for part in line.split(",") if (tag := part.strip(" \t\r\n"))]
     read, _ = knowledge_base._parse_frontmatter(text)
-    # A tag in quotes that reads was quoted by whoever edited the file, so the quotes are not part of it.
-    if read and (read["tags"] == tags or any(tag[0] in "\"'" for tag in tags)):
+    if read and (read["tags"] == tags or _LAID_OUT.search(line)):
         return None
     return knowledge_base.entry_header(entry_id, category, tags, created_at, updated_at) + text[header.end():]
 
@@ -63,6 +69,15 @@ def _repair(path: Path, target: Path) -> bool:
     return True
 
 
+def _links_out(target: Path) -> list[Path]:
+    """The linked folders and entries under ``target`` that lead out of it."""
+    return [
+        path for path in sorted(target.rglob("*"))
+        if path.is_symlink() and not Path(os.path.realpath(path)).is_relative_to(target)
+        and (os.path.isdir(path) or (path.suffix == ".md" and path.name != "README.md" and os.path.isfile(path)))
+    ]
+
+
 def run_startup_repair() -> None:
     """Repair every damaged entry, unless the setting says a pass already has."""
     from infra.database import get_db
@@ -71,8 +86,15 @@ def run_startup_repair() -> None:
     with closing(get_db()) as db:
         if get_setting(_MARKER, db=db):
             return
-        root = knowledge_base._search_root(None, None)
-        repaired = left = 0
+        try:
+            root = knowledge_base._search_root(None, None)
+        except ValueError:
+            logger.warning("knowledge header repair read no entry: the knowledge folder is behind a link")
+            return
+        links = _links_out(root[1]) if root else []
+        for path in links:
+            logger.warning("knowledge header repair did not follow {}: it leads out of the knowledge folder", path)
+        repaired, left = 0, len(links)
         for path, target in (knowledge_base._entry_files(root, None) if root else {}).items():
             try:
                 repaired += _repair(path, target)
