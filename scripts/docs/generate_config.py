@@ -99,7 +99,7 @@ DOCUMENTED = {
     "PATH": "Provides executable search paths.",
     "PYTHONPATH": "Provides Python import paths; helper processes keep it after the backend directory.",
     "SHELL": "Selects the user's shell.",
-    "SSL_CERT_DIR": "Selects a folder of extra certificate authorities to trust; on a Mac, in place of `/etc/ssl/certs`.",
+    "SSL_CERT_DIR": "Selects a folder of certificate authorities to trust in place of the default folder, which is `/etc/ssl/certs` on a Mac.",
     "SSL_CERT_FILE": "Selects a file of certificate authorities to trust in place of the default list.",
     "TIKTOKEN_CACHE_DIR": "Selects the tokenization cache directory.",
     "TZ": "Provides the timezone for provider usage limits.",
