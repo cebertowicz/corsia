@@ -24,7 +24,7 @@
     "backend/api/project_scaffolding.py": 433,
     "backend/core/step_handler.py": 416,
     "backend/host_access/processes.py": 1287,
-    "backend/host_access/redaction.py": 820,
+    "backend/host_access/redaction.py": 819,
     "backend/host_access/supervisor.py": 1552,
     "backend/infra/host_access_leases.py": 1083,
     "backend/infra/project_repo_policy.py": 1014,
