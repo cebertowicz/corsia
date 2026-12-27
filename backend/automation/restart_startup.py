@@ -227,9 +227,36 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     pending_switches = await run_in_db(_pending_switch_threads)
     writer_line_threads = await run_in_db(recover_line)
     waited, rolled_back_operation = await run_in_db(_complete_restart_operation)
+    recovered = await run_in_db(_ask_held_again, recovered, waited, logger)
     return recovered, tuple(dict.fromkeys((
         *wake_threads, *recovered_wake_threads, *process_threads, *pending_switches, *writer_line_threads, *waited,
     ))), rolled_back_operation
+
+
+def _ask_held_again(recovered, waited: tuple[str, ...], logger):
+    """Put recovery's question once more to the agents it held for a usage limit.
+
+    The limit may have lifted while the restart still refused their start, and nothing else would
+    start them. It is asked before the sweep that probes a reset limit exists: once that probe has
+    started, this rule no longer holds the others back for it.
+    """
+    from core.turn_core import BOOT_EPOCH
+    from infra.thread_input_types import HeldAdmission
+    from infra.thread_inputs import start_idle_turn
+
+    def ask(admission):
+        if not isinstance(admission, HeldAdmission) or admission.thread_id not in waited:
+            return admission
+        try:
+            return start_idle_turn(
+                admission.thread_id, turn_id=str(uuid.uuid4()), boot_epoch=BOOT_EPOCH,
+                started_at=utc_now_iso(), hold_expired_limit_at_startup=True,
+            ) or admission
+        except Exception:  # one agent's failure must not stop the app from starting
+            logger.exception("startup continuity: could not ask again for held thread {}", admission.thread_id)
+            return admission
+
+    return replace(recovered, batches=tuple(ask(item) for item in recovered.batches))
 
 
 def _pending_switch_threads() -> tuple[str, ...]:
@@ -289,7 +316,7 @@ async def _drive_recovered_settlement(
 
 async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     """Drive independent conversations; their durable claims preserve FIFO order."""
-    from infra.thread_execution import drive_idle_thread, drive_thread
+    from infra.thread_execution import drive_thread
     from infra.thread_input_types import FailedInputBatch, HeldAdmission
     from infra.carry_in_drain import request_drain
     from infra.turn_admission_driver import drive_turn_admission
@@ -306,23 +333,18 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
         item.thread_id for item in recovered.settlements if item.switch_request is not None
         or (item.successor is not None and not isinstance(item.successor, FailedInputBatch))
     )
+    # An ordinary start would run a held agent past a reset limit's single probe.
+    held_threads = {item.thread_id for item in recovered.batches if isinstance(item, HeldAdmission)}
     own_item = {item.thread_id for item in (*recovered.settlements, *recovered.batches)}
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
     async def drive_then_wake(thread_id, action):
         # A wake materialized after recovery was absent from the claimed batch.
         # Drive the existing admission first, then deliver the remaining FIFO head.
         await action()
-        if thread_id in recovered.recovered_wake_threads or (
+        if thread_id not in held_threads and (thread_id in recovered.recovered_wake_threads or (
             thread_id in wake_threads and thread_id not in claimed_threads
-        ):
+        )):
             await drive_thread(thread_id)
-
-    async def drive_held(item):
-        # The limit may have lifted while the restart still refused this thread's start. Ask again
-        # by recovery's own rule: an ordinary start would run past a reset limit's single probe.
-        await drive_turn_admission(item)
-        if item.thread_id in wake_threads:
-            await drive_idle_thread(item.thread_id, hold_expired_limit_at_startup=True)
 
     # Each action is a zero-argument callable, not a coroutine built here: the gather's
     # children cancel before they start when this drive is stopped, and a coroutine
@@ -334,8 +356,7 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
                recovered.registered_recovery_turns)))
           for item in recovered.settlements),
         *((f"Turn admission for {item.thread_id}",
-           partial(drive_held, item) if isinstance(item, HeldAdmission)
-           else partial(drive_then_wake, item.thread_id, partial(drive_turn_admission, item)))
+           partial(drive_then_wake, item.thread_id, partial(drive_turn_admission, item)))
           for item in recovered.batches),
         *((f"wake for {thread_id}", partial(drive_thread, thread_id))
           for thread_id in wake_threads if thread_id not in own_item),

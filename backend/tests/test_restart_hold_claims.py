@@ -279,12 +279,50 @@ async def test_an_idle_start_refused_while_startup_resumes_runs_after_the_releas
         db.close()
 
 
+def _limited_agents(db) -> list[str]:
+    """Agents waiting on one just-reset limit: two idle, and one whose Turn the old process never ended."""
+    from connections.harness_usage import record_limited
+    from infra.input_admission import accept_thread_input
+    from infra.input_writes import begin_batch_write, settle_batch_write
+    from infra.thread_inputs import start_idle_turn
+    from vendor_account_fixtures import default_receipt
+
+    def queue(thread_id: str, message_id: str) -> None:
+        accept_thread_input(
+            thread_id, role="user", content="work", intent="apply_now",
+            message_id=message_id, created_at="2026-01-01T00:00:00+00:00", db=db,
+        )
+
+    agents = ["idle-1", "idle-2", "was-running"]
+    for thread_id in agents:
+        db.execute(
+            "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+            "VALUES (?,'user-1','claude-code/sonnet','t0','t0')", (thread_id,),
+        )
+    db.commit()
+    queue("was-running", "first")
+    batch = start_idle_turn(
+        "was-running", turn_id="old-turn", boot_epoch="old-boot", started_at="2026-01-01T00:00:00+00:00", db=db,
+    )
+    begin_batch_write(batch, attempt_id="old-write", started_at="2026-01-01T00:00:01+00:00", db=db)
+    settle_batch_write("old-write", outcome="accepted", db=db)
+    for thread_id in agents:
+        queue(thread_id, f"waiting-{thread_id}")
+    record_limited(
+        provider="claude-code", reason="weekly", scope_model="sonnet", source="test", db=db,
+        resets_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        receipt=default_receipt("claude-code", db=db),
+    )
+    db.commit()
+    return agents
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit_lifts, running", [(True, ["idle-thread"]), (False, [])])
-async def test_an_agent_recovery_held_for_a_limit_is_asked_again_after_the_release(
-    isolated_db, signed_in_defaults, launched, monkeypatch, limit_lifts, running,
+@pytest.mark.parametrize("limit_lifts", [True, False])
+async def test_agents_recovery_held_for_a_limit_are_asked_again_at_the_release(
+    isolated_db, signed_in_defaults, launched, monkeypatch, limit_lifts,
 ) -> None:
-    """A limit that lifts before the release starts it; one only past its reset still waits for its probe."""
+    """A limit that lifts before the release starts them all; one only past its reset starts its one probe."""
     from automation import restart_startup
     from connections.harness_usage import record_allowed
     from infra.database import get_db
@@ -294,8 +332,13 @@ async def test_an_agent_recovery_held_for_a_limit_is_asked_again_after_the_relea
     from vendor_account_fixtures import default_receipt
 
     db = get_db()
+
+    def running() -> list[str]:
+        rows = db.execute("SELECT thread_id FROM active_turns WHERE status='running' ORDER BY thread_id")
+        return [row["thread_id"] for row in rows]
+
     try:
-        _limited_idle_thread(db, "idle-thread")
+        agents = _limited_agents(db)
         operation_id = self_restart.try_acquire(None, None, None, None, "test update", db=db)
         assert operation_id is not None
         assert self_restart.transition_operation(
@@ -303,27 +346,31 @@ async def test_an_agent_recovery_held_for_a_limit_is_asked_again_after_the_relea
         )
         db.commit()
         receipt = default_receipt("claude-code", db=db)
-        refused = object()  # the start this verdict would trigger, as the hold answers it
+        refused = object()  # the starts this verdict would trigger, as the hold answers them
 
         def verdict_lands_after_recovery() -> list[str]:
+            assert running() == []  # recovery held every one of them
             if limit_lifts:
                 record_allowed(
                     provider="claude-code", scope_model="sonnet", source="test",
                     receipt=receipt, release_signal=False,
                 )
-                assert claim_idle_turn(
-                    "idle-thread", turn_id="must-not-start", boot_epoch="boot", started_at="t1", held=refused,
-                ) is refused
+                for thread_id in agents:
+                    assert claim_idle_turn(
+                        thread_id, turn_id="must-not-start", boot_epoch="boot", started_at="t1", held=refused,
+                    ) is refused
             return []
 
         monkeypatch.setattr("doceditor.agent_comment_writes.recover_line", verdict_lands_after_recovery)
         monkeypatch.setattr(restart_startup, "_replay_held_webhooks", AsyncMock())
 
         recovered, wakes, _rolled_back = await restart_startup.reconcile_startup_continuity(logger)
-        assert [type(item) for item in recovered.batches] == [HeldAdmission] and wakes == ("idle-thread",)
+        assert sorted(item.thread_id for item in recovered.batches) == agents
+        assert all(isinstance(item, HeldAdmission) != limit_lifts for item in recovered.batches)
+
+        await _limit_release()  # the sweep starts before the drive, which waits for the model programs
         await restart_startup.drive_startup_continuity(recovered, wakes, logger)
 
-        rows = db.execute("SELECT thread_id FROM active_turns WHERE status='running'").fetchall()
-        assert [row["thread_id"] for row in rows] == running
+        assert len(running()) == (len(agents) if limit_lifts else 1)
     finally:
         db.close()
