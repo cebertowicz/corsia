@@ -27,16 +27,16 @@
 
 	const { rows, disableRetry = false }: { rows: AiRow[]; disableRetry?: boolean } = $props();
 
-	function disclosureMotion(node: Element, _params: undefined, { direction }: { direction: 'in' | 'out' | 'both' }) {
-		const tight = ms('--dur-tight');
-		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return fade(node, { duration: tight });
+	// Used as `transition:`, so a change of mind partway runs back from where the piece is instead of starting over.
+	const disclosureMotion = (node: Element) => ({ direction }: { direction?: 'in' | 'out' } = {}) => {
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return fade(node, { duration: ms('--dur-tight') });
 		const duration = ms('--dur-standard');
 		return {
 			duration: direction === 'out' ? duration * 0.7 : duration,
 			// Clipped only while it moves: at rest a button's focus ring reaches past the row's edge.
 			css: (t: number) => `grid-template-rows: ${t}fr; opacity: ${t}; overflow: hidden`,
 		};
-	}
+	};
 
 	// A question and the error that follows it are separate pieces, so one closes as the other opens; one piece whose
 	// text swapped would jump to its new height.
@@ -44,11 +44,11 @@
 	const offered = (row: AiRow) => (row.confirm ? ['confirm'] : row.more ? ['more'] : []);
 
 	// What an extra action said when it failed, for the failure (its reference) it was pressed on.
-	let moreFailed = $state<{ key: string; reference?: string; text: string } | null>(null);
+	// It stays until the next press is answered; each answer is a new object, so the same words are announced again.
+	let moreFailed = $state.raw<{ key: string; reference?: string; text: string } | null>(null);
 	async function runMore(row: AiRow, run: () => void | Promise<string>) {
-		moreFailed = null;
 		const text = await run();
-		if (text) moreFailed = { key: row.key, reference: row.reference, text };
+		moreFailed = text ? { key: row.key, reference: row.reference, text } : null;
 	}
 
 	// A press can remove the control that was pressed; focus then goes to its row's own control, never to the page.
@@ -77,15 +77,15 @@
 					{#if row.action}{#if row.spinning}<Spinner size={14} />{/if}<Button variant="chip" size="sm" loading={row.action.loading && !row.spinning} disabled={row.action.loading || (disableRetry && row.action.label === 'Retry')} onclick={row.action.run}>{row.action.label}</Button>
 					{:else if row.pill}<StatePill look="dot" state={row.pill.state} label={row.pill.label} />
 					{:else if row.busy}<Spinner size={14} />{/if}
-					{#if row.toggle}<Toggle size="sm" checked={row.toggle.on} held={row.toggle.held} ariaLabel={row.name} describedBy={row.detail ? `setup-row-detail-${row.key}` : undefined} onchange={row.toggle.run} />{/if}
+					{#if row.toggle}<Toggle size="sm" touch checked={row.toggle.on} held={row.toggle.held} ariaLabel={row.name} describedBy={row.detail ? `setup-row-detail-${row.key}` : undefined} onchange={row.toggle.run} />{/if}
 				{/snippet}
 			</ListRow>
-			{#each told(row) as kind (kind)}<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner">{#if row.localOnly}<p class="detail">{LOCAL_ONLY_MODEL_GUIDANCE}</p>{/if}{#if row.detail}<p class="detail" class:err={row.error} role={row.error ? 'alert' : undefined} id="setup-row-detail-{row.key}">{row.detail}</p>{/if}{#if row.reference}<ErrorReference reference={row.reference} />{/if}</div></div>{/each}
+			{#each told(row) as kind (kind)}<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner">{#if row.localOnly}<p class="detail">{LOCAL_ONLY_MODEL_GUIDANCE}</p>{/if}{#if row.detail}<p class="detail" class:err={row.error} role={row.error ? 'alert' : undefined} id="setup-row-detail-{row.key}">{row.detail}</p>{/if}{#if row.reference}<ErrorReference reference={row.reference} />{/if}</div></div>{/each}
 			{#each offered(row) as kind (kind)}
-				<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner"><div class="inrow">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void runMore(row, item.run)}>{item.label}</Button>{/each}</div></div></div>
+				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner"><div class="inrow" class:choice={!!row.confirm}>{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void runMore(row, item.run)}>{item.label}</Button>{/each}</div></div></div>
 			{/each}
 			{#if moreFailed?.key === row.key && moreFailed.reference === row.reference}
-				<div class="disclosure" in:disclosureMotion out:disclosureMotion><div class="disclosure-inner"><p class="detail err" role="alert">{moreFailed.text}</p></div></div>
+				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner">{#key moreFailed}<p class="detail err" role="alert" in:fade={{ duration: ms('--dur-tight') }}>{moreFailed.text}</p>{/key}</div></div>
 			{/if}
 		</section>
 	{/each}
@@ -99,5 +99,13 @@
 	.disclosure-inner { min-height: 0; }
 	.detail { margin: var(--space-2) 0 0; font-size: var(--text-subhead); color: var(--text-secondary); line-height: var(--lh-normal); text-wrap: pretty; }
 	.detail.err { color: var(--red-text); }
-	.inrow { display: flex; gap: var(--space-2); margin: var(--space-1) 0 0 calc(var(--space-2) * -1); }
+	/* With reduced motion a leaving piece keeps its place while it fades, and gives it up to a piece that arrives. */
+	@media (prefers-reduced-motion: reduce) { .item:has(> .disclosure:not([inert])) > .disclosure:global([inert]) { display: none; } }
+	.inrow { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-2); margin: var(--space-1) 0 0 calc(var(--space-2) * -1); }
+	/* Stopping deletes the download, so a slip off Keep downloading must not land on it. */
+	.choice { column-gap: var(--space-7); }
+	@media (max-width: 768px), (pointer: coarse) {
+		.item { --toggle-hit: var(--touch-target); }
+		.choice { column-gap: var(--touch-target); }
+	}
 </style>

@@ -76,7 +76,7 @@ describe('setup row after a press', () => {
 		await close();
 	});
 
-	it('says when the report could not be saved, until it is pressed again or the failure changes', async () => {
+	it('says when the report could not be saved, again on each press, until it is saved or the failure changes', async () => {
 		let answer = 'CORSIA couldn’t save the report. Try again.';
 		const reported: AiRow = { ...failed, more: [{ label: 'Save a report', run: async () => answer }] };
 		const { host, show, close } = await open([reported]);
@@ -84,6 +84,11 @@ describe('setup row after a press', () => {
 		const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((item) => item.textContent);
 		await press();
 		expect(alerts()).toEqual(['It failed.', answer]);
+		// The same words again are a new alert, which is what makes a screen reader say them again.
+		const first = [...host.querySelectorAll('[role="alert"]')].at(-1);
+		await press();
+		expect(alerts()).toEqual(['It failed.', answer]);
+		expect([...host.querySelectorAll('[role="alert"]')].at(-1)).not.toBe(first);
 		show([{ ...reported, reference: 'AAAAAA' }]);
 		expect(alerts()).toEqual(['It failed.']);
 		show([reported]); answer = '';
