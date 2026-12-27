@@ -1,7 +1,7 @@
 /**
  * Makes a scroller a named Tab stop while it holds more than it shows, so its text can be read with the arrow, Page and
- * End keys. One that fits gets no stop. For a scroller sized by its content up to a cap: any change in whether it
- * overflows also changes its own height, which is all this watches.
+ * End keys. One that fits gets no stop. Checked as Tab is pressed, before it moves focus, so it holds however the content
+ * or the scroller came to change size.
  */
 export function keyboardScroll(node: HTMLElement, label: string) {
 	let name = label;
@@ -15,12 +15,13 @@ export function keyboardScroll(node: HTMLElement, label: string) {
 			for (const attribute of ['tabindex', 'role', 'aria-label']) node.removeAttribute(attribute);
 		}
 	};
+	const onTab = (event: KeyboardEvent) => { if (event.key === 'Tab') sync(); };
 	node.addEventListener('blur', sync);
-	const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
-	resize?.observe(node);
+	// On the window, in capture: ahead of a focus trap's own Tab handling, and also when the focused control has just been removed.
+	window.addEventListener('keydown', onTab, true);
 	sync();
 	return {
 		update(next: string) { name = next; sync(); },
-		destroy() { node.removeEventListener('blur', sync); resize?.disconnect(); },
+		destroy() { node.removeEventListener('blur', sync); window.removeEventListener('keydown', onTab, true); },
 	};
 }
