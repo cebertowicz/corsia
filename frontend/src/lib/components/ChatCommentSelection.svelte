@@ -345,10 +345,11 @@
 	/**
 	 * A posted comment has no box left to hold focus, so focus moves on to the comment: to its reply field where its
 	 * thread is on screen (its card in the margin column, picked), otherwise to its highlight, which opens the thread.
-	 * Never left on the page, where the next Tab starts from the top. Focus the person already moved stays put.
+	 * Never left on the page, or on a part that holds all the text (WebKit moves focus there when a button is pressed),
+	 * where the next Tab starts from the top. Focus the person already moved stays put.
 	 */
 	function focusPosted(posted: Pick, note: string) {
-		const free = () => !document.activeElement || document.activeElement === document.body;
+		const free = () => { const now = document.activeElement; return !now || now === document.body || (now !== messageRoot() && now.contains(messageRoot())); };
 		const comment = $rows.find(item => item.id === posted.messageId && item.thread_id === threadId)?.chat_comments
 			?.findLast(item => item.from_off === posted.anchor.from_off && item.to_off === posted.anchor.to_off && item.note === note);
 		if (!comment) return;
