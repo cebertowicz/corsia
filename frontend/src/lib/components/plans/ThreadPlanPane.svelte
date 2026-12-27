@@ -75,9 +75,9 @@
 	let userActionBusy = $state(false);
 	let decisionBusy = $state(false);
 	let paneRoot = $state<HTMLElement>();
-	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot);
+	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot, () => query.lastFreshAt);
 	const decisionCount = $derived(decisionNote.count(query.payload?.attention.awaiting_count ?? 0));
-	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
+	const countShown = $derived(decisionCount > decisionNote.counted || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
 	const paneView = createPaneView({

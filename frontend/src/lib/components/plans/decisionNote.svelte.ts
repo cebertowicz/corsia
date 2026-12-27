@@ -11,6 +11,10 @@
  * Focus follows the place, not the control: a press that leaves a note keeps focus on the slot that now holds it, and a
  * slot that holds focus and leaves hands it to what takes its place (the row now there, else the count, else the
  * composer), as closing a decision's tab does. `root` is the element the rows and count are drawn in.
+ *
+ * `planReadAt` is when the plan, whose total the count shows, was last read. A held row's decision has gone, but a total
+ * read before the press may still include it: until the plan is read again its place counts as a row (`counted`), so the
+ * count never stands for the decision that just went. After that only live rows do, and the count shows what else waits.
  */
 import { get, type Readable } from 'svelte/store';
 import { tick, untrack } from 'svelte';
@@ -29,11 +33,14 @@ const lost = () => !document.activeElement || document.activeElement === documen
 export function createDecisionNote(
 	queue: Readable<AttentionQueue>,
 	rows: () => AttentionQueueItem[],
-	root: () => HTMLElement | undefined = () => undefined,
+	root: () => HTMLElement | undefined,
+	planReadAt: () => number | null,
 ) {
 	let note = $state<{ slot: string; index: number; text: string; queueRead: AttentionQueue; ids: string[]; hold: boolean } | null>(null);
 	/** The row or count pressed, as it was drawn, until the press has its answer. */
 	let pressed = $state.raw<{ slot: string; index: number; item: AttentionQueueItem | null; count: number } | null>(null);
+	/** `planReadAt` as the last press began. */
+	let pressedAt = $state<number | null>(null);
 	/** The rows, with a row that left the queue held in its place while its press runs, then while its note shows. */
 	const slots = $derived.by(() => {
 		const out: DecisionSlot[] = rows().map((item) => ({ id: item.external_id, item }));
@@ -66,6 +73,8 @@ export function createDecisionNote(
 	});
 	return {
 		get slots() { return slots; },
+		/** How many of the plan's waiting decisions the rows stand for: a higher total means some have no row. */
+		get counted(): number { return planReadAt() === pressedAt ? slots.length : rows().length; },
 		/** The note's text for this slot, if the note is there. */
 		at(slot: string): string | null { return note?.slot === slot ? note.text : null; },
 		/** The plan's decision count to draw: the pressed count, if it was higher, until the press has its answer. */
@@ -73,6 +82,7 @@ export function createDecisionNote(
 		/** A press began: the note goes, and the pressed row or count keeps its place until `show` or `clear`. */
 		press(slot: string, index: number, item: AttentionQueueItem | null, count: number): void {
 			note = null;
+			pressedAt = planReadAt();
 			pressed = { slot, index, item, count };
 		},
 		show(slot: string, index: number, text: string, untilListChanges = false): void {

@@ -1072,6 +1072,79 @@ describe("ThreadPlanPane", () => {
     __reset();
   });
 
+  /** The rows and the count, as drawn. */
+  const waiting = () =>
+    [...host.querySelectorAll<HTMLElement>(".decision-row, .decision-indicator")].map((el) =>
+      el.textContent?.replace(/\s+/g, " ").trim());
+
+  it("shows the count for a decision with no row beside a gone row's note", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const own = decisionItem({ id: "own", title: "Own decision", source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" } });
+    const child = decisionItem({ id: "child", title: "Child decision", source: { ...SOURCE, thread_id: "t9", thread_label: "Child" } });
+    let awaiting = 2;
+    const held = await paneWithHeldReads(queueBody(own, 2, [own, child]), () => awaiting);
+    expect(waiting()).toEqual(["! Own decision Open", "2 decisions in all Open"]);
+
+    awaiting = 1;
+    host.querySelector<HTMLButtonElement>(".decision-row")!.click();
+    await settle();
+    held[0](queueBody(child, 1, [child]));
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you.", "1 decision Open"]);
+    __reset();
+  });
+
+  it("shows the count beside the note when the plan had already dropped the gone decision before the press", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const source = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+    const gone = decisionItem({ id: "decision-gone", title: "Gone decision", source });
+    const kept = decisionItem({ id: "decision-kept", title: "Kept decision", source });
+    let awaiting = 3;
+    const held = await paneWithHeldReads(queueBody(gone, 2, [gone, kept]), () => awaiting);
+    awaiting = 2;
+    wsListeners.get("plans_changed")?.(planEvent);
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-decision-row="decision-gone"]')!.click();
+    await settle();
+    held[0](queueBody(kept, 1, [kept]));
+    await settle();
+    held[1](queueBody(kept, 1, [kept]));
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you.", "! Kept decision Open", "2 decisions in all Open"]);
+    __reset();
+  });
+
+  it("never counts the gone decision itself while the plan is read again", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const only = decisionItem({ id: "only", title: "Only decision", source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" } });
+    const plan = (awaiting: number) => ok({ ...envelope("t1"), attention: { awaiting_count: awaiting } }, `"r${awaiting}"`);
+    let planReads = 0;
+    let queueReads = 0;
+    let landPlan = () => {};
+    routedFetch({
+      "/api/plans/operator": () => (planReads += 1) === 1 ? plan(1) : new Promise((resolve) => { landPlan = () => resolve(plan(0)); }),
+      "/api/attention/queue": () => ok((queueReads += 1) === 1 ? queueBody(only, 1, [only]) : queueBody(null, 0)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    expect(waiting()).toEqual(["! Only decision Open"]);
+
+    host.querySelector<HTMLButtonElement>(".decision-row")!.click();
+    await settle();
+    expect(planReads).toBe(2);
+    expect(waiting()).toEqual(["That decision no longer needs you."]);
+    landPlan();
+    await settle();
+    expect(waiting()).toEqual(["That decision no longer needs you."]);
+    __reset();
+  });
+
   it("keeps the pressed count in its place when the plan's count drops during the press", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();
