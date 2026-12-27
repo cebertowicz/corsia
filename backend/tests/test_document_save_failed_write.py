@@ -177,6 +177,20 @@ def test_a_writable_file_in_a_locked_folder_still_saves(integration_client, docu
     assert path.read_text(encoding="utf-8") == "# Short\n"
 
 
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_document_with_the_longest_name_saves(integration_client, documents, exists):
+    folder, project_id = documents
+    path = folder / ("a" * 252 + ".md")
+    if exists:
+        path.write_text(BASE, encoding="utf-8")
+
+    saved = _save(integration_client, path, project_id, text="# Short\n", create=not exists)
+
+    assert saved.status_code == 200, saved.text
+    assert path.read_text(encoding="utf-8") == "# Short\n"
+    assert [entry.name for entry in folder.iterdir()] == [path.name]
+
+
 def test_a_read_only_file_is_refused_and_not_replaced(integration_client, documents):
     folder, project_id = documents
     path = folder / "plan.md"

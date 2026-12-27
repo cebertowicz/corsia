@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -11,6 +12,12 @@ from pathlib import Path
 from doceditor.document_save_errors import CREATE_FAILED_MESSAGE, WRITE_FAILED_MESSAGE, DocumentSaveError
 
 _log = logging.getLogger(__name__)
+
+
+def stage_path(path: Path) -> Path:
+    """Where a replacement's bytes wait beside the document; a name too long to extend is hashed."""
+    name = path.name if len(os.fsencode(path.name)) <= 200 else hashlib.sha256(os.fsencode(path.name)).hexdigest()
+    return path.with_name(f".corsia-live-{name}.stage")
 
 
 def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -> None:
@@ -24,8 +31,7 @@ def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -
     """
     from tools.filesystem_effects import stage_bound_bytes, unlink_bound_file
 
-    leaf = f".corsia-live-{path.name}.stage"
-    stage = path.with_name(leaf)
+    stage = stage_path(path)
     unlink_bound_file(stage, missing_ok=True)
     try:
         from registry.durable_write_preconditions import checked_file_mode, replace_if_expected
@@ -36,7 +42,7 @@ def write_atomic_plain(path: Path, text: str, prior_sha256: str | None = None) -
             if prior_sha256 is not None:
                 raise
             mode = None
-        stage_bound_bytes(path, text.encode("utf-8"), leaf=leaf, mode=mode)
+        stage_bound_bytes(path, text.encode("utf-8"), leaf=stage.name, mode=mode)
         replace_if_expected(stage, path, prior_sha256)
     finally:
         unlink_bound_file(stage, missing_ok=True)
