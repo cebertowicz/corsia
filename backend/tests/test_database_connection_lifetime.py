@@ -2,12 +2,17 @@
 
 import asyncio
 import contextlib
+import functools
+import logging
 import os
 import queue
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -281,6 +286,98 @@ def test_pool_close_during_a_threads_write_keeps_all_of_it_or_none(isolated_db):
     with contextlib.closing(sqlite3.connect(path, timeout=0)) as after:
         assert after.execute("SELECT part FROM close_probe").fetchall() == [("kept",), ("kept",)]
         after.execute("INSERT INTO close_probe VALUES ('next writer')")  # the refused write left no lock
+
+
+@pytest.mark.parametrize("begin", ["BEGIN", "BEGIN IMMEDIATE"])
+def test_pool_close_reports_a_checkpoint_another_thread_blocks(isolated_db, monkeypatch, caplog, begin):
+    with database.write_transaction(None, scope="probe_schema") as db:
+        db.execute("CREATE TABLE blocked_probe (value TEXT)")
+    monkeypatch.setattr(sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0))
+    held, finish = threading.Event(), threading.Event()
+
+    def work():
+        cursor = database.get_db().cursor()
+        cursor.execute(begin)
+        cursor.execute("SELECT count(*) FROM blocked_probe").fetchone()
+        held.set()
+        finish.wait(timeout=10)
+        cursor.execute("COMMIT")
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    try:
+        assert held.wait(timeout=5)
+        if begin == "BEGIN":  # frames the open read keeps in the log
+            with database.write_transaction(None, scope="after_the_read") as db:
+                db.execute("INSERT INTO blocked_probe VALUES ('kept')")
+        with caplog.at_level(logging.INFO):
+            database.shutdown_pool()
+    finally:
+        finish.set()
+        worker.join(timeout=10)
+
+    logged = [record.getMessage() for record in caplog.records]
+    assert "wal_checkpoint on shutdown failed: another connection has a transaction open" in logged
+    assert [line for line in logged if line.startswith("SQLite pool shut down")][0].endswith("WAL not fully checkpointed)")
+
+
+def test_pool_close_keeps_what_a_cursor_opened_earlier_commits(isolated_db):
+    path = str(database.DB_PATH)
+    with database.write_transaction(None, scope="probe_schema") as db:
+        db.execute("CREATE TABLE cursor_probe (value TEXT)")
+    opened, closed = threading.Event(), threading.Event()
+
+    def work():
+        db = database.get_db()
+        cursor = db.cursor()
+        opened.set()
+        assert closed.wait(timeout=10)
+        cursor.execute("INSERT INTO cursor_probe VALUES ('kept')")
+        db.commit()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    assert opened.wait(timeout=5)
+    database.shutdown_pool()
+    closed.set()
+    worker.join(timeout=10)
+
+    with contextlib.closing(sqlite3.connect(path)) as after:
+        assert after.execute("SELECT value FROM cursor_probe").fetchall() == [("kept",)]
+
+
+def test_interpreter_exit_closes_only_the_main_threads_connection(tmp_path):
+    """A daemon thread still running at exit may be inside a statement, so nothing closes its connection."""
+    script = """
+import threading
+from infra import database
+from infra.db_connection import PooledConnection
+
+close = PooledConnection.close
+def reported(self):
+    print("closed", self._owner_name, "by", threading.current_thread().name, flush=True)
+    close(self)
+PooledConnection.close = reported
+
+opened = threading.Event()
+def work():
+    connection = database.get_db()
+    opened.set()
+    threading.Event().wait()
+
+threading.Thread(target=work, name="daemon", daemon=True).start()
+assert opened.wait(10)
+database.get_db()
+"""
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "state").mkdir()
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False,
+        cwd=Path(database.__file__).parents[1],
+        env={**os.environ, "CORSIA_WORKSPACE": str(tmp_path / "ws"), "CORSIA_STATE_DIR": str(tmp_path / "state")},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["closed MainThread by MainThread"]
 
 
 def test_pool_close_ends_the_closing_threads_own_transaction(isolated_db):

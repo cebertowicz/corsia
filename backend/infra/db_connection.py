@@ -117,7 +117,8 @@ def retire_connections(conns: list[sqlite3.Connection]) -> list[sqlite3.Connecti
     With admission closed no DB job runs, so a DB pool thread's connection is idle. Any
     other thread may be inside a statement: closing its connection from here, or running
     anything on it, can crash free-threaded Python and deadlock a Python with a GIL. That
-    thread closes its own, when it next asks for a connection or ends.
+    thread closes its own, when it next asks for a connection or ends. Until then a cursor
+    it already holds still works, and what it commits is kept.
     """
     pooled = [conn for conn in conns if isinstance(conn, PooledConnection)]
     for conn in pooled:
@@ -125,15 +126,20 @@ def retire_connections(conns: list[sqlite3.Connection]) -> list[sqlite3.Connecti
     return [conn for conn in pooled if conn.pool_worker or conn.closed]
 
 
-def checkpoint_wal(path: str) -> None:
-    """Fold the WAL back through a connection only this thread uses."""
+def checkpoint_wal(path: str) -> bool:
+    """Fold the WAL back through a connection only this thread uses; whether all of it went."""
     if not os.path.exists(path):  # connecting would create it
-        return
+        return False
     try:
         with closing(sqlite3.connect(path)) as conn:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            # Another connection's open transaction comes back as a row, not an exception.
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
     except sqlite3.Error as error:
         log.warning("wal_checkpoint on shutdown failed: %s", error)
+        return False
+    if busy:
+        log.warning("wal_checkpoint on shutdown failed: another connection has a transaction open")
+    return not busy
 
 
 class PooledConnection(sqlite3.Connection):
@@ -368,12 +374,18 @@ class ThreadConnectionLifetime:
     other threads' locals before exec (uvloop spawns this way), and a child must
     never close the parent's SQLite handles: doing so can deadlock on a mutex a
     parent thread held at fork time, stranding the inherited listen socket.
+
+    Interpreter exit runs finalizers on the main thread, so only the main thread's own
+    slot is released there. A daemon thread may still be inside a statement on its own;
+    SQLite recovers what it leaves at the next open.
     """
 
     def __init__(
         self, connection: sqlite3.Connection, release: Callable[[sqlite3.Connection], None],
     ) -> None:
-        weakref.finalize(self, _release_in_owner, os.getpid(), release, connection)
+        finalizer = weakref.finalize(self, _release_in_owner, os.getpid(), release, connection)
+        # A settable property; the type stubs list no slot for it.
+        finalizer.atexit = threading.current_thread() is threading.main_thread()  # type: ignore[misc]
 
 
 def _release_in_owner(
