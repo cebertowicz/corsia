@@ -495,3 +495,149 @@ def test_a_long_call_of_a_map_model_with_a_missing_long_rate_is_unknown(monkeypa
              "cache_creation_tokens": 0, "cache_read_tokens": 0}
     # 100,000 x $3, per million = $0.3.
     assert calculate_cost("anthropic/half-long", below) == pytest.approx(0.3)
+
+
+# A call made with an ``api_base`` went to a server the person configured,
+# never to the vendor, whatever name it carries. Each case below serves a name
+# that is on the list, once with no ``api_base`` and once with one.
+_API_BASES = [None, "http://127.0.0.1:8000/v1"]
+
+
+def _litellm_usage():
+    """100 input and 50 output: $0.001 at gpt-5.4's $2.50 and $15 per million."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        prompt_tokens=100, completion_tokens=50, total_tokens=150,
+        prompt_tokens_details=None,
+    )
+
+
+def _litellm_reply():
+    from types import SimpleNamespace
+
+    message = SimpleNamespace(content="done", tool_calls=None)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason="stop")],
+        usage=_litellm_usage(),
+    )
+
+
+async def _litellm_stream():
+    from types import SimpleNamespace
+
+    delta = SimpleNamespace(content="done", reasoning_content=None, tool_calls=None)
+    yield SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+        usage=_litellm_usage(),
+    )
+
+
+async def _litellm_acompletion(**kwargs):
+    return _litellm_stream() if kwargs.get("stream") else _litellm_reply()
+
+
+async def _ignore_chunk(_chunk):
+    pass
+
+
+@pytest.mark.parametrize("api_base", _API_BASES)
+def test_parse_response_prices_only_a_call_with_no_api_base(api_base):
+    from llm.base import parse_response
+
+    response = parse_response(_litellm_reply(), model="openai/gpt-5.4", api_base=api_base)
+    assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.001))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_base", _API_BASES)
+async def test_the_litellm_stream_prices_only_a_call_with_no_api_base(monkeypatch, api_base):
+    from llm import base
+
+    monkeypatch.setattr(base, "acompletion", _litellm_acompletion)
+    kwargs = {"messages": []}
+    if api_base:
+        kwargs["api_base"] = api_base
+    response = await base._streaming_completion(kwargs, "openai/gpt-5.4", None, _ignore_chunk)
+    assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.001))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("api_base", _API_BASES)
+async def test_the_anthropic_client_prices_only_a_call_with_no_api_base(
+    monkeypatch, api_base, streaming,
+):
+    """Both of ``_annotate_usage``'s callers, from the public entry down."""
+    from types import SimpleNamespace
+
+    from llm.providers import anthropic
+
+    usage = SimpleNamespace(
+        input_tokens=100, output_tokens=50, cache_creation_input_tokens=0,
+        cache_read_input_tokens=0, cache_creation=None,
+    )
+
+    async def events():
+        yield SimpleNamespace(
+            type="message_start", message=SimpleNamespace(model="claude", usage=usage),
+        )
+        yield SimpleNamespace(type="message_stop")
+
+    async def create(**kwargs):
+        if kwargs.get("stream"):
+            return events()
+        return SimpleNamespace(content=[], stop_reason="end_turn", usage=usage)
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    monkeypatch.setattr(anthropic, "_get_client", lambda *_args: client)
+    response = await anthropic.anthropic_completion(
+        [{"role": "user", "content": "hi"}], model="anthropic/claude-sonnet-5-6",
+        max_tokens=100, api_base=api_base,
+        on_content_chunk=_ignore_chunk if streaming else None,
+    )
+    # claude-sonnet-5-6: 100 x $2 + 50 x $10, per million = $0.0007.
+    assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.0007))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("api_base", _API_BASES)
+async def test_the_responses_parsers_see_only_calls_with_no_api_base(
+    monkeypatch, api_base, streaming,
+):
+    """The two Responses parsers take no ``api_base``: the router's job.
+
+    ``chat_completion`` sends an ``openai/`` call to the Responses client only
+    when it has no ``api_base``; one that has it goes through litellm.
+    """
+    from types import SimpleNamespace
+
+    from llm import base, router
+    from llm.providers import openai
+
+    reply = SimpleNamespace(
+        output_text="done", output=[], status="completed", usage=SimpleNamespace(
+            input_tokens=100, output_tokens=50, total_tokens=150,
+            input_tokens_details=SimpleNamespace(cached_tokens=0, cache_write_tokens=0),
+        ),
+    )
+    vendor_requests = []
+
+    async def events():
+        yield SimpleNamespace(type="response.completed", response=reply)
+
+    async def create(**kwargs):
+        vendor_requests.append(kwargs)
+        return events() if kwargs.get("stream") else reply
+
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    monkeypatch.setattr(openai, "_get_client", lambda *_args: client)
+    monkeypatch.setattr(base, "acompletion", _litellm_acompletion)
+    response = await router.chat_completion(
+        [{"role": "user", "content": "hi"}], model="openai/gpt-5.4",
+        max_tokens=100, api_base=api_base,
+        on_content_chunk=_ignore_chunk if streaming else None,
+    )
+    assert len(vendor_requests) == (0 if api_base else 1)
+    assert response.usage["cost_usd"] == (None if api_base else pytest.approx(0.001))
