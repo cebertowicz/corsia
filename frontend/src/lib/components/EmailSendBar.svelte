@@ -26,6 +26,11 @@
 	let notDeliveredTo = $state<string[]>([]);
 	// Don't send is on its way: the question stays on screen with its buttons held, never 'Sending…'.
 	let declining = $state(false);
+	// The answer to an action pressed before another draft was opened reaches this bar only as the draft's stored state.
+	$effect(() => {
+		const state = initialState;
+		untrack(() => { if (state !== 'open' && step !== 'sending' && !declining) step = fromState(state); });
+	});
 	let acknowledging = $state(false);
 	let acknowledgeError = $state('');
 	let acknowledged = $state(false);
@@ -87,7 +92,8 @@
 	 */
 	async function settleFromServer(action: Action, on: Pressed) {
 		const state = await readState(on.artifactId).catch(() => null);
-		if (state) rememberState(state, on);
+		// No answer at all leaves a send unconfirmed, kept the way the server keeps one, until the draft's state is read again.
+		if (state || action === 'send') rememberState(state ?? 'sending', on);
 		if (action === 'discard' && (state === null || state === 'open')) {
 			step = 'draft';
 			message = state === null ? 'Couldn’t confirm Don’t send went through. Press it again if you still don’t want to send it.' : 'Don’t send didn’t go through. The draft is still open.';

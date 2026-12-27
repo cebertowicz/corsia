@@ -107,6 +107,35 @@ describe('an email draft action when another draft is opened before it finishes'
 		expect(bar.textContent).not.toContain('Send now');
 	});
 
+	it('says the same when neither the send nor the read of its state gets an answer', async () => {
+		const { toB, toA } = await openA();
+		press('Send now');
+		await settle();
+		await toB();
+		delete serverState.a;
+		answer(reply({}, 500));
+		await settle();
+		expect(states()).toEqual({ a: 'sending', b: 'open' });
+		await toA();
+		const bar = host.querySelector('.email-send-bar')!;
+		expect(bar.textContent).toContain('Couldn\u2019t confirm the email left.');
+		expect(bar.textContent).not.toContain('Send now');
+	});
+
+	it.each([['unconfirmed', 'Couldn\u2019t confirm the email left.'], ['sent', 'Sent'], ['discarded', 'Not sent.']])('shows the answer %s when it comes after the person is back on that draft', async (answered, line) => {
+		const { toB, toA } = await openA();
+		if (answered === 'discarded') press('Don\u2019t send');
+		press(answered === 'discarded' ? 'Don\u2019t send' : 'Send now');
+		await settle();
+		await toB();
+		await toA();
+		answer(reply({ state: answered }));
+		await settle();
+		const bar = host.querySelector('.email-send-bar')!;
+		expect(bar.textContent).toContain(line);
+		expect(bar.textContent).not.toContain('Send now');
+	});
+
 	it('records Don\u2019t send on its own draft', async () => {
 		const { toB } = await openA();
 		press('Don\u2019t send'); press('Don\u2019t send');
