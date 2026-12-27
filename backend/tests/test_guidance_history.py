@@ -568,7 +568,8 @@ def test_a_busy_lock_still_saves_and_shows_the_failure(history_scope, monkeypatc
 
 def test_busy_lock_outside_edit_is_refused_at_publication(history_scope, monkeypatch):
     import hashlib
-    from doceditor.document_save import FileChangedOutside, write_atomic_plain
+    from doceditor.document_file_write import write_atomic_plain
+    from doceditor.document_save import FileChangedOutside
     from infra import guidance_git
 
     workspace, _ = history_scope

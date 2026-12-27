@@ -1,4 +1,4 @@
-import DOMPurify from 'dompurify';
+import { cleanDrawnComment } from '$lib/drawnMarkup';
 import { renderMarkdown } from '$lib/markdown';
 import type { MentionOccurrence } from './mentionSelection';
 export type TaggedAgent = { id: string; name: string };
@@ -16,7 +16,7 @@ function tokenized(text: string, valid: MentionOccurrence[]) {
 	valid.forEach((item, i) => { marked += text.slice(cursor, item.start) + `${prefix}${i}END`; cursor = item.end; });
 	marked += text.slice(cursor);
 	const root = document.createElement('div'); root.innerHTML = renderMarkdown(marked);
-	// A selection can occur in a Markdown link destination; restore it before sanitizing again.
+	// A selection can occur in a Markdown link destination; restore it before cleaning again.
 	for (const element of root.querySelectorAll('*')) {
 		for (const attribute of [...element.attributes]) {
 			const restored = attribute.value.replace(new RegExp(`${prefix}(\\d+)END`, 'g'), (token, index) => {
@@ -79,5 +79,5 @@ export function renderMentions(
 		const span = document.createElement('span'); span.className = 'comment-mention'; span.dataset.personTag = '1'; span.textContent = `@${taggedPerson}`;
 		if (root.textContent) root.append(' '); root.append(span);
 	}
-	return DOMPurify.sanitize(root.innerHTML, { ADD_ATTR: ['target'] });
+	return cleanDrawnComment(root.innerHTML);
 }

@@ -1,7 +1,9 @@
 """The one rule deciding whether a path may open as a live document now."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
+import logging
 from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
@@ -11,6 +13,8 @@ from doceditor.live_store import StoreRefused
 
 if TYPE_CHECKING:
     from doceditor.live_runtime import DocumentLifetime, LiveEntry
+
+log = logging.getLogger(__name__)
 
 
 class OpenRefused(LaneRefused):
@@ -53,6 +57,16 @@ def store_refusal(error: StoreRefused) -> OpenRefused:
     damaged = name.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")) or "malformed" in text or "not a database" in text
     kind = "store_damaged" if damaged else "store_unavailable"
     return OpenRefused(kind, _STORE_COPY[kind], title=_UNAVAILABLE_TITLE, blocking=True)
+
+
+async def report_refused(phase: str, state_path: Path, error: StoreRefused) -> OpenRefused:
+    """Log and record a store refused at ``phase``, and return it typed."""
+    refusal = store_refusal(error)
+    log.error("Document store refused at %s (%s); bytes kept: %s: %s", phase, refusal.kind, state_path, error)
+    from infra.product_events import emit_product_event
+    await asyncio.to_thread(emit_product_event, "documents", refusal.kind,
+                            properties={"phase": phase, "store": state_path.name, "reason": str(error)})
+    return refusal
 
 
 def open_refusal(
