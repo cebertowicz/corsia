@@ -393,6 +393,8 @@ async def test_background_cleanup_path_is_removed_on_natural_exit(
     await _wait_until(
         lambda: process_owner.record(started.handle).terminal_state == "exited"
     )
+    # The state is visible before the delete, which runs off the event loop, has finished.
+    await process_owner._runtimes[started.handle].watcher_task
 
     assert not cleanup_path.exists()
 
