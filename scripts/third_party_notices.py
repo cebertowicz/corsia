@@ -17,18 +17,19 @@ Inputs the command needs:
   and Resources/python/classifier-packages. Every `*.dist-info`
   distribution anywhere under Contents/Resources is collected.
   Resources/licenses must hold a folder for each tool in BUNDLED_TOOLS,
-  with its licence text and its SOURCE file.
+  with its licence text and its SOURCE file. ripgrep, which the build
+  compiles, also has the Cargo.lock that names the crates inside it.
 - `frontend/node_modules` installed with `npm ci` inside `frontend/`,
   matching the committed `frontend/package-lock.json`; an installed
   version that differs from the lock stops the run.
-- `desktop/src-tauri/Cargo.lock` and that lock's crate sources unpacked
-  under `~/.cargo/registry/src` (the usual Cargo registry cache). For any
-  crate missing there, download the exact locked version from
-  https://static.crates.io/crates/<name>/<name>-<version>.crate, check it
-  against the `checksum` in `Cargo.lock`, and unpack it into the registry
-  source folder before running again.
+- `desktop/src-tauri/Cargo.lock`, and the crate sources of that lock and
+  of ripgrep's unpacked under `~/.cargo/registry/src` (the usual Cargo
+  registry cache). For any crate missing there, download the exact locked
+  version from https://static.crates.io/crates/<name>/<name>-<version>.crate,
+  check it against the `checksum` in its `Cargo.lock`, and unpack it into
+  the registry source folder before running again.
 
-Cargo's lockfile is deliberately an overinclusive substitute for a
+A Cargo lockfile is deliberately an overinclusive substitute for a
 normal-dependency graph: it includes build and platform-specific
 dependencies. The script stops with a clear message when any input is
 missing and never writes a file with a section left out.
@@ -58,7 +59,8 @@ REQUIRED_PYTHON_TREES = ('python314t/backend-packages', 'python/omlx-packages',
                          'python/classifier-packages')
 # Each tool the app bundles, with its licence and the file that holds its text.
 BUNDLED_TOOLS = {'agent-browser': ('Apache-2.0', 'LICENSE'), 'git': ('GPL-2.0-only', 'COPYING'),
-                 'gws': ('Apache-2.0', 'LICENSE'), 'safehouse': ('Apache-2.0', 'LICENSE')}
+                 'gws': ('Apache-2.0', 'LICENSE'), 'ripgrep': ('Unlicense OR MIT', 'LICENSE-MIT'),
+                 'safehouse': ('Apache-2.0', 'LICENSE')}
 
 
 def valid_expression(value):
@@ -263,18 +265,19 @@ def npm_packages(repo):
     return results
 
 
-def rust_packages(repo):
-    lock_path = repo / 'desktop/src-tauri/Cargo.lock'
-    if not lock_path.is_file():
-        raise FileNotFoundError('Missing input: desktop/src-tauri/Cargo.lock')
-    lock = tomllib.loads(text(lock_path))
+def rust_packages(contents, repo):
+    locks = {}  # each registry crate's name and version, with the locks that name it
+    for kind, root, lock_name in (('input', repo, 'desktop/src-tauri/Cargo.lock'),
+                                  ('bundle input', contents, 'Resources/licenses/ripgrep/Cargo.lock')):
+        if not (root / lock_name).is_file():
+            raise FileNotFoundError(f'Missing {kind}: {lock_name}')
+        for package in tomllib.loads(text(root / lock_name))['package']:
+            if package.get('source', '').startswith('registry+'):
+                locks.setdefault((package['name'], package['version']), []).append(lock_name)
     registry = pathlib.Path.home() / '.cargo/registry/src'
     results = []
     missing = []
-    for package in lock['package']:
-        if not package.get('source', '').startswith('registry+'):
-            continue
-        name, version = package['name'], package['version']
+    for (name, version), lock_names in locks.items():
         sources = sorted(registry.glob('*/' + name + '-' + version))
         source = sources[0] if sources else None
         if source is None:
@@ -290,12 +293,12 @@ def rust_packages(repo):
         files = [('Cargo registry: ' + name + '-' + version + '/' + str(p.relative_to(source)), text(p))
                  for p in sorted(paths)]
         results.append(entry('Rust', name, version, licence,
-                             'desktop/src-tauri/Cargo.lock; Cargo registry Cargo.toml', files))
+                             '; '.join([*lock_names, 'Cargo registry Cargo.toml']), files))
     if missing:
         raise FileNotFoundError(
             'Missing Cargo crate sources for: ' + ', '.join(sorted(missing))
             + '. Download each exact version from https://static.crates.io/crates/<name>/<name>-<version>.crate,'
-              ' check it against the checksum in desktop/src-tauri/Cargo.lock, and unpack it under'
+              ' check it against the checksum in the Cargo.lock that names it, and unpack it under'
               ' ~/.cargo/registry/src before running again.')
     return results
 
@@ -337,8 +340,8 @@ def render(entries):
         for licence in set(identifiers(e['licence'])):
             counts[licence] += 1
     lines = ['# Third-party notices', '',
-             'Generated from the installed application bundle, the frontend lock and installed dependencies, and the desktop Cargo lock and local registry sources.',
-             'Rust lists every registry crate in the desktop Cargo lock, so it may include build-only or platform-specific crates.',
+             'Generated from the installed application bundle, the frontend lock and installed dependencies, and the desktop and ripgrep Cargo locks and local registry sources.',
+             'Rust lists every registry crate in the desktop and ripgrep Cargo locks, so it may include build-only or platform-specific crates.',
              'npm lists installed production lock entries, excluding optional packages for other platforms. A lock entry does not prove its code appears in the final web bundle.',
              'Declarations are transcribed from package metadata where available; unspecified or non-SPDX declarations require review.', '',
              '## Package counts', '']
@@ -376,7 +379,7 @@ def main(argv=None):
         return 1
     try:
         entries = python_packages(args.app_contents) + npm_packages(args.repo) \
-            + rust_packages(args.repo) + tools(args.app_contents)
+            + rust_packages(args.app_contents, args.repo) + tools(args.app_contents)
     except FileNotFoundError as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 1
