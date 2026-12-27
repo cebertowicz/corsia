@@ -180,11 +180,12 @@ def write_entry(
     file_path = KB_ROOT / category / f"{slug}.md"
 
     try:
-        replaced = _read(target)
+        with _SAVING:  # another save of this entry may be halfway through its write
+            replaced = _read(target)
     except FileNotFoundError:
         pass
     else:
-        # Before the lock: it can wait for its turn to write to the database, and only this entry needs that.
+        # Outside the lock: it can wait for its turn to write to the database, and only this entry needs that.
         from doceditor.comment_snapshots import adopt_before_write
         adopt_before_write(target, before=replaced)
 

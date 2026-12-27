@@ -73,6 +73,40 @@ async def test_two_saves_of_one_entry_at_once_do_not_mix(entry, monkeypatch):
     assert entry.read_text(encoding="utf-8").partition("# Tea\n\n")[2] in [f"{body}\n" for body in bodies]
 
 
+async def test_a_save_never_reads_an_entry_another_save_is_halfway_through(entry, monkeypatch):
+    from doceditor import comment_snapshots
+    from tools import filesystem_effects
+
+    halfway, other_read, replaced = threading.Event(), threading.Event(), []
+    read, write = knowledge_base._read, filesystem_effects.write_bound_bytes
+
+    def slow_write(target, data):
+        if not halfway.is_set():
+            target.write_bytes(data[:data.index("é".encode()) + 1])  # ends inside a character
+            halfway.set()
+            other_read.wait(1)  # passes only if the other save can read now
+        write(target, data)
+
+    def noted_read(target):
+        during = halfway.is_set()
+        try:
+            return read(target)
+        finally:
+            if during:
+                other_read.set()
+
+    monkeypatch.setattr(filesystem_effects, "write_bound_bytes", slow_write)
+    monkeypatch.setattr(knowledge_base, "_read", noted_read)
+    monkeypatch.setattr(comment_snapshots, "adopt_before_write", lambda _path, before: replaced.append(before))
+    first = asyncio.create_task(WriteKnowledgeTool().execute(title="Tea", body="Rosé tea.", category="facts"))
+    assert await asyncio.to_thread(halfway.wait, 5)
+    second = await WriteKnowledgeTool().execute(title="Tea", body="Likes black tea.", category="facts")
+
+    assert "Knowledge entry updated" in await first
+    assert "Knowledge entry updated" in second
+    assert replaced[1].endswith("# Tea\n\nRosé tea.\n")
+
+
 async def test_times_follow_the_order_of_the_saves(entry, monkeypatch):
     entry.unlink()
     clock, first, other_saved = knowledge_base.utc_now_iso, threading.Lock(), threading.Event()
