@@ -289,7 +289,7 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
         return argv
 
     log_path = process.log_path(RUNTIME_DIR, sid)
-    spawned = _spawn_process(argv, log_path)
+    spawned = _spawn_process(argv, log_path, settings.get("api_key"))
     if isinstance(spawned, dict):
         return spawned
     proc = spawned

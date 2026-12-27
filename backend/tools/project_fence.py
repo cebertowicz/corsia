@@ -156,9 +156,11 @@ def _folder_roots(workspace: Path, db, fences: _Fences, rows, cloud_off) -> list
     projects_root = workspace / "projects"
     roots = []
     for child in sorted(projects_root.iterdir()) if projects_root.is_dir() else ():
+        if not child.is_dir():  # first, because a link with no end has no name to look up
+            continue
         row = by_root.get(canonical(child))
         local_only = row["id"] in cloud_off if row is not None else lost_local_only
-        if child.is_dir() and fences(row["id"] if row else None, local_only):
+        if fences(row["id"] if row else None, local_only):
             roots.append(FencedRoot(
                 child, row["name"] if row else child.name, local_only,
                 row["conductor_thread_id"] if row else None,

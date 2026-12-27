@@ -22,6 +22,7 @@ from llm.resolution import ExecutionTarget
 
 SERVER = "ns-seat"
 SERVER_KEY = (SERVER, "target")
+_HANG_GUARD_SECONDS = 30  # only stops a hang; no test measures time with it
 
 
 def _target(model: str = "target", *, provider: str = "omlx", harness: str = "native") -> ExecutionTarget:
@@ -100,7 +101,7 @@ def seat(monkeypatch, tmp_path, use_database) -> Seat:
 @pytest.fixture
 def lifecycle(monkeypatch, seat):
     """oMLX's explicit load, recorded; any unload is a failure of the test, and a loaded model joins the cache."""
-    state = {"result": {"ok": True}, "up": True, "gate": None, "entered": asyncio.Event()}
+    state = {"result": {"ok": True}, "up": True, "gate": None, "entered": asyncio.Event(), "reads": 0}
 
     async def load_model(cfg, model, **_opts):
         assert cfg == {"server_id": SERVER}
@@ -114,6 +115,7 @@ def lifecycle(monkeypatch, seat):
         return {"running": state["up"]}
 
     async def read_loaded(_cfg):
+        state["reads"] += 1
         if not state["up"]:
             return None
         return [{"identifier": name, "size_bytes": 5 * GIB} for name in seat.loaded]
@@ -133,6 +135,14 @@ def lifecycle(monkeypatch, seat):
     monkeypatch.setattr("llm.managed_engine.OmlxEngine.unload", never_unload)
     monkeypatch.setattr(network_discovery, "notify_cached_model_loaded", notify)
     return state
+
+
+async def _both_sends_wait_on_one_load(lifecycle) -> None:
+    """Return once two sends and their load have each read what is loaded: a send joins the load right after its read."""
+    async with asyncio.timeout(_HANG_GUARD_SECONDS):
+        await lifecycle["entered"].wait()
+        while lifecycle["reads"] < 3:
+            await asyncio.sleep(0.01)
 
 
 # readiness
@@ -362,8 +372,7 @@ async def test_two_sends_for_one_model_share_one_load(seat, lifecycle) -> None:
     seat.model("target", 10)
     lifecycle["gate"] = asyncio.Event()
     sends = [asyncio.create_task(ensure_loaded(_target())) for _ in range(2)]
-    await lifecycle["entered"].wait()
-    await asyncio.sleep(0.05)
+    await _both_sends_wait_on_one_load(lifecycle)
     lifecycle["gate"].set()
     await asyncio.gather(*sends)
     assert seat.loads == ["target"]
@@ -375,8 +384,7 @@ async def test_a_failed_shared_load_fails_every_waiting_send(seat, lifecycle) ->
     lifecycle["gate"] = asyncio.Event()
     lifecycle["result"] = {"ok": False, "message": "oMLX refused"}
     sends = [asyncio.create_task(ensure_loaded(_target())) for _ in range(2)]
-    await lifecycle["entered"].wait()
-    await asyncio.sleep(0.05)
+    await _both_sends_wait_on_one_load(lifecycle)
     lifecycle["gate"].set()
     results = await asyncio.gather(*sends, return_exceptions=True)
     failures = [r for r in results if isinstance(r, ModelLoadFailed)]

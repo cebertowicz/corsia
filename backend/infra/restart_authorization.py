@@ -20,6 +20,7 @@ from pathlib import Path
 import os
 import subprocess
 
+from infra.backend_git import git_argv
 from infra.repo_branch_identity import branch_from_head_ref
 
 # Operator-set, per-instance, agent-immune restart-authorization flag.
@@ -58,7 +59,7 @@ def _git(args: list[str], cwd: Path) -> str:
     """Run one git command in ``cwd``; return stripped stdout, empty on failure."""
     try:
         out = subprocess.check_output(
-            ["git", *args], cwd=cwd, stderr=subprocess.DEVNULL, timeout=3,
+            git_argv(*args), cwd=cwd, stderr=subprocess.DEVNULL, timeout=3,
         )
         return out.decode("utf-8").strip()
     except (subprocess.SubprocessError, FileNotFoundError, OSError):

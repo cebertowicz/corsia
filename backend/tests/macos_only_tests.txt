@@ -9,6 +9,7 @@ backend/tests/test_corsia_app_mode.py
 backend/tests/test_devices_listener_macos_integration.py
 backend/tests/test_desktop_service_launcher.py
 backend/tests/test_foreground_invocation_handoff.py
+backend/tests/test_host_path_system_names.py
 backend/tests/test_install_script.py
 backend/tests/test_launchd_services.py
 backend/tests/test_log_sandbox_access.py
