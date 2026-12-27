@@ -163,6 +163,20 @@ describe('CommandPalette Enter', () => {
 		expect(ran()).toEqual([0, 1, 0, 0]);
 	});
 
+	it('on a button behind the palette runs the highlighted result and leaves that button alone', () => {
+		const behind = document.createElement('button');
+		const pressed = vi.fn();
+		behind.addEventListener('click', pressed);
+		host.before(behind);
+		renderPalette();
+		behind.focus();
+		press('Enter');
+		behind.remove();
+
+		expect(pressed).not.toHaveBeenCalled();
+		expect(ran()).toEqual([1, 0, 0, 0]);
+	});
+
 	it.each(['Close search', 'Alpha'])('after an arrow key runs the highlighted result, also from %s', (name) => {
 		renderPalette();
 		focusButton(name);
