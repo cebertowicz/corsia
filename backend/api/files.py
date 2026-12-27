@@ -31,6 +31,14 @@ from registry.path_access import path_allowed
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
+# nosniff keeps the declared type authoritative; the sandboxed policy makes a scripted file inert
+# even if someone navigates to its URL directly.
+INERT_FILE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+}
+
+
 class ImageFileResponse(FileResponse):
     """Stream images with fewer worker handoffs while retaining FileResponse semantics."""
 
@@ -95,12 +103,8 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
         from api.files_load import read_image_file
 
         image, media_type = await run_in_db(read_image_file, path, project_id)
-        # nosniff keeps the declared type authoritative; the sandboxed policy makes
-        # a scripted SVG inert even if someone navigates to this URL directly.
         return ImageFileResponse(image, media_type=media_type, headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-            "Cache-Control": "private, no-cache",
+            **INERT_FILE_HEADERS, "Cache-Control": "private, no-cache",
         })
 
     from api.files_load import read_document
