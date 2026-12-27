@@ -45,7 +45,7 @@ def refresh_own_runtimes() -> None:
                 continue
             behind = [link for link in _own_links(kind) if Path(os.readlink(link)).parent != pinned.parent]
             if behind:
-                managed_runtime.ensure_runtime(kind, arch=managed_runtime.machine_key())
+                managed_runtime.ensure_runtime(kind)
                 for link in behind:
                     _point(link, pinned.with_name(link.name))
             elif managed_runtime.installed_runtime_path(kind) is not None:
