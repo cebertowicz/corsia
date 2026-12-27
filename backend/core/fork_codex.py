@@ -19,6 +19,7 @@ from core.fork_types import (
 )
 from core.fork_codex_root import boundary_prefix_bytes, registered_rollout as _registered_rollout
 from core.fork_capture import warm_capture_refused
+from infra.db_async import run_in_db
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +352,7 @@ async def invoke_fork(
     """Run one disposable fork through the Codex process."""
     if request.target.harness != "codex":
         raise TypeError("Codex adapter requires a Codex target")
-    request = admit_fork(request)
+    request = await run_in_db(admit_fork, request)
     source = request.warm_source
     if source is not None and not isinstance(source, CodexWarmSource):
         raise TypeError(f"Codex {kind.name} received another harness's warm source")
