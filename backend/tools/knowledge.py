@@ -162,7 +162,7 @@ class SearchKnowledgeTool(Tool):
             lines.append(hide(f"**{r['title']}** ({r['category']}){tags_str}"))
             if r.get("snippet"):
                 lines.append(f"  {r['snippet']}")
-            lines.append(hide(f"  id: {r['id']} | updated: {r.get('updated_at', '')[:16]}"))
+            lines.append(hide(f"  id: {r['id']}") + f" | updated: {hide(r.get('updated_at', ''))[:16]}")
             lines.append("")
 
         return CredentialSafeText("\n".join(lines))

@@ -283,7 +283,7 @@ def _search_ripgrep(
             if content is None or not matching_lines(content, pattern):
                 continue
             entry = _entry_meta(path, content)
-            entry["snippet"] = line_snippet(content, pattern)
+            entry["snippet"] = line_snippet(content, pattern, path)
             results.append(entry)
             if len(results) >= limit:
                 break
@@ -307,7 +307,7 @@ def _search_python(
             continue
 
         entry = _entry_meta(md_file, content)
-        entry["snippet"] = window_snippet(content, pattern)
+        entry["snippet"] = window_snippet(content, pattern, md_file)
         results.append(entry)
         if len(results) >= limit:
             break

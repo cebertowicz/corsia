@@ -1,4 +1,4 @@
-"""A knowledge search shows text as file search does: passwords and keys are hidden, the rest is as written."""
+"""A knowledge search shows an entry with its passwords and keys hidden, and the rest as written."""
 from __future__ import annotations
 
 import shutil
@@ -82,7 +82,18 @@ async def test_what_surrounds_a_snippet_is_hidden_too(kb):
     assert SHORT not in (await _reply(kb, f"{LABEL}={SHORT}", f"{LABEL}={SHORT}"))
 
 
-async def test_an_entry_whose_text_cannot_be_hidden_is_listed_without_any(kb, monkeypatch):
+async def test_a_date_is_hidden_before_it_is_cut(kb):
+    """What the cut leaves of a value no longer looks like one."""
+    made_up = "gh" + "p_" + "example0" * 5
+    (kb / "facts" / "entry.md").write_text(
+        f"---\nid: e1\nupdated_at: '{made_up}'\n---\n\n# Entry\n\nrouter\n", encoding="utf-8")
+
+    reply = sanitize_result(await SearchKnowledgeTool().execute(query="router"))
+
+    assert "id: e1 | updated: " in reply and made_up[:8] not in reply
+
+
+async def test_an_entry_whose_text_cannot_be_hidden_says_so_and_shows_none(kb, monkeypatch):
     def fails(_text):
         raise RuntimeError(f"near {SHORT}")
 
@@ -96,8 +107,8 @@ async def test_an_entry_whose_text_cannot_be_hidden_is_listed_without_any(kb, mo
     finally:
         logger.remove(sink)
 
-    assert "**Entry** (facts)" in reply and "the router" not in reply
-    assert "RuntimeError" in "".join(logged) and SHORT not in reply + "".join(logged)
+    assert f"**Entry** (facts)\n  {knowledge_snippets.NOT_SHOWN}\n" in reply and "the router" not in reply
+    assert "entry.md: RuntimeError" in "".join(logged) and SHORT not in reply + "".join(logged)
 
 
 async def test_ordinary_text_is_shown_as_written(kb, searcher):

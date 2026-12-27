@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
 from loguru import logger
 
 from host_access.credential_sanitizer import sanitize_credential_text
 
+NOT_SHOWN = "(text not shown: the check for passwords and keys failed)"
 
-def line_snippet(content: str, pattern: re.Pattern[str]) -> str:
+
+def line_snippet(content: str, pattern: re.Pattern[str], path: Path) -> str:
     """The first two lines that match, leaving out headings; empty when what matched is hidden."""
-    lines = matching_lines(_hidden(content), pattern)
+    hidden = _hidden(content, path)
+    if hidden is None:
+        return NOT_SHOWN
+    lines = matching_lines(hidden, pattern)
     return " … ".join([line for line in lines if not line.startswith("#")][:2])
 
 
-def window_snippet(content: str, pattern: re.Pattern[str]) -> str:
+def window_snippet(content: str, pattern: re.Pattern[str], path: Path) -> str:
     """The first match with 60 characters either side; empty when what matched is hidden."""
-    hidden = _hidden(content)
+    hidden = _hidden(content, path)
+    if hidden is None:
+        return NOT_SHOWN
     m = pattern.search(hidden)
     return "…" + hidden[max(0, m.start() - 60):m.end() + 60].strip() + "…" if m else ""
 
@@ -37,10 +45,10 @@ def shown_lines(text: str) -> list[str]:
     ]
 
 
-def _hidden(content: str) -> str:
-    """An entry's whole text with passwords and keys hidden, or nothing when that fails."""
+def _hidden(content: str, path: Path) -> str | None:
+    """The whole text of the entry at ``path`` with passwords and keys hidden; None when that fails."""
     try:
         return sanitize_credential_text(content)
     except Exception as e:
-        logger.warning(f"KB entry shown without a snippet: {type(e).__name__}")  # its text can hold the entry's
-        return ""
+        logger.warning(f"KB entry text not shown for {path}: {type(e).__name__}")  # its text can hold the entry's
+        return None
