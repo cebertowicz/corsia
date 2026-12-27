@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
 	import PlanDrillView from './PlanDrillView.svelte';
-	import { checkDecision, type DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
+	import { checkDecision, followQueue, type DecisionCheck, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
@@ -14,10 +14,8 @@
 	import { connectionState } from '$lib/stores/connection';
 	import { token } from '$lib/stores/auth';
 	import { activeThreadId } from '$lib/stores/threads';
-	import { visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import type { AttentionQueueItem } from '$lib/api/attentionQueue';
-	import { mutateUserTask } from '$lib/api/plans';
-	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
+	import { mutateUserTask, type OperatorArtifactLink, type OperatorNode, type OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
 	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
@@ -40,7 +38,6 @@
 	const hasPayload = $derived(query.payload != null);
 	const offline = $derived($connectionState !== 'connected' && hasPayload);
 	const plan = $derived(query.payload?.plans[0] ?? null);
-	const decisionCount = $derived(query.payload?.attention.awaiting_count ?? 0);
 	/**
 	 * This thread's own decisions, each a row, once the queue has them. The plan's awaiting count also spans its
 	 * child plans, so whenever it exceeds the rows the indicator below them shows that total ("N decisions in all");
@@ -79,6 +76,7 @@
 	let decisionBusy = $state(false);
 	let paneRoot = $state<HTMLElement>();
 	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot);
+	const decisionCount = $derived(decisionNote.count(query.payload?.attention.awaiting_count ?? 0));
 	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
@@ -112,9 +110,11 @@
 		untrack(() => {
 			pendingFocus = null;
 			focusNotice = null;
+			decisionNote.clear(); // The note outlasts the next read: it must not show in another chat's plan.
 		});
 	});
 
+	onMount(followQueue);
 	$effect(() => {
 		const request = pendingFocus;
 		const status = query.status;
@@ -174,14 +174,14 @@
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
-		if (outcome === 'live') return;
-		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
+	function showDecisionOutcome(outcome: DecisionCheck, lane: string, slot: string, index: number): void {
+		if (outcome === 'live' || threadId !== lane) return decisionNote.clear();
+		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.', outcome === 'empty');
 		if (outcome === 'empty') query.retry();
 		void decisionNote.keepFocus(slot);
 	}
 
-	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision or note shows in another chat. */
 	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
 		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
@@ -189,21 +189,21 @@
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionNote.clear();
-		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
+		const index = Math.max(0, activeDecisionItems.findIndex((row) => row.external_id === item.external_id));
+		decisionNote.press(item.external_id, index, item, 0);
 		const lane = threadId;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
 		if (outcome === 'live') openRow(item, lane, 'row');
-		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
+		showDecisionOutcome(outcome, lane, item.external_id, index);
 	}
 
 	async function openDecisions(): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionNote.clear();
 		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
 		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
+		decisionNote.press(slot, 0, activeDecisionItems[0] ?? null, countShown ? decisionCount : 0);
 		const lane = threadId;
 		const outcome = await checkDecision();
 		decisionBusy = false;
@@ -214,7 +214,7 @@
 			if (first) openRow(first, lane, 'count');
 			else openActivity();
 		}
-		showDecisionOutcome(outcome, slot, 0);
+		showDecisionOutcome(outcome, lane, slot, 0);
 	}
 
 	/**
