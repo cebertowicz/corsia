@@ -37,8 +37,6 @@ router = APIRouter(prefix="/api", tags=["uploads"])
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 _UPLOAD_SNIFF_BYTES = IMAGE_SNIFF_BYTES
-# PDF viewers accept the header anywhere in the first 1024 bytes, so some exporters write a few bytes before it.
-_PDF_HEADER_WINDOW = 1024
 _PDF_MIME = "application/pdf"
 
 
@@ -231,19 +229,19 @@ async def upload_file(
 
 def _shown_in_place_as(path: Path) -> str | None:
     """The type of a picture, video or PDF, proven by its bytes and never by its name; None for any other file."""
-    from core.media_reads import detect_media
-    from tools.pdf_read import HEADER
+    from core.media_reads import browser_video_mime, detect_media
+    from tools.pdf_read import is_pdf
 
     try:
         with path.open("rb") as source:
-            start = source.read(_PDF_HEADER_WINDOW)
-            detected = detect_media(start[:_UPLOAD_SNIFF_BYTES], path, source=source)
+            start = source.read(_UPLOAD_SNIFF_BYTES)
+            detected = detect_media(start, path, source=source)
     except Exception:
         logger.exception("upload type could not be read; it is served as a file to save")
         return None
     if detected is not None:
         return detected[1]
-    return _PDF_MIME if HEADER in start else None
+    return browser_video_mime(start) or (_PDF_MIME if is_pdf(start) else None)
 
 
 def _upload_response(path: Path) -> FileResponse:
