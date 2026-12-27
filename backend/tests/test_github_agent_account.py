@@ -586,13 +586,30 @@ def _cause_for_connect(cause, monkeypatch, tmp_path):
 ])
 @pytest.mark.asyncio
 async def test_connect_keeps_a_sign_in_that_may_be_good(agent, monkeypatch, tmp_path, cause, step):
+    from tools import managed_runtime
     from tools.github_agent_account import GitHubAgentAccountTool
 
     _cause_for_connect(cause, monkeypatch, tmp_path)
+    if cause == "github_executable_missing":
+        monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Darwin")
     connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
     (tmp_path / "answer").touch()
     assert connected["cause"] == cause
     assert connected["next"].startswith(step) and "sign_out" not in connected["next"]
+
+
+@pytest.mark.asyncio
+async def test_connect_does_not_send_a_linux_agent_to_an_install_that_cannot_work(agent, monkeypatch, tmp_path):
+    from tools import managed_runtime
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect("github_executable_missing", monkeypatch, tmp_path)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["next"] == (
+        "ask the person to install GitHub CLI on this computer, then check; "
+        "the account may be fine, so keep its sign-in"
+    )
 
 
 @pytest.mark.parametrize("cause", ["person_account", "token_rejected", "credential_missing"])

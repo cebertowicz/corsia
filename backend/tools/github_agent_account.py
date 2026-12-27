@@ -36,6 +36,13 @@ _OWN_CLI_NEXT = "ask the person to install GitHub CLI on this computer, then che
 _CHECK_NEXT = "check, which reads the account again; it may be fine, so keep its sign-in"
 
 
+def _cli_is_pinned() -> bool:
+    """Whether CORSIA has a GitHub CLI for this computer; without one, only a copy the person installs can work."""
+    from tools.managed_runtime import pinned_executable_path
+
+    return pinned_executable_path("gh") is not None
+
+
 def _signed_in_next(cause: str | None) -> str:
     """The step for a signed-in account that isn't ready.
 
@@ -43,6 +50,8 @@ def _signed_in_next(cause: str | None) -> str:
     """
     if cause in _DEAD_SIGNIN:
         return _REPLACE_SIGNIN_NEXT
+    if cause == "github_executable_missing" and not _cli_is_pinned():
+        return f"{_OWN_CLI_NEXT}; the account may be fine, so keep its sign-in"
     return _KEEP_SIGNIN_NEXT.get(cause or "", _CHECK_NEXT)
 
 
@@ -97,14 +106,13 @@ async def _status(*, verify: bool = False, announce: bool = False) -> dict[str, 
 
 async def _install() -> dict[str, Any]:
     """Install only CORSIA's pinned GitHub CLI, never a user-wide copy."""
-    from tools.managed_runtime import ManagedRuntimeError, ensure_runtime, pinned_executable_path
+    from tools.managed_runtime import ManagedRuntimeError, ensure_runtime
 
     try:
         binary = await asyncio.to_thread(ensure_runtime, "gh")
     except ManagedRuntimeError as error:
         failed = {"state": "failed", "reason": str(error)}
-        # With no copy pinned for this computer, only one the person installs can work.
-        return failed if pinned_executable_path("gh") else failed | {"next": _OWN_CLI_NEXT}
+        return failed if _cli_is_pinned() else failed | {"next": _OWN_CLI_NEXT}
     return {
         "state": "installed",
         "binary": str(binary.with_name("gh")),
