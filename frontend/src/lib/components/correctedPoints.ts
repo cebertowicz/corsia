@@ -19,7 +19,15 @@ export type Source = {
 	thread_id?: string | null; message_id?: string | null; seq?: number | null;
 	artifact_id?: string | null; external_id?: string | null; path?: string | null; title?: string | null; comment_id?: string | null;
 };
-export type About = { task_id: string; title: string | null; step_id: string | null; step_title: string | null; private?: boolean };
+export type About = {
+	task_id: string; title: string | null; step_id: string | null; step_title: string | null; private?: boolean;
+	/** The chat whose plan shows it, its row there, and the step a subagent's plan hangs under, which is what that plan shows. Null when nothing can be opened. */
+	plan_target?: { thread_id: string; node_id: string; step_id: string | null; step_title?: string | null } | null;
+};
+/** What a name under a point opens. */
+export type Opens = { kind: 'task'; thread: string; node: string; step: string | null } | { kind: 'file'; path: string };
+/** One line beside a label, a link when it opens something. */
+export type Line = { text: string; opens?: Opens };
 export type Ended = 'fixed' | 'instruction' | 'watch' | 'lesson' | 'workflow' | 'dropped';
 
 /** One listed point. A private one carries only what the first line needs. */
@@ -38,8 +46,8 @@ export type Point = {
 	went_wrong?: string | null;
 	/** Empty: the agent could not tell. Null: sorted before CORSIA recorded it. */
 	about?: About[] | null;
-	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. */
-	instruction_file?: { path: string | null; name: string | null; private?: boolean } | null;
+	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. `outside_project`: its agent's chat may not show it. */
+	instruction_file?: { path: string | null; name: string | null; private?: boolean; outside_project?: boolean } | null;
 	outcome?: Ended | null;
 	/** Why the agent dropped it. */
 	outcome_reason?: string | null;
@@ -98,24 +106,42 @@ export function wentWrongText(item: Point): string {
 	return item.about ? 'You stated a rule. No mistake was recorded.' : 'What went wrong: not recorded';
 }
 
-/** One line for each task, shortened as a whole, so a line never holds two shortened names. */
-function aboutLines(about: About[]): string[] {
-	if (!about.length) return ['not known'];
-	const shown = about.filter((task) => !task.private).map((task) => {
+const UNDER = 28;
+/** A subagent's task opens as the step it was done under, so its line names the step too, and shortening never takes the words between them. */
+function taskText(task: string, step: string | null | undefined): string {
+	if (!step) return named(task);
+	const under = `, under “${shortenMiddle(step, UNDER)}”`;
+	return shortenMiddle(task, NAME - under.length) + under;
+}
+
+/** One line for each task. */
+function aboutLines(about: About[]): Line[] {
+	if (!about.length) return [{ text: 'not known' }];
+	const shown = about.filter((task) => !task.private).map((task): Line => {
 		const title = task.title ?? 'a task with no name';
-		return named(task.step_title ? `${title} (${task.step_title})` : title);
+		const at = task.plan_target;
+		return {
+			text: taskText(task.step_title ? `${title} (${task.step_title})` : title, at?.step_title),
+			...(at ? { opens: { kind: 'task', thread: at.thread_id, node: at.node_id, step: at.step_id } } : {}),
+		};
 	});
 	const hidden = about.length - shown.length;
-	if (hidden) shown.push(`${num(hidden)} ${hidden === 1 ? 'task' : 'tasks'} in Local only work`);
+	if (hidden) shown.push({ text: `${num(hidden)} ${hidden === 1 ? 'task' : 'tasks'} in Local only work` });
 	return shown;
 }
 
+/** A file its agent's chat may not show is no link: the line says why. */
+function fileLine(file: NonNullable<Point['instruction_file']>): Line {
+	if (!file.path) return { text: 'a file in Local only work' };
+	return file.outside_project ? { text: `${named(file.path)}, which this agent’s chat can’t open` } : { text: named(file.path), opens: { kind: 'file', path: file.path } };
+}
+
 /** The labelled lines under a sorted point. */
-export function factsOf(item: Point): { label: string; lines: string[] }[] {
+export function factsOf(item: Point): { label: string; lines: Line[] }[] {
 	const file = item.instruction_file;
 	return [
 		...(item.about ? [{ label: 'About', lines: aboutLines(item.about) }] : []),
-		...(file ? [{ label: 'Instruction written in', lines: [file.path ? named(file.path) : 'a file in Local only work'] }] : []),
-		{ label: 'How it ended', lines: [endedText(item)] },
+		...(file ? [{ label: 'Instruction written in', lines: [fileLine(file)] }] : []),
+		{ label: 'How it ended', lines: [{ text: endedText(item) }] },
 	];
 }

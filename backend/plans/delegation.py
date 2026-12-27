@@ -35,7 +35,7 @@ def _live_attachment(states=_OPEN_PARENT_STATES, alias: str = "") -> tuple[str, 
     return f"{prefix}archived_at IS NULL AND {prefix}state IN ({placeholders})", tuple(states)
 
 
-def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None) -> list:
+def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None, plan_ids=None) -> list:
     """The live delegated attachments a harvest considers, in id order."""
     live, params = _live_attachment(_HARVESTABLE_STATES)
     if worker_thread_id is not None:
@@ -43,6 +43,8 @@ def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None) -> list
     if node_ids is not None:
         live = f"{live} AND id IN ({','.join('?' * len(node_ids))})"
         params = (*params, *node_ids)
+    if plan_ids is not None:
+        live, params = f"{live} AND plan_id IN (SELECT value FROM json_each(?))", (*params, json.dumps(plan_ids))
     return db.execute(
         f"SELECT * FROM plan_nodes WHERE spawned_thread_id IS NOT NULL AND {live} ORDER BY id",
         params,
@@ -385,14 +387,13 @@ def harvest_ready_children(
     drives: list[str],
     changed_plan_ids: list[str],
     worker_thread_id: str | None = None,
+    plan_ids: list[str] | None = None,
 ) -> list[str]:
     """Move returned child epochs to parent review through the one harvest owner."""
 
     from plans.delegation_harvest import harvest_ready_children as harvest
 
     return harvest(
-        db=db,
-        drives=drives,
-        worker_thread_id=worker_thread_id,
-        changed_plan_ids=changed_plan_ids,
+        db=db, drives=drives, changed_plan_ids=changed_plan_ids,
+        worker_thread_id=worker_thread_id, plan_ids=plan_ids,
     )
