@@ -21,6 +21,8 @@ export type KeptPassage = { from_off: number; to_off: number; place?: KeptPlace;
 export interface CommentSource {
 	/** The commentable texts and their threads. */
 	rows: Writable<CommentRow[]>;
+	/** The one text this source is for, when it is an item: `rows` can hold others. */
+	item?: string;
 	/** The element the texts are drawn in and scroll in: nothing outside it is this layer's. `near` is an element beside it. */
 	root(near?: HTMLElement): HTMLElement | null;
 	/** The rows under the root whose text can be commented on. */
@@ -35,7 +37,18 @@ export interface CommentSource {
 	read(threadId: string): Promise<void> | void;
 	/** The line on a thread whose text can't be highlighted. */
 	detachedNote: string;
+	margin: CommentMargin;
 }
+
+/** What the margin column (`ChatMarginColumn`) is drawn beside. */
+export type CommentMargin = {
+	/** The scroller that holds the texts, which the cards are drawn in and ride. */
+	scroller: string;
+	/** The column's own name, where it has one. */
+	label?: string;
+	/** Where the reader sees the scroller's content: a picked card is brought into it. */
+	view(scroller: HTMLElement): { top: number; bottom: number };
+};
 
 /** An agent's chat, which every comment part uses unless it stands inside an item's (`provideComments`). */
 export const chatComments: CommentSource = {
@@ -53,6 +66,16 @@ export const chatComments: CommentSource = {
 	},
 	read: refreshChatReplyAttention,
 	detachedNote: 'This text can’t be highlighted in the message.',
+	margin: {
+		scroller: '.messages',
+		label: 'Chat comments',
+		// The composer floats over the transcript's lower edge, so a picked card is brought above it.
+		view(scroller) {
+			const box = scroller.getBoundingClientRect();
+			const headerBottom = document.querySelector('.shell-header')?.getBoundingClientRect().bottom ?? box.top;
+			return { top: Math.max(box.top, headerBottom), bottom: box.bottom - (parseFloat(getComputedStyle(scroller).getPropertyValue('--input-bar-height')) || 100) };
+		},
+	},
 };
 
 /** The open items' texts and their threads: one row for each item on screen. */
@@ -71,6 +94,7 @@ function findInItem(text: string, place: KeptPlace): [number, number] | null {
 export function itemComments({ item, root, onRead }: { item: string; root: () => HTMLElement | null; onRead: () => void | Promise<void> }): CommentSource {
 	return {
 		rows: itemRows,
+		item,
 		root,
 		selector: `[data-comment-row][data-message-id="${item}"]`,
 		capture({ from_off, to_off, quote, anchor_prefix, anchor_suffix }) {
@@ -85,10 +109,21 @@ export function itemComments({ item, root, onRead }: { item: string; root: () =>
 		},
 		read: onRead,
 		detachedNote: `This text can’t be highlighted ${commentPlace(item)}.`,
+		margin: {
+			scroller: '[data-notice-scroll]',
+			// The item's control is docked over the scroller's lower edge, as tall as what it says.
+			view(scroller) {
+				const { top, bottom } = scroller.getBoundingClientRect();
+				return { top, bottom: Math.min(bottom, scroller.parentElement?.querySelector('.rb-dock')?.getBoundingClientRect().top ?? bottom) };
+			},
+		},
 	};
 }
 
 const SOURCE = Symbol('comment source');
+/** The rows a source's comments in one chat are on, in order. */
+export const rowsOf = (source: CommentSource, rows: CommentRow[], threadId: string | null) =>
+	rows.filter(row => row.thread_id === threadId && (!source.item || row.id === source.item));
 /** The comment parts inside this component read and write `source` instead of the chat. */
 export const provideComments = (source: CommentSource): CommentSource => setContext(SOURCE, source);
 export const commentsHere = (): CommentSource => getContext<CommentSource | undefined>(SOURCE) ?? chatComments;

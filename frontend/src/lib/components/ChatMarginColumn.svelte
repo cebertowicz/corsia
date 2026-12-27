@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { messages, type ChatComment, type Message } from '$lib/stores/threads';
+	import type { ChatComment } from '$lib/chatCommentTypes';
+	import { commentsHere, rowsOf, type CommentRow } from '$lib/commentSource';
 	import { sendCommentReply, type SendableChatComment as ReplyDraft } from '$lib/chatCommentAnchors';
 	import type { MarginAnchorSource, MarginComposer } from '$lib/docMarginSource';
 	import { marginOnCanvas } from '$lib/docMarginCanvas';
@@ -13,8 +14,10 @@
 	 * from: the document's margin column (`DocMarginStack`) with this transcript as its anchor source, so the close, shift
 	 * and room rules are the document's. Like the document's column it is drawn on the canvas, inside the transcript's own
 	 * scroller in the free space right of the centred transcript, so the cards scroll with their messages. Which thread is
-	 * picked belongs to the caller, because picking it on its highlight happens on the transcript.
+	 * picked belongs to the caller, because picking it on its highlight happens on the transcript. Beside an item's words it
+	 * is the same column in the item's scroller (`commentsHere`).
 	 */
+	const source = commentsHere(), rows = source.rows;
 	let { threadId, scroller, selectedId, onSelect, onSendReply, composer = null }: {
 		threadId: string;
 		/** The transcript the cards ride. */
@@ -29,11 +32,10 @@
 	 * Every comment of this thread's loaded messages, in transcript order: every one is a card. A store change that leaves
 	 * them and their message's place alone (a streaming reply's every tick) keeps the same list, so the column is not rebuilt for it.
 	 */
-	type Entry = { id: string; message: Message; comment: ChatComment };
+	type Entry = { id: string; message: CommentRow; comment: ChatComment };
 	let shown: Entry[] = [];
 	const entries = $derived.by(() => {
-		const next: Entry[] = $messages
-			.filter(message => message.thread_id === threadId)
+		const next: Entry[] = rowsOf(source, $rows, threadId)
 			.flatMap(message => (message.chat_comments ?? []).map(comment => ({ id: comment.id, message, comment })));
 		const same = next.length === shown.length && next.every((item, i) => item.comment === shown[i].comment && item.message.id === shown[i].message.id && item.message.seq === shown[i].message.seq);
 		return same ? shown : (shown = next);
@@ -41,13 +43,7 @@
 	const anchors: MarginAnchorSource = {
 		scroller: () => scroller,
 		column: (stack) => stack.closest<HTMLElement>('.chat-margin'),
-		// The composer floats over the transcript's lower edge, so a picked card is brought above it.
-		view: () => {
-			if (!scroller) return null;
-			const box = scroller.getBoundingClientRect();
-			const headerBottom = document.querySelector('.shell-header')?.getBoundingClientRect().bottom ?? box.top;
-			return { top: Math.max(box.top, headerBottom), bottom: box.bottom - (parseFloat(getComputedStyle(scroller).getPropertyValue('--input-bar-height')) || 100) };
-		},
+		view: () => (scroller ? source.margin.view(scroller) : null),
 		// Where the comment is drawn: its highlight, or the message body its text left once nothing is painted any more.
 		anchor: (id) => {
 			const entry = entries.find(item => item.id === id);
@@ -78,7 +74,7 @@
 
 <svelte:window onpointerup={() => release(true)} onpointercancel={() => release(false)} />
 
-<section class="chat-margin" aria-label="Chat comments" use:marginOnCanvas={{ root: scroller?.parentElement ?? null, scroller: '.messages' }}>
+<section class="chat-margin" aria-label={source.margin.label} use:marginOnCanvas={{ root: scroller?.parentElement ?? null, scroller: source.margin.scroller }}>
 	<DocMarginStack source={anchors} pinned={entries} {selectedId} {composer}>
 		{#snippet card(entry)}
 			<!-- Picking the card is the same pick as its highlight; the thread inside it owns the keyboard, and moving into it picks the card, as a document card does, so the stack keeps it in view. A link in its body, or a press that ends a selection, picks nothing (`notEngaging`), since a pick reads it; a focus a press brings in waits for the press's release (`focusIn`). -->
@@ -101,7 +97,7 @@
 	}
 	/* Every scroll into view, the browser's own caret reveal while a reply is typed included, leaves the floating composer's
 	   band clear, so the caret line and Send never land under the composer (`keepInView` reads this padding as spent room). */
-	:global(.messages:has(> .chat-margin.on-canvas)) { position: relative; scroll-padding-bottom: calc(var(--input-bar-height, 100px) + var(--space-2)); }
+	:global(:is(.messages, [data-notice-scroll]):has(> .chat-margin.on-canvas)) { position: relative; scroll-padding-bottom: calc(var(--input-bar-height, 100px) + var(--space-2)); }
 	/* The composer floats over the transcript's end, which the transcript keeps clear with its own bottom padding: a card on
 	   the last message reaches past that end, so it keeps the same room below itself and can always be scrolled into view whole. */
 	.chat-margin :global(.margin-card)::after { content: ''; position: absolute; top: 100%; left: 0; width: 1px; height: calc(var(--input-bar-height, 100px) + var(--space-4)); visibility: hidden; pointer-events: none; }

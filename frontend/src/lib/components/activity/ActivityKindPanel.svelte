@@ -66,7 +66,9 @@
 	}
 	/* The box the docked control is placed against, inside the canvas's padding, as the document's box is. */
 	.box { position: relative; height: 100%; --control-clearance: 10rem; }
-	.scroll { height: 100%; overflow-y: auto; scroll-padding-bottom: var(--control-clearance); }
+	/* The comment column (ChatMarginColumn) reads the text's width and the room the docked control takes by the names a chat gives them.
+	   The scrollbar's room is always kept, so cards that make a short item scroll don't move its text. */
+	.scroll { height: 100%; overflow-y: auto; scrollbar-gutter: stable; scroll-padding-bottom: var(--control-clearance); --transcript-max-width: var(--item-max-width); --input-bar-height: var(--control-clearance); }
 	/* The docked control covers the canvas bottom; the content keeps its last lines clear of it. */
 	.content { max-width: 40rem; margin: var(--space-6) auto 0; padding: 0 var(--space-2) var(--control-clearance); }
 	.canvas.pinned { padding-bottom: 0; }

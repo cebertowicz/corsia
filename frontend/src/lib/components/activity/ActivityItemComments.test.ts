@@ -546,3 +546,88 @@ describe('a closed item with an unread answer', () => {
 		expect(pane().querySelector('[role="alert"]')).toBeNull();
 	});
 });
+
+describe('with room beside the text', () => {
+	const words = 'the second code', text = 'Wait for the second code, then type it on your own phone.', card = () => pane().querySelector<HTMLElement>('[data-notice-scroll] > .chat-margin [data-margin-card]');
+	let wide = true;
+	beforeEach(() => {
+		wide = true;
+		describeTask(text);
+		threads = {};
+		// jsdom lays nothing out: the pane's width and the two widths the room rule reads are given.
+		const real = window.getComputedStyle.bind(window), sizes: Record<string, string> = { '--transcript-max-width': '600px', '--margin-column': '308px' };
+		vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+			const style = real(el, pseudo), read = style.getPropertyValue.bind(style);
+			style.getPropertyValue = (name) => sizes[name] ?? read(name);
+			return style;
+		});
+		const box = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+			return this.matches('[data-notice-scroll]') ? new DOMRect(0, 0, wide ? 1425 : 1145, 800) : box.call(this);
+		});
+	});
+	afterEach(() => { vi.restoreAllMocks(); });
+	/** Opens the task, then its thread lands on the words as they are drawn. */
+	async function openThread(on = words, drawn?: string) {
+		await open(TASK);
+		threads = { [TASK]: [comment(TASK, on, drawn ?? body().textContent!, { answers: answered() })] };
+		await tell('chat_comments_changed', { thread_id: SOURCE, target_seqs: [], target_items: [TASK] });
+	}
+
+	it('a thread is a card in the pane’s own scroller, and its highlight picks it with no popover', async () => {
+		await openThread();
+		expect(card()?.textContent).toContain('Which one?');
+		expect(card()?.querySelector('.chat-margin-card')?.classList.contains('selected')).toBe(false);
+		// Outside the words, so a selection never takes a card's text with it.
+		expect(body().contains(card())).toBe(false);
+		highlight()!.click(); await settle();
+		expect(card()?.querySelector('.chat-margin-card')?.classList.contains('selected')).toBe(true);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(viewedPosts).toBe(1);
+	});
+
+	it('Escape and a press on the text let the picked card go, and the item stays open', async () => {
+		await openThread();
+		const picked = () => card()?.querySelector('.chat-margin-card')?.classList.contains('selected');
+		highlight()!.click(); await settle();
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); await settle();
+		expect(picked()).toBe(false);
+		highlight()!.click(); await settle();
+		expect(picked()).toBe(true);
+		pane().querySelector<HTMLElement>('h1')!.click(); await settle();
+		expect(picked()).toBe(false);
+		expect(body().textContent).toContain(words);
+	});
+
+	it('a new comment is written in the column, level with its words', async () => {
+		await openThread();
+		await select('your own phone');
+		commentButton()!.click(); await settle();
+		const field = pane().querySelector<HTMLTextAreaElement>('.chat-margin [data-margin-card="composer"] textarea')!;
+		expect(field).not.toBeNull();
+		field.value = 'And this?'; field.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+		pane().querySelector<HTMLButtonElement>('.chat-margin [data-margin-card="composer"] button.submit')!.click(); await settle();
+		expect(posts).toHaveLength(1);
+		expect(posts[0].comment.item).toBe(TASK);
+		expect(pane().querySelectorAll('.chat-margin [data-margin-card]')).toHaveLength(2);
+	});
+
+	it('a thread whose words were cut keeps its card, and is not shown twice', async () => {
+		await openThread('words that are gone', 'words that are gone');
+		expect(card()?.textContent).toContain('Which one?');
+		expect(pane().querySelectorAll('.chat-comment-threads')).toHaveLength(1);
+	});
+
+	it('without the room there is no column, and the highlight opens its popover', async () => {
+		wide = false;
+		await openThread();
+		expect(pane().querySelector('.chat-margin')).toBeNull();
+		highlight()!.click(); await settle();
+		expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Which one?');
+	});
+
+	it('an item with no threads has no column', async () => {
+		await open(TASK);
+		expect(pane().querySelector('.chat-margin')).toBeNull();
+	});
+});

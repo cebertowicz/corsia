@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { onDestroy, untrack, type Snippet } from 'svelte';
-	import { get } from 'svelte/store';
+	import { get, readable } from 'svelte/store';
 	import { itemComments, itemRows, provideComments } from '$lib/commentSource';
 	import type { SendableChatComment } from '$lib/chatCommentAnchors';
 	import { updateRestarting } from '$lib/update/store';
 	import ChatCommentSelection from '$lib/components/ChatCommentSelection.svelte';
 	import ChatCommentThreads from '$lib/components/ChatCommentThreads.svelte';
+	import ChatMarginColumn from '$lib/components/ChatMarginColumn.svelte';
+	import { createChatCommentMargin } from '$lib/components/chatCommentMargin.svelte';
 	import ReplyAnnouncements from '$lib/components/ReplyAnnouncements.svelte';
 	import { Button } from '$lib/components/ui';
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
@@ -33,8 +35,11 @@
 	let failure = $state.raw<ThreadsFailure | null>(null);
 	let announcements = $state<ReplyAnnouncements>();
 	let readThreads = () => {};
+	const scroller = () => row?.closest<HTMLElement>('[data-notice-scroll]') ?? null;
+	let margin = $state.raw<ReturnType<typeof createChatCommentMargin> | null>(null);
 	if (chat) {
-		provideComments(itemComments({ item: key, root: () => row?.closest<HTMLElement>('[data-notice-scroll]') ?? null, onRead: () => onRead() }));
+		const source = provideComments(itemComments({ item: key, root: scroller, onRead: () => onRead() }));
+		margin = createChatCommentMargin(scroller, () => false, source, readable(chat));
 		const threads = showItemThreads(key, chat, { onFailure: (found) => { failure = found; }, onReply: (quote) => announcements?.announce(quote) });
 		readThreads = threads.read;
 		onDestroy(threads.stop);
@@ -51,7 +56,8 @@
 		{#if failure}<div class="threads-failed" role="status"><div>Couldn’t load comments. Check the connection and retry.<ErrorReference reference={failure.reference} /></div><Button size="sm" onclick={() => readThreads()}>Retry</Button></div>{/if}
 	</div>
 	<ReplyAnnouncements bind:this={announcements} />
-	<ChatCommentSelection threadId={chat} onSendReply={send} />
+	{#if margin?.shown}<ChatMarginColumn threadId={chat} scroller={scroller()} selectedId={margin.selectedId} onSelect={(id) => { if (margin) margin.selectedId = id; }} onSendReply={send} composer={margin.composer} />{/if}
+	{#if margin}<ChatCommentSelection threadId={chat} onSendReply={send} marginComments={margin.shown} bind:selectedCommentId={margin.selectedId} bind:marginComposer={margin.composer} />{/if}
 {:else}
 	{@render children()}
 {/if}

@@ -113,3 +113,25 @@ describe('a kept draft on an item', () => {
 		expect(chatDraftKey('t1', 'm1', one)).toBe(`chat:${JSON.stringify(['t1', 'm1', one.from_off, one.to_off])}`);
 	});
 });
+
+describe('what the reader sees of the text beside the margin column', () => {
+	const at = (el: Element, top: number, bottom: number) => { el.getBoundingClientRect = () => new DOMRect(0, top, 100, bottom - top); };
+	it('an item’s ends at the control docked over it, or at the scroller’s own end once there is none', () => {
+		const box = document.createElement('div');
+		box.innerHTML = '<div data-notice-scroll></div><div><section class="rb-dock"></section></div>';
+		const scroller = box.querySelector<HTMLElement>('[data-notice-scroll]')!, dock = box.querySelector('.rb-dock')!;
+		at(scroller, 50, 800); at(dock, 690, 820);
+		expect(item.margin.view(scroller)).toEqual({ top: 50, bottom: 690 });
+		dock.remove();
+		expect(item.margin.view(scroller)).toEqual({ top: 50, bottom: 800 });
+	});
+	it('a chat’s ends above the message box', () => {
+		const scroller = document.createElement('div');
+		at(scroller, 0, 800);
+		expect(chatComments.margin.view(scroller)).toEqual({ top: 0, bottom: 700 });
+		document.body.append(scroller);
+		scroller.style.setProperty('--input-bar-height', '140px');
+		expect(chatComments.margin.view(scroller)).toEqual({ top: 0, bottom: 660 });
+		scroller.remove();
+	});
+});
