@@ -859,10 +859,11 @@ for (const theme of ['light', 'dark'] as const) {
 			const image = '![Mock screen](shots/screen.png)';
 			const from = DOC.indexOf(image);
 			const ids: string[] = [];
+			// Left waiting, as with "Deliver immediately" off, so opening the document has two comments to send.
 			for (const [index, region] of [{ x: 0.1, y: 0.15, w: 0.25, h: 0.2 }, { x: 0.55, y: 0.5, w: 0.25, h: 0.2 }].entries()) {
 				const root = await request.post(`/api/artifacts/${seeded.artifactId}/comments`, {
 					params: { token: TEST_TOKEN },
-					data: { body: index === 0 ? 'Is this the final header?' : 'Does the save button move here?', anchor_text: image, from_off: from, to_off: from + image.length, region, delivery_policy: 'immediate' },
+					data: { body: index === 0 ? 'Is this the final header?' : 'Does the save button move here?', anchor_text: image, from_off: from, to_off: from + image.length, region, delivery_policy: 'document-held' },
 				});
 				expect(root.ok(), await root.text()).toBeTruthy();
 				ids.push((await root.json()).comment.id as string);
