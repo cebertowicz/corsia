@@ -269,7 +269,7 @@ class TestOmlxFollowsTheBind:
         monkeypatch.setattr(sup.process.shutil, "which", lambda name: "/opt/homebrew/bin/omlx")
         monkeypatch.setattr(sup, "_resolve_settings", lambda cfg: {})
         monkeypatch.setattr(
-            sup, "_spawn_process", lambda argv, log: spawned.append(argv) or {"ok": False}
+            sup, "_spawn_process", lambda argv, log, _key: spawned.append(argv) or {"ok": False}
         )
         result = await sup.start_server(
             {"server_id": "s1", "host": "192.168.1.20", "port": 8080}

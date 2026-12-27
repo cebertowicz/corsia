@@ -21,8 +21,8 @@ const row = (f: Fixture) => ({
 	] } } : {}),
 });
 
-const CC_ERROR = 'FOMRRT1 is signed out of Claude Code. Sign it in again under Settings › Providers.';
-const CODEX_ERROR = 'Couldn’t start Codex on FOMRRT1: its model list is out of date. Use Sign in again on FOMRRT1 under Settings › Providers. Reference: R-7K2M';
+const CC_ERROR = 'GARDEN1 is signed out of Claude Code. Sign it in again under Settings › Providers.';
+const CODEX_ERROR = 'Couldn’t start Codex on GARDEN1: its model list is out of date. Use Sign in again on GARDEN1 under Settings › Providers. Reference: R-7K2M';
 
 const harnessRows = [
 	{ id: 'claude-opus', harness: 'claude-code', available: true, enabled: true, display_name: 'Opus 5.5' },
@@ -83,11 +83,11 @@ const modelRefreshFailed = (account: Fixture) => ({ account_id: account.id, rout
 
 const claudeAccounts = (overrides: Record<string, State> = {}): Fixture[] => [
 	{ id: 'cc-personal', provider: 'claude-code', name: 'Personal', state: 'signed_in', is_default: true },
-	...[1, 2, 3, 4, 5].map((n) => ({ id: `cc-${n}`, provider: 'claude-code' as const, name: `FOMRRT${n}`, state: overrides[`cc-${n}`] ?? 'signed_in' })),
+	...[1, 2, 3, 4, 5].map((n) => ({ id: `cc-${n}`, provider: 'claude-code' as const, name: `GARDEN${n}`, state: overrides[`cc-${n}`] ?? 'signed_in' })),
 ];
 const codexAccounts = (): Fixture[] => [
 	{ id: 'cx-personal', provider: 'codex', name: 'Personal', state: 'signed_in', is_default: true },
-	{ id: 'cx-1', provider: 'codex', name: 'FOMRRT1', state: 'signed_in' },
+	{ id: 'cx-1', provider: 'codex', name: 'GARDEN1', state: 'signed_in' },
 ];
 
 /** `rowId` centers that account's row in the dialog first, so every frame of a pair shows the same stretch of the list. */
@@ -222,7 +222,7 @@ test.describe('Sign in again review frames', () => {
 				await openProviderDialog(page, 'claude-code');
 				await page.locator('#vendor-account-cc-1').click({ button: 'right', position: { x: 60, y: 12 } });
 				await page.getByRole('menuitem', { name: 'Sign in again' }).click();
-				await expect(page.locator('#vendor-account-cc-1 .signin-state')).toHaveText('FOMRRT1 is still signed in. Its model list is up to date.');
+				await expect(page.locator('#vendor-account-cc-1 .signin-state')).toHaveText('GARDEN1 is still signed in. Its model list is up to date.');
 				await shot(page, 'c3-still-signed-in', tag, 'cc-1');
 			});
 
@@ -279,7 +279,7 @@ test.describe('Sign in again review frames', () => {
 			test('f: five added accounts in mixed states', async ({ page }) => {
 				const accounts = claudeAccounts({ 'cc-3': 'signed_out', 'cc-4': 'signed_out', 'cc-5': 'signed_out' });
 				// One signed-out row has a long name: it truncates and its Sign in keeps its width.
-				accounts.find((a) => a.id === 'cc-4')!.name = 'Montclair Rail Trail operations and maintenance';
+				accounts.find((a) => a.id === 'cc-4')!.name = 'Riverside Park Depot operations and maintenance';
 				await start(page, {
 					accounts,
 					check: (account) => account.id === 'cc-5' ? waiting(account) : null,
@@ -296,7 +296,7 @@ test.describe('Sign in again review frames', () => {
 
 			test('g: signed-out rows when rollover is on, so each row also has policy controls', async ({ page }) => {
 				const accounts = claudeAccounts({ 'cc-2': 'signed_out', 'cc-4': 'signed_out' });
-				accounts.find((a) => a.id === 'cc-4')!.name = 'Montclair Rail Trail operations and maintenance';
+				accounts.find((a) => a.id === 'cc-4')!.name = 'Riverside Park Depot operations and maintenance';
 				await start(page, { accounts, rollover: 'claude-code' });
 				await openProviderDialog(page, 'claude-code');
 				for (const id of ['cc-2', 'cc-4']) {

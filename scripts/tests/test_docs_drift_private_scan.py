@@ -54,7 +54,8 @@ def _linux_home(rest: str = "") -> str:
 
 
 @pytest.mark.parametrize(
-    "before", ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://"]
+    "before",
+    ["", " ", '"', "'", "`", "(", "=", ":", "file" + "://", r"a\n", r"a\t", r"a\r"],
 )
 def test_linux_home_is_found_where_it_starts_a_path(before):
     assert scan._home_dir_hits(f"{before}{_linux_home('/src/app')}") == [_linux_home()]
@@ -72,6 +73,66 @@ def test_linux_home_placeholders_are_exempt():
     text = "`/home/user/.codex`, `/home/runner/work`, `/home/...`"
 
     assert scan._home_dir_hits(text) == []
+
+
+@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\r", r"\\n"])
+def test_a_written_out_escape_is_not_part_of_the_name(escape):
+    """A placeholder stays exempt before an escape, and a real name still reports."""
+    assert scan._home_dir_hits(f"a{escape}" + "/home/user" + escape) == []
+    assert scan._home_dir_hits('"/Users/user' + escape + '"') == []
+    assert scan._home_dir_hits(f"a{escape}{_linux_home(escape)}") == [_linux_home()]
+    assert scan._home_dir_hits(_not_a_placeholder_home(escape)) == [_not_a_placeholder_home()]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"\u00e9quinn",
+        r"quinn\u00e9morgan",
+        r"\xe9quinn",
+        r"\\u00e9quinn",
+        r"\303\251quinn",
+        r"\U000000e9quinn",
+        r"user\303\251quinn",
+    ],
+)
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_written_out_character_code_is_part_of_the_name(prefix, name):
+    """JSON, Python, Git and shells can write a letter outside ASCII as a code."""
+    path = prefix + "/" + name
+
+    assert scan._home_dir_hits(f'"{path}/src/app"') == [path]
+    assert scan._home_dir_hits(path + r"\n") == [path]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\u674e\u660e",
+        "\u0418\u0432\u0430\u043d",
+        "\u0645\u062d\u0645\u062f",
+        "\u674e_\u660e",
+        "\u0661\u0662",
+    ],
+    ids=["chinese", "cyrillic", "arabic", "with-underscore", "arabic-digits"],
+)
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_name_in_any_script_is_found(prefix, name):
+    path = prefix + "/" + name
+
+    assert scan._home_dir_hits(f"{path}/src/app") == [path]
+
+
+@pytest.mark.parametrize("segment", ["...", "\u2026", "___", "[^", "<>", "*"])
+@pytest.mark.parametrize("prefix", ["/Users", "/home"])
+def test_a_segment_with_no_letter_or_digit_is_exempt(prefix, segment):
+    """An ellipsis or a pattern fragment is not a name in any script."""
+    assert scan._home_dir_hits(f"{prefix}/{segment}/src/app") == []
+
+
+def test_a_placeholder_word_before_an_escaped_space_is_not_the_whole_name():
+    """A shell writes a folder name with a space as `First\\ Last`."""
+    assert scan._home_dir_hits("/Users/" + r"test\ quinn/src") == ["/Users/" + "test\\"]
 
 
 def test_check_private_names_reads_svg_files(tmp_path):
@@ -125,6 +186,24 @@ def test_check_private_names_scans_the_whole_tracked_tree_not_just_docs(tmp_path
     )
 
     assert result.owner_hits == {"scripts/helper.py": ["Alice Anderson"]}
+
+
+@pytest.mark.parametrize("name", ["\u674e\u660e.md", "my notes.md", 'a"b.md'])
+def test_check_private_names_reads_a_file_whatever_its_name(tmp_path, name):
+    """Git quotes some file names in its plain listing; the scan reads the file anyway."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / name).write_text(
+        f"{_not_a_placeholder_home('/src')} by Alice Anderson\n", encoding="utf-8"
+    )
+    _git_add_all(tmp_path)
+
+    result = scan.check_private_names(
+        tmp_path, internal_names_file=None, owner_tokens=["Alice Anderson"]
+    )
+
+    assert result.home_dir_hits == {f"docs/{name}": [_not_a_placeholder_home()]}
+    assert result.owner_hits == {f"docs/{name}": ["Alice Anderson"]}
 
 
 def test_check_private_names_exempts_a_placeholder_segment_anywhere(tmp_path):
@@ -230,6 +309,17 @@ def test_check_private_names_skips_internal_names_without_a_file(tmp_path):
 
     assert result.internal_names_skipped_reason is not None
     assert result.internal_name_hits == {}
+
+
+@pytest.mark.parametrize("content", ["", "\n  \n\t\n"])
+def test_check_private_names_says_when_the_internal_names_file_holds_no_names(tmp_path, content):
+    _git_add_all(tmp_path)
+    names_file = tmp_path / "internal-names.txt"
+    names_file.write_text(content, encoding="utf-8")
+
+    result = scan.check_private_names(tmp_path, internal_names_file=names_file, owner_tokens=[])
+
+    assert result.internal_names_skipped_reason == "the internal names file holds no names"
 
 
 def test_check_private_names_uses_a_supplied_internal_names_file(tmp_path):

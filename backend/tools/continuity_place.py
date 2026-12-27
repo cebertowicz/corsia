@@ -8,7 +8,7 @@ from typing import Any
 from infra.continuity_store import ContinuityError, retire_entry
 
 
-def _place(db, thread_id: str, epoch: int, params: dict[str, Any]):
+def _place(db, thread_id: str, epoch: int, params: dict[str, Any], checked: dict[str, Any] | None):
     """Mark a lesson the agent placed in-turn, so no checkpoint re-reviews it.
 
     ``written`` with a ``destination`` and ``already`` retire the entry only
@@ -17,15 +17,16 @@ def _place(db, thread_id: str, epoch: int, params: dict[str, Any]):
     lesson line and retires the entry. ``proposed`` hands the placement answer
     to the worker, which files the proposal on the project's intake route and
     marks the entry ``proposed`` itself. ``trial`` hands it the same way: the
-    worker writes the trial skill and opens its review.
+    worker writes the trial skill and opens its review. ``checked`` is what
+    ``check_queued`` returned for a call the worker carries out.
     """
     from core.placement_receipt import verify
     from infra.placement_marks import current_entry, log_outcome, set_mark
 
     entry_id = int(params["entry_id"])
     verdict = str(params["verdict"])
-    if _queued(params):
-        return _queue(db, thread_id, epoch, entry_id, params["placement"], verdict)
+    if checked is not None:
+        return _queue(db, thread_id, epoch, checked, verdict)
     destination = verify(db, thread_id, params["destination"], params["quote"])
     retire_entry(
         db, thread_id=thread_id, history_epoch=epoch, entry_id=entry_id,
@@ -54,14 +55,32 @@ def _queued(params: dict[str, Any]) -> bool:
     return verdict in ("proposed", "trial") or (verdict == "written" and params.get("placement") is not None)
 
 
-def _queue(db, thread_id: str, epoch: int, entry_id: int, placement: Any, verdict: str):
-    """Select the entry with its answer, as a checkpoint review would (#2479).
+def check_queued(db, thread_id: str, epoch: int, params: dict[str, Any]) -> dict[str, Any]:
+    """Check an answer for the worker's queue; return the entry it was checked for and what to store.
 
-    The worker's queue is the ``selected`` mark, so an in-turn proposal or
-    trial takes the same route as a checkpoint's: checked here, carried out by
-    the worker.
+    It judges links and can start Git, so it runs before the write transaction opens.
     """
     from core.placement_answer import stage
+    from infra.placement_marks import current_entry
+
+    entry_id = int(params["entry_id"])
+    live = current_entry(db, thread_id, epoch, entry_id)
+    if live is None or live["state"] != "active":
+        raise ContinuityError(f"continuity entry {entry_id} is not active")
+    entry = {"entry_id": entry_id, "history_epoch": epoch, "revision": int(live["revision"]), "body": json.loads(live["body"])}
+    stored = stage(
+        db, thread_id, entry, params["placement"], None, require=_QUEUED_VERDICTS[str(params["verdict"])],
+    )
+    return {"entry": entry, "stored": stored}
+
+
+def _queue(db, thread_id: str, epoch: int, checked: dict[str, Any], verdict: str):
+    """Select the entry with its checked answer, as a checkpoint review would (#2479).
+
+    The worker's queue is the ``selected`` mark, so an in-turn proposal or
+    trial takes the same route as a checkpoint's and is carried out by the worker.
+    """
+    from core.placement_answer import record_flags
     from infra.placement_marks import (
         OUTSTANDING_CAP,
         current_entry,
@@ -70,17 +89,20 @@ def _queue(db, thread_id: str, epoch: int, entry_id: int, placement: Any, verdic
         set_mark,
     )
 
+    entry, stored = checked["entry"], checked["stored"]
+    entry_id, revision = entry["entry_id"], entry["revision"]
     live = current_entry(db, thread_id, epoch, entry_id)
-    if live is None or live["state"] != "active":
-        raise ContinuityError(f"continuity entry {entry_id} is not active")
-    entry = {"entry_id": entry_id, "history_epoch": epoch, "revision": int(live["revision"]), "body": json.loads(live["body"])}
-    stored = stage(db, thread_id, entry, placement, None, require=_QUEUED_VERDICTS[verdict])
+    if live is None or (epoch, int(live["revision"])) != (entry["history_epoch"], revision):
+        raise ContinuityError(
+            f"continuity entry {entry_id} changed while its placement was checked; "
+            "inspect it, then call place again if the lesson still holds"
+        )
     if outstanding_count(db) >= OUTSTANDING_CAP:
         raise ContinuityError(
             "the placement queue is full; keep the entry, and a later "
             "checkpoint review offers it again"
         )
-    revision = int(live["revision"])
+    record_flags(db, thread_id, entry, stored)
     set_mark(
         db, thread_id=thread_id, history_epoch=epoch, entry_id=entry_id,
         state="selected", revision=revision,
