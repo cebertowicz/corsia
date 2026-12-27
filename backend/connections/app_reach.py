@@ -208,7 +208,7 @@ def _proposal_expired(state: str, state_since: str) -> bool:
     return utc_now() > proposed_at + PROPOSAL_EXPIRY
 
 
-def _has_approved_config(state: str, pending_config: object) -> bool:
+def _has_approved_config(state: object, pending_config: object) -> bool:
     """Whether a row holds a config the person approved, the only kind that may launch.
 
     A waiting row holds one only when a change waits beside it, in or past its review window.
