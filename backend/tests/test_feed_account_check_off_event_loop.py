@@ -26,7 +26,7 @@ from cc_runtime_fixtures import (  # noqa: F401 - shared process fixtures
 from connections import fact_memo
 from connections.account_policy import AccountAdmissionError
 from subagents import vendor_write_admission as admission
-from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, CCStoppedBeforeWrite
 from subagents.cc_runtime_state import _LIVE
 from test_cc_held_reply_steer import _accept_steer, _live, _row, cc_attach_execute
 from test_cc_tool_result_echo_binding import _seed_thread, _tool_use
@@ -284,7 +284,7 @@ async def _held_first_message(turn, check):
 
 @pytest.mark.asyncio
 async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritten(turn, check):
-    """Stop does not cancel this feed's task: the look after the check ends it, as a cancellation."""
+    """Stop does not cancel this feed's task: the look after the check ends it, as an ordinary error."""
     from subagents import cc_stop
 
     task, observation, settled = await _held_first_message(turn, check)
@@ -292,7 +292,7 @@ async def test_stop_during_a_turns_first_check_settles_it_cancelled_and_unwritte
     await _until(lambda: turn.session._closing)
     check.release.set()
 
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(CCStoppedBeforeWrite):
         await task
     assert turn.process.returncode is None, "the killed process was still unreaped when the check ended"
     assert (observation.write_observed, observation.accepted, settled) == (False, False, ["cancelled"])
@@ -335,14 +335,15 @@ async def test_stop_during_a_main_chats_first_check_sends_no_error_to_the_socket
     ws_mod._handle_stop(user, "main-1", live.corsia_turn.turn_id, ws=socket)
     await _until(lambda: live.session._closing)
     check.release.set()
-    await asyncio.wait({send}, timeout=HANG_GUARD)
+    await asyncio.wait_for(send, HANG_GUARD)  # ends normally: neither cancelled nor failed
 
     sent = [call.args[0] for call in socket.send_json.await_args_list]
     assert [frame for frame in sent if frame["type"] == "error"] == []
-    assert send.cancelled() and live.session.input_frame_log == []
+    assert live.session.input_frame_log == []
     row = main_db.execute("SELECT delivery_state FROM messages WHERE thread_id='main-1' AND role='user'").fetchone()
     assert row["delivery_state"] == "cancelled"
     await _until(lambda: main_db.execute("SELECT status FROM active_turns").fetchone()["status"] == "cancelled")
+    await _until(lambda: _LIVE.get("main-1") is None)  # Stop has finished
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,7 @@ from subagents.cc_event_context_usage import (
     consume_and_attach_terminal_context_usage,
 )
 from subagents.cc_input_settlement import settle_input_delivery, settle_unverified_input_write
-from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, CCStoppedBeforeWrite, ResumeVerdictOwnsWrite
 from subagents.cc_runtime_state import Broadcast, _Live, activate_bound_turn
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -231,7 +231,7 @@ async def _feed_frame(
                 if not stopped:
                     await _report_prewrite_failure(thread_id, live, identity, error, bcast)
                 elif not isinstance(error, asyncio.CancelledError):  # Stop landed inside feed: not a failed send
-                    raise asyncio.CancelledError("Claude Code Stop requested before provider write") from error
+                    raise CCStoppedBeforeWrite("Claude Code Stop requested before provider write") from error
             if observation.write_observed and (
                 not observation.accepted or settle_delivery is not None
             ):
