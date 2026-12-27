@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.local_model_guard import require_free_model_name, require_person_for_model, require_person_for_setting
+from api.local_model_guard import free_model_name, require_person_for_model, require_person_for_setting
 from infra.auth import require_user
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
@@ -132,8 +132,8 @@ async def download_daemon_model(server_id: str, body: ModelDownload, user: dict 
     this computer already has the model, or another repository's model has its name; the reason says which.
     """
     server = await _managed_server(server_id)
-    await require_free_model_name(server, body.repo_id, user)
-    result = await for_provider(server["provider"]).start_model_download({"server_id": server_id}, body.repo_id)
+    async with free_model_name(server, body.repo_id, user):
+        result = await for_provider(server["provider"]).start_model_download({"server_id": server_id}, body.repo_id)
     emit_product_event(
         "model", "agent_download", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
     )

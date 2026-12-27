@@ -6,8 +6,12 @@ code and the caller check are real.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import sys
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -41,13 +45,21 @@ _PERSONS_MODELS = [
 
 
 @pytest.fixture(autouse=True)
-def _listed(monkeypatch, omlx):  # noqa: F811
+def _listed(monkeypatch, omlx, tmp_path):  # noqa: F811
     from llm import network_discovery, network_endpoints
 
     monkeypatch.setattr(network_discovery, "discover_and_notify", AsyncMock())
     monkeypatch.setattr(network_endpoints, "get_endpoints", lambda _sid: [{"host": "127.0.0.1"}])
     monkeypatch.setattr(network_endpoints, "_server_port", lambda sid: _SERVERS[sid]["port"])
-    omlx.models = [TEXT, VISION, *_PERSONS_MODELS]
+    omlx.models = [_on_disk(tmp_path, row) for row in [TEXT, VISION, *_PERSONS_MODELS]]
+
+
+def _on_disk(root, row, **config):
+    """``row`` as oMLX lists it, with its folder and the config.json in it."""
+    folder = root / "acme" / row["id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text(json.dumps({"model_type": row["config_model_type"], **config}))
+    return {**row, "model_path": str(folder)}
 
 
 def _load(client, model, *, server=BASE, token=_TOKEN):  # noqa: F811
@@ -169,19 +181,148 @@ def test_an_agent_waits_for_a_models_download_to_finish(client, omlx, server, st
     assert _loads(omlx) == [] and _saves(omlx) == []
 
 
-@pytest.mark.parametrize("task", [
-    {"repo_id": "acme/text", "status": "completed"},
-    {"repo_id": "acme/text", "status": "failed"},
-    {"repo_id": "acme/text", "status": "cancelled"},
-    {"repo_id": "acme/text-2", "status": "downloading"},
-    {"repo_id": "other/text", "status": "downloading"},
-])
-def test_other_downloads_do_not_hold_a_model_back(client, omlx, task):  # noqa: F811
-    omlx.models = [{**TEXT, "model_path": "/models/acme/text"}]
-    omlx.downloads = [task]
+_UP = 3600.0  # how long the fake server has been up, in seconds
+
+
+def _ran(status, ago, repo="acme/text"):
+    """A download that began ``ago`` seconds before the test asks; ``_began`` sets the time."""
+    return {"repo_id": repo, "status": status, "ago": ago}
+
+
+def _began(tasks):
+    return [{"started_at": time.time() - task["ago"], **task} if "ago" in task else task for task in tasks]
+
+
+@pytest.mark.parametrize("tasks", [
+    [_ran("completed", 60)],
+    [_ran("failed", 60), _ran("completed", 30)],
+    [_ran("failed", _UP + 60)],
+    [_ran("cancelled", _UP + 60)],
+    [{"repo_id": "acme/text", "status": "cancelled", "started_at": 0.0}],
+    [_ran("downloading", 60, "acme/text-2")],
+    [_ran("downloading", 60, "other/text")],
+    [_ran("failed", 60, "other/text")],
+], ids=["completed", "tried again", "failed before the start", "cancelled before the start", "cancelled in the queue",
+        "near name", "other owner", "other owner failed"])
+def test_other_downloads_do_not_hold_a_model_back(client, omlx, tasks):  # noqa: F811
+    omlx.uptime, omlx.downloads = _UP, _began(tasks)
 
     assert _load(client, "text").status_code == 200
     assert _save(client, "text", {"pinned": True}).status_code == 200
+
+
+@pytest.mark.parametrize("server", [BASE, OWN])
+@pytest.mark.parametrize("source", ["downloads", "modelscope"])
+@pytest.mark.parametrize("tasks", [
+    [_ran("failed", 60)],
+    [_ran("cancelled", 60)],
+    [_ran("failed", _UP - 0.5)],
+    [_ran("completed", 60), _ran("failed", 30)],
+], ids=["failed", "cancelled", "resumed at the start", "failed after one that completed"])
+def test_a_download_that_stopped_holds_its_model_until_the_next_start(client, omlx, server, source, tasks):  # noqa: F811
+    """oMLX lists a model again only after a download completes, so what it lists can be from before this one."""
+    omlx.uptime = _UP
+    setattr(omlx, source, _began(tasks))
+
+    for response in (_load(client, "text", server=server), _save(client, "text", {"pinned": True}, server=server)):
+        assert response.status_code == 403
+        assert "until the model server next starts" in response.json()["detail"]
+    assert _loads(omlx) == [] and _saves(omlx) == []
+
+
+def test_a_download_the_server_took_up_again_as_it_started_counts(client, omlx, monkeypatch):  # noqa: F811
+    """oMLX rounds its uptime, so such a download can look a moment older than the server."""
+    from llm.providers import omlx_model_guard
+
+    now = time.time()
+    monkeypatch.setattr(omlx_model_guard, "time", SimpleNamespace(time=lambda: now))
+    omlx.uptime = _UP
+    omlx.downloads = [{"repo_id": "acme/text", "status": "failed", "started_at": now - _UP - 0.05}]
+
+    assert _load(client, "text").status_code == 403
+    assert _loads(omlx) == []
+
+
+@pytest.mark.parametrize("uptime", [None, "an hour"])
+def test_an_agent_does_not_load_when_the_servers_start_cannot_be_read(client, omlx, uptime):  # noqa: F811
+    omlx.uptime, omlx.downloads = uptime, _began([_ran("failed", 60)])
+
+    assert _load(client, "text").status_code == 503
+    assert _loads(omlx) == []
+
+
+@pytest.mark.parametrize("content,status", [
+    ('{"model_type": "inkling"}', 403),
+    ('{"model_type": "qwen3_vl"}', 403),
+    ("{}", 403),
+    ("[]", 503),
+    ("{", 503),
+    (None, 503),
+])
+def test_an_agent_loads_only_the_type_that_was_listed(client, omlx, tmp_path, content, status):  # noqa: F811
+    """oMLX keeps what it listed for a model that is loaded while its download completes."""
+    file = tmp_path / "acme" / "text" / "config.json"
+    if content is None:
+        file.unlink()
+    else:
+        file.write_text(content)
+
+    assert _load(client, "text").status_code == status
+    assert _save(client, "text", {"pinned": True}).status_code == status
+    assert _loads(omlx) == [] and _saves(omlx) == []
+
+
+def test_a_model_that_gives_no_type_loads_when_its_file_gives_none(client, omlx, tmp_path):  # noqa: F811
+    omlx.models = [_on_disk(tmp_path, {"id": "bare", "engine_type": "batched", "config_model_type": ""})]
+    (tmp_path / "acme" / "bare" / "config.json").write_text("{}")
+
+    assert _load(client, "bare").status_code == 200
+
+
+def test_a_persons_own_servers_files_are_not_read(client, omlx):  # noqa: F811
+    """They can be on another computer."""
+    omlx.models = [{**TEXT, "model_path": "/on/another/computer/text"}]
+
+    assert _load(client, "text", server=OWN).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_second_download_cannot_start_behind_a_models_check(client, omlx, monkeypatch):  # noqa: F811
+    """The second request passes its name check while the first download runs, then waits on Hugging Face."""
+    from fastapi import HTTPException
+
+    from api import local_model_guard as guard
+    from llm.providers import omlx as provider
+    from llm.providers import omlx_model_names
+
+    server, agent = {"id": "ns-test", "provider": "omlx"}, {"token_kind": "agent"}
+    text = omlx.models[0]
+    omlx.models, omlx.downloads = [], _began([_ran("downloading", 60)])
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow(cfg, repo_id):
+        asked.set()
+        await answer.wait()
+        return {"text"}
+
+    monkeypatch.setattr(omlx_model_names, "_repository_names", slow)
+
+    async def second():
+        async with guard.free_model_name(server, "acme/text", agent):
+            await provider.start_model_download({"server_id": server["id"]}, "acme/text")
+            omlx.downloads = _began([_ran("completed", 60), _ran("downloading", 0)])
+
+    download = asyncio.create_task(second())
+    await asyncio.wait_for(asked.wait(), 5)
+    omlx.models, omlx.downloads = [text], _began([_ran("completed", 60)])  # the first one finishes
+    check = asyncio.create_task(guard.require_person_for_model(server, "text", agent))
+    await asyncio.sleep(0.05)
+    answer.set()
+    await asyncio.wait_for(download, 5)
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(check, 5)
+    assert refused.value.status_code == 403 and "still downloading" in refused.value.detail
 
 
 def test_the_downloads_are_read_before_the_list(client, omlx):  # noqa: F811
@@ -214,7 +355,6 @@ def test_only_a_persons_own_server_may_give_no_admin_sign_in(client, omlx, monke
 
 def test_the_signed_in_person_does_not_wait_for_a_download(client, omlx):  # noqa: F811
     seed_account("u-person", _PERSON, kind="session")
-    omlx.models = [{**TEXT, "model_path": "/models/acme/text"}]
-    omlx.downloads = [{"repo_id": "acme/text", "status": "downloading"}]
+    omlx.downloads = _began([_ran("downloading", 60)])
 
     assert _load(client, "text", token=_PERSON).status_code == 200

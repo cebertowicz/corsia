@@ -1,6 +1,8 @@
 """Refuse local-model setup off macOS, and what only the signed-in person may do with a local model."""
 
-from typing import NoReturn
+import asyncio
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, NoReturn
 from urllib.parse import quote
 
 from fastapi import HTTPException
@@ -9,6 +11,15 @@ from loguru import logger
 from infra.auth import is_person_session
 from llm import local_setup_gates
 from llm.providers import for_provider
+
+
+# One for each server, held from a download's name check until the download has started. That check can wait on
+# Hugging Face while an earlier download of the same model ends, and an agent must not load the model in between.
+_CHECKS: dict[str, asyncio.Lock] = {}
+
+
+def _checking(server: dict) -> asyncio.Lock:
+    return _CHECKS.setdefault(server["id"], asyncio.Lock())
 
 
 def require_local_model_host() -> None:
@@ -43,15 +54,20 @@ async def require_person_for_model(server: dict, model_id: str, user: dict) -> N
     """Refuse an agent that loads a model, or keeps one loaded, that only the signed-in person may."""
     if is_person_session(user):
         return
-    refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
+    async with _checking(server):
+        refused = await for_provider(server["provider"]).person_only_model({"server_id": server["id"]}, model_id)
     if refused is not None:
         _refuse(user, server["id"], model_id, status=refused["status"], reason=refused["message"])
 
 
-async def require_free_model_name(server: dict, repo_id: str, user: dict) -> None:
-    """Refuse an agent a download that would replace a model on this computer or share its name."""
+@asynccontextmanager
+async def free_model_name(server: dict, repo_id: str, user: dict) -> AsyncIterator[None]:
+    """Start a download inside this: it refuses an agent one that would replace a model here or share its name."""
     if is_person_session(user):
+        yield
         return
-    refused = await for_provider(server["provider"]).name_taken({"server_id": server["id"]}, repo_id)
-    if refused is not None:
-        _refuse(user, server["id"], repo_id, status=refused["status"], reason=refused["message"])
+    async with _checking(server):
+        refused = await for_provider(server["provider"]).name_taken({"server_id": server["id"]}, repo_id)
+        if refused is not None:
+            _refuse(user, server["id"], repo_id, status=refused["status"], reason=refused["message"])
+        yield

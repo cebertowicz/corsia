@@ -42,6 +42,7 @@ class FakeOmlx:
         self.missing_models: set[str] = set()
         self.downloads: list[dict] | None = [{"task_id": "task-1", "status": "completed"}]  # None answers 503
         self.modelscope: list[dict] | int = 503  # its downloads, or the status it answers without the package
+        self.uptime: float | None = 3600.0  # seconds since the server started; None answers 503
         # The files Hugging Face lists for a repository; None means it has none of that name.
         self.repositories: dict[str, list[str] | None] = {}
         self.no_model_route = False  # an oMLX without the model settings route: FastAPI's 404 "Not Found"
@@ -63,6 +64,8 @@ class FakeOmlx:
             if self.models is None:
                 return httpx.Response(503)
             return httpx.Response(200, json={"models": self.models})
+        if path == "/api/status":
+            return httpx.Response(503) if self.uptime is None else httpx.Response(200, json={"uptime_seconds": self.uptime})
         if path.startswith("/v1/models/") and path.endswith("/load"):
             return httpx.Response(200, json={"status": "ok"})
         if path == "/admin/api/login":

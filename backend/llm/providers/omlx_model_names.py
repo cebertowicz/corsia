@@ -24,7 +24,6 @@ log = logging.getLogger("llm.providers.omlx")
 # oMLX bounds each of the two Hugging Face reads behind this answer at 10 s.
 _REPOSITORY_TIMEOUT = 25.0
 _SPLIT_PART = re.compile(r"-\d+-of-\d+$")
-_UNDER_WAY = {"pending", "downloading"}
 # A projector, an imatrix or a draft head: oMLX names no model after one (``gguf.file_kind`` in 0.8.8 and
 # 0.8.9), and unrelated repositories often hold one of the same name.
 _HELPER_FILE = re.compile(r"mmproj|imatrix|^dflash-|^mtp-", re.IGNORECASE)
@@ -100,8 +99,13 @@ async def _repository_names(cfg: dict, repo_id: str) -> set[str]:
     return _names(repo_id, [str(file.get("name") or "") for file in files if isinstance(file, dict)])
 
 
-async def downloading(cfg: dict, source: str = "hf") -> list[str]:
-    """The repositories oMLX is downloading from Hugging Face (``hf``) or ModelScope (``ms``).
+def under_way(task: dict) -> bool:
+    """Whether a download is waiting or running."""
+    return str(task.get("status") or "").casefold() in {"pending", "downloading"}
+
+
+async def download_tasks(cfg: dict, source: str = "hf") -> list[dict]:
+    """oMLX's downloads from Hugging Face (``hf``) or ModelScope (``ms``), with the ended ones it still records.
 
     oMLX answers 503 for ModelScope when its optional package isn't installed: nothing downloads from there.
     """
@@ -112,8 +116,7 @@ async def downloading(cfg: dict, source: str = "hf") -> list[str]:
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
     if not isinstance(tasks, list):
         raise NamesUnreadable("oMLX's downloads could not be read")
-    return [str(task.get("repo_id") or "") for task in tasks
-            if isinstance(task, dict) and str(task.get("status") or "").casefold() in _UNDER_WAY]
+    return [task for task in tasks if isinstance(task, dict)]
 
 
 async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
@@ -135,7 +138,8 @@ async def name_taken(cfg: dict, repo_id: str) -> dict[str, Any] | None:
             )}
         names = await _repository_names(cfg, repo_id)
         taken = next((str(row["id"]) for row in listed if str(row.get("id") or "").casefold() in names), None)
-        for other in [] if taken else await downloading(cfg):
+        running = [] if taken else [task for task in await download_tasks(cfg) if under_way(task)]
+        for other in [str(task.get("repo_id") or "") for task in running]:
             if other.casefold() != repo_id.casefold() and (shared := names & await _repository_names(cfg, other)):
                 taken = min(shared)
                 break
