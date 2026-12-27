@@ -188,11 +188,11 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
         if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
             await _refuse_password_read(guarded, args, resolve)
         saved = _saved_fill_document(thread_id, session, result.visit)
-        filled = saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+        filled = (saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+                  or browser_shown_password.noted(thread_id, result.visit))
         # Teardown never waits for a page.
         if again or filled or args[0] == "close" or not await browser_shown_password.answered(thread_id, result.target):
             break
-    filled = filled or browser_shown_password.noted(thread_id, result.visit)
     if filled and not _filled_field_allows(args):
         raise BrowserSessionError(SAVED_FILL_REFUSED if saved else FILLED_FIELD_REFUSED)
     return PageAccess(note, filled, saved)
@@ -338,10 +338,9 @@ def person_input(thread_id: str, *, typed: bool = False) -> None:
         person_typing(thread_id)
 
 
-def person_typing(thread_id: str) -> None:
-    """A key press or a paste is about to reach the page, or has. With no step held nothing re-probes, so look here."""
-    if not browser_step_lifecycle.has_step(thread_id):
-        browser_shown_password.person_typed(thread_id, pace=browser_step_lifecycle.REPROBE_AFTER_INPUT)
+def person_typing(thread_id: str, *, pasting: bool = False) -> None:
+    """A key press or a paste is about to reach the page, or has. Look for a shown password field, a step held or not."""
+    browser_shown_password.person_typed(thread_id, pace=browser_step_lifecycle.REPROBE_AFTER_INPUT, pasting=pasting)
 
 
 def browser_closed(thread_id: str) -> None:

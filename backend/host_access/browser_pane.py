@@ -155,7 +155,7 @@ async def _page_endpoint(thread_id: str, connection_token: str, error: str) -> s
 async def before_person_input(thread_id: str, kind: object, event: dict, connection_token: str) -> None:
     """Before their input reaches the page: look for a password field as they type, and hand a submitted login to its holder."""
     if kind == "clipboard_paste" or kind == "input_keyboard" and event.get("eventType") in {"keyDown", "rawKeyDown"}:
-        browser_control.person_typing(thread_id)
+        browser_control.person_typing(thread_id, pasting=kind == "clipboard_paste")
     if not browser_login_capture.is_submit(kind, event):
         return
     try:

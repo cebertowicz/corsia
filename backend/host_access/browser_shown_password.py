@@ -7,11 +7,12 @@ A new document always has a new visit id, so a note never reaches another page o
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from host_access import browser_pane_state
-from host_access.browser_cdp import CdpClient, PasswordProbe, loader_id
+from host_access.browser_cdp import PAGE_PROBE_MAX_MESSAGE, CdpClient, PasswordProbe, loader_id
 
 log = logging.getLogger(__name__)
 _visits: dict[str, set[str]] = {}
@@ -22,6 +23,7 @@ class _Check:
     """The paced looks at one tab while the person types there. A tab that never answers holds up no other tab's."""
 
     typed: bool = False  # since the last look began
+    pasted: asyncio.Event = field(default_factory=asyncio.Event)  # the same, for a paste: the next look waits for no rest
     over: asyncio.Event | None = None  # set once the look under way has ended; None between looks
     task: asyncio.Task[None] | None = None
 
@@ -48,11 +50,12 @@ def forget(thread_id: str) -> None:
             check.task.cancel()
 
 
-def person_typed(thread_id: str, *, pace: float) -> None:
+def person_typed(thread_id: str, *, pace: float, pasting: bool = False) -> None:
     """Look at the page now, or once the pace allows it; this opens no step and holds no input.
 
     Called before and after each key press or paste: the first look starts before the page has the input, and one
     more always follows the last input. ``pace``: the seconds between the end of one look and the start of the next.
+    ``pasting``: a paste is about to reach the page. It can fill in a whole password at once, so its look waits for no pace.
     """
     if not (sources := browser_pane_state.pane_probes(thread_id)):
         return
@@ -60,6 +63,8 @@ def person_typed(thread_id: str, *, pace: float) -> None:
     checks = _checks.setdefault(thread_id, {})
     if (check := checks.get(target)) is not None:
         check.typed = True
+        if pasting:
+            check.pasted.set()
         return
     checks[target] = check = _Check()
     check.task = asyncio.create_task(_run(thread_id, target, check, pace))
@@ -70,11 +75,14 @@ async def _run(thread_id: str, target: str | None, check: _Check, pace: float) -
     try:
         while True:
             check.typed = False
+            check.pasted.clear()
             try:
                 await _look(thread_id, target, check)
             except Exception as exc:  # the type only: an error's text can quote the page
                 log.info("page check while the person typed failed (%s)", type(exc).__name__)
-            await asyncio.sleep(pace)
+            with contextlib.suppress(TimeoutError):  # Not wait_for: on Python 3.11 it can swallow a stop.
+                async with asyncio.timeout(pace):
+                    await check.pasted.wait()
             if not check.typed:
                 return
     finally:  # here, not in a callback: a key pressed after the last rest must start a new check
@@ -86,15 +94,15 @@ async def _run(thread_id: str, target: str | None, check: _Check, pace: float) -
 
 
 async def _look(thread_id: str, target: str | None, check: _Check) -> None:
-    if target is not None and _visits.get(thread_id) and noted(thread_id, await _visit(target)):
-        return
-    if not (sources := browser_pane_state.pane_probes(thread_id)):
-        return
-    source = sources[0]
-    if target is not None and source.page is not None and source.page() != target:
-        return  # The pane shows another tab now, and its probe would ask that one.
     check.over = asyncio.Event()
     try:
+        if target is not None and _visits.get(thread_id) and noted(thread_id, await _visit(target)):
+            return
+        if not (sources := browser_pane_state.pane_probes(thread_id)):
+            return
+        source = sources[0]
+        if target is not None and source.page is not None and source.page() != target:
+            return  # The pane shows another tab now, and its probe would ask that one.
         note(thread_id, await source.probe({}))
     finally:
         check.over.set()
@@ -103,7 +111,7 @@ async def _look(thread_id: str, target: str | None, check: _Check) -> None:
 
 async def _visit(target: str) -> str:
     """Which document the tab shows: one question, in place of a whole page check."""
-    async with CdpClient(target) as cdp:
+    async with CdpClient(target, max_size=PAGE_PROBE_MAX_MESSAGE) as cdp:
         return loader_id(await cdp.call("Page.getFrameTree"))
 
 

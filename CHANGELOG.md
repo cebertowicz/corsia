@@ -196,7 +196,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When you let CORSIA look for the projects you already work on, the list no longer stops at the 50 most recent folders, and no longer leaves out a folder because you last used it with Codex more than 180 days ago.
 - When you stop an agent on Codex in the moment its program is starting, nothing of that program keeps running. Before, programs it had already started could live on unseen, still holding what they held, like a file lock. An agent on Claude Code stopped at that moment can still leave programs running.
 - When you write to a chat that has been quiet for weeks, CORSIA now reads only the changes that concern that chat. Before, it went through everything that had changed in the meantime, and other chats couldn't save until it finished.
-- While you type or paste in the browser pane, CORSIA now also looks for a visible password field. If it finds one, agents are limited on that page until it reloads or they open another.
+- While you type or paste in the shared browser, CORSIA now also looks for a visible password field. If it finds one, agents are limited on that page until it reloads or they open another.
 - When your computer isn't visible on the network, Settings → System now keeps showing the address to type on your other computer while a pairing code is on screen. Before, the address disappeared until the code ended.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list

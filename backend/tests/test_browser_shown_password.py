@@ -6,6 +6,7 @@ the tests that take the person-step tests' `plan`, which writes real rows.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from functools import partial
 
@@ -13,7 +14,7 @@ import pytest
 
 from host_access import browser_control, browser_login_fill as fill, browser_login_ready, browser_pane, browser_pane_state
 from host_access import browser_saved_fills, browser_shown_password as shown, browser_step_lifecycle as lifecycle
-from host_access.browser_cdp import PasswordProbe
+from host_access.browser_cdp import PAGE_PROBE_MAX_MESSAGE, PasswordProbe
 from host_access.browser_session_state import BrowserSessionError
 from infra import saved_login_results
 from tests.plan_close_next_helpers import HUMAN, close_params, plan_update
@@ -265,6 +266,36 @@ async def test_the_first_key_is_checked_at_once_and_the_rest_at_the_re_probes_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["the rest", "a look"])
+async def test_a_paste_is_looked_at_without_a_rest_before_it(rows, monkeypatch, during):
+    """The field appeared after the last look began, and is gone again before the next paced one."""
+    monkeypatch.setattr(lifecycle, "REPROBE_AFTER_INPUT", 60)
+    page, looks, release = SwapPage(), [], asyncio.Event()
+
+    async def probe(_known):
+        found = page.now
+        looks.append(found)
+        if during == "a look" and len(looks) == 1:
+            await release.wait()
+        return found
+
+    browser_control.pane_connected(THREAD, "pane", None, probe)
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0.01)
+    page.show("visit-one", FIELD)
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0.01)
+    assert len(looks) == 1  # a key waits for the pace
+    await browser_pane.before_person_input(THREAD, "clipboard_paste", {"text": "made-up"}, "pane")
+    release.set()
+    await asyncio.sleep(0.01)
+    assert len(looks) == 2 and shown.noted(THREAD, "visit-one")
+    page.swap()
+    await _assert_held(page)
+    shown.forget(THREAD)
+
+
+@pytest.mark.asyncio
 async def test_a_noted_visit_gets_no_more_checks_and_the_next_visit_does(rows, monkeypatch):
     page = SwapPage()
 
@@ -283,6 +314,33 @@ async def test_a_noted_visit_gets_no_more_checks_and_the_next_visit_does(rows, m
     browser_control.person_input(THREAD, typed=True)
     await _checked()
     assert page.pane_probes == 2 and shown.noted(THREAD, "visit-two")
+
+
+@pytest.mark.asyncio
+async def test_a_later_visit_is_looked_at_however_large_its_frame_tree(rows, monkeypatch):
+    page, caps = SwapPage(), []
+
+    class Client:
+        def __init__(self, endpoint, *, max_size=2**20):
+            assert endpoint == PAGE
+            caps.append(max_size)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def call(self, _method):
+            return {"frameTree": {"frame": {"loaderId": page.now.visit}}}
+
+    monkeypatch.setattr(shown, "CdpClient", Client)
+    browser_control.pane_connected(THREAD, "pane", None, page.pane_probe, page=lambda: PAGE)
+    shown.note(THREAD, dataclasses.replace(page.now, visit="an-earlier-visit", shown_nodes=FIELD))
+    page.show("visit-two", FIELD)
+    browser_control.person_input(THREAD, typed=True)
+    await _checked()
+    assert caps == [PAGE_PROBE_MAX_MESSAGE] and shown.noted(THREAD, "visit-two")
 
 
 @pytest.mark.asyncio
@@ -310,8 +368,9 @@ async def test_a_look_starts_before_a_key_or_paste_is_sent_and_does_not_hold_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [PAGE, None], ids=["its tab", "a tab the pane can't name yet"])
 @pytest.mark.parametrize("ends", ["answers", "fails", "is stopped"])
-async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends):
+async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends, asked):
     page, seen, release = SwapPage(), asyncio.Event(), asyncio.Event()
 
     async def slow(_known):
@@ -322,7 +381,7 @@ async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends):
             raise RuntimeError("gone")
         return found
 
-    browser_control.pane_connected(THREAD, "pane", None, slow, page=lambda: PAGE)
+    browser_control.pane_connected(THREAD, "pane", None, slow, page=lambda: asked)
     page.show("visit-one", FIELD)
     browser_control.person_input(THREAD, typed=True)
     await asyncio.wait_for(seen.wait(), 1)
@@ -341,6 +400,29 @@ async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends):
         assert not (await asyncio.wait_for(command, 1)).filled_field_visit
     await _checked()
     assert shown._checks == {}
+
+
+@pytest.mark.asyncio
+async def test_a_command_waits_while_a_look_asks_which_visit_the_tab_shows(rows, monkeypatch):
+    page, asked, release = SwapPage(), asyncio.Event(), asyncio.Event()
+
+    async def visit(_target):
+        asked.set()
+        await release.wait()
+        return page.now.visit
+
+    monkeypatch.setattr(shown, "_visit", visit)
+    browser_control.pane_connected(THREAD, "pane", None, page.pane_probe, page=lambda: PAGE)
+    shown.note(THREAD, dataclasses.replace(page.now, visit="an-earlier-visit", shown_nodes=FIELD))
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.wait_for(asked.wait(), 1)
+    command = asyncio.create_task(_refused(page, "screenshot"))
+    await asyncio.wait({command}, timeout=0.05)
+    assert not command.done()
+    page.show("visit-two", FIELD)
+    release.set()
+    await asyncio.wait_for(command, 1)
+    await _checked()
 
 
 @pytest.mark.asyncio
@@ -483,13 +565,23 @@ async def test_one_check_runs_at_a_time_and_a_key_during_it_gets_one_more(rows):
 
 
 @pytest.mark.asyncio
-async def test_a_page_held_for_the_person_gets_no_second_check(rows):
+async def test_typing_while_the_person_holds_a_step_is_looked_at_too(plan, monkeypatch):
+    """The field was shown and gone between two of the step's own re-probes."""
+    monkeypatch.setattr(lifecycle, "REPROBE_AFTER_INPUT", 60)
+    monkeypatch.setattr(lifecycle, "REPROBE_EVERY", 60)
     page = SwapPage()
     browser_control.pane_connected(THREAD, "pane", None, page.pane_probe)
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Enter the code")
     page.show("visit-one", FIELD)
-    lifecycle._steps[THREAD] = lifecycle.PasswordStep("visit-one", "accounts.example.test", PAGE)
     browser_control.person_input(THREAD, typed=True)
-    assert shown._checks == {} and page.pane_probes == 0
+    await asyncio.sleep(0.01)
+    assert page.pane_probes == 1 and shown.noted(THREAD, "visit-one")
+    page.swap()
+    [step] = _steps(plan["db"])
+    db = plan["db"]
+    plan_update(db, plan["plan"].id, "mark_done", close_params(db, "mark_done", step["id"]), actor=HUMAN)
+    await _assert_held(page)
+    shown.forget(THREAD)
 
 
 @pytest.mark.asyncio
