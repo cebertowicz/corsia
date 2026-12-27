@@ -117,24 +117,6 @@ def record_comment(
     return result
 
 
-def deliver_person_comment(db, batch_ids: list[str], artifact_id: str) -> list[str]:
-    """Deliver a person's just-saved comment now, each batch in its own write.
-
-    The comment is already committed. A batch that fails here stays open with its
-    deadline a few seconds out, so the continuation loop retries it. The comment
-    itself was announced at commit; the frame sent here, whatever the outcome,
-    carries its delivery state.
-    """
-    woken: list[str] = []
-    for batch_id in batch_ids:
-        try:
-            woken.extend(close_batch(db, batch_id, "send")[1])
-        except Exception:
-            log.exception("immediate delivery of document feedback batch %s failed; it stays open to retry", batch_id)
-    comment_notifications.publish_due_user_feedback([artifact_id])
-    return woken
-
-
 def _claim_and_deliver(db, batch_id: str, *, from_state: str, reason: str | None, due_by: str | None = None) -> tuple[bool, tuple[str, ...]]:
     if (reason is not None) + (due_by is not None) != (from_state == "open"):
         raise ValueError("an open-batch claim names exactly one of a reason or a due cutoff; a retry names neither")
