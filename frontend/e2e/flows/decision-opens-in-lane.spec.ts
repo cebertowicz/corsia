@@ -105,12 +105,6 @@ async function laneWithADecision(page: Page, request: APIRequestContext, answere
 	await openAppPastLanding(page);
 	await page.locator('aside.sidebar').getByText(LANE, { exact: true }).first().click({ timeout: 10_000 });
 	await expect(chatComposer(page)).toBeVisible({ timeout: 20_000 });
-	// The pane's rows read the queue the app itself reads when a decision control is pressed. A mock instance holds
-	// no raised decision, so that read is driven here rather than waited for; the press is what this spec proves.
-	await page.evaluate(async () => {
-		const { reload } = await import('/src/lib/stores/attentionQueueState.svelte.ts');
-		await reload();
-	});
 	const row = page.locator('.decision-row').filter({ hasText: TITLE });
 	await expect(row).toBeVisible({ timeout: 20_000 });
 	return { threadId, row };

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Page, type WebSocketRoute } from '@playwright/test';
 
 import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 
@@ -123,6 +123,42 @@ async function planFor(request: APIRequestContext, threadId: string, childThread
 	return envelope;
 }
 
+/**
+ * The app's live socket, passed through, and a way to send what the server sends once a plan has changed. A mock instance
+ * holds no decision, so nothing on it ever sends that. This replaces the sheet's own route for the page, so it gives the
+ * greeting the same name that one does.
+ */
+async function planChanges(target: Page, threadId: string): Promise<() => void> {
+	let socket: WebSocketRoute | null = null;
+	await target.routeWebSocket('**/ws', (client) => {
+		socket = client;
+		const server = client.connectToServer();
+		server.onMessage((message) => {
+			if (typeof message !== 'string') return client.send(message);
+			const payload = JSON.parse(message);
+			if (payload.type === 'auth_ok' && payload.user) payload.user.name = 'Jordan';
+			client.send(JSON.stringify(payload));
+		});
+	});
+	return () => {
+		if (!socket) throw new Error('The app’s socket was not captured');
+		socket.send(
+			JSON.stringify({
+				type: 'plans_changed',
+				contract_version: 2,
+				plans: [
+					{
+						plan_id: `plan-${threadId}`,
+						revision: 2,
+						owner: { kind: 'thread', id: threadId },
+						scope: { workspace_id: null, project_id: null },
+					},
+				],
+			}),
+		);
+	};
+}
+
 type DocumentTab = { instanceId: string; artifactId: string; path: string; title: string };
 
 /** Two documents already open in the lane, so the tab strip is crowded before the decision joins it. */
@@ -178,6 +214,8 @@ let otherLaneId: string | null = null;
 
 export async function seed(page: Page, request: APIRequestContext) {
 	async function open(target: Page, state: string = states[0]) {
+		// The config sets no limit on a press, so one on something that never shows would hang until the whole test ends.
+		target.setDefaultTimeout(30_000);
 		threadId ??= await createThread(request, LANE);
 		const lane = threadId;
 		const long = state === 'tab-open-long';
@@ -212,6 +250,13 @@ export async function seed(page: Page, request: APIRequestContext) {
 			route.fulfill({ json: envelope }),
 		);
 		await target.route('**/api/attention/queue**', (route) => route.fulfill({ json: paneQueue(counted, () => gone) }));
+		const sendPlanChange = await planChanges(target, lane);
+		/** The decision is answered: the plan counts it no more, and the server says the plan changed. */
+		function settleDecision() {
+			gone = true;
+			envelope.attention = { awaiting_count: 0 };
+			sendPlanChange();
+		}
 
 		await openAppPastLanding(target);
 		const narrow = (target.viewportSize()?.width ?? 0) <= 768;
@@ -224,12 +269,8 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const composer = target.getByRole('textbox', { name: 'Message CORSIA' });
 		// The lane is open: its chat, or below 1280 px one of its documents in the chat's place, one press from it.
 		await expect(composer.or(target.getByRole('button', { name: 'Chat', exact: true })).first()).toBeVisible({ timeout: 20_000 });
-		// The pane's rows read the queue the app itself reads when a decision control is pressed, so that read is
-		// driven here; the press itself is the person's own click below.
-		await target.evaluate(async () => {
-			const { reload } = await import('/src/lib/stores/attentionQueueState.svelte.ts');
-			await reload();
-		});
+		// The lane's restored document lands a moment after its chat, and on a phone it covers the plan button.
+		if (long) await expect(target.getByText('Room hire, printing, and a deposit for the hall.')).toBeVisible({ timeout: 20_000 });
 
 		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
 		const count = target.locator('.decision-indicator');
@@ -242,11 +283,14 @@ export async function seed(page: Page, request: APIRequestContext) {
 			const back = target.getByRole('button', { name: 'Chat', exact: true });
 			if (long && (await back.isVisible())) await back.click();
 			if (await subject.isVisible()) return;
-			const chip = target.getByRole('button', { name: /^Open plan —/ });
-			if (await chip.isVisible()) {
-				await chip.click();
+			if (narrow) {
+				// A phone's plan button appears once the plan has loaded, so this waits for it.
+				await target.getByRole('button', { name: /^Open plan —/ }).click({ timeout: 20_000 });
 				return;
 			}
+			// An open panel fills when the app's own reads land, so only a closed one needs its toggle: pressing it on an
+			// open panel would close it over the row.
+			if (await target.locator('aside.pane').isVisible()) return;
 			const toggle = target.getByRole('button', { name: 'Toggle panel', exact: true });
 			if (await toggle.isVisible()) await toggle.click();
 		}
@@ -302,7 +346,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 		}
 		if (state === 'answered') {
 			await target.route('**/api/plans/decisions/*/answer', (route) => {
-				gone = true;
+				settleDecision();
 				return route.fulfill({ json: {} });
 			});
 			await target.getByRole('radio', { name: 'Riverside hall' }).check();
@@ -310,11 +354,12 @@ export async function seed(page: Page, request: APIRequestContext) {
 			await expect(target.getByRole('region', { name: 'Decision answered' })).toBeVisible({ timeout: 20_000 });
 			await expect(target.getByText('Answered: Riverside hall.')).toBeVisible();
 			await expect(row).toHaveCount(0);
+			await expect(count).toHaveCount(0);
 		}
 		if (state === 'closed-behind-tab') {
 			// Answered somewhere else while its tab stayed open: the person goes to another chat and comes back, the
 			// tab reads the queue once, and says the decision no longer needs them rather than offering to answer it.
-			gone = true;
+			settleDecision();
 			const sidebar = target.locator('aside.sidebar');
 			const toggle = target.getByRole('button', { name: 'Toggle sidebar' });
 			async function choose(entry: ReturnType<Page['locator']>) {
@@ -323,11 +368,12 @@ export async function seed(page: Page, request: APIRequestContext) {
 			}
 			if (narrow) {
 				// A phone keeps the tab after Back but offers no way to reopen it, so the person comes back through the
-				// plan: the row is still listed until the next queue read, and pressing it says the decision is gone.
+				// plan. It reads the queue as it appears, so the settled decision is no longer listed there.
 				await target.getByRole('button', { name: 'Chat', exact: true }).click();
-				await reveal(row);
-				await row.click();
-				await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
+				await target.getByRole('button', { name: /^Open plan —/ }).click();
+				await expect(target.getByText('Book the room').first()).toBeVisible({ timeout: 20_000 });
+				await expect(row).toHaveCount(0);
+				await expect(count).toHaveCount(0);
 				return;
 			}
 			otherLaneId ??= await createThread(request, OTHER_LANE);
@@ -349,6 +395,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 				}
 			}
 			await expect(note).toBeVisible({ timeout: 20_000 });
+			await expect(count).toHaveCount(0);
 		}
 	}
 	await open(page);
