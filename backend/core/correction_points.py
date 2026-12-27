@@ -156,8 +156,12 @@ def correction_counts(db: sqlite3.Connection, user_id: str, scope: MeasurementSc
 
 def correction_list(
     db: sqlite3.Connection, user_id: str, scope: MeasurementScope, name: str, *, limit: int, offset: int,
+    private: LocalOnly | None = None,
 ) -> dict[str, Any]:
-    """One page of one list, newest correction first and its points in order."""
+    """One page of one list, newest correction first and its points in order.
+
+    ``private`` is the caller's own, when it judges more chats for the same reply, so none is judged twice.
+    """
     params = {**scope.params(user_id), "limit": limit + 1, "offset": offset}
     if name == "waiting":
         found = db.execute(WAITING_SQL, params).fetchall()
@@ -167,7 +171,7 @@ def correction_list(
     agents = _agent_names(db, rows)
     endings = _endings(db, rows)
     tasks = _Tasks(db, rows)
-    private = LocalOnly(db)
+    private = private or LocalOnly(db)
     return {
         "items": [_item(row, agents, endings, tasks, private) for row in rows],
         "next_offset": offset + limit if len(found) > limit else None,

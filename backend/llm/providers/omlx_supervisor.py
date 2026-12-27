@@ -25,6 +25,7 @@ from llm.providers.omlx_supervisor_endpoints import mark_endpoint_alive as _mark
 from llm.providers.omlx_supervisor_config import (
     client_host as _client_host,
     is_managed_server as _is_managed_omlx_server,
+    is_removed_server as _is_removed_server,
     listen_host as _listen_host,
     managed_bind_host as _managed_bind_host,
     managed_launch_settings as _managed_launch_settings,
@@ -159,7 +160,7 @@ def _failed_boot_result(
                 pid,
                 exc,
             )
-    if _process_exited(pid):
+    if _process_exited(pid) and _read_pid(server_id) in (None, pid):  # a later start's record isn't this one's
         _clear_pid(server_id)
     # The log tail is for diagnosis, so it goes to the backend log; the person gets a next step.
     log.warning(
@@ -172,16 +173,9 @@ def _failed_boot_result(
             "The local model stopped while it was starting. Start it again; "
             "if it stops again, restart this computer, then start it."
             if reason == "exited"
-            else f"Couldn’t start the local model within {_duration(timeout_s)}. Start it again."
+            else f"Couldn’t start the local model within {process.duration_words(timeout_s)}. Start it again."
         ),
     }
-
-
-def _duration(seconds: float) -> str:
-    whole = int(seconds)
-    if whole >= 120 and whole % 60 == 0:
-        return f"{whole // 60} minutes"
-    return f"{whole} seconds"
 
 
 def watch(server_id: str, pid: int) -> None:
@@ -215,10 +209,13 @@ async def _confirm_ready(
                 if require_preload and health == "timed_out":
                     await restart.require_stopped(lambda: _stop_server({"server_id": sid, "host": host, "port": port}))
                 return _failed_boot_result(sid, host, port, pid, reason=health, timeout_s=timeout_s)
+        if not process.asked_to_end(pid):
+            watch(sid, pid)  # before the key call, so a stop during it is not taken for a crash
         if managed:
             await require_key(sid)
+        if process.asked_to_end(pid):
+            return _failed_boot_result(sid, host, port, pid, reason="exited")
         await run_in_db(_mark_endpoint_alive, sid, host, port, managed and timeout_s is not None)
-        watch(sid, pid)
         return None
     except asyncio.CancelledError:
         if require_preload:
@@ -264,9 +261,7 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
             if failure is not None:
                 return failure
             return {
-                "ok": True,
-                "pid": existing_pid,
-                "already_running": True,
+                "ok": True, "pid": existing_pid, "already_running": True,
                 "message": f"oMLX already running on {host}:{port} (pid {existing_pid})",
             }
         return {"ok": False, "pid": existing_pid,
@@ -276,13 +271,10 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
     host = _client_host(bind_host) if managed else host
     owner = _port_owner_pid(host, port)
     if isinstance(owner, int) and (existing_pid is None or owner != existing_pid):
-        return {
-            "ok": False,
-            "message": (
-                f"Port {port} on {host} is already in use by pid {owner}. "
-                "Free the port or change the server config before starting oMLX."
-            ),
-        }
+        return {"ok": False, "message": (
+            f"Port {port} on {host} is already in use by pid {owner}. "
+            "Free the port or change the server config before starting oMLX."
+        )}
 
     settings = await run_in_db(_resolve_settings, cfg)
     if managed:
@@ -292,6 +284,8 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
         return argv
 
     log_path = process.log_path(RUNTIME_DIR, sid)
+    if await run_in_db(_is_removed_server, sid):  # last, so a removal while this start was getting ready is seen
+        return {"ok": False, "message": "Server not found"}
     spawned = _spawn_process(argv, log_path, settings.get("api_key"))
     if isinstance(spawned, dict):
         return spawned
@@ -327,6 +321,12 @@ async def stop_server(cfg: dict) -> dict[str, Any]:
     return await restart.stop(_life, sid, lambda: _pid_path(sid).exists(), lambda: _stop_server(cfg))
 
 
+async def stop_confirmed(server_id: str) -> bool:
+    """Stop the server; true once CORSIA holds no process record for it."""
+    await stop_server({"server_id": server_id})
+    return not _pid_path(server_id).exists()
+
+
 async def _stop_server(cfg: dict) -> dict[str, Any]:
     sid = cfg["server_id"]
     host, port = await run_in_db(_resolve_endpoint, cfg)
@@ -342,7 +342,7 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         return {"ok": True, "already_stopped": True, "message": "Already stopped (stale pid cleared)"}
 
     try:
-        os.kill(pid, signal.SIGTERM)
+        process.ask_to_end(pid)
     except ProcessLookupError:
         _clear_pid(sid)
         return {"ok": True, "already_stopped": True, "message": "Already stopped"}
@@ -351,23 +351,25 @@ async def _stop_server(cfg: dict) -> dict[str, Any]:
         return {"ok": False, "message": "Couldn’t stop the model server. Try again.", "error": f"SIGTERM failed: {exc}"}
 
     exited = await _await_exit(pid, SIGTERM_GRACE_S)
-    if not exited and _read_pid(sid, host=host, port=int(port) if port else None) != pid:
-        exited = True
+    exited = exited or _read_pid(sid, host=host, port=int(port) if port else None) != pid
     if not exited:
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             exited = True
         except Exception as exc:
+            process.did_not_end(pid)
             log.exception("SIGKILL failed")
             return {"ok": False, "message": "Couldn’t stop the model server. Try again.", "error": f"SIGKILL failed: {exc}"}
         else:
             exited = await _await_exit(pid, SIGKILL_WAIT_S)
 
     if not exited:
+        process.did_not_end(pid)
         return {"ok": False, "message": f"oMLX failed to stop (pid {pid})"}
 
-    _clear_pid(sid)
+    if _read_pid(sid) in (None, pid):  # a start during the wait wrote its own record: keep that one
+        _clear_pid(sid)
     return {"ok": True, "pid": pid, "message": f"oMLX stopped (pid {pid})"}
 
 
