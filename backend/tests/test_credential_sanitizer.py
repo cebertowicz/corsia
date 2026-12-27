@@ -145,8 +145,9 @@ def test_sanitize_text_redacts_http_userinfo_without_password_separator():
         ("_AUTH_SPACE_SCHEME_RE", "_redact_space_value", "Authorization Bearer value"),
         ("_NETRC_PASSWORD_RE", "_redact_space_value", "machine example.test password value"),
         ("_OAUTH_TOKEN_RE", "_redact_space_value", "oauth_token value"),
-        ("_ASSIGNMENT_RE", "_redact_assignment", "api_key=value"),
-        ("_COOKIE_ASSIGNMENT_RE", "_redact_assignment", "cookie=value"),
+        ("ASSIGNMENT_RE", "_redact_assignment", "api_key=value"),
+        ("COOKIE_ASSIGNMENT_RE", "_redact_assignment", "cookie=value"),
+        ("AUTH_ASSIGNMENT_RE", "_redact_authorization", '"authorization": "value"'),
     ],
 )
 def test_text_regex_callbacks_match_their_group_contract(rule, callback, sample):
@@ -164,7 +165,7 @@ def test_rule_table_has_a_contract_sample_for_every_rule():
         for name in (
             "_PEM_PRIVATE_KEY_RE", "_URL_USERINFO_RE", "_COOKIE_HEADER_RE",
             "_AUTH_SCHEME_RE", "_AUTH_SPACE_SCHEME_RE", "_NETRC_PASSWORD_RE",
-            "_OAUTH_TOKEN_RE", "_ASSIGNMENT_RE", "_COOKIE_ASSIGNMENT_RE",
+            "_OAUTH_TOKEN_RE", "ASSIGNMENT_RE", "COOKIE_ASSIGNMENT_RE", "AUTH_ASSIGNMENT_RE",
         )
     }
     assert {regex for regex, _callback in credential_sanitizer._RULES} == covered | {

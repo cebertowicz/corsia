@@ -7,40 +7,19 @@ in explicit headers, assignments, URLs, cookies, and private-key blocks.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 import re
 from typing import Any
+
+from host_access.credential_value_forms import (
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, AUTH_VALUE_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, labelled_values, line_breaks,
+)
 
 
 REDACTION_MARKER = "[REDACTED]"
 
-_CREDENTIAL_KEY = (
-    r"(?:pgpassword|"
-    r"(?:[A-Za-z0-9]+[-_])*(?:"
-    r"api[-_]?key|token|secret|password|passwd|credentials?|"
-    r"private[-_]?key|secret[-_]access[-_]key))"
-)
 _SENSITIVE_KEY_RE = re.compile(
-    rf"^(?:{_CREDENTIAL_KEY}|authorization|cookie)$",
-    re.IGNORECASE,
-)
-# A quote may be escaped (\") when the text is itself JSON-encoded, such as a tool call's arguments.
-_ASSIGNMENT_LABEL_RE = re.compile(
-    rf"(?P<prefix>(?:(?P<key_quote>\\?[\"']){_CREDENTIAL_KEY}(?P=key_quote)"
-    rf"|(?<![A-Za-z0-9_-]){_CREDENTIAL_KEY})\s*[:=]\s*)",
-    re.IGNORECASE,
-)
-_ASSIGNMENT_RE = re.compile(
-    _ASSIGNMENT_LABEL_RE.pattern +
-    r"(?:(?P<quote>\\?[\"'])(?P<quoted>.*?)(?P=quote)"
-    r"|(?P<bare>[^\s,;&}\]]+))",
-    re.IGNORECASE,
-)
-_COOKIE_LABEL_RE = re.compile(r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)", re.IGNORECASE)
-_COOKIE_ASSIGNMENT_RE = re.compile(
-    _COOKIE_LABEL_RE.pattern +
-    r"(?:(?P<quote>[\"'])(?P<quoted>.*?)(?P=quote)"
-    r"|(?P<bare>[^\s,;&}\]]+))",
+    rf"^(?:{CREDENTIAL_KEY}|authorization|cookie)$",
     re.IGNORECASE,
 )
 # GitHub's ``token`` scheme is also an everyday word ("authorization token expired"), so in
@@ -67,10 +46,6 @@ _NETRC_PASSWORD_RE = re.compile(
 _OAUTH_TOKEN_RE = re.compile(
     r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
-    re.IGNORECASE,
-)
-_AUTH_VALUE_RE = re.compile(
-    r"(?P<scheme>bearer|basic|token)\s+(?P<value>.+)",
     re.IGNORECASE,
 )
 _COOKIE_HEADER_RE = re.compile(
@@ -166,13 +141,31 @@ def is_credential_name(name: object) -> bool:
 
 
 def _redact_assignment(match: re.Match[str]) -> str:
-    value = match.group("quoted")
-    if value is None:
-        value = match.group("bare") or ""
-    if _matched_placeholder(match, value, "quoted" if match.group("quoted") is not None else "bare"):
+    groups = match.groupdict()
+    quote = groups.get("long") or groups.get("quote") or ""
+    group = "long_text" if groups.get("long") else "quoted" if quote else "bare"
+    prefix, value = match.group("prefix"), groups[group] or ""
+    if groups.get("before"):
+        if _is_placeholder(value):
+            return prefix + REDACTION_MARKER + match.string[match.end("before"):match.end()]
+        return prefix + REDACTION_MARKER + line_breaks(match.group(0))
+    if _matched_placeholder(match, value, group):
         return match.group(0)
-    quote = match.group("quote") or ""
-    return f"{match.group('prefix')}{quote}{REDACTION_MARKER}{quote}"
+    return f"{prefix}{groups.get('string_prefix') or ''}{quote}{REDACTION_MARKER}{line_breaks(value)}{quote}"
+
+
+def _redact_authorization(match: re.Match[str]) -> str:
+    """A header's whole string, its scheme kept."""
+    value = match.group("quoted") if match.group("long") is None else match.group("long_text")
+    scheme = AUTH_VALUE_RE.fullmatch(value.strip())
+    if _is_placeholder((scheme.group("value") or "") if scheme else value):
+        return match.group(0)
+    quote = match.group("long") or match.group("quote")
+    kept = f"{scheme.group('scheme')} " if scheme else ""
+    return (
+        f"{match.group('prefix')}{match.group('string_prefix')}{quote}"
+        f"{kept}{REDACTION_MARKER}{line_breaks(value)}{quote}"
+    )
 
 
 def _redact_cookie_header(match: re.Match[str]) -> str:
@@ -243,15 +236,16 @@ _WHOLE_VALUE_RULES: _Rules = (
     (_URL_USERINFO_RE, _redact_url_userinfo),
     (_COOKIE_HEADER_RE, _redact_cookie_header),
 )
-# These hide the next word, which may itself be a label (see _labelled_values). Each reads the text
+# These hide the next word, which may itself be a label (see labelled_values). Each reads the text
 # as it was before the others changed it, so a label one of them hides still hides its own value.
 _NEXT_WORD_RULES: _Rules = (
     (_AUTH_SCHEME_RE, _redact_auth_scheme),
     (_AUTH_SPACE_SCHEME_RE, _redact_space_value),
     (_NETRC_PASSWORD_RE, _redact_space_value),
     (_OAUTH_TOKEN_RE, _redact_space_value),
-    (_ASSIGNMENT_RE, _redact_assignment),
-    (_COOKIE_ASSIGNMENT_RE, _redact_assignment),
+    (ASSIGNMENT_RE, _redact_assignment),
+    (COOKIE_ASSIGNMENT_RE, _redact_assignment),
+    (AUTH_ASSIGNMENT_RE, _redact_authorization),
 )
 _RULES: _Rules = (*_WHOLE_VALUE_RULES, *_NEXT_WORD_RULES, (_TOKEN_PREFIX_RE, _redact_token_prefix))
 # Rules that recognize a credential by its own text, not by a key or header
@@ -260,29 +254,8 @@ _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 # Rules whose matches are never code or prose, whatever the text lexes as: a
 # credential's own shape, URL userinfo, and cookie values.
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
-    _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_ASSIGNMENT_RE,
+    _URL_USERINFO_RE, _COOKIE_HEADER_RE, COOKIE_ASSIGNMENT_RE,
 }
-# The label alone, and the quote its value may open with, for the rules whose value can run on over further labels.
-_LABEL_RES = {
-    _ASSIGNMENT_RE: (_ASSIGNMENT_LABEL_RE, re.compile(r"\\?[\"']")),
-    _COOKIE_ASSIGNMENT_RE: (_COOKIE_LABEL_RE, re.compile(r"[\"']")),
-}
-
-
-def _labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
-    """Each label with its value, in order, also a label that stands inside the value before it."""
-    label_re, quote_re = _LABEL_RES.get(pattern, (pattern, None))
-    at = bare_end = 0
-    while label := label_re.search(text, at):
-        at = label.end("prefix")
-        if at < bare_end and not (quote_re and quote_re.match(text, at)):
-            continue  # Its value ends where the one it stands in ends, which is hidden already.
-        match = pattern.match(text, label.start())
-        if match is None:
-            continue
-        if match.groupdict().get("quote") is None:
-            bare_end = match.end()
-        yield match
 
 
 def sanitize_credential_text(value: str) -> str:
@@ -293,7 +266,7 @@ def sanitize_credential_text(value: str) -> str:
         value = pattern.sub(callback, value)
     kept, end = [], 0
     for start, stop in _changed_spans(value, _NEXT_WORD_RULES):
-        kept += [value[end:start], REDACTION_MARKER]
+        kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
         end = stop
     return _TOKEN_PREFIX_RE.sub(_redact_token_prefix, "".join(kept) + value[end:])
 
@@ -318,7 +291,7 @@ def _changed_spans(value: str, rules: _Rules) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for pattern, callback in rules:
         labelled = (pattern, callback) in _NEXT_WORD_RULES
-        for match in _labelled_values(pattern, value) if labelled else pattern.finditer(value):
+        for match in labelled_values(pattern, value) if labelled else pattern.finditer(value):
             old, new = match.group(0), callback(match)
             limit = min(len(old), len(new))
             # Trim only text outside the markers: a value whose edge happens
@@ -373,8 +346,8 @@ def sanitize_credential_data(value: Any) -> Any:
                 if isinstance(child, str):
                     sanitized = sanitize_credential_text(child)
                     authorization = (
-                        _AUTH_VALUE_RE.fullmatch(child.strip())
-                        if normalized_key == "authorization"
+                        AUTH_VALUE_RE.fullmatch(child.strip())
+                        if normalized_key == "authorization" and len(child.split()) > 1
                         else None
                     )
                     if (
