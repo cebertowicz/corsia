@@ -255,17 +255,16 @@
 				// The caret a press placed can be reported after mouseup as a plain 'select' (CodeMirror labels any report 50 ms past the pointer so, as a phone tap's can be): only a key, or a change that is not the press, drops it (`caret-rule.ts`).
 				EditorView.domEventObservers({ keydown() { caretRule.released(); } }),
 				EditorView.updateListener.of((u) => {
-					if (u.docChanged) {
+					// The document's own text can change where the editor's does not: someone else storing a line break another way.
+					const changes = storedChanges(u);
+					if (!changes.empty) {
 						value = storedText(u.state);
-						if (!syncing && !u.transactions.some(t => t.effects.some(effect => effect.is(suggestionHistoryEffect)))) onEdit?.(storedChanges(u), openCommentIds(u.startState));
-						if (u.transactions.some((t) => t.isUserEvent('input') || t.isUserEvent('delete'))) onTyping?.();
+						if (!syncing && !u.transactions.some(t => t.effects.some(effect => effect.is(suggestionHistoryEffect)))) onEdit?.(changes, openCommentIds(u.startState));
 					}
+					if (u.docChanged && u.transactions.some((t) => t.isUserEvent('input') || t.isUserEvent('delete'))) onTyping?.();
 					if (u.docChanged || u.geometryChanged || u.viewportChanged) announceMoved();
-					if (u.docChanged || u.geometryChanged || u.viewportChanged) {
-						// Open cards are told their text may have moved, with a reader of their held places after this edit.
-						const changes = u.docChanged ? storedChanges(u) : null;
-						onLayout?.(changes ? (p) => changes.mapPos(p) : undefined);
-					}
+					// Open cards are told their text may have moved, with a reader of their held places after this edit.
+					if (!changes.empty || u.geometryChanged || u.viewportChanged) onLayout?.(changes.empty ? undefined : (p) => changes.mapPos(p));
 					if (u.transactions.some(releasesPress)) caretRule.released();
 					// The editor's selection is the one writer of its Comment offer, an open empty cell's whole-cell offer included: an empty cell opening or emptied raises it, its first character takes it away.
 					// The cell closing leaves the offer up, so a press on it (which closes the cell) still lands on it.
@@ -351,6 +350,8 @@
 		// A marker's card anchors to the rows of the comment's text, read again as the canvas scrolls.
 		const ranges = highlights.map((h) => ({
 			...(view ? spanToShown(view.state, h) : h),
+			// Its words are compared with what the editor draws, whatever line breaks the file has.
+			suggestion: h.suggestion && { ...h.suggestion, quote: parseStored(h.suggestion.quote).text, insert: parseStored(h.suggestion.insert).text },
 			onMarkerFocus: h.onMarkerFocus && ((ids: string[], opener: HTMLElement, _anchor?: () => DOMRect | null, click?: MouseEvent, fromText?: boolean) => h.onMarkerFocus!(ids, opener, () => {
 				const focused = get(focusedDocComment);
 				const id = focused && ids.includes(focused) ? focused : ids.find((candidate) => curHighlights.some((highlight) => highlight.id === candidate));

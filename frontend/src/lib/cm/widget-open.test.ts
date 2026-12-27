@@ -11,6 +11,7 @@ import { parseStored, storedTextExtension } from './stored-text';
 import { widgetComments } from './widget-comments';
 import { commentRanges } from './comment-marks';
 import { pendingCommentMark } from './pending-comment-mark';
+import { diagramAtAnchor } from '$lib/docImageComments';
 
 // Keep diagram rendering pending until the test inserts its SVG.
 vi.mock('$lib/mermaid', () => ({ mountMermaid: () => ({ destroy: () => {} }) }));
@@ -163,10 +164,10 @@ describe('an image in a file with Windows line endings', () => {
 	/** Twenty lines above the table: the file holds the image's markdown 27 characters further along than the editor draws it. */
 	const WINDOW_DOC = [...Array.from({ length: 20 }, (_, n) => `filler ${n + 1}`), '', '| Screen | Notes |', '| --- | --- |', `| ${PIN} | main path |`, '', 'after'].join('\r\n') + '\r\n';
 	/** The editor as the app opens such a file: plain line breaks to draw, and the record of how each is stored. */
-	function mountStored(opener: (request: OpenImageRequest) => void): EditorView {
-		const parsed = parseStored(WINDOW_DOC);
+	function mountStored(opener: (request: OpenImageRequest) => void, raw = WINDOW_DOC): EditorView {
+		const parsed = parseStored(raw);
 		const view = new EditorView({
-			state: EditorState.create({ doc: parsed.text, extensions: [markdown({ extensions: GFM }), markdownLivePreview, imageContext.of(() => CONTEXT), storedTextExtension(WINDOW_DOC), imageOpener.of(opener)] }),
+			state: EditorState.create({ doc: parsed.text, extensions: [markdown({ extensions: GFM }), markdownLivePreview, imageContext.of(() => CONTEXT), storedTextExtension(raw), imageOpener.of(opener)] }),
 			parent: document.body,
 		});
 		if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
@@ -187,6 +188,17 @@ describe('an image in a file with Windows line endings', () => {
 		const at = WINDOW_DOC.indexOf(PIN);
 		expect(openWidgetImage(view, wrap)).toBe(true);
 		expect(opened[0]).toMatchObject({ from: at, to: at + PIN.length });
+	});
+	it('hands the viewer a diagram at the place the file holds it, where its source and caption are looked up', () => {
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:diagram');
+		const opened: OpenImageRequest[] = [];
+		const raw = '# Flow\r\n\r\nwords\r\n\r\n```mermaid\r\ngraph TD\r\n  A-->B\r\n```\r\n', view = mountStored((request) => opened.push(request), raw);
+		const diagram = view.dom.querySelector<HTMLElement>('.cm-md-mermaid')!;
+		diagram.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"></svg>';
+		Object.defineProperty(diagram.querySelector('svg')!, 'getScreenCTM', { value: () => null });
+		expect(openWidgetImage(view, diagram)).toBe(true);
+		expect(opened[0].from).toBe(raw.indexOf('```mermaid'));
+		expect(diagramAtAnchor(raw, opened[0].from)).toEqual({ source: opened[0].diagramSource, caption: 'Diagram in \u201cFlow\u201d' });
 	});
 	it('finds the cell image a comment is on from the place the comment is held', async () => {
 		const view = mountStored(() => undefined);

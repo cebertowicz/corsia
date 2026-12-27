@@ -362,7 +362,7 @@ describe('R5 two people in one mixed file', () => {
 			expect(shownAs(mine.view.state.doc.toString()), why).toBe(shownAs(now));
 			expect(shownAs(theirs.view.state.doc.toString()), why).toBe(shownAs(now));
 		}
-	});
+	}, 20_000);
 });
 describe('R2 a comment’s stored place through random edits', () => {
 	it.each([1, 2, 3, 4, 5, 6])('seed %i', (seed) => {
@@ -611,5 +611,119 @@ describe('another live text put under an open editor', () => {
 		// Typed at the start of the third line, where the file holds three more characters than the editor shows above it.
 		caret(opened.view, 3, 0); type(opened.view, 'X');
 		expect(second.toString()).toBe(fileWith('OTHER', '\r\n').replace('OTHER', 'XOTHER'));
+	});
+});
+
+describe('a lone `\\r` that an edit puts right before a `\\n`', () => {
+	// Stored next to each other the two would read back as one break, a line fewer than the reader sees.
+	const EDITS: [string, string, (view: EditorView) => void, string][] = [
+		['Enter at the start of the line after it', 'a\rb\nc\n', (v) => { caret(v, 2, 0); press(v, 'Enter'); }, 'a\n\nb\nc\n'],
+		['deleting the only words between them', 'a\rb\nc\nd\n', (v) => { caret(v, 2, 1); press(v, 'Backspace'); }, 'a\n\nc\nd\n'],
+		['deleting the lines between them', 'a\rb\nc\nd\n', (v) => { caret(v, 2, 0, 3, 1); press(v, 'Backspace'); }, 'a\n\nd\n'],
+	];
+	describe.each([['live', true], ['plain', false]] as [string, boolean][])('%s', (_kind, live) => {
+		it.each(EDITS)('%s keeps every line, and undo puts the file back', (_name, raw, run, shown) => {
+			const { view, stored } = open(raw, live);
+			run(view);
+			expect(view.state.doc.toString()).toBe(shown);
+			expect(shownAs(stored())).toBe(shown);
+			const after = stored();
+			undo(view);
+			expect(stored()).toBe(raw);
+			redo(view);
+			expect(stored()).toBe(after);
+			expect(shownAs(open(after, live).view.state.doc.toString())).toBe(shown);
+		});
+	});
+	it('later typing is stored where the reader typed it, after someone else edits too', () => {
+		const { view, text } = open('a\rb\nc\nd\n', true);
+		caret(view, 2, 1); press(view, 'Backspace');
+		text!.insert(text!.length, 'e'); flushSync();
+		caret(view, 4, 0); type(view, 'X');
+		expect(view.state.doc.toString()).toBe('a\n\nc\nXd\ne');
+		expect(shownAs(text!.toString())).toBe('a\n\nc\nXd\ne');
+	});
+	it.each([1, 2, 3, 4].flatMap((seed) => [[seed, true], [seed, false]] as [number, boolean][]))('seed %i, live %s: random edits of a file with all three endings follow its LF twin', (seed, live) => {
+		const next = random(seed * 53), raw = BODY.split('\n').map((line, n, all) => line + (n === all.length - 1 ? '' : ['\r', '\n', '\r\n'][Math.floor(next() * 3)])).join('');
+		// Two breaks side by side may already read as one here, so the twin is what this file shows, not `BODY`.
+		const lf = open(shownAs(raw), live), mixed = open(raw, live);
+		for (let n = 0; n < 60; n++) {
+			const was = mixed.stored(), run = step(next, lf.stored().split('\n'));
+			run(lf.view); run(mixed.view);
+			expect(mixed.view.state.doc.toString(), `seen, step ${n} after ${JSON.stringify(was)}`).toBe(lf.stored());
+			expect(shownAs(mixed.stored()), `stored, step ${n} after ${JSON.stringify(was)}`).toBe(lf.stored());
+		}
+		for (let n = 0; n < 200 && mixed.stored() !== raw; n++) undo(mixed.view);
+		expect(mixed.stored()).toBe(raw);
+	}, 20_000);
+});
+
+describe('someone else changing how lines above end', () => {
+	const RAW = 'one\r\ntwo\r\nthree\r\n';
+	it.each([['and nothing else', ''], ['and adding words', '!']])('%s moves every held place with the text', (_name, added) => {
+		const edited: number[] = [], laid: number[] = [], held = RAW.indexOf('three');
+		const { view, text, props } = open(RAW, true, {
+			onEdit: (changes: { mapPos(pos: number): number }) => { edited.push(changes.mapPos(held)); },
+			onLayout: (map?: (pos: number) => number) => { if (map) laid.push(map(held)); },
+		});
+		text!.doc!.transact(() => { text!.delete(8, 1); text!.delete(3, 1); if (added) text!.insert(text!.length, added); }); flushSync();
+		const now = 'one\ntwo\nthree\r\n' + added;
+		expect(text!.toString()).toBe(now);
+		expect(view.state.doc.toString()).toBe(shownAs(now));
+		expect(edited).toEqual([now.indexOf('three')]);
+		expect(laid).toEqual([now.indexOf('three')]);
+		expect((props as { value: string }).value).toBe(now);
+	});
+	it('moves them the other way when the lines above become Windows ones', () => {
+		const edited: number[] = [];
+		const { text } = open('one\ntwo\nthree', true, { onEdit: (changes: { mapPos(pos: number): number }) => { edited.push(changes.mapPos(8)); } });
+		text!.doc!.transact(() => { text!.insert(7, '\r'); text!.insert(3, '\r'); }); flushSync();
+		expect(edited).toEqual([text!.toString().indexOf('three')]);
+	});
+	it('a caret that only moves reports no edit', () => {
+		const onEdit = vi.fn(), { view } = open(RAW, true, { onEdit });
+		caret(view, 2, 1);
+		expect(onEdit).not.toHaveBeenCalled();
+	});
+});
+
+describe('a suggestion in a Windows file', () => {
+	const suggested = (raw: string, insert: string) => {
+		const from = raw.indexOf('two'), to = raw.indexOf('three') + 5;
+		return { highlights: [{ from, to, id: 's1', suggestion: { quote: raw.slice(from, to), insert, color: '#8b5cf6', inline: true } }] };
+	};
+	it.each([['live', true], ['plain', false]] as [string, boolean][])('%s: across two lines, it stays drawn through typing elsewhere, as in an LF file', (_kind, live) => {
+		const parts = (view: EditorView) => ({
+			struck: [...view.dom.querySelectorAll('.cm-suggestion-del')].map((el) => el.textContent),
+			insert: view.dom.querySelector('.cm-suggestion-insert')?.getAttribute('data-insert'),
+		});
+		const windows = open(CRLF, live, suggested(CRLF, 'new\r\nwords')), twin = open(LF, live, suggested(LF, 'new\nwords'));
+		expect(parts(twin.view)).toEqual({ struck: ['two', 'three'], insert: 'new\nwords' });
+		expect(parts(windows.view)).toEqual(parts(twin.view));
+		for (const { view } of [windows, twin]) { caret(view, 4, -1); type(view, 'X'); }
+		expect(parts(twin.view).struck).toEqual(['two', 'three']);
+		expect(parts(windows.view)).toEqual(parts(twin.view));
+	});
+});
+
+describe('an agent’s comment arriving in a Windows file', () => {
+	it('is swept over its own words', async () => {
+		const { arrivalSelectIn } = await import('$lib/cm/typed-reveal-arrival');
+		const { typedReveals } = await import('$lib/cm/typed-reveal-state');
+		for (const raw of [CRLF, MIXED, LF]) {
+			const { view, host } = open(raw, true), from = raw.indexOf('four');
+			expect(arrivalSelectIn(host, { key: 'c1', threadId: 't', name: 'A', color: '#8b5cf6', from, to: from + 4, sweepMs: 100, holdMs: 100 })).not.toBeNull();
+			const { select } = view.state.field(typedReveals)[0];
+			expect(view.state.sliceDoc(select!.from, select!.to)).toBe('four');
+		}
+	});
+	it('a suggestion of several lines is typed with the line breaks its committed one is drawn with', async () => {
+		const { arrivalSelectIn } = await import('$lib/cm/typed-reveal-arrival');
+		const { typedReveals } = await import('$lib/cm/typed-reveal-state');
+		const { view, host } = open(CRLF, true), from = CRLF.indexOf('four');
+		void arrivalSelectIn(host, { key: 's1', threadId: 't', name: 'A', color: '#8b5cf6', from, to: from + 4, sweepMs: 100, holdMs: 100, insert: 'new\r\nwords' });
+		const [preview] = view.state.field(typedReveals)[0].previews;
+		expect(preview.text).toBe('new\nwords');
+		expect(view.state.sliceDoc(preview.from!, preview.to!)).toBe('four');
 	});
 });

@@ -39,13 +39,18 @@ const moved = (endings: Endings, changes: ChangeDesc): { at: number; text: strin
 	const to = changes.mapPos(at, 1, MapMode.TrackAfter);
 	return to === null ? [] : [{ at: to, text }];
 });
+/** Endings that read back as the lines `doc` shows: a lone `\r` an edit left right before a `\n` would join it into one break, so it is stored as `\r\n`. */
+function apart(endings: Endings, doc: Text): Endings {
+	const joins = ({ at, text }: Ending, n: number) => text === '\r' && endings[n + 1]?.at !== at + 1 && doc.sliceString(at + 1, at + 2) === '\n';
+	return endings.some(joins) ? numbered(endings.map((ending, n) => joins(ending, n) ? { at: ending.at, text: '\r\n' } : ending)) : endings;
+}
 const setEndings = StateEffect.define<Endings>({ map: (endings, changes) => numbered(moved(endings, changes)) });
 
 const endingsField = StateField.define<Endings>({
 	create: () => NONE,
 	update(value, tr) {
 		const set = tr.effects.findLast((effect) => effect.is(setEndings));
-		if (set) return set.value as Endings;
+		if (set) return apart(set.value as Endings, tr.newDoc);
 		if (!tr.docChanged || !value.length) return value;
 		const next = moved(value, tr.changes);
 		const { doc } = tr.startState;
@@ -63,7 +68,7 @@ const endingsField = StateField.define<Endings>({
 				at += 1;
 			}
 		});
-		return numbered(next.sort((a, b) => a.at - b.at));
+		return apart(numbered(next.sort((a, b) => a.at - b.at)), tr.newDoc);
 	},
 });
 
@@ -119,17 +124,30 @@ export function storedText(state: EditorState, from = 0, to = state.doc.length):
 	return out + state.sliceDoc(at, to);
 }
 
-/** An edit of the editor as the same edit of the stored text. */
+/** An edit of the editor as the same edit of the stored text, with every line ending that is now stored differently, in the edited text or not. */
 export function storedChanges(update: Pick<ViewUpdate, 'startState' | 'state' | 'changes'>): ChangeSet {
 	const { startState, state, changes } = update;
-	if (!of(startState).length && !of(state).length) return changes;
+	const old = of(startState), next = of(state);
+	if ((!old.length && !next.length) || (changes.empty && old === next)) return changes;
 	const specs: { from: number; to: number; insert: Text }[] = [];
 	changes.iterChanges((fromA, toA, fromB, toB) => specs.push({
 		from: toStored(startState, fromA),
 		to: toStored(startState, toA),
 		insert: Text.of(storedText(state, fromB, toB).split('\n')),
 	}));
-	return ChangeSet.of(specs, toStored(startState, startState.doc.length));
+	const place = (endings: Endings, n: number) => n < endings.length ? endings[n].at : Infinity;
+	changes.iterGaps((fromA, fromB, length) => {
+		const by = fromB - fromA;
+		let a = after(old, fromA), b = after(next, fromB);
+		for (let at; (at = Math.min(place(old, a), place(next, b) - by)) < fromA + length;) {
+			const was = place(old, a) === at ? old[a++].text : '\n';
+			const now = place(next, b) - by === at ? next[b++].text : '\n';
+			const from = stored(old, at);
+			if (was !== now) specs.push({ from, to: from + was.length, insert: Text.of(now.split('\n')) });
+		}
+	});
+	// The sort is stable, so words typed right before an ending stay before it.
+	return ChangeSet.of(specs.sort((a, b) => a.from - b.from), toStored(startState, startState.doc.length));
 }
 
 /** The effect that goes with a change to `parsed.text`, when the whole stored text is replaced from outside. */
@@ -175,10 +193,10 @@ export function shownChanges(state: EditorState, delta: { insert?: unknown; dele
 	return { changes, effects: endingsEffect(parsed) };
 }
 
-/** Undo brings back a deleted line break as it was stored. */
+/** Undo brings back a deleted line break as it was stored, and a lone `\r` that an edit may have stored as `\r\n` (`apart`). */
 const undoEndings = invertedEffects.of((tr) => {
 	if (!of(tr.startState).length && !of(tr.state).length) return [];
-	let lost = tr.effects.some((effect) => effect.is(setEndings));
+	let lost = tr.effects.some((effect) => effect.is(setEndings)) || of(tr.startState).some(({ text }) => text === '\r');
 	tr.changes.iterChangedRanges((from, to) => { lost ||= tr.startState.doc.lineAt(from).to < to; });
 	return lost ? [setEndings.of(of(tr.startState))] : [];
 });
