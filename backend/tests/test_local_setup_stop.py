@@ -314,13 +314,45 @@ def test_a_file_that_begins_after_the_delete_goes_too(monkeypatch, models):
 
     def late():
         seen.append(folder.exists())
-        _write(folder, SHARDS[1])
+        _writing(folder).close()
+        (folder / "assets").mkdir()  # made for a file in a subfolder before that file is written
 
     monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
     _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]),
           on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, late))
     assert seen == [False]
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("names", [(*SHARDS, "notes.txt"), ("assets/voice.bin",)], ids=["a whole copy", "in a subfolder"])
+@pytest.mark.parametrize("writing", [False, True], ids=["nobody writing", "their next file being written"])
+def test_files_put_there_once_the_folder_is_gone_are_kept(monkeypatch, models, names, writing):
+    """oMLX doesn't list a copy made by hand or by another program, so only the files themselves show it."""
+    folder = models / MODEL.repository
+    remove, held = local_setup_stop.shutil.rmtree, []
+
+    def removed_then_filled(gone):
+        remove(gone)
+        for name in names:
+            _write((folder / name).parent, Path(name).name)
+        held.append(_writing(folder))
+        if not writing:
+            held[-1].close()
+
+    monkeypatch.setattr(local_setup_stop.shutil, "rmtree", removed_then_filled)
+    _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]))
+    held[-1].close()
+    assert len(held) == 1
+    assert all((folder / name).exists() for name in names)
+    assert (folder / ".cache/huggingface/download/part.incomplete").exists()
+
+
+def test_files_put_there_after_a_stop_that_found_no_folder_are_kept(monkeypatch, models):
+    folder = models / MODEL.repository
+    monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
+    _stop(monkeypatch, delete_files=True,
+          on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, lambda: _write(folder, *SHARDS)))
+    assert all((folder / name).exists() for name in SHARDS)
 
 
 @pytest.mark.parametrize("asked_for", [MODEL.repository, MODEL.repository.lower()], ids=["same name", "other letter case"])
@@ -332,12 +364,12 @@ def test_a_newer_download_of_the_model_by_someone_else_is_left_alone(monkeypatch
     def begin():
         assert not folder.exists()
         theirs.append({"task_id": "task-2", "repo_id": asked_for, "status": "downloading"})
-        _write(folder, SHARDS[1])
+        _partial(folder)  # between two tries of its first file: no lock, and no whole file yet
 
     monkeypatch.setattr(local_setup_stop, "LATE_FILE_SECONDS", 0.3)
     _stop(monkeypatch, delete_files=True, on_start=lambda: _write(folder, SHARDS[0]), others=theirs,
           on_cancel=lambda: asyncio.get_running_loop().call_later(0.15, begin))
-    assert (folder / SHARDS[1]).exists()
+    assert (folder / ".cache/huggingface/download/part.incomplete").exists()
 
 
 @pytest.mark.parametrize("failure", [503, ConnectionError("refused")], ids=["an error status", "no answer"])

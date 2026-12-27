@@ -4,11 +4,13 @@ oMLX's cancel removes only the partial files and answers before its writer has s
 Setup tells the person everything downloaded is deleted, so CORSIA removes the folder
 this download wrote, once nothing is writing there. A folder that already held a file is
 kept whole: nothing on the disk says who wrote which file, CORSIA's earlier tries included.
+So is one that others put files in once it had been deleted.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import fcntl
 import logging
@@ -84,30 +86,38 @@ def _being_written(folder: Path) -> bool:
     return False
 
 
-def _still_there(folder: Path) -> bool:
-    """Whether ``folder`` was there to delete. It is removed unless a download is writing in it."""
+def _holds_files(folder: Path) -> bool:
+    """Whether any file is outside ``.cache``, the one place a late file of a cancelled download leaves its marks."""
+    return any(path.is_symlink() or not path.is_dir()
+               for path in folder.rglob("*") if path.relative_to(folder).parts[0] != ".cache")
+
+
+def _remove(folder: Path) -> bool:
+    """Remove ``folder`` unless a download is writing in it. Returns whether all of it went."""
     if _linked(folder):
         raise OSError("the folder is now a link")
-    if not folder.exists():
-        return False
     if _being_written(folder):
-        return True
+        return False
     try:
         shutil.rmtree(folder)
-        folder.parent.rmdir()
     except FileNotFoundError:
-        pass  # a file went while a writer was ending
+        return False  # a file went while a writer was ending
     except OSError as error:
-        if error.errno != errno.ENOTEMPTY:  # a writer added a file meanwhile, or the owner's folder holds another model
+        if error.errno != errno.ENOTEMPTY:  # a writer added a file meanwhile
             raise
+        return False
+    with contextlib.suppress(OSError):  # the owner's folder holds another model
+        folder.parent.rmdir()
     return True
 
 
 async def _delete(folder: Path, server_id: str, repository: str) -> None:
     """Remove the folder at once, then again if a file that was about to begin at the stop brings it back.
 
-    Only at a look where oMLX says nobody else is downloading the model.
+    Only at a look where oMLX says nobody else is downloading the model. oMLX knows only its own downloads, so once
+    the folder has been gone, any whole file in it may be someone else's: then everything there stays.
     """
+    gone = False  # whether it has been gone at any time since the stop
     last_there = time.monotonic()
     try:
         while time.monotonic() - last_there < LATE_FILE_SECONDS:
@@ -115,8 +125,15 @@ async def _delete(folder: Path, server_id: str, repository: str) -> None:
             if wanted or folder not in _deletes:
                 log.info("left %s to a newer download", folder)
                 return
-            if wanted is False and await asyncio.to_thread(_still_there, folder):
-                last_there = time.monotonic()
+            if wanted is False:
+                if not await asyncio.to_thread(os.path.lexists, folder):
+                    gone = True
+                elif gone and await asyncio.to_thread(_holds_files, folder):
+                    log.info("kept %s: files were put there after it was deleted", folder)
+                    return
+                else:
+                    gone = await asyncio.to_thread(_remove, folder) or gone
+                    last_there = time.monotonic()
             await asyncio.sleep(local_setup_download.DOWNLOAD_POLL_SECONDS)
         if wanted is None:
             log.warning("oMLX didn't say what it is downloading, so nothing more is deleted from %s reference=%s",
