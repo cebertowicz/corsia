@@ -127,9 +127,9 @@ async def password_probe(thread_id: str, connection_token: str,
     return await browser_cdp.page_password_probe(endpoint, known)
 
 
-async def page_target(thread_id: str, connection_token: str) -> str:
-    """The page target password_probe asks."""
-    return await _page_endpoint(thread_id, connection_token, browser_control.PAGE_CHECK_FAILED)
+def page_target(thread_id: str, connection_token: str) -> str | None:
+    """The page target this pane shows and sends input to, None until it has found it."""
+    return _page_endpoints.get((thread_id, connection_token))
 
 
 async def text_fields(thread_id: str, connection_token: str, width: float, height: float,

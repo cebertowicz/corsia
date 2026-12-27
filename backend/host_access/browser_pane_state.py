@@ -23,7 +23,7 @@ class PageProbe:
     probe: Probe
     session: Callable[[], str | None] | None = None
     observer: Observer | None = None
-    page: Callable[[], Awaitable[str]] | None = None  # The page target a pane's probe asks.
+    page: Callable[[], str | None] | None = None  # The page target a pane's probe asks, None until it has one.
 
 _panes: dict[str, set[str]] = {}
 _capture_sizes: dict[str, tuple[int, int, bool]] = {}
@@ -41,7 +41,7 @@ _METRICS_COMMANDS = {("screenshot",), ("set", "viewport"), ("set", "device")}
 def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict], None] | None,
                    probe: Probe | None, *, on_probe: Callable[[str], None],
                    session: Callable[[], str | None] | None = None, observer: Observer | None = None,
-                   page: Callable[[], Awaitable[str]] | None = None) -> None:
+                   page: Callable[[], str | None] | None = None) -> None:
     """Record a shared pane, its relay callback and its page probe without granting exclusive page control.
 
     ``on_probe`` runs once the thread's page can be probed from this pane.

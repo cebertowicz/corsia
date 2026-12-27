@@ -127,7 +127,7 @@ _guarded_visits: dict[str, dict[str, PasswordReadGuard]] = {}
 def pane_connected(thread_id: str, connection_token: str, report: Callable[[dict], None] | None = None,
                    probe: browser_pane_state.Probe | None = None, *,
                    session: Callable[[], str | None] | None = None,
-                   page: Callable[[], Awaitable[str]] | None = None) -> None:
+                   page: Callable[[], str | None] | None = None) -> None:
     """Record a shared pane and notify the step owner when it can probe."""
     async def guarded_probe(_known: browser_pane_state.KnownNodes) -> PasswordProbe:
         assert probe is not None
@@ -177,20 +177,22 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
     A command passes a visible password field only once the person marked it done (R14), or as browser_open's own
     move to another address (R9, browser_own_open, given navigation_url); every other path refuses. Once a password
     step ended on the visit (finished_visit), or any check saw a shown password field there (browser_shown_password),
-    only _filled_field_allows commands run until it ends, field or not.
+    only _filled_field_allows commands run until it ends, field or not. A command that had to wait for such a check
+    checks the page again, once: the page may have changed meanwhile.
     """
-    result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
-                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url,
-                                        login_ready=login_ready)
-    browser_saved_fills.drop_other_visit(thread_id, result.visit)
-    if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
-        await _refuse_password_read(guarded, args, resolve)
-    saved = _saved_fill_document(thread_id, session, result.visit)
-    filled = saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
-    if not filled:
-        if args[0] != "close":  # Teardown never waits for a page.
-            await browser_shown_password.answered(thread_id, result.target)
-        filled = browser_shown_password.noted(thread_id, result.visit)
+    for again in (False, True):
+        result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
+                                            lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url,
+                                            login_ready=login_ready)
+        browser_saved_fills.drop_other_visit(thread_id, result.visit)
+        if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
+            await _refuse_password_read(guarded, args, resolve)
+        saved = _saved_fill_document(thread_id, session, result.visit)
+        filled = saved or bool(result.visible_nodes) or browser_step_lifecycle.finished_visit(thread_id, result.visit)
+        # Teardown never waits for a page.
+        if again or filled or args[0] == "close" or not await browser_shown_password.answered(thread_id, result.target):
+            break
+    filled = filled or browser_shown_password.noted(thread_id, result.visit)
     if filled and not _filled_field_allows(args):
         raise BrowserSessionError(SAVED_FILL_REFUSED if saved else FILLED_FIELD_REFUSED)
     return PageAccess(note, filled, saved)

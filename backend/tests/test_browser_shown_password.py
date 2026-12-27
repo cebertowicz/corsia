@@ -38,7 +38,7 @@ def clean_state(monkeypatch):
     registries = (lifecycle._steps, lifecycle._answers, lifecycle._sessions, lifecycle._probe_locks,
                   browser_control._guarded_visits, browser_saved_fills._saved_fills, browser_saved_fills._tried_fills,
                   browser_pane_state._panes, browser_pane_state._pane_probes, browser_pane_state._pane_reports,
-                  shown._visits, shown._checks, shown._typed, shown._looks)
+                  shown._visits, shown._checks)
     for registry in registries:
         registry.clear()
     yield
@@ -84,8 +84,8 @@ async def _assert_held(page, thread=THREAD, **kwargs) -> None:
 
 
 async def _checked(thread=THREAD) -> None:
-    while (check := shown._checks.get(thread)) is not None:
-        await asyncio.wait_for(asyncio.wait({check}), 1)
+    while (checks := shown._checks.get(thread)) is not None:
+        await asyncio.wait_for(asyncio.wait({check.task for check in checks.values() if check.task}), 1)
 
 
 # A command's own check
@@ -268,15 +268,12 @@ async def test_the_first_key_is_checked_at_once_and_the_rest_at_the_re_probes_pa
 async def test_a_noted_visit_gets_no_more_checks_and_the_next_visit_does(rows, monkeypatch):
     page = SwapPage()
 
-    async def target():
-        return PAGE
-
     async def visit(asked):
         assert asked == PAGE
         return page.now.visit
 
     monkeypatch.setattr(shown, "_visit", visit)
-    browser_control.pane_connected(THREAD, "pane", None, page.pane_probe, page=target)
+    browser_control.pane_connected(THREAD, "pane", None, page.pane_probe, page=lambda: PAGE)
     page.show("visit-one", FIELD)
     for _ in range(3):
         browser_control.person_input(THREAD, typed=True)
@@ -325,10 +322,7 @@ async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends):
             raise RuntimeError("gone")
         return found
 
-    async def target():
-        return PAGE
-
-    browser_control.pane_connected(THREAD, "pane", None, slow, page=target)
+    browser_control.pane_connected(THREAD, "pane", None, slow, page=lambda: PAGE)
     page.show("visit-one", FIELD)
     browser_control.person_input(THREAD, typed=True)
     await asyncio.wait_for(seen.wait(), 1)
@@ -346,7 +340,7 @@ async def test_a_command_waits_for_the_look_under_way_on_its_tab(rows, ends):
     else:
         assert not (await asyncio.wait_for(command, 1)).filled_field_visit
     await _checked()
-    assert shown._looks == {}
+    assert shown._checks == {}
 
 
 @pytest.mark.asyncio
@@ -358,15 +352,106 @@ async def test_a_look_at_another_tab_or_a_close_holds_no_command(rows, asked, co
         seen.set()
         await asyncio.Event().wait()
 
-    async def target():
-        return asked
-
-    browser_control.pane_connected(THREAD, "pane", None, stuck, page=target)
+    browser_control.pane_connected(THREAD, "pane", None, stuck, page=lambda: asked)
     browser_control.person_input(THREAD, typed=True)
     await asyncio.wait_for(seen.wait(), 1)
     access = await asyncio.wait_for(browser_control.check_page_access(THREAD, page.agent_probe, (command,)), 1)
     assert not access.filled_field_visit
     shown.forget(THREAD)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("args", "refused"), [
+    (("screenshot",), browser_control.PASSWORD_PAGE), (("tab",), browser_control.PASSWORD_PAGE_NO_STEP)], ids=["screenshot", "tab-list"])
+async def test_a_command_that_waited_checks_the_page_again(rows, args, refused):
+    """The field appeared while the command waited, for a look that had begun before it."""
+    page, seen, release = SwapPage(), asyncio.Event(), asyncio.Event()
+
+    async def slow(_known):
+        found = page.now
+        seen.set()
+        await release.wait()
+        return found
+
+    browser_control.pane_connected(THREAD, "pane", None, slow, page=lambda: PAGE)
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.wait_for(seen.wait(), 1)
+    command = asyncio.create_task(_refused(page, *args))
+    await asyncio.wait({command}, timeout=0.05)
+    assert not command.done()
+    page.show(page.now.visit, FIELD)
+    release.set()
+    assert (await asyncio.wait_for(command, 1)).startswith(refused)
+    await _checked()
+
+
+@pytest.mark.asyncio
+async def test_a_command_checks_the_page_once_with_no_look_and_waits_for_only_one(rows):
+    page, looks = SwapPage(), []
+
+    async def slow(_known):
+        looks.append(asyncio.Event())
+        await looks[-1].wait()
+        return page.now
+
+    browser_control.pane_connected(THREAD, "pane", None, slow, page=lambda: PAGE)
+    checks = []
+
+    async def probe(known):
+        checks.append(len(looks))
+        if len(checks) == 3:  # The second check of the command that waited: another look is under way by now.
+            browser_control.person_input(THREAD, typed=True)
+            await asyncio.sleep(0.05)
+        return await page.agent_probe(known)
+
+    await browser_control.check_page_access(THREAD, probe, ("screenshot",))
+    assert checks == [0]
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0)
+    command = asyncio.create_task(browser_control.check_page_access(THREAD, probe, ("screenshot",)))
+    await asyncio.sleep(0.05)
+    looks[0].set()
+    assert not (await asyncio.wait_for(command, 1)).filled_field_visit
+    assert checks == [0, 1, 1] and len(looks) == 2
+    shown.forget(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_tab_that_never_answers_stops_no_look_at_another(rows):
+    other, page, now, asked = "ws://another-tab.test", SwapPage(), [PAGE], []
+
+    async def probe(_known):
+        asked.append(now[0])
+        if now[0] == PAGE:
+            await asyncio.Event().wait()
+        return page.now
+
+    browser_control.pane_connected(THREAD, "pane", None, probe, page=lambda: now[0])
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0.05)
+    now[0] = other
+    page.show("visit-two", FIELD, target=other)
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0.05)
+    assert asked == [PAGE, other] and shown.noted(THREAD, "visit-two")
+    page.show("visit-two", target=other)
+    await asyncio.wait_for(_assert_held(page), 1)
+    assert set(shown._checks[THREAD]) == {PAGE}  # its look is still out, and is the only one
+    shown.forget(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_look_asks_no_tab_but_the_one_typed_in(rows):
+    """The person typed again during the rest, then went to another tab: that one is looked at when they type there."""
+    page, now = SwapPage(), [PAGE]
+    browser_control.pane_connected(THREAD, "pane", None, page.pane_probe, page=lambda: now[0])
+    browser_control.person_input(THREAD, typed=True)
+    await asyncio.sleep(0)
+    assert page.pane_probes == 1
+    browser_control.person_input(THREAD, typed=True)
+    now[0] = "ws://another-tab.test"
+    await _checked()
+    assert page.pane_probes == 1
 
 
 @pytest.mark.asyncio
@@ -450,14 +535,14 @@ async def test_closing_the_browser_drops_the_notes_and_stops_a_check(rows, close
     shown.note(THREAD, page.now)
     browser_control.person_input(THREAD, typed=True)
     await asyncio.wait_for(started.wait(), 1)
-    check = shown._checks[THREAD]
+    [check] = [each.task for each in shown._checks[THREAD].values()]
     if close == "the close hook":
         await lifecycle.step_event(THREAD, lifecycle.Event("session_ended", session="session-one"))
     else:
         lifecycle.discard_session(THREAD)
     await asyncio.wait({check}, timeout=1)
     assert check.cancelled()
-    assert shown._visits == {} and shown._checks == {} and shown._typed == set() and shown._looks == {}
+    assert shown._visits == {} and shown._checks == {}
 
 
 # The two ways the person's typing reaches the page
