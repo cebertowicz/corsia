@@ -611,3 +611,122 @@ async def test_closing_an_outer_run_tells_only_the_closes(isolated_db, tmp_path,
     assert not isinstance(closed, str), closed
 
     assert _told(run, other) == sorted([(nested, "closed"), (outer, "closed")])
+
+
+async def _completed_and_told(tmp_path, monkeypatch, start):
+    run, phase, steps, other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    if start:
+        await _start(run, phase)
+    for step in steps:
+        await _done(run, step)
+    assert _outcomes(run, other) == ["done"]
+    return run, phase, other, task
+
+
+@pytest.mark.parametrize(("by", "start"), [
+    ("agent", False), ("agent", True), ("person", False), ("person", True), ("closed", True), ("gone", True),
+])
+async def test_closing_a_completed_run_is_no_news_to_its_dependent(isolated_db, tmp_path, monkeypatch, by, start):
+    """It was done, and told so; "closed before it was done" would be untrue."""
+    run, phase, other, task = await _completed_and_told(tmp_path, monkeypatch, start)
+
+    if by == "agent":
+        closed = await run.update("close_node", _args(run, phase, reason="Tidying up"))
+        assert not isinstance(closed, str), closed
+    elif by == "person":
+        _as_person(run, "close_node", phase, reason="Tidying up")
+    else:
+        _end_workers_open_work(run, by)
+
+    assert run.rows("SELECT state FROM plan_nodes WHERE id=?", phase)[0]["state"] == "closed"
+    assert _outcomes(run, other) == ["done"]
+    assert _causes(task) == ([], {})
+
+
+@pytest.mark.parametrize("start", [False, True])
+async def test_closing_a_completed_run_whose_end_was_never_told_says_it_is_done(
+    isolated_db, tmp_path, monkeypatch, start,
+):
+    """A run that ended before its end was announced: the close is the first the dependent hears."""
+    run, phase, steps, other, _task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    if start:
+        await _start(run, phase)
+    with monkeypatch.context() as before:
+        before.setattr(cross_plan, "prerequisite_settled", lambda *args, **kwargs: None)
+        for step in steps:
+            await _done(run, step)
+    assert _wakes(run, other) == []
+
+    closed = await run.update("close_node", _args(run, phase, reason="Tidying up"))
+    assert not isinstance(closed, str), closed
+
+    assert _outcomes(run, other) == ["done"]
+
+
+async def test_a_person_closing_a_completed_run_does_not_tell_its_own_plan_it_was_not_done(
+    isolated_db, tmp_path, monkeypatch,
+):
+    run, phase, draft, review, task = await _waiting_on_a_run(tmp_path, monkeypatch)
+    await _done(run, draft)
+    await _done(run, review)
+
+    _as_person(run, "close_node", phase, reason="Tidying up")
+
+    assert [wake for wake in _wakes(run, run.thread_id) if wake.endswith(":closed")] == []
+    assert _causes(task) == ([], {})
+
+
+async def test_accepting_a_worker_whose_last_step_ends_its_started_run_tells_one_outcome(
+    isolated_db, tmp_path, monkeypatch,
+):
+    """The acceptance takes the returned step, which ends the run, and then closes the run's own row."""
+    import uuid
+
+    from plans import delegation_harvest, mutations, review_verification, service
+    from plans.boundary import PlanActor, mutate
+    from tests.event_routing_helpers import mk_thread
+    from tests.plan_execution_helpers import finish_turn
+    from tests.plan_review_helpers import submit_review_evidence
+
+    run, phase, (draft, review), other, task = await _waited_on_from_another_plan(tmp_path, monkeypatch, STEPS)
+    await _start(run, phase)
+    await _done(run, draft)
+    await _start(run, review)
+    returned = await run.update("request_review", _args(run, review, evidence="Reviewed"))
+    assert not isinstance(returned, str), returned
+    parent = mk_thread("run-end-worker-parent")
+    # An idle worker is what lets the acceptance end the rest of its work.
+    monkeypatch.setattr(review_verification, "_worker_is_working", lambda *args: False)
+    db = get_db()
+    try:
+        finish_turn(db, run.identity.turn_id)
+        plan = service.ensure_plan("thread", parent, db=db)
+        delegated = service.add_node(
+            plan.id, kind="task", title="Ship the notes", acceptance_criteria="Shipped", spawn_kind="claude-code",
+            provenance="test.run_end", db=db,
+        ).id
+        service.transition_node(delegated, "active", db=db)
+        db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent, run.thread_id))
+        db.execute("UPDATE plans SET parent_plan_id=? WHERE id=?", (plan.id, run.plan_id))
+        mutations.attach_spawned_thread(delegated, run.thread_id, db=db)
+        submit_review_evidence(delegated, db=db, actor_id=parent)
+        assert delegation_harvest.record_round_return(
+            db, node=service._node_row(db, delegated), child_plan_id=run.plan_id, parent_plan_id=plan.id,
+            worker_thread_id=run.thread_id, turn_id=run.identity.turn_id,
+        )
+        db.commit()
+        user = db.execute("SELECT user_id FROM threads WHERE id=?", (parent,)).fetchone()["user_id"]
+        mutate(
+            plan.id, "accept",
+            {"node_id": delegated, "verification_result": "passed",
+             "expected_revision": service._node_row(db, delegated)["revision"]},
+            actor=PlanActor(parent, user, None), provenance="test.run_end", mutation_id=uuid.uuid4().hex, db=db,
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    states = {row["id"]: row["state"] for row in run.rows("SELECT id,state FROM plan_nodes WHERE plan_id=?", run.plan_id)}
+    assert (states[review], states[phase]) == ("accepted", "closed")
+    assert _outcomes(run, other) == ["done"]
+    assert _causes(task) == ([], {})

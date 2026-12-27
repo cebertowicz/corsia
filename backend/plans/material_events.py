@@ -130,6 +130,20 @@ def telling_run_ends_last(connection, *, actor_id: str | None, provenance: str) 
     _tell_ended(connection, ended, actor_id=actor_id, provenance=provenance)
 
 
+def completed_before(connection, node_id: str) -> bool:
+    """Whether ``node_id`` is a workflow run that completed before the writes now settling it.
+
+    Closing such a run is no news of its own: what waits on it was freed when it completed. An end
+    recorded inside the open ``telling_run_ends_last`` block is the close's own doing and doesn't count.
+    """
+    from plans import run_end
+
+    prior = (_ENDED.get() or {}).get(node_id)
+    if prior is not None:
+        return prior in service._ACCEPTED_STATES
+    return run_end.records(connection, [node_id]).get(node_id, {}).get("outcome") == "completed"
+
+
 def _tell_ended(connection, states: dict[str, str], *, actor_id: str | None, provenance: str) -> None:
     """Tell what waits on each run in ``states`` that ended since. One settled itself told its own outcome."""
     from plans.cross_plan import prerequisite_settled
