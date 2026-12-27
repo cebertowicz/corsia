@@ -293,14 +293,21 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
 
     # Recovery has settled prior-boot Turns, so an open C1 claim is now interrupted work.
     request_drain()
+    # Recovery starts these, or holds them for a usage limit an ordinary start would not see.
     claimed_threads = {admission.thread_id for admission in recovered.batches}
-    claimed_threads.update(item.thread_id for item in recovered.settlements)
+    claimed_threads.update(
+        item.thread_id for item in recovered.settlements
+        if item.successor is not None or item.switch_request is not None
+    )
+    ended_threads = {item.thread_id for item in recovered.settlements}
     ended = dict(recovered.ended_turns)  # idx_active_turns_one_active: one per thread
     async def drive_then_wake(thread_id, action):
         # A wake materialized after recovery was absent from the claimed batch.
         # Drive the existing admission first, then deliver the remaining FIFO head.
         await action()
-        if thread_id in recovered.recovered_wake_threads:
+        if thread_id in recovered.recovered_wake_threads or (
+            thread_id in wake_threads and thread_id not in claimed_threads
+        ):
             await drive_thread(thread_id)
 
     # Each action is a zero-argument callable, not a coroutine built here: the gather's
@@ -315,7 +322,7 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
         *((f"Turn admission for {item.thread_id}", partial(drive_turn_admission, item))
           for item in recovered.batches),
         *((f"wake for {thread_id}", partial(drive_thread, thread_id))
-          for thread_id in wake_threads if thread_id not in claimed_threads),
+          for thread_id in wake_threads if thread_id not in claimed_threads | ended_threads),
         ("held webhooks", _replay_held_webhooks),
         ("pending usage receipts", finish_pending_turn_usage),
     ]

@@ -17,7 +17,7 @@ import asyncio
 
 from core.stop_causes import PlanLimitStop
 from infra.app_loop import shutting_down
-from infra.database import get_db
+from infra.database import get_db, write_transaction
 from infra.provider_write_evidence import ProviderWriteEvidence
 from infra.thread_driver_types import TerminalResult, TerminalSettlement
 
@@ -48,6 +48,20 @@ def holds_new_turns(*, db=None) -> bool:
     from automation.self_restart import restart_holds_new_work
 
     return shutting_down() or restart_holds_new_work(db=db)
+
+
+def claim_idle_turn(thread_id: str, *, held=None, **claim):
+    """``start_idle_turn`` for work that must wait for a restart; ``held`` is the answer while it does.
+
+    The hold is read inside the claim's own write, so a restart cannot begin between the two.
+    Startup recovery calls ``start_idle_turn`` itself: it claims while the restart still holds new work.
+    """
+    from infra.thread_inputs import start_idle_turn
+
+    with write_transaction(None, scope="start_idle_turn") as connection:
+        if holds_new_turns(db=connection):
+            return held
+        return start_idle_turn(thread_id, db=connection, **claim)
 
 
 def left_for_next_startup(

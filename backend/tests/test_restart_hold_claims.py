@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
 from automation import self_restart
 
 
@@ -121,3 +128,99 @@ def test_abort_wakes_an_idle_thread_whose_input_waited_out_the_hold(isolated_db)
     )
 
     assert woken == (thread_id,)
+
+
+@pytest.fixture
+def launched(monkeypatch):
+    """Claims are real; only the call to the model is replaced."""
+    drive = AsyncMock(return_value=SimpleNamespace(started=True))
+    monkeypatch.setattr("infra.turn_admission_driver.drive_turn_admission", drive)
+    monkeypatch.setattr("infra.thread_execution.drive_turn_admission", drive)
+    return drive
+
+
+def _limited_idle_thread(db, thread_id: str) -> None:
+    """An idle thread with one queued input, held by a usage limit that has just reset."""
+    from connections.harness_usage import record_limited
+    from infra.input_admission import accept_thread_input
+    from vendor_account_fixtures import default_receipt
+
+    db.execute(
+        "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+        "VALUES (?,'user-1','claude-code/sonnet','t0','t0')",
+        (thread_id,),
+    )
+    db.commit()
+    accept_thread_input(
+        thread_id, role="user", content="work", intent="apply_now",
+        message_id="held-input", created_at="2026-01-01T00:00:00+00:00", db=db,
+    )
+    record_limited(
+        provider="claude-code", reason="weekly", scope_model="sonnet", source="test", db=db,
+        resets_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        receipt=default_receipt("claude-code", db=db),
+    )
+    db.commit()
+
+
+async def _idle_start() -> None:
+    from infra.thread_execution import drive_idle_thread
+
+    await drive_idle_thread("idle-thread")
+
+
+async def _limit_release() -> None:
+    from infra.connection_limit_drive import drive_limit_releases
+
+    await drive_limit_releases(datetime.now(timezone.utc))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_idle_start, _limit_release])
+async def test_an_idle_start_waits_out_the_hold_and_runs_after_it(
+    isolated_db, signed_in_defaults, launched, start,
+) -> None:
+    """Neither an idle start nor a reset limit's probe claims mid-drain, and neither is used up by it."""
+    from automation.restart import _release_restart_control
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _limited_idle_thread(db, "idle-thread")
+        operation_id = self_restart.try_acquire(None, None, None, None, "test update", db=db)
+        assert operation_id is not None
+        assert self_restart.transition_operation(
+            operation_id, expected="holding", target="steering", db=db,
+        )
+        db.commit()
+
+        await start()
+
+        assert _queued_state(db) == ("queued", None)
+        launched.assert_not_awaited()
+        woken = _release_restart_control(operation_id, "restart cancelled", True, None, None)
+        assert woken == ("idle-thread",)
+
+        await start()
+
+        running = db.execute("SELECT thread_id FROM active_turns WHERE status='running'").fetchall()
+        assert [row["thread_id"] for row in running] == ["idle-thread"]
+        launched.assert_awaited_once()
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_usage_limit_probe_claims_nothing_once_the_stop_has_begun(
+    isolated_db, signed_in_defaults, launched, monkeypatch,
+) -> None:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        _limited_idle_thread(db, "idle-thread")
+        monkeypatch.setattr("infra.app_loop._ENDING", asyncio.get_running_loop())
+        await _limit_release()
+        assert _queued_state(db) == ("queued", None)
+    finally:
+        db.close()

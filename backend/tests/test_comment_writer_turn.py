@@ -267,6 +267,52 @@ async def test_a_saved_write_survives_a_restart_and_is_woken_after_it(
 
 
 @pytest.mark.asyncio
+async def test_a_saved_write_starts_an_agent_whose_recovery_turn_a_second_crash_ended(
+    integration_client, doc, _registrable_roots, monkeypatch,
+):
+    """Recovery gives that Turn no second notice, so the comment wake is all that can start the agent."""
+    from automation import restart_startup
+    from doceditor import writer_turns
+    from infra import thread_execution
+    from infra.database import get_db, write_transaction
+    from loguru import logger
+
+    started: list[str] = []
+
+    async def drive_thread(thread_id):
+        started.append(thread_id)
+
+    async def no_webhooks():
+        return None
+
+    monkeypatch.setattr(thread_execution, "drive_thread", drive_thread)
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_webhooks)
+    _a, root = _comment_by_thread_a(integration_client, doc)
+    b = _mk_thread(integration_client, _OWNER, title="Agent B")
+    await _frame(object(), root, True)
+    _post(integration_client, _OWNER, parent_id=root, body="B survives", as_session_id=b)
+    db = get_db()
+    try:
+        with write_transaction(db, scope="test_recovery_turn") as connection:
+            connection.execute(
+                """INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch)
+                   VALUES (?,?,0,'native/test','running','t0','boot-before')""", (f"old-{b}", b))
+            connection.execute(
+                """INSERT INTO messages (id,thread_id,role,content,created_at,active_turn_id,metadata)
+                   VALUES (?,?,'system','recover','t0',?,?)""",
+                (f"in-{b}", b, f"old-{b}", json.dumps({"kind": "restart_recovery"})))
+    finally:
+        db.close()
+    writer_turns.reset()  # a restart forgets every turn
+
+    recovered, wakes, _ = await restart_startup.reconcile_startup_continuity(logger)
+    assert (b, f"old-{b}") in recovered.ended_turns and b not in recovered.recovered_wake_threads
+    await restart_startup.drive_startup_continuity(recovered, wakes, logger)
+
+    assert _line(root)[0]["state"] == "woken" and started.count(b) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_agree_lands_at_once_while_a_person_holds_the_thread(
     integration_client, doc, _registrable_roots, driven,
 ):

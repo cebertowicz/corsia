@@ -91,6 +91,45 @@ async def test_startup_broadcasts_committed_admission_failures(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_did, starts", [
+    ("only ended its Turn", 1),
+    ("claimed a successor", 0),
+    ("holds it for a usage limit", 0),
+    ("is changing its model", 0),
+])
+async def test_a_wake_saved_after_recovery_starts_an_agent_recovery_did_not(monkeypatch, recovery_did, starts):
+    """Ending an agent's old Turn does not start it, so a wake saved since then still has to."""
+    from automation import restart_startup
+    from infra import thread_execution, turn_admission_driver
+    from infra.thread_driver_types import TerminalResult, TerminalSettlement
+    from infra.thread_input_types import HeldAdmission
+
+    order: list[str] = []
+
+    async def record(name):
+        order.append(name)
+
+    monkeypatch.setattr(thread_execution, "drive_thread", record)
+    monkeypatch.setattr(thread_execution, "drive_terminal_settlement", lambda _item: record("settlement"))
+    monkeypatch.setattr(turn_admission_driver, "drive_turn_admission", lambda _item: record("admission"))
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", lambda: record("webhooks"))
+    held = HeldAdmission("claude-code", None, None, "agent", "claude-code/sonnet")
+    recovery = StartupRecovery(
+        settlements=(TerminalSettlement(
+            TerminalResult.APPLIED, "agent",
+            successor=object() if recovery_did == "claimed a successor" else None,
+            switch_request=object() if recovery_did == "is changing its model" else None,
+        ),),
+        batches=(held,) if recovery_did == "holds it for a usage limit" else (),
+    )
+
+    await restart_startup.drive_startup_continuity(recovery, ("agent",), logger)
+
+    assert order.count("agent") == starts
+    assert not starts or order.index("settlement") < order.index("agent")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [False, True])
 async def test_stalled_or_failed_recovery_does_not_block_sibling(monkeypatch, failure):
     """Restored work, including legacy waits, progresses despite the first provider."""
