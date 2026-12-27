@@ -145,6 +145,7 @@ async def test_protection_overrides_are_refused_before_spawn(tmp_path, monkeypat
     from host_access.browser_identity import BrowserIdentityError
     monkeypatch.setenv('AGENT_BROWSER_ARGS', '--no-sandbox\n' + override)
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     spawn = AsyncMock()
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
     # Public admission rejects it even before pinning the binaries or creating a session.
@@ -248,6 +249,7 @@ async def test_stream_mismatch_closes_daemon_and_chrome_before_reuse(synthetic_b
 
 async def test_cancellation_during_spawn_reaps_the_eventual_owned_child(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     actual_spawn = asyncio.create_subprocess_exec
     created, release = asyncio.Event(), asyncio.Event()
     children = []
@@ -287,6 +289,7 @@ def test_a_foreign_listener_is_not_accepted(monkeypatch):
 
 async def test_failed_chrome_start_releases_ports_and_temporary_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(browser_launch, 'profile_root', lambda: tmp_path)
+    monkeypatch.setattr(browser_ports, 'RESERVED_PORTS', _free_port_pair())
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', AsyncMock(side_effect=OSError('fixture spawn failure')))
     before = set(tmp_path.iterdir())
     with pytest.raises(OSError, match='fixture spawn failure'):
@@ -306,13 +309,11 @@ RECORDED_SESSION = 'session123456'
 
 def _free_port_pair():
     """Two loopback ports this sandbox will let the test hold, standing in for the inventory."""
-    ports = []
-    for _ in range(2):
-        probe = socket.socket()
-        probe.bind(('127.0.0.1', 0))
-        ports.append(probe.getsockname()[1])
-        probe.close()
-    return tuple(ports)
+    # Both are held at once: a port let go before the second is asked for could be given out again.
+    with socket.socket() as first, socket.socket() as second:
+        for probe in (first, second):
+            probe.bind(('127.0.0.1', 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def _start_chrome_with(tmp_path, monkeypatch, code, listener):
@@ -410,7 +411,34 @@ def test_inaccessible_chrome_is_not_recorded(tmp_path, monkeypatch):
     assert not (tmp_path / 'test-session.chrome').exists()
 
 
-async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('code', 'status'), [
+    ('raise SystemExit(3)', 3),
+    ('import os, signal; os.kill(os.getpid(), signal.SIGKILL)', -9),
+], ids=['exits', 'killed'])
+async def test_a_chrome_that_ends_while_starting_leaves_its_exit_status_in_the_log(
+        tmp_path, monkeypatch, caplog, code, status):
+    def until_reaped(pid, _port):
+        for _ in range(500):  # a hang guard: the stand-in child ends by itself
+            if not psutil.pid_exists(pid):
+                break
+            time.sleep(0.01)
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', lambda *_: None)
+    start, children, _record = _start_chrome_with(tmp_path, monkeypatch, code, until_reaped)
+    try:
+        with pytest.raises(RuntimeError, match=browser_chrome.CHROME_EXITED):
+            await start
+    finally:
+        await _reap(children)
+    assert _exit_statuses(caplog) == [f'managed Chrome ended while starting (exit status {status})']
+
+
+def _exit_statuses(caplog):
+    return [item.getMessage() for item in caplog.records if item.name == browser_chrome.__name__]
+
+
+async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, monkeypatch, caplog):
     """A Chrome that exits at once (a locked profile, bad flags) keeps its known startup cause.
 
     Recording runs before the exit check, so the child can already be gone when its record is
@@ -443,4 +471,5 @@ async def test_a_chrome_gone_before_its_record_reports_that_it_exited(tmp_path, 
         await _reap(children)
     assert str(failure.value) == browser_chrome.CHROME_EXITED
     assert startup_message(failure.value) == browser_chrome.CHROME_EXITED
+    assert _exit_statuses(caplog) == ['managed Chrome ended while starting (exit status 3)']
     assert not record.exists()

@@ -7,9 +7,10 @@ import { join } from 'node:path';
  * Evidence frames for corsia#638 PR 2 (Connect to CORSIA on another computer, Settings › System › Devices).
  * Every frame is the real screen on `/_design/remote-connect`, reached by using it (click, type), with only the desktop
  * shell and the server answers faked. A frame passes only if its state-specific element is on screen; the run fails if
- * any two frames are pixel-identical. Output: REMOTE_FRAMES_OUT (default e2e-results/remote-connect-frames).
+ * any two frames are pixel-identical. Output: REMOTE_FRAMES_OUT (default test-results/remote-connect-frames,
+ * which Git ignores: a capture spec later in the same run needs a clean checkout).
  */
-const OUT = process.env.REMOTE_FRAMES_OUT ?? join(process.cwd(), 'e2e-results', 'remote-connect-frames');
+const OUT = process.env.REMOTE_FRAMES_OUT ?? join(process.cwd(), 'test-results', 'remote-connect-frames');
 
 type Size = 'w1440' | 'w393';
 type Frame = {

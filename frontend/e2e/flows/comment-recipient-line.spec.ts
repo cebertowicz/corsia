@@ -55,7 +55,7 @@ for (const view of [{ name: '1440', width: 1440, height: 900, phone: false }, { 
 				await setMockCorsiaAgentModel(request);
 				await setDebugVersionOverlay(request, false);
 				const owner = await createThread(request, 'Docs lane'); made.push(owner);
-				const reviewer = await createThread(request, 'Agent Substrate'); made.push(reviewer);
+				const reviewer = await createThread(request, 'Agent Schedules'); made.push(reviewer);
 				const viewer = await createThread(request, 'Rollout review'); made.push(viewer);
 				for (const [id, responsibility] of [[owner, 'Owns the rollout plan.'], [reviewer, 'Reviews the rollout plan.']]) {
 					const done = await request.patch(`/api/agents/${id}`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` }, data: { active: true, responsibility } });
@@ -74,7 +74,7 @@ for (const view of [{ name: '1440', width: 1440, height: 900, phone: false }, { 
 				const posted = await request.post(`/api/artifacts/${artifactId}/comments`, { params: auth, data: { delivery_policy: 'immediate', body: 'Should ring two wait for the checks?', anchor_text: WORD, from_off: from, to_off: from + WORD.length } });
 				expect(posted.ok(), await posted.text()).toBeTruthy();
 				const rootId = (await posted.json()).comment.id as string;
-				isolatedDb(['connection.execute("UPDATE doc_comments SET author_kind=\'agent\', author=?, author_thread_id=? WHERE id=?", ("Agent Substrate", sys.argv[2], sys.argv[3]))'], reviewer, rootId);
+				isolatedDb(['connection.execute("UPDATE doc_comments SET author_kind=\'agent\', author=?, author_thread_id=? WHERE id=?", ("Agent Schedules", sys.argv[2], sys.argv[3]))'], reviewer, rootId);
 
 				await page.setViewportSize({ width: view.width, height: view.height });
 				await installWorkspace(page, viewer, [{ artifactId, path: docPath, fileName: 'Rollout plan.md' }], 0, { visible: true, splitWidth: 700 });
@@ -88,7 +88,7 @@ for (const view of [{ name: '1440', width: 1440, height: 900, phone: false }, { 
 				const line = page.locator('.ct-compose .rl');
 				await expect(line).toBeVisible();
 				await expect(line).toContainText('Goes to');
-				await expect(line.locator('.rl-name')).toContainText(['Docs lane', 'Agent Substrate']);
+				await expect(line.locator('.rl-name')).toContainText(['Docs lane', 'Agent Schedules']);
 				const reply = page.getByPlaceholder('Reply…');
 				await reply.fill('Yes, ring two waits for ring one.');
 				await expect(line).toBeVisible();
@@ -165,7 +165,7 @@ test.describe('recipient line with three names 1440', () => {
 			await setMockCorsiaAgentModel(request);
 			await setDebugVersionOverlay(request, false);
 			const owner = await createThread(request, 'Docs lane'); made.push(owner);
-			const reviewer = await createThread(request, 'Agent Substrate'); made.push(reviewer);
+			const reviewer = await createThread(request, 'Agent Schedules'); made.push(reviewer);
 			const release = await createThread(request, 'Release lane'); made.push(release);
 			const viewer = await createThread(request, 'Rollout review'); made.push(viewer);
 			for (const [id, responsibility] of [[owner, 'Owns the rollout plan.'], [reviewer, 'Reviews the rollout plan.'], [release, 'Ships the rollout plan.']]) {
@@ -184,7 +184,7 @@ test.describe('recipient line with three names 1440', () => {
 			const posted = await request.post(`/api/artifacts/${artifactId}/comments`, { params: auth, data: { delivery_policy: 'immediate', body: 'Should ring two wait for the checks?', anchor_text: WORD, from_off: from, to_off: from + WORD.length } });
 			expect(posted.ok(), await posted.text()).toBeTruthy();
 			const rootId = (await posted.json()).comment.id as string;
-			asAgent(rootId, 'Agent Substrate', reviewer);
+			asAgent(rootId, 'Agent Schedules', reviewer);
 			const answered = await request.post(`/api/artifacts/${artifactId}/comments`, { params: auth, data: { delivery_policy: 'immediate', body: 'Ring three depends on Release lane.', parent_id: rootId } });
 			expect(answered.ok(), await answered.text()).toBeTruthy();
 			asAgent((await answered.json()).comment.id as string, 'Release lane', release);
@@ -199,10 +199,10 @@ test.describe('recipient line with three names 1440', () => {
 			await page.locator('.cm-comment-anchor').first().click();
 			await settled(page);
 			const line = page.locator('.ct-compose .rl');
-			await expect(line.locator('.rl-name')).toContainText(['Docs lane', 'Agent Substrate', 'Release lane']);
+			await expect(line.locator('.rl-name')).toContainText(['Docs lane', 'Agent Schedules', 'Release lane']);
 			// Each name is one box of one row of text, and the three do not all sit on one row, so the case really wraps.
 			const items = await line.locator('.rl-item').evaluateAll((els) => els.map((el) => ({ top: Math.round(el.getBoundingClientRect().top), height: el.getBoundingClientRect().height, row: parseFloat(getComputedStyle(el).lineHeight) || 0, text: el.textContent })));
-			expect(items.map((item) => item.text)).toEqual(['Docs lane,', 'Agent Substrate', 'Release lane']);
+			expect(items.map((item) => item.text)).toEqual(['Docs lane,', 'Agent Schedules', 'Release lane']);
 			for (const item of items) expect(item.height, `${item.text} stays on one row`).toBeLessThanOrEqual(item.row + 2);
 			expect(new Set(items.map((item) => item.top)).size, 'the three names take more than one row at this width').toBeGreaterThan(1);
 		} finally {

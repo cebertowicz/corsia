@@ -270,6 +270,7 @@ async def switch_model(
 ) -> ModelSwitchOutcome | SwitchRequest | object:
     """Freeze one FIFO cut, then resolve it now or at its next natural wake."""
     from infra.db_async import run_in_db
+    from infra.local_only import names_ready_models
     from infra.model_switches import request_switch
     from thread.model_runtime import broadcast_pending_switch, broadcast_switch_inputs
 
@@ -283,7 +284,7 @@ async def switch_model(
     choice = "target" if checkpoint_override == "target" else "current"
     try:
         request = await run_in_db(
-            request_switch,
+            names_ready_models(request_switch),
             thread_id,
             destination_model,
             operation_id=str(uuid.uuid4()),

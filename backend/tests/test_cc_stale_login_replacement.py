@@ -15,6 +15,7 @@ import pytest
 from connections.account_receipts import capture_receipt
 from connections.vendor_accounts import get_account, set_account_state
 from subagents import cc_feed_transition
+from subagents.cc_runtime_state import _LIVE
 from vendor_account_fixtures import signed_in_default
 
 from cc_runtime_fixtures import (  # noqa: F401
@@ -34,17 +35,26 @@ def _live(receipt, *, returncode=None):
         returncode=returncode, working_dir=None,
         vendor_account_bound=receipt is not None, vendor_account_receipt=receipt,
     )
-    return SimpleNamespace(
+    live = SimpleNamespace(
         session=session, resume_rejected=False, model="claude-code/sonnet",
         expected_reported_model=None, provider_context_untrusted=False,
     )
+    _LIVE.put("destination", live)
+    return live
 
 
 def _transition(db):
     return SimpleNamespace(
         thread_id="destination", db=db, refreshed=False,
         target=SimpleNamespace(transport_model="claude-code/sonnet", expected_reported_model=None),
+        held_lock=_LIVE.lock("destination"),
     )
+
+
+async def _reason(db, live):
+    transition = _transition(db)
+    async with transition.held_lock:
+        return await cc_feed_transition._replacement_reason(transition, live)
 
 
 @pytest.fixture
@@ -54,6 +64,7 @@ def signed_in(isolated_db):
     db = get_db()
     account = signed_in_default("claude-code", db=db)
     yield db, account, capture_receipt("claude-code", account_id=account["id"], db=db)
+    _LIVE.reset()
     db.close()
 
 
@@ -62,38 +73,43 @@ def _sign_in_again(db, account):
     set_account_state(current["id"], "signed_in", expected_revision=current["revision"], db=db)
 
 
-def test_process_on_a_replaced_login_needs_replacement(signed_in):
+@pytest.mark.asyncio
+async def test_process_on_a_replaced_login_needs_replacement(signed_in):
     db, account, receipt = signed_in
     _sign_in_again(db, account)
 
-    assert cc_feed_transition._replacement_reason(_transition(db), _live(receipt))[0] == "stale_login"
+    assert (await _reason(db, _live(receipt)))[0] == "stale_login"
 
 
-def test_process_on_a_signed_out_login_needs_replacement(signed_in):
+@pytest.mark.asyncio
+async def test_process_on_a_signed_out_login_needs_replacement(signed_in):
     db, account, receipt = signed_in
     current = get_account(account["id"], db=db)
     set_account_state(current["id"], "signed_out", expected_revision=current["revision"], db=db)
 
-    assert cc_feed_transition._replacement_reason(_transition(db), _live(receipt))[0] == "stale_login"
+    assert (await _reason(db, _live(receipt)))[0] == "stale_login"
 
 
-def test_process_on_the_current_login_is_kept(signed_in):
+@pytest.mark.asyncio
+async def test_process_on_the_current_login_is_kept(signed_in):
     db, _account, receipt = signed_in
 
-    assert cc_feed_transition._replacement_reason(_transition(db), _live(receipt)) == (None, None)
+    assert await _reason(db, _live(receipt)) == (None, None)
 
 
-def test_unbound_process_is_not_judged_by_login(signed_in):
+@pytest.mark.asyncio
+async def test_unbound_process_is_not_judged_by_login(signed_in):
     db, _account, _receipt = signed_in
 
-    assert cc_feed_transition._replacement_reason(_transition(db), _live(None)) == (None, None)
+    assert await _reason(db, _live(None)) == (None, None)
 
 
-def test_dead_process_keeps_its_dead_replacement(signed_in):
+@pytest.mark.asyncio
+async def test_dead_process_keeps_its_dead_replacement(signed_in):
     db, account, receipt = signed_in
     _sign_in_again(db, account)
 
-    assert cc_feed_transition._replacement_reason(_transition(db), _live(receipt, returncode=1))[0] == "dead"
+    assert (await _reason(db, _live(receipt, returncode=1)))[0] == "dead"
 
 
 @pytest.mark.asyncio
@@ -161,6 +177,7 @@ async def test_stale_login_closes_the_live_process_then_resumes(signed_in, monke
     transition.bcast = lambda *_args: None
     transition.resume = AsyncMock(return_value=replacement)
 
-    assert await cc_feed_transition.replace_if_required(transition, live) is replacement
+    async with transition.held_lock:
+        assert await cc_feed_transition.replace_if_required(transition, live) is replacement
     closed.assert_awaited_once_with("destination", live, transition.bcast, db)
     transition.resume.assert_awaited_once_with()

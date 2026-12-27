@@ -12,6 +12,7 @@ from infra.db_async import run_bulk, run_in_db
 from infra.measure_registry import sync
 from infra.measure_status import status
 from tools.base import Tool
+from tools.delegation import read_context
 from tools.workflow_owners import workflow_owners
 
 
@@ -21,7 +22,7 @@ def _context(kwargs: dict[str, Any]):
 
 
 async def _sync(kwargs: dict[str, Any]) -> str:
-    context = _context(kwargs)
+    context = await read_context(kwargs, _context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
@@ -160,7 +161,7 @@ class MeasureStatusTool(Tool):
         return {"type": "object", "additionalProperties": False, "properties": {"kpis": {"type": "boolean"}}, "required": []}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _context(kwargs)
+        context = await read_context(kwargs, _context)
         if isinstance(context, str):
             return context
         thread_id, actor_row = context
