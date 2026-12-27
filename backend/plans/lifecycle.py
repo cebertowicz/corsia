@@ -221,14 +221,27 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
 def cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
     """Map the plans among these whose latest pause a cascade carried to quietness.
 
-    Quiet means the worker was not working when paused and nothing was set
-    aside for it since. A pause recorded before ``quiet`` existed is not quiet,
-    so it resumes the way it always did.
+    Quiet means the worker was not working when paused, and since then nothing
+    was set aside for it and it had no Turn, or its latest one was stopped. A
+    pause recorded before ``quiet`` existed is not quiet, so it resumes the way
+    it always did.
     """
-    from plans.pause_authority import held_since
+    from plans.pause_authority import held_since, turned_since
 
-    carried: dict[str, bool] = {}
-    quiet_since: dict[str, str] = {}
+    carried = carried_pauses(db, plan_ids)
+    paused_at = {plan_id: at for plan_id, at in carried.items() if at is not None}
+    quiet = set(paused_at)
+    idle = list(paused_at)
+    for start in range(0, len(idle), hierarchy._ID_CHUNK):
+        chunk = {plan_id: paused_at[plan_id] for plan_id in idle[start:start + hierarchy._ID_CHUNK]}
+        quiet -= held_since(db, chunk) | turned_since(db, chunk)
+    return {plan_id: plan_id in quiet for plan_id in carried}
+
+
+def carried_pauses(db, plan_ids: list[str]) -> dict[str, str | None]:
+    """The plans among these whose latest pause a cascade carried: when, if the
+    worker was not working then, else ``None``."""
+    carried: dict[str, str | None] = {}
     for start in range(0, len(plan_ids), hierarchy._ID_CHUNK):
         chunk = plan_ids[start:start + hierarchy._ID_CHUNK]
         marks = ",".join("?" for _ in chunk)
@@ -244,12 +257,7 @@ def cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
         ).fetchall():
             payload = json.loads(row["payload_json"] or "{}")
             if payload.get("cascade_root"):
-                carried[str(row["plan_id"])] = bool(payload.get("quiet"))
-                if payload.get("quiet"):
-                    quiet_since[str(row["plan_id"])] = str(row["created_at"])
-        for plan_id in held_since(db, quiet_since):
-            carried[plan_id] = False
-        quiet_since.clear()
+                carried[str(row["plan_id"])] = str(row["created_at"]) if payload.get("quiet") else None
     return carried
 
 

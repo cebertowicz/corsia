@@ -25,7 +25,7 @@ def client(monkeypatch):
     app = FastAPI()
     for router in (setup.router, provider_sources.router, provider_local_models.router):
         app.include_router(router)
-    app.dependency_overrides[require_user_header_only] = lambda: {}
+    app.dependency_overrides[require_user_header_only] = lambda: {"token_kind": "session"}
     async def no_users(*args, **kwargs):
         return False
     monkeypatch.setattr(setup, "run_in_db", no_users)

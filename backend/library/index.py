@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 import semver
 
+from infra.https_context import client_context
 from library.items import COMMIT, LIBRARY_REPOSITORY, REPOSITORY, LibraryItemError, validate_relative_path
 from library.pack_validation import validate_blueprint_path
 
@@ -74,7 +75,7 @@ def load_index() -> LibraryIndex:
 
 
 def _fetch_index() -> Any:
-    with urlopen(INDEX_URL, timeout=10) as response:  # nosec B310 - fixed public URL
+    with urlopen(INDEX_URL, timeout=10, context=client_context()) as response:  # nosec B310 - fixed public URL
         return json.loads(response.read().decode("utf-8"))
 
 

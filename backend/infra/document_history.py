@@ -10,6 +10,7 @@ from loguru import logger
 from infra.guidance_git import _git_bytes, workspace_repository
 from infra.guidance_states import GitFault, history_is_off
 from infra.guidance_messages import parse_recorded_reason
+from infra.guidance_targets import HistoryTarget
 
 # The most versions one list returns; ``truncated`` says older ones exist.
 HISTORY_CAP = 500
@@ -37,20 +38,21 @@ def history_off(workspace: Path) -> bool:
         return False
 
 
-def history_offered(workspace: Path, document=None) -> bool:
-    """Whether an open recorded file offers History: the workspace records history, and ``document`` (its
-    path and target; a guidance file passes None) is in the latest version, so a file with none recorded
-    has no History control (VH7). One lookup in HEAD, whatever the history's length (an unborn HEAD or
-    a path not in it exits 1). A fault, the target's own or Git's, offers History, so the panel's load
-    shows it."""
+def history_offered(workspace: Path, file: tuple[Path, HistoryTarget]) -> bool:
+    """Whether an open recorded file offers History: the workspace records history, and ``file`` (its
+    path and target, an instruction file or a document) is in the latest version, so a file with none
+    recorded has no History control (VH7). One lookup in HEAD, whatever the history's length (an unborn
+    HEAD or a path not in it exits 1). A fault, the target's own or Git's, offers History, so the
+    panel's load shows it."""
+    path, target = file
     try:
         repo = repository(workspace)
-        if repo is None or document is None or document[1].fault:
+        if repo is None or target.fault:
             return repo is not None
-        relative = document[0].resolve(strict=False).relative_to(repo).as_posix()
+        relative = path.resolve(strict=False).relative_to(repo).as_posix()
         return _git_bytes(repo, "rev-parse", "--verify", "--quiet", f"HEAD:{relative}", ok=(0, 1)).strip() != b""
     except GitFault as exc:
-        logger.warning("history check failed for {}: {}", document, exc)
+        logger.warning("history check failed for {}: {}", path, exc)
         return True
     except ValueError:  # outside this history: nothing to list
         return False

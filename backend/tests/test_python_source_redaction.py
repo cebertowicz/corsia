@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import io
 import re
 from pathlib import Path
@@ -251,44 +252,40 @@ async def test_read_tool_python_boundary_and_fallbacks(tmp_path, monkeypatch):
     assert fallback == f"{sanitize_credential_text(await reader.execute(str(broken)))}\nreminder"
     assert plain_text == f"{sanitize_credential_text(await reader.execute(str(text)))}\nreminder"
 
-def _tokens_until_error(content: str) -> list[tokenize.TokenInfo]:
-    # Redacting a private key with no END marker reaches the end of the file,
-    # so the output can end inside an open bracket.
-    tokens: list[tokenize.TokenInfo] = []
-    try:
-        for token in tokenize.generate_tokens(io.StringIO(content).readline):
-            tokens.append(token)
-    except tokenize.TokenError:
-        pass
-    return tokens
-
-
-def _kept_mask(content: str) -> bytearray:
-    """Per-character mask of code that may stay visible: NAME/OP and string quotes."""
-    shape = bytearray(len(content))
-    for start, end in credential_spans(content, never_code=True):
-        shape[start:end] = b"\x01" * (end - start)
+def _code_pieces(content: str) -> list[tuple[int, int, bool]]:
+    """(start, end, is a string's quote) of each NAME, OP and string quote."""
     starts = [0]
     for line in content.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
-    mask = bytearray(len(content))
+    pieces: list[tuple[int, int, bool]] = []
     delimiters = {getattr(tokenize, name, -1) for name in (
         "FSTRING_START", "FSTRING_END", "TSTRING_START", "TSTRING_END",
     )}
-    for token in _tokens_until_error(content):
+    for token in tokenize.generate_tokens(io.StringIO(content).readline):
         if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue
         start = starts[token.start[0] - 1] + token.start[1]
         end = starts[token.end[0] - 1] + token.end[1]
         if token.type in delimiters:
-            mask[start:end] = b"\x01" * (end - start)
+            pieces.append((start, end, True))
         elif token.type == tokenize.STRING:
             text = token.string
             head = len(text) - len(text.lstrip("rRbBuUfF"))
             quote = 3 if text[head:head + 3] in {'"""', "'''"} else 1
-            mask[start:start + head + quote] = b"\x01" * (head + quote)
-            mask[end - quote:end] = b"\x01" * quote
-        elif not any(shape[start:end]):
+            pieces += [(start, start + head + quote, True), (end - quote, end, True)]
+        else:
+            pieces.append((start, end, False))
+    return pieces
+
+
+def _kept_mask(text: str, pieces: list[tuple[int, int, bool]]) -> bytearray:
+    """Per-character mask of code that may stay visible: NAME/OP and string quotes."""
+    shape = bytearray(len(text))
+    for start, end in credential_spans(text, never_code=True):
+        shape[start:end] = b"\x01" * (end - start)
+    mask = bytearray(len(text))
+    for start, end, is_quote in pieces:
+        if is_quote or not any(shape[start:end]):
             mask[start:end] = b"\x01" * (end - start)
     return mask
 
@@ -305,20 +302,31 @@ def _assert_falsification_property(content: str, safe: str) -> None:
     inside = bytearray(len(content))
     for start, end in credential_spans(content):
         inside[start:end] = b"\x01" * (end - start)
+    pieces = _code_pieces(content)
     ones = int.from_bytes(b"\x01" * len(content), "big")
     redacted = (
-        int.from_bytes(inside, "big") & ~int.from_bytes(_kept_mask(content), "big") & ones
+        int.from_bytes(inside, "big") & ~int.from_bytes(_kept_mask(content, pieces), "big") & ones
     ).to_bytes(len(content), "big")
     expected: list[str] = []
+    run_ends, shifts = [0], [0]
     cursor = 0
     for run in re.finditer(b"\x01+", redacted):
-        expected.append(content[cursor:run.start()])
-        expected.append(_marker_run(content[run.start():run.end()]))
+        covered = _marker_run(content[run.start():run.end()])
+        expected += [content[cursor:run.start()], covered]
         cursor = run.end()
+        run_ends.append(cursor)
+        shifts.append(shifts[-1] + len(covered) - len(run.group()))
     expected.append(content[cursor:])
     assert safe == "".join(expected)
     # (c) re-scanning the output finds nothing outside kept code or a marker.
-    allowed = _kept_mask(safe)
+    # The code is the original's, moved to where (b) proved it now stands. The
+    # output itself may not tokenize: a marker can cover one of a bracket pair.
+    moved = [
+        (start + shift, end + shift, is_quote)
+        for start, end, is_quote in pieces if not any(redacted[start:end])
+        for shift in (shifts[bisect.bisect_right(run_ends, start) - 1],)
+    ]
+    allowed = _kept_mask(safe, moved)
     for marker in re.finditer(re.escape(REDACTION_MARKER), safe):
         end = marker.end()
         while python_source_redaction._BREAK_RE.match(safe, end):
@@ -392,6 +400,41 @@ def test_adversarial_sources_meet_the_falsification_property(source, secrets):
     for secret in secrets:
         assert secret not in safe
     _assert_falsification_property(source, safe)
+
+
+def test_a_marker_over_one_of_a_bracket_pair_still_checks_the_rest(monkeypatch):
+    # The marker covers the bracket after "headers", so the brackets no longer
+    # pair up and Python 3.11 can't tokenize the output past the set.
+    source = "\n".join([
+        "def check(answer):",
+        "    if answer:",
+        "        if answer.ok:",
+        '            cookie = answer.headers["set-cookie"].split(";", 1)[0]',
+        "    pair = {first(),",
+        "          second()}",
+        "    api_" + 'key = "' + "planted-value" + '"',
+        "",
+    ])
+    safe = _safe(source)
+
+    assert "planted-value" not in safe
+    assert "answer.headers[" not in safe
+    _assert_falsification_property(source, safe)
+
+    # A value the redaction missed: the scan of the source doesn't report it, so
+    # the output keeps it as (b) expects, and only (c)'s re-scan can find it.
+    lines = safe.split("\n")
+    lines[-2] = source.split("\n")[-2]
+    planted = source.index("planted-value")
+    scan = credential_spans
+
+    def misses_the_planted_value(text, **options):
+        spans = scan(text, **options)
+        return [span for span in spans if text != source or not span[0] <= planted < span[1]]
+
+    monkeypatch.setitem(globals(), "credential_spans", misses_the_planted_value)
+    with pytest.raises(AssertionError, match=r"assert \d+ == 0"):
+        _assert_falsification_property(source, "\n".join(lines))
 
 
 def test_only_read_grep_and_knowledge_search_construct_the_safe_text_marker():

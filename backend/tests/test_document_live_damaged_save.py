@@ -197,16 +197,16 @@ async def test_damage_save_never_replaces_a_file_changed_outside(ownership_scope
 
 @pytest.mark.asyncio
 async def test_damage_save_writes_the_file_once_across_classification_points(ownership_scope, tmp_path, monkeypatch):
-    from doceditor import document_save
+    from doceditor import document_file_write
     from ws import document_control
     from tests.test_document_live_damaged_fallback import _tools
     calls = []
-    plain = document_save.write_atomic_plain
+    plain = document_file_write.write_atomic_plain
     def counted(path, text, prior=None):
         calls.append(text)
         plain(path, text, prior)
     # The live lane's one file write, whether or not its version is recorded.
-    monkeypatch.setattr(document_save, "write_atomic_plain", counted)
+    monkeypatch.setattr(document_file_write, "write_atomic_plain", counted)
     session = await damaged_mid_session(ownership_scope, tmp_path, monkeypatch)
     entry, socket, user, base = session["entry"], session["socket"], session["user"], session["base"]
     saved = "RECEIVED ACKED " + ORIGINAL
