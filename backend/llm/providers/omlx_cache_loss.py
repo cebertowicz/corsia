@@ -33,13 +33,13 @@ log = logging.getLogger("llm.providers.omlx.cache_loss")
 WINDOW_REQUESTS = 20
 
 _TOTALS = ("total_requests", "total_prompt_tokens", "total_cached_tokens")
-_window_start: dict[str, tuple[int, int, int]] = {}
+_window_start: dict[str, tuple[int, ...]] = {}
 
 
 def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     """Whether the window that ends with this status reading reused less than half its prompt tokens."""
-    totals = tuple(payload.get(name) for name in _TOTALS)
-    if not all(isinstance(value, int) for value in totals):
+    totals = tuple(value for name in _TOTALS if isinstance(value := payload.get(name), int))
+    if len(totals) != len(_TOTALS):
         return False
     start = _window_start.setdefault(server_id, totals)
     requests, prompt, cached = (now - then for now, then in zip(totals, start))
