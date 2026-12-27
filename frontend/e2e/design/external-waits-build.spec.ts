@@ -90,17 +90,6 @@ function stateEntry(m: Made) {
 	}
 }
 
-function activityRow(m: Made, index: number, now: number) {
-	return {
-		plan: { id: `plan-${m.id}`, owner_kind: 'thread', owner_id: m.id, state: 'active', revision: 3, updated_at: iso(now - index * MIN) },
-		owner: { label: m.title, project_id: null, thread_id: m.id },
-		progress: { open: 1, liveness: 'waiting' },
-		has_nodes: false,
-		display: { label_key: 'waiting', tone_key: 'waiting' },
-		priority_at: iso(now - index * MIN),
-	};
-}
-
 // A real operator node, from the first-run plan, re-titled: every field the pane reads stays valid.
 function planNode(tpl: any, thread: Made, id: string, title: string, over: Record<string, unknown>) {
 	const node = structuredClone(tpl);
@@ -219,12 +208,6 @@ async function installFixture(page: Page, request: APIRequestContext, made: Made
 			if (entry) states[m.id] = entry;
 		}
 		await route.fulfill({ response: res, json: { ...body, states } });
-	});
-	await page.route('**/api/plans/activity/scopes/workspace*', async (route) => {
-		const res = await route.fetch({ headers: stripEtag(route) });
-		const body = await res.json();
-		const rows = made.filter((m) => m.kind !== 'none').map((m, i) => activityRow(m, i + 1, now));
-		await route.fulfill({ response: res, json: { ...body, plans: [...body.plans, ...rows] } });
 	});
 	for (const m of made) {
 		const nodes = planNodesFor(tplNode, m, childWaitAt);

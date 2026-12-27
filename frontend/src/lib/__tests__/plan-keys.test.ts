@@ -2,12 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { planKeyString, parseKeyString, keyMatchesChange, type PlanKey } from '$lib/stores/planKeys';
 
 describe('planKeyString / parseKeyString', () => {
-	it('round-trips full, compact Activity, thread, and child keys', () => {
+	it('round-trips workspace, project, thread, and child keys', () => {
 		const keys: PlanKey[] = [
 			{ kind: 'workspace' },
 			{ kind: 'project', id: 'p1' },
-			{ kind: 'activity-workspace' },
-			{ kind: 'activity-project', id: 'p1' },
 			{ kind: 'thread', id: 't1' },
 			{ kind: 'child', id: 'n1' },
 		];
@@ -36,16 +34,13 @@ describe('planKeyString / parseKeyString', () => {
 describe('keyMatchesChange', () => {
 	const scope = { workspace_id: 'ws', project_id: 'p1' };
 
-	it('full and compact scopes match the same plan changes', () => {
+	it('workspace and project scopes match plan changes inside them', () => {
 		const change = {
 			plan_id: 'x', revision: 1, owner: { kind: 'thread', id: 't1' }, scope,
 		};
 		expect(keyMatchesChange({ kind: 'workspace' }, null, change)).toBe(true);
-		expect(keyMatchesChange({ kind: 'activity-workspace' }, null, change)).toBe(true);
 		expect(keyMatchesChange({ kind: 'project', id: 'p1' }, null, change)).toBe(true);
-		expect(keyMatchesChange({ kind: 'activity-project', id: 'p1' }, null, change)).toBe(true);
 		expect(keyMatchesChange({ kind: 'project', id: 'p2' }, null, change)).toBe(false);
-		expect(keyMatchesChange({ kind: 'activity-project', id: 'p2' }, null, change)).toBe(false);
 	});
 
 	it('thread matches only its own plan owner', () => {
