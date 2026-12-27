@@ -115,12 +115,19 @@ async def request_manual_checkpoint(thread_id: str, token: str = ""):
     if prepared is None:
         raise HTTPException(404)
     from core.checkpoint_runtime import CheckpointTargetLimited, request_checkpoint
+    from infra.checkpoints import CheckpointConflict, CheckpointConflictKind
 
     try:
         record = await request_checkpoint(*prepared)
     except CheckpointTargetLimited as error:
         raise HTTPException(
             409, {"message": str(error), "reason": "target_limited"}
+        ) from error
+    except CheckpointConflict as error:
+        # The thread moved on while this was prepared. With no message, the app says to try again.
+        nothing_new = error.kind is CheckpointConflictKind.BOUNDARY_NOT_ADVANCING
+        raise HTTPException(
+            409, {"reason": "no_new_history" if nothing_new else error.kind.value}
         ) from error
     return JSONResponse(status_code=202, content={"checkpoint": _project(record)})
 
