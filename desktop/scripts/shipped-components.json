@@ -6,15 +6,15 @@
     "osv: the queries for osv.dev, with {version} filled in from the pin. A repository is listed under each of its names, mirrors included, that was in osv.dev's published records when they were read on December 27, 2026 and that answers a lookup by version. Forks and other projects that share a name are left out. Ask every one: osv.dev matches a name by exact case. A library with no osv entry had no such name.",
     "No match is not proof that a version is clean. osv.dev works out a repository's affected versions from its history, and a patch release made on a side branch, such as 1.2.3, can be left out where 1.2.0 is named. For a patch release, ask for the first release of its line too, and read what that returns.",
     "read: the maker's page to check by hand, because osv.dev returned no record for any version tried, or because no file here sets the version.",
-    "contains: what a scan of the build found, so a row can be short. A library shows only if it leaves text the scan looks for, a Rust crate only if the program names it in its own code, and a copied-in Python package only if it states a version. Ripgrep's crates come from its lock file.",
+    "contains: what a scan of the build found, so a row can be short. A library is found by version text, by a function that returns its version, by a build path, or by the names of its functions. One that leaves none of these, or only a few names, as a small copied-in source file can, may be missing. The rest shows less: a Rust crate shows only if the program names it in its own code, and a copied-in Python package only if it states a version. Ripgrep's crates come from its lock file.",
     "packages are PyPI names and crates are crates.io names. commits are looked up on osv.dev by commit alone.",
     "version_not_read: parts that are inside, where the scan found no version that a lookup can use.",
     "compiled_packages_nothing_found: Python packages with compiled code where the scan found no other project's library, crate or package."
   ],
   "read_from_build": "0.5.4-dev.2865",
   "compiled_packages_nothing_found": [
-    "cffi", "chardet", "charset-normalizer", "frozenlist", "MarkupSafe", "mmh3", "multidict", "omlx", "pandas",
-    "propcache", "protobuf", "psutil", "regex", "setproctitle", "websockets", "wrapt", "xxhash", "yarl"
+    "cffi", "chardet", "charset-normalizer", "frozenlist", "MarkupSafe", "multidict", "omlx", "propcache",
+    "protobuf", "psutil", "regex", "setproctitle", "websockets", "wrapt", "yarl"
   ],
   "components": [
     {
@@ -48,7 +48,7 @@
           {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]}
         ],
         "version_not_read": [
-          "libffi", "mimalloc"
+          "HACL*", "Itcl and Thread, with Tcl", "libffi", "LibTomMath", "mimalloc", "NanoSVG"
         ]
       }
     },
@@ -91,7 +91,7 @@
           {"name": "zlib", "version": "1.3.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/madler/zlib", "version": "v1.3.2"}]}
         ],
         "version_not_read": [
-          "libffi"
+          "BLAKE2", "Itcl and Thread, with Tcl", "libffi", "LibTomMath", "NanoSVG"
         ]
       }
     },
@@ -251,6 +251,9 @@
         ],
         "commits": [
           {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
         ]
       }
     },
@@ -496,10 +499,12 @@
           ]},
           {"name": "OpenJPEG", "version": "2.5.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/uclouvain/openjpeg", "version": "v2.5.4"}]},
           {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
-          {"name": "zlib-ng", "version": "2.3.3"}
+          {"name": "zlib-ng", "version": "2.3.3"},
+          {"name": "libraqm", "version": "0.11.0"},
+          {"name": "libyuv", "version": "1924"}
         ],
         "version_not_read": [
-          "libraqm", "libXau", "libxcb", "libyuv"
+          "libXau", "libxcb"
         ]
       }
     },
@@ -514,6 +519,9 @@
           {"name": "libheif", "version": "1.23.3", "osv": [{"ecosystem": "GIT", "name": "https://github.com/strukturag/libheif", "version": "v1.23.3"}]},
           {"name": "libde265", "version": "1.1.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/strukturag/libde265", "version": "v1.1.2"}]},
           {"name": "x265", "version": "4.2+1-e444744"}
+        ],
+        "version_not_read": [
+          "json11"
         ]
       }
     },
@@ -587,7 +595,8 @@
           {"name": "Qhull", "version": "2020.2"}
         ],
         "version_not_read": [
-          "ARPACK", "Boost", "Cephes", "PocketFFT", "PROPACK", "SuperLU", "UNU.RAN"
+          "ARPACK", "Boost", "Cephes", "cuPDLP-C", "fast_matrix_market", "PocketFFT", "PROPACK", "pybind11",
+          "SuperLU", "task-thread-pool", "trlib", "UNU.RAN"
         ]
       }
     },
@@ -664,10 +673,16 @@
           {"name": "libX11", "version": "1.8.14", "osv": [
             {"ecosystem": "GIT", "name": "https://github.com/mirror/libx11", "version": "libX11-1.8.14"},
             {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/xorg/lib/libx11", "version": "libX11-1.8.14"}
+          ]},
+          {"name": "FlatBuffers", "version": "25.9.23", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/flatbuffers", "version": "v25.9.23"}]},
+          {"name": "ITT API", "version": "3.25.4"},
+          {"name": "libwebp", "version": "1.6.0", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "v1.6.0"},
+            {"ecosystem": "GIT", "name": "https://github.com/webmproject/libwebp", "version": "1.6.0"}
           ]}
         ],
         "version_not_read": [
-          "FlatBuffers", "ITT API", "libwebp", "libXau", "libxcb", "libXdmcp"
+          "Annoy", "FLANN", "libXau", "libxcb", "libXdmcp"
         ]
       }
     },
@@ -705,12 +720,26 @@
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxml2", "version": "v2.15.4"},
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxml2", "version": "v2.15.4"}
           ]},
-          {"name": "JSON for Modern C++", "version": "3.12.0"}
+          {"name": "JSON for Modern C++", "version": "3.12.0"},
+          {"name": "Azure SDK for C++, Storage Blobs", "version": "12.19.1"},
+          {"name": "Azure SDK for C++, Storage Files Data Lake", "version": "12.17.0"},
+          {"name": "Azure SDK for C++, Identity", "version": "1.13.3"},
+          {"name": "Brotli", "version": "1.2.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/brotli", "version": "v1.2.1"}]},
+          {"name": "LZ4", "version": "1.11.1", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4", "version": "v1.11.1"},
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4.git", "version": "v1.11.1"}
+          ]},
+          {"name": "nanoarrow", "version": "0.9.0"},
+          {"name": "utf8proc", "version": "2.12.0"},
+          {"name": "Zstandard", "version": "1.5.7", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.7"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.7"}
+          ]}
         ],
         "version_not_read": [
-          "aws-checksums", "Brotli", "c-ares", "crc32c", "date", "double-conversion", "fast_float", "FlatBuffers",
-          "LZ4", "mimalloc", "nanoarrow", "numpydoc", "ORC", "packaging", "PCG", "RE2", "simdjson", "Snappy",
-          "Thrift", "TinyXML-2", "uriparser", "utf8proc", "xxHash", "Zstandard"
+          "aws-checksums", "Azure SDK for C++, Core and Storage Common", "c-ares", "cJSON", "crc32c", "date",
+          "double-conversion", "fast_float", "FlatBuffers", "mimalloc", "numpydoc", "ORC", "packaging", "PCG", "RE2",
+          "simdjson", "Snappy", "Substrait", "Thrift", "TinyXML-2", "uriparser", "UTF8-CPP", "xxHash"
         ]
       }
     },
@@ -742,7 +771,8 @@
           {"name": "JSON for Modern C++", "version": "3.12.0"}
         ],
         "version_not_read": [
-          "cpuinfo", "date", "Eigen", "FlatBuffers", "KleidiAI", "RE2", "SafeInt"
+          "C++ Client Telemetry", "Core ML Tools", "cpuinfo", "date", "Eigen", "FlatBuffers",
+          "Guidelines Support Library", "KleidiAI", "pybind11", "RE2", "SafeInt"
         ]
       }
     },
@@ -781,7 +811,13 @@
       ],
       "contains": {
         "libraries": [
-          {"name": "miniaudio", "version": "0.11.26", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/miniaudio", "version": "0.11.26"}]}
+          {"name": "miniaudio", "version": "0.11.26", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/miniaudio", "version": "0.11.26"}]},
+          {"name": "dr_wav", "version": "0.14.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_wav-0.14.6"}]},
+          {"name": "dr_flac", "version": "0.13.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_flac-0.13.4"}]},
+          {"name": "dr_mp3", "version": "0.7.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/mackron/dr_libs", "version": "dr_mp3-0.7.4"}]}
+        ],
+        "version_not_read": [
+          "stb_vorbis"
         ]
       }
     },
@@ -804,8 +840,11 @@
         {"file": "backend/requirements.lock", "pattern": "^httptools==(?P<version>\\S+)$", "read_at": "0.8.0"}
       ],
       "contains": {
+        "libraries": [
+          {"name": "http-parser", "version": "2.9.4"}
+        ],
         "version_not_read": [
-          "http-parser", "llhttp"
+          "llhttp"
         ]
       }
     },
@@ -829,12 +868,24 @@
       ],
       "contains": {
         "libraries": [
-          {"name": "ICU", "version": "66.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/unicode-org/icu", "version": "release-66-1"}]}
+          {"name": "ICU", "version": "66.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/unicode-org/icu", "version": "release-66-1"}]},
+          {"name": "Brotli", "version": "1.1.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/google/brotli", "version": "v1.1.0"}]},
+          {"name": "cpp-httplib", "version": "0.27.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/yhirose/cpp-httplib", "version": "v0.27.0"}]},
+          {"name": "LZ4", "version": "1.9.4", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4", "version": "v1.9.4"},
+            {"ecosystem": "GIT", "name": "https://github.com/lz4/lz4.git", "version": "v1.9.4"}
+          ]},
+          {"name": "utf8proc", "version": "2.9.0"},
+          {"name": "yyjson", "version": "0.9.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/ibireme/yyjson", "version": "0.9.0"}]},
+          {"name": "Zstandard", "version": "1.5.6", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/facebook/zstd", "version": "v1.5.6"},
+            {"ecosystem": "GIT", "name": "https://github.com/meta/zstd", "version": "v1.5.6"}
+          ]}
         ],
         "version_not_read": [
-          "Brotli", "ConcurrentQueue", "cpp-httplib", "FastPFor", "fmt 6, minor version not shown", "FSST",
-          "HyperLogLog from Redis", "libpg_query", "LZ4", "Mbed TLS", "miniz", "nanoarrow", "RE2", "ska_sort",
-          "SkipList", "Snappy", "Thrift", "utf8proc", "yyjson", "Zstandard"
+          "Arrow ADBC", "ConcurrentQueue", "FastPFor", "fmt 6, minor version not shown", "FSST",
+          "HyperLogLog from Redis", "libpg_query", "Mbed TLS", "miniz, which reports 10.0.3, its own count",
+          "nanoarrow", "pybind11", "RE2", "ska_sort", "SkipList", "Snappy", "Thrift"
         ]
       }
     },
@@ -849,7 +900,7 @@
           {"name": "Abseil", "version": "20260817"}
         ],
         "version_not_read": [
-          "Darts-clone", "FlatBuffers", "Protocol Buffers"
+          "Darts-clone", "FlatBuffers", "libsais", "Protocol Buffers", "pybind11"
         ]
       }
     },
@@ -865,7 +916,7 @@
           {"name": "JSON for Modern C++", "version": "3.11.3"}
         ],
         "version_not_read": [
-          "fmt 12, minor version not shown", "gguf-tools", "PocketFFT"
+          "fmt 12, minor version not shown", "gguf-tools", "metal-cpp", "PocketFFT"
         ]
       }
     },
@@ -1183,6 +1234,9 @@
         ],
         "commits": [
           {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
         ]
       }
     },
@@ -1208,6 +1262,9 @@
         ],
         "commits": [
           {"name": "Rust standard library", "commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4"}
+        ],
+        "version_not_read": [
+          "Oniguruma"
         ]
       }
     },
@@ -1318,7 +1375,8 @@
           {"name": "JSON for Modern C++", "version": "3.11.3"}
         ],
         "version_not_read": [
-          "cpuinfo", "Eigen", "FlatBuffers", "ONNX", "Protocol Buffers", "RE2"
+          "Core ML Tools", "cpuinfo", "Eigen", "FlatBuffers", "Guidelines Support Library", "KleidiAI", "ONNX",
+          "Protocol Buffers", "RE2"
         ]
       }
     },
@@ -1361,6 +1419,42 @@
         ],
         "commits": [
           {"name": "Rust standard library", "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"}
+        ]
+      }
+    },
+    {
+      "name": "pandas",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^pandas==(?P<version>\\S+)$", "read_at": "3.1.2"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "fast_float", "klib", "UltraJSON"
+        ]
+      }
+    },
+    {
+      "name": "xxhash",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/llm/omlx_requirements.lock", "pattern": "^xxhash==(?P<version>\\S+)$", "read_at": "4.1.0"}
+      ],
+      "contains": {
+        "libraries": [
+          {"name": "xxHash", "version": "0.8.4"}
+        ]
+      }
+    },
+    {
+      "name": "mmh3",
+      "how": "in the app",
+      "pins": [
+        {"file": "backend/requirements.lock", "pattern": "^mmh3==(?P<version>\\S+)$", "read_at": "5.2.1"}
+      ],
+      "contains": {
+        "version_not_read": [
+          "MurmurHash3"
         ]
       }
     }
