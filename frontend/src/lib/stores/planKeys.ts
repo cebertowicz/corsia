@@ -5,22 +5,20 @@ export type OperatorKey =
 	| { kind: 'project'; id: string }
 	| { kind: 'thread'; id: string }
 	| { kind: 'child'; id: string };
-export type PlanKey = OperatorKey;
 
 export type OperatorKeyString = 'workspace' | `project:${string}` | `thread:${string}` | `child:${string}`;
-export type PlanKeyString = OperatorKeyString;
 
 export function planKeyString(key: OperatorKey): OperatorKeyString {
 	if (key.kind === 'workspace') return 'workspace';
 	return `${key.kind}:${key.id}`;
 }
 
-export function parseKeyString(keyStr: string): PlanKey | null {
+export function parseKeyString(keyStr: string): OperatorKey | null {
 	if (keyStr === 'workspace') return { kind: 'workspace' };
 	const [kind, ...rest] = keyStr.split(':');
 	const id = rest.join(':');
 	if ((kind === 'project' || kind === 'thread' || kind === 'child') && id) {
-		return { kind, id } as PlanKey;
+		return { kind, id } as OperatorKey;
 	}
 	return null;
 }
@@ -40,7 +38,7 @@ export interface PlansChangedMessage {
 
 /** A child key matches by the owner thread learned from its fetched payload. */
 export function keyMatchesChange(
-	key: PlanKey,
+	key: OperatorKey,
 	ownerThreadId: string | null,
 	change: PlanChange,
 ): boolean {

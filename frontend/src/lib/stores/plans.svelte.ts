@@ -26,7 +26,7 @@ import type {
 	OperatorReadOutcome,
 } from '$lib/api/plans';
 import { planClosedMessage } from './planClosedMessage';
-import { planKeyString, type OperatorKey, type OperatorKeyString, type PlanKey } from './planKeys';
+import { planKeyString, type OperatorKey, type OperatorKeyString } from './planKeys';
 
 /**
  * Preserve HTTP meaning until the consuming surface can explain it. A stale
@@ -74,7 +74,7 @@ export function peekEntry(keyStr: string): PlanEntry {
 	return untrack(() => entries)[keyStr] ?? EMPTY_ENTRY;
 }
 
-/** Typed reads check the private heterogeneous cache at its representation boundary. */
+/** `entryFor` for a caller that holds the key rather than its string. */
 export function operatorEntryFor(key: OperatorKey): PlanEntry<OperatorEnvelope> {
 	return entryFor(planKeyString(key));
 }
@@ -106,7 +106,7 @@ function runtimeFor(keyStr: string): Runtime {
 	return rt;
 }
 
-function fetchForKey(key: PlanKey, etag: string | null): Promise<OperatorReadOutcome> {
+function fetchForKey(key: OperatorKey, etag: string | null): Promise<OperatorReadOutcome> {
 	if (key.kind === 'workspace') return api.readOperatorWorkspace(etag);
 	if (key.kind === 'project') return api.readOperatorProject(key.id, etag);
 	if (key.kind === 'thread') return api.readOperatorThread(key.id, etag);
@@ -114,14 +114,14 @@ function fetchForKey(key: PlanKey, etag: string | null): Promise<OperatorReadOut
 }
 
 function ownerThreadIdFor(
-	key: PlanKey,
+	key: OperatorKey,
 	payload: OperatorEnvelope,
 ): string | null {
 	if (key.kind === 'thread' || key.kind === 'child') return payload.target.id;
 	return null;
 }
 
-function applyOutcome(key: PlanKey, keyStr: string, outcome: OperatorReadOutcome) {
+function applyOutcome(key: OperatorKey, keyStr: string, outcome: OperatorReadOutcome) {
 	const readStartedAt = runtimeFor(keyStr).startedAt;
 	if (outcome.status === 'fresh') {
 		if (outcome.payload.contract_version !== 2) {
@@ -164,7 +164,7 @@ function ownedRuntime(keyStr: string, myId: number): Runtime | null {
 	return live && live.requestId === myId ? live : null;
 }
 
-async function issue(key: PlanKey, keyStr: string, myId: number): Promise<void> {
+async function issue(key: OperatorKey, keyStr: string, myId: number): Promise<void> {
 	const bearer = get(token);
 	const before = peekEntry(keyStr);
 	if (!bearer) {
@@ -183,7 +183,7 @@ async function issue(key: PlanKey, keyStr: string, myId: number): Promise<void> 
  * Records an unexpected failure in the request path as an ordinary failed
  * read, so no path can leave the key permanently `refreshing`.
  */
-function admitReadFailure(key: PlanKey, keyStr: string, myId: number): void {
+function admitReadFailure(key: OperatorKey, keyStr: string, myId: number): void {
 	if (!ownedRuntime(keyStr, myId)) return;
 	applyOutcome(key, keyStr, { status: 'error', message: 'This plan couldn’t be read.' });
 }
@@ -193,7 +193,7 @@ function admitReadFailure(key: PlanKey, keyStr: string, myId: number): void {
  * follow-up queued while it was running. A superseded request owns no slot,
  * so it releases nothing and starts nothing.
  */
-function releaseSlot(key: PlanKey, keyStr: string, myId: number): void {
+function releaseSlot(key: OperatorKey, keyStr: string, myId: number): void {
 	const live = ownedRuntime(keyStr, myId);
 	if (!live) return;
 	live.inFlight = null;
@@ -205,7 +205,7 @@ function releaseSlot(key: PlanKey, keyStr: string, myId: number): void {
 }
 
 /** The one write path. Coalesces: at most one in-flight and one queued per key. */
-export function refresh(key: PlanKey): Promise<void> {
+export function refresh(key: OperatorKey): Promise<void> {
 	const keyStr = planKeyString(key);
 	const rt = runtimeFor(keyStr);
 	if (rt.inFlight) {
@@ -229,7 +229,7 @@ export function refresh(key: PlanKey): Promise<void> {
 }
 
 /** Retire a key: drops the entry and the runtime, so any outstanding response is discarded. */
-export function retire(key: PlanKey | string): void {
+export function retire(key: OperatorKey | string): void {
 	const keyStr = typeof key === 'string' ? key : planKeyString(key);
 	runtimes.delete(keyStr);
 	const snapshot = untrack(() => entries);

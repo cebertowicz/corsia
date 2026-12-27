@@ -18,7 +18,7 @@ import {
 	EMPTY_ENTRY, operatorEntryFor, cancelAll, enforceCacheCap, peekEntry, refresh, retire,
 	type PlanEntry,
 } from './plans.svelte';
-import { keyMatchesChange, parseKeyString, planKeyString, type OperatorKey, type OperatorKeyString, type PlanKey, type PlansChangedMessage } from './planKeys';
+import { keyMatchesChange, parseKeyString, planKeyString, type OperatorKey, type OperatorKeyString, type PlansChangedMessage } from './planKeys';
 
 const CACHE_CAP = 12;
 /** Same floor and ceiling as the chat list's own overdue timer (`threadPlanStates`). */
@@ -37,7 +37,7 @@ function nextOverdueMs(payload: unknown): number | null {
 }
 
 interface Observation {
-	key: PlanKey;
+	key: OperatorKey;
 	count: number;
 	/** Key strings of hosts whose payload embeds this key's progress (parent → child). */
 	hosts: Set<string>;
@@ -104,7 +104,7 @@ function stopAmbient() {
 	ambientStop = null;
 }
 
-function observe(key: PlanKey, hostStr: string | null) {
+function observe(key: OperatorKey, hostStr: string | null) {
 	const keyStr = planKeyString(key);
 	const rec = observers.get(keyStr);
 	if (rec) {
@@ -117,7 +117,7 @@ function observe(key: PlanKey, hostStr: string | null) {
 	void refresh(key);
 }
 
-function release(key: PlanKey, retireEmptyPending = false) {
+function release(key: OperatorKey, retireEmptyPending = false) {
 	const keyStr = planKeyString(key);
 	const rec = observers.get(keyStr);
 	if (!rec) return;
@@ -147,10 +147,10 @@ export interface QueryHandle<P> {
 /**
  * Declares exactly one key for as long as the calling component renders it.
  *
- * Identity is the canonical key *string*: a caller may rebuild its `PlanKey`
+ * Identity is the canonical key *string*: a caller may rebuild its `OperatorKey`
  * object on every recomputation without churning observation or refetching.
  */
-function queryHandle<K extends PlanKey, P>(
+function queryHandle<K extends OperatorKey, P>(
 	getKey: () => K | null,
 	readEntry: (key: K) => PlanEntry<P>,
 	options: { retireEmptyPendingOnRelease?: boolean } = {},
@@ -215,7 +215,7 @@ export interface PlanKeySetHandle {
 }
 
 /** Declares a changing set of keys, diffing so unchanged keys never churn. */
-export function planKeySet(getKeys: () => OperatorKey[], getHost?: () => PlanKey | null): PlanKeySetHandle {
+export function planKeySet(getKeys: () => OperatorKey[], getHost?: () => OperatorKey | null): PlanKeySetHandle {
 	let current = new Map<OperatorKeyString, OperatorKey>();
 	$effect(() => {
 		const desired = new Map(getKeys().map((key) => [planKeyString(key), key]));

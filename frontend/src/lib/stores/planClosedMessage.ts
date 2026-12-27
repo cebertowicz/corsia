@@ -1,7 +1,7 @@
-import type { PlanKey } from './planKeys';
+import type { OperatorKey } from './planKeys';
 
 /** Explain conditions a retry cannot change, in the selected place's terms. */
-export function planClosedMessage(key: PlanKey, status: 'unauthorized' | 'not-found' | 'forbidden'): string {
+export function planClosedMessage(key: OperatorKey, status: 'unauthorized' | 'not-found' | 'forbidden'): string {
 	if (status === 'unauthorized') return 'Sign in to see this plan.';
 	const place = key.kind === 'project' ? 'project'
 		: key.kind === 'workspace' ? 'workspace'

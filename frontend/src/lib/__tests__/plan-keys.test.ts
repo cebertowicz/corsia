@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { planKeyString, parseKeyString, keyMatchesChange, type PlanKey } from '$lib/stores/planKeys';
+import { planKeyString, parseKeyString, keyMatchesChange, type OperatorKey } from '$lib/stores/planKeys';
 
 describe('planKeyString / parseKeyString', () => {
 	it('round-trips workspace, project, thread, and child keys', () => {
-		const keys: PlanKey[] = [
+		const keys: OperatorKey[] = [
 			{ kind: 'workspace' },
 			{ kind: 'project', id: 'p1' },
 			{ kind: 'thread', id: 't1' },
@@ -15,8 +15,8 @@ describe('planKeyString / parseKeyString', () => {
 	});
 
 	it('is stable across rebuilt-but-equal key objects', () => {
-		const a: PlanKey = { kind: 'thread', id: 't1' };
-		const b: PlanKey = { kind: 'thread', id: 't1' };
+		const a: OperatorKey = { kind: 'thread', id: 't1' };
+		const b: OperatorKey = { kind: 'thread', id: 't1' };
 		expect(planKeyString(a)).toBe(planKeyString(b));
 	});
 
@@ -26,7 +26,7 @@ describe('planKeyString / parseKeyString', () => {
 	});
 
 	it('round-trips ids containing colons', () => {
-		const key: PlanKey = { kind: 'thread', id: 'a:b:c' };
+		const key: OperatorKey = { kind: 'thread', id: 'a:b:c' };
 		expect(parseKeyString(planKeyString(key))).toEqual(key);
 	});
 });
@@ -44,7 +44,7 @@ describe('keyMatchesChange', () => {
 	});
 
 	it('thread matches only its own plan owner', () => {
-		const key: PlanKey = { kind: 'thread', id: 't1' };
+		const key: OperatorKey = { kind: 'thread', id: 't1' };
 		expect(keyMatchesChange(key, null, {
 			plan_id: 'x', revision: 1, owner: { kind: 'thread', id: 't1' }, scope,
 		})).toBe(true);
@@ -54,7 +54,7 @@ describe('keyMatchesChange', () => {
 	});
 
 	it('child matches its resolved owner thread, never the node id', () => {
-		const key: PlanKey = { kind: 'child', id: 'node-1' };
+		const key: OperatorKey = { kind: 'child', id: 'node-1' };
 		expect(keyMatchesChange(key, 'child-thread', {
 			plan_id: 'x', revision: 1,
 			owner: { kind: 'thread', id: 'child-thread' }, scope,
@@ -66,7 +66,7 @@ describe('keyMatchesChange', () => {
 	});
 
 	it('an unresolved child never matches', () => {
-		const key: PlanKey = { kind: 'child', id: 'node-1' };
+		const key: OperatorKey = { kind: 'child', id: 'node-1' };
 		expect(keyMatchesChange(key, null, {
 			plan_id: 'x', revision: 1,
 			owner: { kind: 'thread', id: 'node-1' }, scope,
