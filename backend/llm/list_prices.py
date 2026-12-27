@@ -1,8 +1,10 @@
-"""Maintained public list prices for API-equivalent Measurement reporting.
+"""Maintained public list prices, for call-time cost and Measurement.
 
-Source-controlled product data shared by every installation. It does not
-participate in call-time billing: ``llm.pricing`` owns stored ``cost_usd``.
-``llm.api_equivalent`` applies these rates to recorded tokens at read time.
+Source-controlled product data shared by every installation. For a call on the
+person's own key, ``llm.own_key_prices`` reads these rates first, both for the
+``cost_usd`` that ``llm.pricing`` stores when the call is made and for
+Measurement. ``llm.api_equivalent`` applies rates to recorded tokens at read
+time.
 """
 
 from __future__ import annotations

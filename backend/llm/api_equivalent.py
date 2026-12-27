@@ -2,7 +2,9 @@
 
 The pure counterpart of ``llm.pricing``: where that module records what a call
 cost when it ran, this prices the retained token buckets at today's public list
-prices. It never writes ``cost_usd`` and owns no price history.
+prices. A call on the person's own key takes its rates from the same source in
+both (``llm.own_key_prices``: the maintained list, then LiteLLM's model map).
+It never writes ``cost_usd`` and owns no price history.
 """
 
 from __future__ import annotations

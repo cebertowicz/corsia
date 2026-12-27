@@ -50,7 +50,7 @@ Each series carries rules that the API enforces, so no chart has to remember the
 
 ### Cost
 
-Cost is computed at read time. The token ledger is priced at each provider's published API prices (`backend/llm/api_equivalent.py`, `backend/api/measurement_cost.py`). That is an API-equivalent figure, not what was charged. It is a subtotal of the usage records that could be priced, reported with the count of those that could not and why: no maintained list price for the recorded model, no published rate for cached tokens, an unproven context tier, unreported or inconsistent token counts, or an unproven counting format. Actual spend is recorded separately and its completeness is reported with the figure. A series for dollars over time is declared in the registry as unavailable.
+Cost is computed at read time. The token ledger is priced at each provider's published API prices (`backend/llm/api_equivalent.py`, `backend/api/measurement_cost.py`); calls on your own Anthropic or OpenAI key use the maintained list first and LiteLLM's model map for models it doesn't have (`backend/llm/own_key_prices.py`). That is an API-equivalent figure, not what was charged. It is a subtotal of the usage records that could be priced, reported with the count of those that could not and why: no list price for the recorded model, no published rate for cached tokens, an unproven context tier, unreported or inconsistent token counts, or an unproven counting format. Actual spend is recorded separately and its completeness is reported with the figure. A series for dollars over time is declared in the registry as unavailable.
 
 ### Presence
 
@@ -87,7 +87,7 @@ An agent can declare facts from its own work in `measures.yaml`, record them, re
 | Source queries | `backend/api/measurement_queries.py`, `backend/api/measurement_prepared.py` |
 | Scope handling | `backend/api/measurement_scope.py` |
 | Presence time | `backend/api/measurement_presence.py`, `backend/infra/presence.py` |
-| Cost | `backend/api/measurement_cost.py`, `backend/llm/api_equivalent.py` |
+| Cost | `backend/api/measurement_cost.py`, `backend/llm/api_equivalent.py`, `backend/llm/own_key_prices.py` |
 | Size series | `backend/api/measurement_size.py` |
 | Comparability breaks | `backend/api/measurement_breaks.py` |
 | In-app page and reading guide | [Measurement](../measurement.md) |

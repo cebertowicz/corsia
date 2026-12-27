@@ -54,7 +54,7 @@ Startup runs in two stages, in the application's lifespan hook (`backend/app_lif
 
 Before startup work runs, CORSIA adopts its running managed oMLX server and starts any needed upgrade. Local requests wait for the bundled build and previously loaded models; cloud work can continue independently. A failed upgrade releases waiting local requests with an error (`backend/llm/providers/omlx_upgrade.py`).
 
-Model prices come from LiteLLM's bundled map. Once the app is up, the backend fetches LiteLLM's current map once in the background (5 s limit) and keeps the bundled one if that fails. Setting `LITELLM_LOCAL_MODEL_COST_MAP=true` skips the fetch (`backend/main.py`, `backend/llm/live_cost_map.py`).
+Model prices come from CORSIA's maintained list first (`backend/llm/list_prices.py`). A call on your own Anthropic or OpenAI key to a model the list doesn't have is priced from LiteLLM's model map. The map is bundled with the app. Once the app is up, the backend fetches LiteLLM's current map once in the background (5 s limit) and keeps the bundled one if that fails. Setting `LITELLM_LOCAL_MODEL_COST_MAP=true` skips the fetch (`backend/main.py`, `backend/llm/live_cost_map.py`).
 
 ### Network exposure
 
