@@ -124,10 +124,6 @@ def _protect_unlisted_copies(answers: dict[Path, str], areas: WorkAreas, facts: 
 
     ``facts`` holds what the caller walked; an entry it leaves out is walked here.
     """
-    logger.warning(
-        "cleanup leaves every linked working copy: {} registered repositories could not list theirs: {}",
-        len(areas.unlisted), "; ".join(f"{repo} ({error!r})" for repo, error in areas.unlisted.items()),
-    )
     for path, answer in answers.items():
         if answer != NOT_KEPT:
             continue

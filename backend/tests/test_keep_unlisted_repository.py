@@ -15,7 +15,7 @@ import pytest
 from core.thread_lifecycle_keep import NOT_KEPT, PROTECTED, keep_verdicts
 from core.workspace_top_entries import undeclared_top_entries
 from registry.keep_areas import WorkAreas
-from tests.test_deleters_honor_keep import DAY, _now, _purged, _root, _sweep, _warnings
+from tests.test_deleters_honor_keep import DAY, _now, _purged, _root, _sweep
 from tests.test_keep_file_tool import (  # noqa: F401  (fixtures and helpers)
     _file,
     _keep,
@@ -196,20 +196,25 @@ def test_linked_copies_leave_again_once_every_repository_can_be_read(db, workspa
     assert keep_verdicts(db, workspace, later, [copy]) == {copy: NOT_KEPT}
 
 
-def test_one_warning_names_every_repository_that_could_not_be_listed(db, workspace, tmp_path):  # noqa: F811
+def test_one_warning_names_every_repository_that_could_not_be_listed(db, workspace, tmp_path, caplog):  # noqa: F811
     repos = [_register(db, workspace, name, tmp_path / name) for name in ("garden", "orchard")]
     owner = _thread(db, "owner")
     entries = [_file(workspace, owner, f"working/{name}/a.md").parent for name in ("one", "two")]
-    from loguru import logger
 
-    logged, sink = _warnings()
-    try:
-        keep_verdicts(db, workspace, _now() + 8 * DAY, entries)
-    finally:
-        logger.remove(sink)
+    keep_verdicts(db, workspace, _now() + 8 * DAY, entries)
 
-    (line,) = [line for line in logged if "linked working copy" in line]
+    (line,) = [line for line in caplog.messages if "linked working copy" in line]
     assert all(str(repo) in line for repo in repos)
+
+
+def test_the_top_folder_check_says_which_repository_could_not_be_listed(db, workspace, tmp_path, caplog):  # noqa: F811
+    repo = _register(db, workspace, "garden", tmp_path / "repo")
+    _linked(workspace / "copy")
+
+    undeclared_top_entries(db)
+
+    (line,) = [line for line in caplog.messages if "linked working copy" in line]
+    assert str(repo) in line
 
 
 def test_a_repository_that_is_gone_still_protects_its_own_place(db, workspace):  # noqa: F811

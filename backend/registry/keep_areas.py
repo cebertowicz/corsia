@@ -169,6 +169,7 @@ class WorkAreas:
         #: is one, ``repos`` isn't complete: ask ``may_be_unlisted_copy`` before taking a path not in
         #: it for no repository's.
         self.unlisted: dict[Path, Exception] = {}
+        self._told_unlisted = False
         self._copy_tops: dict[Path, bool] = {}
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
@@ -207,9 +208,17 @@ class WorkAreas:
         False, with nothing read, while every repository listed its copies. A link may lead to one,
         and is never followed to find out. ``facts`` is what the caller walked; without it ``path``
         is walked here. An I/O error propagates: the question stays open.
+
+        The first ask logs which repositories, and why, so no reader holds an entry without a trace.
         """
         if not self.unlisted:
             return False
+        if not self._told_unlisted:
+            self._told_unlisted = True
+            log.warning(
+                'cleanup leaves every linked working copy: %d registered repositories could not list theirs: %s',
+                len(self.unlisted), '; '.join(f'{repo} ({error!r})' for repo, error in self.unlisted.items()),
+            )
         if path.is_symlink() or in_linked_copy(path.parent.resolve(strict=False) / path.name, self._copy_tops):
             return True
         return (facts or entry_facts(path)).linked_copy is not False

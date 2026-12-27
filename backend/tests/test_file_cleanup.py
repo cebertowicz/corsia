@@ -252,6 +252,20 @@ def test_a_missing_repository_holds_only_linked_working_copies(db, workspace, ag
     assert (copy / "top.txt").exists() and report.unread == []
 
 
+def test_a_night_that_only_holds_linked_copies_says_why(db, workspace, agent, caplog):  # noqa: F811
+    """Nothing else is due, so the shared Keep answer is never asked."""
+    copy = make_folder(agent / "working" / "copy")
+    make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
+    repo = _repository(db, workspace, workspace / "repo")
+    (repo / ".git").rmdir()
+
+    report = cleanup.run_cleanup(db, now=WHEN)
+
+    assert report.removed == [] and (copy / "top.txt").exists()
+    (line,) = [line for line in caplog.messages if "linked working copy" in line]
+    assert str(repo) in line
+
+
 def test_a_copy_cleanup_will_leave_alone_is_never_announced_as_leaving(db, workspace, agent):  # noqa: F811
     old, copy = make_folder(agent / "working" / "old"), make_folder(agent / "working" / "copy")
     make_file(copy / "sub" / ".git", "gitdir: /gone/repo/.git/worktrees/copy")
