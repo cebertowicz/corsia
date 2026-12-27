@@ -893,6 +893,7 @@ stop_direct_backend() {
         DRAIN_FAILURE_ACTION=hold drain_and_wait "stop" \
             || warn "Drain did not complete; stopping anyway"
     fi
+    _corsia_update_stopping=1
     # A failed stop leaves the old backend serving with no restart coming to
     # settle the operation, so the hold has to come off here.
     if ! stop_backend; then

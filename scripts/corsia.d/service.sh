@@ -733,6 +733,7 @@ service_stop() {
     elif [ "${STOP_LOCAL_MODEL:-false}" = true ]; then
         warn "--stop-local-model skipped: the backend is not answering"
     fi
+    _corsia_update_stopping=1
     if bootout_service_and_wait "$domain" "$label"; then
         :
     else

@@ -1,0 +1,411 @@
+"""Interrupting the stop and service commands, run through the real scripts/corsia.
+
+Every lifecycle function is the shipped one. The stand-ins are what lies outside
+it: launchd, systemd, the server's HTTP end, and process listing.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from service_script_fixtures import fake_checkout
+
+
+# One program behind every stand-in, sharing its state as files in one folder.
+# The server is a real process, so a stop really signals it and waits for it.
+_STAND_IN = r'''
+import json, os, plistlib, signal, subprocess, sys, time
+from pathlib import Path
+
+root, name, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+
+
+def read(key):
+    try:
+        return (root / key).read_text()
+    except FileNotFoundError:
+        return ""
+
+
+def server():
+    pid = read("pid")
+    try:
+        os.kill(int(pid), 0)
+    except (ValueError, ProcessLookupError):
+        return ""
+    return pid
+
+
+def start_server():
+    (root / "ready").unlink(missing_ok=True)
+    child = subprocess.Popen(
+        [sys.executable, "-IS", __file__, str(root), "server"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    (root / "pid").write_text(str(child.pid))
+    while not (root / "ready").exists():
+        time.sleep(0.01)
+
+
+def server_main():
+    def stop(*_):
+        if read("teardown") == "slow":
+            (root / "reached").touch()
+        else:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    (root / "ready").touch()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def launchctl():
+    generation = read("generation")
+    if generation and read("leaving") and not server():
+        generation = ""
+    if args[0] == "print":
+        if not generation:
+            sys.exit(113)
+        if server():
+            print("\tpid = " + server())
+        print("\tCORSIA_SERVICE_GENERATION => " + generation)
+    elif args[0] == "bootstrap":
+        plist = plistlib.loads(Path(args[2]).read_bytes())
+        (root / "generation").write_text(plist["EnvironmentVariables"]["CORSIA_SERVICE_GENERATION"])
+        (root / "leaving").unlink(missing_ok=True)
+        start_server()
+    elif args[0] == "bootout":
+        if read("teardown") == "refused":
+            sys.exit(5)
+        if read("teardown") == "unconfirmed":
+            (root / "generation").unlink()
+            sys.exit(5)
+        (root / "leaving").write_text("yes")
+        os.kill(int(server()), signal.SIGTERM)
+
+
+def systemctl():
+    command = args[1]
+    if command == "is-active":
+        sys.exit(0 if server() and read("managed") else 3)
+    elif command == "show":
+        print({
+            "MainPID": server() or "0",
+            "FragmentPath": str(next((root / "home/.config/systemd/user").glob("*.service"))),
+            "DropInPaths": "",
+            "NeedDaemonReload": "no",
+        }[args[4]])
+    elif command == "start":
+        start_server()
+    elif command == "stop":
+        os.kill(int(server()), signal.SIGTERM)
+        while server():
+            time.sleep(0.02)
+
+
+def curl():
+    method = args[args.index("-X") + 1] if "-X" in args else "GET"
+    url = next(each for each in args if each.startswith("http://"))
+    if not server():
+        sys.exit(7)
+    if url.endswith("/api/health"):
+        return
+    if url.endswith("/api/system/stop-local-model"):
+        if read("local_model") == "fails":
+            sys.exit(22)
+        (root / "reached").touch()
+        time.sleep(3)
+    held = read("held")
+    if method == "DELETE":
+        with (root / "releases").open("a") as releases:
+            releases.write(url.rpartition("operation_id=")[2] + "\n")
+        (root / "held").unlink(missing_ok=True)
+    elif method == "GET":
+        if held and read("active") != "0":
+            (root / "reached").touch()
+        print(json.dumps({
+            "active": bool(held), "activeProcesses": int(read("active")),
+            "operation_id": held or None, "status": "in_flight" if held else None,
+        }))
+    else:
+        operation = json.loads(args[args.index("-d") + 1])["operation_id"]
+        if "/ready?" not in url:
+            for key in ("held", "operation"):
+                (root / key).write_text(operation)
+        print(json.dumps({"ok": True, "operation_id": operation}), end="\n200")
+
+
+def plutil():
+    plist = plistlib.loads(Path(args[-1]).read_bytes())
+    if args[0] == "-extract":
+        for key in args[1].split("."):
+            plist = plist[int(key) if key.isdigit() else key]
+        print(plist)
+
+
+def lsof():
+    if not server():
+        sys.exit(1)
+    print("n" + read("backend") if "cwd" in args else server())
+
+
+def ps():
+    print("python -m uvicorn main:app")
+
+
+def uname():
+    print(read("platform"))
+
+
+{"launchctl": launchctl, "systemctl": systemctl, "curl": curl, "plutil": plutil, "lsof": lsof,
+ "ps": ps, "uname": uname, "sleep": lambda: time.sleep(0.2),
+ "server": server_main, "start-server": start_server}[name]()
+'''
+_STAND_INS = ("launchctl", "systemctl", "curl", "plutil", "lsof", "ps", "uname", "sleep")
+
+
+class _Install:
+    """A disposable checkout with a running server and the commands to manage it."""
+
+    def __init__(self, tmp_path: Path, platform: str) -> None:
+        self.root = tmp_path / "outside"
+        binaries = self.root / "bin"
+        binaries.mkdir(parents=True)
+        (self.root / "home").mkdir()
+        self.checkout = fake_checkout(tmp_path / "checkout")
+        self.program = self.root / "stand_in.py"
+        self.program.write_text(_STAND_IN)
+        for name in _STAND_INS:
+            executable = binaries / name
+            executable.write_text(
+                f'#!/bin/sh\nexec "{sys.executable}" -IS "{self.program}" "{self.root}" {name} "$@"\n'
+            )
+            executable.chmod(0o755)
+        self.put("platform", platform)
+        self.put("backend", str(self.checkout / "backend"))
+        self.put("active", "0")
+        env_file = tmp_path / "service.env"
+        env_file.touch()
+        self.env = {
+            "HOME": str(self.root / "home"),
+            "PATH": f"{binaries}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "BACKEND_PORT": "45993",
+            "BACKEND_LOG": str(tmp_path / "backend.log"),
+            "LAUNCH_AGENTS_DIR": str(tmp_path / "agents"),
+            "CORSIA_ENV_FILE": str(env_file),
+            "CORSIA_WORKSPACE": str(tmp_path / "workspace"),
+            "CORSIA_STATE_DIR": str(tmp_path / "state"),
+            "CORSIA_RESTART_CALLER_TOKEN": "disposable",
+        }
+
+    def put(self, key: str, value: str) -> None:
+        (self.root / key).write_text(value)
+
+    def lines(self, key: str) -> list[str]:
+        path = self.root / key
+        return path.read_text().splitlines() if path.exists() else []
+
+    def server_runs(self) -> bool:
+        try:
+            os.kill(int(self.lines("pid")[0]), 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def start(self, *, managed: bool) -> None:
+        begin = ["start-server"]
+        if managed:
+            status, output = self.run("service", "install")
+            assert status == 0, output
+            self.put("managed", "yes")
+            plist = Path(self.env["LAUNCH_AGENTS_DIR"]) / "com.corsia.prod.plist"
+            begin = ["launchctl", "bootstrap", "gui", str(plist)]
+            if self.lines("platform") == ["Linux"]:
+                begin = ["systemctl", "--user", "start"]
+        subprocess.run(
+            [sys.executable, "-IS", str(self.program), str(self.root), *begin], check=True, timeout=30
+        )
+        assert self.server_runs()
+
+    def spawn(self, *command: str) -> subprocess.Popen[bytes]:
+        # A file, not a pipe: a child that outlives an interrupted shell keeps a pipe open.
+        with (self.root / "output").open("wb") as output:
+            return subprocess.Popen(
+                ["/bin/bash", str(self.checkout / "scripts" / "corsia"), *command],
+                env=self.env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+
+    def run(self, *command: str) -> tuple[int, str]:
+        status = self.spawn(*command).wait(timeout=60)
+        return status, (self.root / "output").read_text()
+
+    def interrupt(self, signum: int, *command: str) -> str:
+        """Signal the command once it reaches the marked point; return its output."""
+        process = self.spawn(*command)
+        try:
+            deadline = time.monotonic() + 30
+            while not (self.root / "reached").exists():
+                assert process.poll() is None, (self.root / "output").read_text()
+                assert time.monotonic() < deadline, "the command never reached the wait"
+                time.sleep(0.02)
+            # A terminal signals the whole process group; kill signals one process.
+            if signum == signal.SIGTERM:
+                process.send_signal(signum)
+            else:
+                os.killpg(process.pid, signum)
+            status = process.wait(timeout=30)
+        finally:
+            # A helper outlives a shell that was signalled alone. Left running, it
+            # would poll past this test's stand-ins into the real service manager.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+        output = (self.root / "output").read_text()
+        assert status in {-signum, 128 + signum}, output
+        return output
+
+
+@pytest.fixture
+def install(tmp_path: Path):
+    created: list[_Install] = []
+
+    def create(platform: str, *, managed: bool) -> _Install:
+        created.append(_Install(tmp_path, platform))
+        created[0].start(managed=managed)
+        return created[0]
+
+    yield create
+    for each in created:
+        if each.lines("pid") and each.server_runs():
+            os.kill(int(each.lines("pid")[0]), signal.SIGKILL)
+
+
+_STOP = ("stop",)
+_SERVICE_STOP = ("service", "stop")
+_SERVICE_RESTART = ("service", "restart")
+_LAUNCHD_STOP = pytest.param("Darwin", True, _STOP, id="launchd-stop")
+_LAUNCHD_SERVICE_STOP = pytest.param("Darwin", True, _SERVICE_STOP, id="launchd-service-stop")
+_LAUNCHD_RESTART = pytest.param("Darwin", True, _SERVICE_RESTART, id="launchd-service-restart")
+_DIRECT_STOP = pytest.param("Darwin", False, _STOP, id="direct-stop")
+_SYSTEMD_STOP = pytest.param("Linux", True, _SERVICE_STOP, id="systemd-service-stop")
+_SYSTEMD_RESTART = pytest.param("Linux", True, _SERVICE_RESTART, id="systemd-service-restart")
+_COMMAND = ("platform", "managed", "command")
+_SIGNALS = pytest.mark.parametrize(
+    "signum",
+    [signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
+    ids=["ctrl-c", "terminate", "terminal-closed"],
+)
+
+
+def _assert_drain_interrupted(service: _Install, signum: int, command: tuple[str, ...]) -> None:
+    service.put("active", "1")
+
+    output = service.interrupt(signum, *command)
+
+    assert service.lines("releases") == service.lines("operation"), output
+    assert len(service.lines("releases")) == 1
+    assert service.server_runs()
+
+
+@_SIGNALS
+@pytest.mark.parametrize(
+    _COMMAND, [_LAUNCHD_STOP, _LAUNCHD_SERVICE_STOP, _LAUNCHD_RESTART, _DIRECT_STOP]
+)
+def test_signal_during_the_drain_releases_the_exact_hold_once(
+    install, platform: str, managed: bool, command: tuple[str, ...], signum: int
+) -> None:
+    _assert_drain_interrupted(install(platform, managed=managed), signum, command)
+
+
+@pytest.mark.parametrize(
+    _COMMAND,
+    [
+        pytest.param("Linux", True, _STOP, id="systemd-stop"),
+        _SYSTEMD_STOP,
+        _SYSTEMD_RESTART,
+        pytest.param("Linux", True, ("service", "uninstall"), id="systemd-service-uninstall"),
+        pytest.param("Linux", False, ("stop", "--stop-local-model"), id="linux-direct-stop"),
+    ],
+)
+def test_signal_during_a_linux_drain_releases_the_exact_hold_once(
+    install, platform: str, managed: bool, command: tuple[str, ...]
+) -> None:
+    _assert_drain_interrupted(install(platform, managed=managed), signal.SIGTERM, command)
+
+
+@_SIGNALS
+@pytest.mark.parametrize(_COMMAND, [_LAUNCHD_STOP, _DIRECT_STOP, _SYSTEMD_STOP])
+def test_signal_after_a_stop_began_teardown_keeps_the_hold(
+    install, platform: str, managed: bool, command: tuple[str, ...], signum: int
+) -> None:
+    service = install(platform, managed=managed)
+    service.put("teardown", "slow")
+
+    output = service.interrupt(signum, *command)
+
+    assert service.lines("held") == service.lines("operation") != [], output
+    assert service.lines("releases") == []
+
+
+@pytest.mark.parametrize(
+    _COMMAND, [_LAUNCHD_STOP, _LAUNCHD_RESTART, _DIRECT_STOP, _SYSTEMD_STOP, _SYSTEMD_RESTART]
+)
+def test_completed_command_sends_no_release(
+    install, platform: str, managed: bool, command: tuple[str, ...]
+) -> None:
+    service = install(platform, managed=managed)
+    before = service.lines("pid")
+
+    status, output = service.run(*command)
+
+    assert status == 0, output
+    assert len(service.lines("operation")) == 1, output
+    assert service.lines("releases") == []
+    assert service.server_runs() == (command == _SERVICE_RESTART)
+    assert (service.lines("pid") != before) == (command == _SERVICE_RESTART)
+
+
+@pytest.mark.parametrize("teardown", ["refused", "unconfirmed"])
+def test_failed_stop_releases_its_hold_once(install, teardown: str) -> None:
+    """No restart follows a stop, so the stop itself settles its operation."""
+    service = install("Darwin", managed=True)
+    service.put("teardown", teardown)
+
+    status, output = service.run("stop")
+
+    assert status == 1, output
+    assert "stop failed (bounded bootout exit" in output
+    assert service.lines("releases") == service.lines("operation") != []
+
+
+def test_failed_local_model_stop_releases_the_hold_once_and_keeps_the_service(install) -> None:
+    service = install("Darwin", managed=True)
+    service.put("local_model", "fails")
+
+    status, output = service.run("stop", "--stop-local-model")
+
+    assert status == 1, output
+    assert "Could not stop the local model" in output
+    assert service.lines("releases") == service.lines("operation") != []
+    assert service.server_runs()
+
+
+@_SIGNALS
+def test_signal_during_the_local_model_stop_releases_the_hold(install, signum: int) -> None:
+    """The service is still up at this step, so teardown has not begun."""
+    service = install("Darwin", managed=True)
+
+    output = service.interrupt(signum, "stop", "--stop-local-model")
+
+    assert service.lines("releases") == service.lines("operation") != [], output
+    assert service.server_runs()
