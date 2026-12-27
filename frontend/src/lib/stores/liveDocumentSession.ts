@@ -7,7 +7,6 @@ import type { DeviceDocument } from './deviceDocument';
 import type { DeviceRecovery } from './deviceRecovery';
 import { liveUpdateAuthor, withLiveUpdateAuthor } from './liveUpdateAuthor';
 import { decodeUpdate, encodeUpdate, type DocumentFrame, type HeldDocument, type PositionReservation } from './documentWire';
-
 import { publicFailureMessage, LiveOperationError, type BlockingFailure } from './documentFailures';
 import { DocumentFailureLedger } from './documentFailureLedger';
 import { DeviceSaveWatch } from './deviceSaveWatch';
