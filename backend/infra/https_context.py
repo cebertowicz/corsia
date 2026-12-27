@@ -2,7 +2,7 @@
 
 Python trusts the certificate list the operating system keeps in ``/etc/ssl``. This context trusts
 the same list, a certificate someone added there or through ``SSL_CERT_FILE`` included, less the
-roots Mozilla has withdrawn. Pass it to every ``urlopen`` that leaves this machine, and hand
+roots Mozilla has withdrawn. Pass it to every connection that leaves this machine, and hand
 ``certificate_list`` to a program CORSIA starts that would read the system's list itself.
 """
 

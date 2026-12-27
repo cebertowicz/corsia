@@ -6,6 +6,7 @@ operating system's list, and each caller's own fetch runs unreplaced.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import hashlib
 import http.server
@@ -21,12 +22,14 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 from mailhost_fakes import Authority, make_authority
+from websockets.exceptions import InvalidStatus
 
 from api import cli_install
 from connections.mailhost import tls
-from infra import https_context, update_status
+from infra import https_context, relay_client, relay_key, relay_settings, update_status
 from library import index, items
 from tools import runtime_download
 
@@ -50,6 +53,8 @@ CUfvO6wIBHxcmbHtRwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # the relay connection reads no answer in 1.0
+
     def do_GET(self) -> None:
         body = b"[]" if self.path == "/index.json" else b"{}" if self.path == "/latest.json" else BODY
         self.send_response(200)
@@ -158,8 +163,15 @@ def _mail_host(address, _tmp_path, _monkeypatch):
         pass
 
 
+def _relay(address, _tmp_path, monkeypatch):
+    monkeypatch.setattr(relay_key, "load", Ed25519PrivateKey.generate)
+    connection = relay_settings.Connection(address.replace("https:", "wss:"), "agent", "person")
+    with pytest.raises(InvalidStatus):  # this server is no relay, but its certificate was taken
+        asyncio.run(relay_client.RelayClient()._session(connection))
+
+
 @pytest.mark.parametrize(
-    "fetch", [_vendor_update, _update_check, _library_index, _library_item, _tool_download, _mail_host])
+    "fetch", [_vendor_update, _update_check, _library_index, _library_item, _tool_download, _mail_host, _relay])
 def test_each_caller_refuses_a_withdrawn_root_and_reaches_the_rest(fetch, serve, system_list, tmp_path, monkeypatch):
     withdrawn, trusted = _authority(tmp_path, "withdrawn"), _authority(tmp_path, "trusted")
     system_list(withdrawn.ca_file.read_text(), trusted.ca_file.read_text())
@@ -171,7 +183,7 @@ def test_each_caller_refuses_a_withdrawn_root_and_reaches_the_rest(fetch, serve,
     cause = refused.value
     while cause.__cause__ is not None:
         cause = cause.__cause__
-    assert isinstance(getattr(cause, "reason", None), ssl.SSLCertVerificationError)
+    assert ssl.SSLCertVerificationError in (type(cause), type(getattr(cause, "reason", None)))
 
 
 def test_the_vendors_own_downloads_refuse_it_too(serve, system_list, tmp_path, monkeypatch):
