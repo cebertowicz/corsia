@@ -1689,3 +1689,45 @@ def test_signed_out_gh_disables_the_sweep(gh, monkeypatch):
     assert watch.disabled_reason(gh) == "gh_signed_out"
     monkeypatch.setenv(watch.DISABLE_ENV, "1")
     assert watch.disabled_reason(gh) == "config_off"
+
+
+@pytest.mark.asyncio
+async def test_wake_reads_the_thread_row_before_the_marker_claim(isolated_db, monkeypatch):
+    """The row read happens before the durable claim.
+
+    Once the marker claim commits, nothing suspends until the admission job is
+    queued, so no cancellation can land between the claim and the send; the
+    marker is never recorded with no message sent. The read runs on the
+    database pool, off the loop.
+    """
+    owner = _owner(77)
+    order: list[str] = []
+    from infra import queries
+
+    original_read = queries.get_thread
+
+    def record_read(thread_id, db=None):
+        order.append("read")
+        return original_read(thread_id, db=db)
+
+    monkeypatch.setattr(watch, "get_thread", record_read, raising=False)
+
+    def record_claim(*_args, **_kwargs):
+        order.append("marker")
+        return True
+
+    monkeypatch.setattr(watch.rows, "update_head_state", record_claim)
+
+    async def record_send(*_args, **_kwargs):
+        order.append("send")
+        return object()
+
+    monkeypatch.setattr(watch.delivery, "send_thread_input", record_send)
+
+    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
+    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
+    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
+    accepted = await watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+
+    assert accepted is True
+    assert order == ["read", "marker", "send"], order

@@ -212,6 +212,13 @@ async def _execute(kwargs: dict[str, Any], operation: str) -> str:
                     raise ValueError("Ask the scope coordinator to register the script with this settle name.")
             from automation.script_access import review_script
             reviewed = await review_script(thread_id, params)
+        # The approval notice's row is read before the schedule is committed, so
+        # nothing suspends between the commit and the notice's admission submit.
+        thread_row = None
+        if reviewed is not None:
+            from infra.queries import get_thread
+
+            thread_row = await run_in_db(get_thread, thread_id)
         result = await run_in_db(
             partial(_operate, thread_id, actor_row, operation, params, reviewed)
         )
@@ -226,7 +233,8 @@ async def _execute(kwargs: dict[str, Any], operation: str) -> str:
                 from events.delivery import deliver_to_thread
                 await deliver_to_thread(thread_id, "script_access.approved", "Authenticated script approved.",
                                         {"schedule_id": schedule_id},
-                                        delivery_id=f"script-access:{schedule_id}:approved")
+                                        delivery_id=f"script-access:{schedule_id}:approved",
+                                        thread_row=thread_row)
         return json.dumps(result, sort_keys=True)
     except ValueError as exc:
         return f"Error: {exc}"

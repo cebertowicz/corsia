@@ -170,10 +170,10 @@ def _prepare_route(
 def _prepare_route_with_thread_row(unit, internal_event, payload, identity, selected_pr, scope, delivery_id):
     """Prepare the route, then read the target chat's row on this same pool job.
 
-    The read here keeps a routed delivery free of a read of its own, so the
-    stretch from the gate to the admission submit stays exactly as it is and
-    two deliveries to one chat keep their order. ``functools.wraps`` keeps the
-    job's name for the pool readable, as ``infra/turn_claim.py`` does.
+    The read here keeps a routed delivery free of a read of its own: the
+    delivery runs from its entry to the admission submit without suspending,
+    so two deliveries to one chat keep their order. ``functools.wraps`` keeps
+    the job's name for the pool readable, as ``infra/turn_claim.py`` does.
     """
     _prepare_route(unit, internal_event, payload, identity, selected_pr, scope, delivery_id)
     if unit.prepared.result is None and unit.prepared.thread_id is not None:
@@ -183,9 +183,9 @@ def _prepare_route_with_thread_row(unit, internal_event, payload, identity, sele
         try:
             unit.prepared.thread_row = get_thread(unit.prepared.thread_id)
         except Exception as exc:  # noqa: BLE001
-            # A failed read leaves the row None: delivery then reads the row
-            # itself and fails the way it fails today, inside route_event's
-            # try/finally, so an undelivered notice is still released.
+            # A failed read leaves the row None: delivery reads the row itself
+            # and refuses an unavailable chat, inside route_event's try/finally,
+            # so an undelivered notice is still released.
             logger.warning("event-routing: thread row read failed during preparation: {}", type(exc).__name__)
 
 

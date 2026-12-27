@@ -5,8 +5,8 @@ read on the database pool, never on the loop — the shape every non-router
 caller takes. A routed delivery, which hands its row over from the router's
 preparation job, makes no read of its own and reaches ``send_thread_input``
 before its first suspension, so the stretch from the preparation gate to the
-admission submit stays exactly as it was and two deliveries to one chat keep
-their order.
+admission submit never suspends and two deliveries to one chat keep their
+order.
 
 Each test records ``threading.get_ident()`` or drives the coroutine by hand;
 neither asserts a wall-clock time.
@@ -29,7 +29,7 @@ async def test_thread_row_read_runs_off_the_loop(monkeypatch):
 
     def record_read_thread(thread_id, db=None):
         read_on.append(threading.get_ident())
-        return None  # unavailable: the delivery refuses, exactly as it does today
+        return None  # unavailable: the delivery refuses the wake
 
     # Patch the name where deliver_to_thread looks it up.
     monkeypatch.setattr(delivery, "get_thread", record_read_thread)
@@ -38,7 +38,7 @@ async def test_thread_row_read_runs_off_the_loop(monkeypatch):
         "thread-1", "webhook.github.pr_opened", "Summary: one",
     )
 
-    assert result is False  # the row read, the check, the log line and the refusal all still happen
+    assert result is False  # the row read, the check, the log line and the refusal all happen
     assert read_on, "deliver_to_thread read no thread row"
     assert all(ident != loop_thread for ident in read_on), (
         "the thread-row read ran on the event-loop thread"
