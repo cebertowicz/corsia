@@ -316,7 +316,7 @@ describe('Activity opens a document where its chat keeps it', () => {
 		await vi.waitFor(() => expect(tabs()).toEqual([]));
 	});
 
-	it('keeps the tab in front in its chat when its text can’t be saved', async () => {
+	it('keeps the tab in its chat, behind the chat’s own, when its text can’t be saved', async () => {
 		openInChat('art-mine');
 		await render();
 		await openNotification(0);
@@ -325,9 +325,10 @@ describe('Activity opens a document where its chat keeps it', () => {
 		await vi.waitFor(() => expect(existingDraft({ instanceId: opened.instanceId })).toBeTruthy());
 		setDraftText({ instanceId: opened.instanceId }, 'Words typed here');
 		leave();
-		await vi.waitFor(() => expect(inFront()?.instanceId).toBe(opened.instanceId));
-		await vi.waitFor(() => expect(inFront()?.visitId).toBeUndefined());
+		const kept = () => tabs().find((tab) => tab.instanceId === opened.instanceId);
+		await vi.waitFor(() => expect(kept()).toMatchObject({ visitId: undefined }));
 		expect(artifacts()).toEqual(['art-mine', 'art-plan-pane']);
+		expect(inFront()?.artifactId).toBe('art-mine');
 		expect(existingDraft({ instanceId: opened.instanceId })?.editText).toBe('Words typed here');
 	});
 

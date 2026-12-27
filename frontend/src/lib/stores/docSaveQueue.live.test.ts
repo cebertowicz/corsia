@@ -65,7 +65,7 @@ it('keeps the draft when a live flush refuses and closes only after an explicit 
 	const retried = closeTabWithSaveGate(target, { onClose, onBringIntoView });
 	await complete(); expect(await retried).toEqual({ closed: true }); expect(onClose).toHaveBeenCalledOnce();
 });
-it.each(['publication_failed', 'setup_failed'])('curates %s before save queue error parsing', async kind => {
+it.each(['publication_failed', 'setup_failed'])('curates %s before save queue error parsing and the toast', async kind => {
 	setup(); session.text.insert(0, 'LOCAL '); setDraftText(target, session.text.toString());
 	const text = session.text.toString(), onClose = vi.fn();
 	const closing = closeTabWithSaveGate(target, { onClose, onBringIntoView: vi.fn() });
@@ -76,7 +76,8 @@ it.each(['publication_failed', 'setup_failed'])('curates %s before save queue er
 	const expected = kind === 'publication_failed' ? "Live updates couldn't be shared for this document." : "Live editing couldn't start for this document.";
 	expect(session.fileError).toBe(expected);
 	expect(JSON.stringify(existingDraft(target))).not.toContain('private fixture');
-	expect(existingDraft(target)?.error).toBe(expected); expect(calls.toast).not.toHaveBeenCalled();
+	expect(JSON.stringify(calls.toast.mock.calls)).not.toContain('private fixture');
+	expect(JSON.stringify(calls.toast.mock.calls)).toContain(expected);
 	expect(session.text.toString()).toBe(text); expect(onClose).not.toHaveBeenCalled();
 });
 it('ends the close gate after one flush round trip while another session keeps editing', async () => {

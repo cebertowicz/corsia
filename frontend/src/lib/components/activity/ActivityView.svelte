@@ -37,14 +37,17 @@
 		projectId?: string | null;
 		onSelectThread: (threadId: string) => void | Promise<void>;
 		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
-		onHeaderInset?: (width: number | null) => (() => void) | void;
+		onHeaderInset?: (width: number | null) => void;
 		/** Shows an attachment pressed in one of the chat's agent tabs. */
 		onOpenLightbox?: (url: string) => void;
 	} = $props();
 
 	let paneWidth = $state(0);
 	let paneCol = $state<HTMLElement>();
-	$effect(() => onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null));
+	$effect(() => {
+		onHeaderInset(!$isMobile && paneWidth > 0 ? paneWidth : null);
+		return () => onHeaderInset(null);
+	});
 
 	const store = createActivityQueue(() => projectId);
 	/** The item open in the pane; on a phone, the item marked in the list until it is tapped open. */

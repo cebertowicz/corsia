@@ -19,7 +19,7 @@ const CONTROLS = '[data-notice-controls]';
 // lets the document editor lay its own reading place in that frame, before a later scroll event reads it.
 export const SCROLL_SETTLE_MS = 150;
 
-type Layout = { height: number; holdOnShrink: boolean; atOnce?: boolean; view: string };
+type Layout = { height: number; holdOnShrink: boolean; view: string };
 
 /** Change the inset and offsets together, between gestures and never under a card the person is using. */
 export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
@@ -34,10 +34,8 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	let card: AbortController | undefined;
 
 	function apply(viewChanged = false) {
-		if (!viewChanged && applied === wanted.height) return;
-		const waits = !viewChanged && !wanted.atOnce;
-		if (waits && (touched.size || press || stopWaiting)) return;
-		if (waits && inCard()) return waitForCard();
+		if (!viewChanged && (touched.size || press || stopWaiting || applied === wanted.height)) return;
+		if (!viewChanged && inCard()) return waitForCard();
 		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS)).filter(node => !node.closest(CLEAR));
 		const readers = scrollers.filter(node => node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
 		const delta = wanted.height - applied;

@@ -6,6 +6,7 @@ vi.mock('$lib/api/docs', () => ({ writeContent: mocks.writeContent }));
 vi.mock('$lib/stores/docComments', () => ({ flushPositions: vi.fn() }));
 vi.mock('$lib/stores/toast', () => ({ toasts: { show: mocks.toast } }));
 
+import { docSaveBars } from './docSaveBars';
 import { docSaveDrafts } from './docSaveDrafts';
 import { toasts } from './toast';
 import { clearDraft, closeTabWithSaveGate, existingDraft, flushDraft, seedDraft, setDraftText } from './docSaveQueue';
@@ -41,6 +42,7 @@ beforeEach(() => {
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	mocks.writeContent.mockReset().mockImplementation(async () => { throw gone(); });
 	onClose.mockReset(); onBringIntoView.mockReset();
+	docSaveBars.reset();
 	inFront = message;
 	message.scrollIntoView = vi.fn();
 	message.getBoundingClientRect = () => ({ top: 10, left: 10, right: 300, bottom: 300, width: 290, height: 290 }) as DOMRect;

@@ -79,21 +79,14 @@ export function openedByAgent(
 }
 
 /**
- * A visit's tab whose save failed: it stays in its chat, beside the tab in front. The save can fail long after the person
- * moved on, so it never takes the view or the cursor from what they are doing; the status strip leads them to it.
+ * A visit's tab whose save failed: it stays in its chat with the unsaved text and its error, beside the tab in front. The
+ * save can fail long after the person moved on, so it never takes the view or the cursor from what they are doing.
  */
 export function keepUnsavedTab(ws: ThreadArtifactWorkspace, instanceId: string): ThreadArtifactWorkspace {
 	const kept = keptByChat(ws, instanceId);
 	return kept.visit
 		? { ...kept, visit: { ...kept.visit, activeTabId: kept.visit.activeTabId ?? instanceId } }
 		: { ...kept, activeTabId: kept.activeTabId ?? instanceId };
-}
-
-/** The person asked to see this tab in its chat: that is the view the chat shows, once the visit under way ends. */
-export function frontInChat(ws: ThreadArtifactWorkspace, instanceId: string): ThreadArtifactWorkspace {
-	const front = { activeTabId: instanceId, visible: true, activeSurface: 'artifact' as const };
-	const kept = keptByChat(ws, instanceId);
-	return kept.visit ? { ...kept, visit: { ...kept.visit, ...front } } : { ...kept, ...front };
 }
 
 /** The person asked for the chat itself: a phone shows it, not the chat's document, once the visit ends. */

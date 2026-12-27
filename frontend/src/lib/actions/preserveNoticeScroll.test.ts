@@ -134,17 +134,6 @@ describe('preserveNoticeScroll', () => {
 		expect(reader.scrollTop).toBe(180);
 	});
 
-	it('closes the space at once when Open cleared the notice, though the press has only just ended', () => {
-		const reader = scroller(300);
-		const layout = mount(NOTICE);
-		reader.scrollTop = 300;
-		touch(reader, 'touchstart');
-		touch(reader, 'touchend');
-		layout.update({ ...EMPTY, atOnce: true });
-		expect(inset()).toBe(0);
-		expect(reader.scrollTop).toBe(230);
-	});
-
 	it('holds an automatic clear at the top and closes the space on Dismiss', () => {
 		const reader = scroller(0);
 		const update = mount(NOTICE).update;

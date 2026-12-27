@@ -1,17 +1,14 @@
 import type { DrainStatus, SecurityAlert } from '$lib/stores/connection';
-import type { UnsavedDocument } from '$lib/stores/unsavedDocuments';
 
 /**
- * The app shows at most one status notice: restart first, then connection, then documents that didn't save, then security.
- * A save and security's Dismiss both need the server, so those lines return when the restart or connection line clears.
- * Security stays until it is dismissed, so it comes last: above unsaved text it would hide it.
+ * The app shows at most one status notice: restart first, then connection, then security.
+ * Security's Dismiss needs the server, so the security line returns when the restart or connection line clears.
  * Several conditions of one kind fold into one line that names the count.
  */
 export type StatusNoticeLine =
 	| { kind: 'restart'; countdown: number; text: string }
 	| { kind: 'restart'; countdown: null; text: string; title: string | null }
 	| { kind: 'connection'; text: string }
-	| { kind: 'unsaved'; text: string; name: string | null; opens: UnsavedDocument }
 	| { kind: 'security'; text: string; date: string | null; report: string | null };
 
 export type StatusNoticeInputs = {
@@ -19,7 +16,6 @@ export type StatusNoticeInputs = {
 	drain: DrainStatus;
 	/** The update's own progress toast shows this restart, so the restart line stays out of its way. */
 	updateOwnsDrain: boolean;
-	unsaved: UnsavedDocument[];
 	security: SecurityAlert;
 };
 
@@ -59,17 +55,11 @@ function securityLine(alert: Exclude<SecurityAlert, null>): StatusNoticeLine {
 	return { kind: 'security', text, date: auditDay(alert.date), report: alert.report };
 }
 
-function unsavedLine(unsaved: UnsavedDocument[]): StatusNoticeLine {
-	const [opens] = unsaved;
-	if (unsaved.length > 1) return { kind: 'unsaved', text: `Couldn’t save ${unsaved.length} documents`, name: null, opens };
-	return { kind: 'unsaved', text: opens.name ? 'Couldn’t save' : 'Couldn’t save a document', name: opens.name || null, opens };
-}
-
-export function statusNoticeLines({ connectionInterrupted, drain, updateOwnsDrain, unsaved, security }: StatusNoticeInputs): StatusNoticeLine[] {
+export function statusNoticeLines({ connectionInterrupted, drain, updateOwnsDrain, security }: StatusNoticeInputs): StatusNoticeLine[] {
 	const lines: StatusNoticeLine[] = [];
 	if (drain?.active && !updateOwnsDrain) lines.push(restartLine(drain));
 	else if (connectionInterrupted) lines.push({ kind: 'connection', text: 'Not connected. Reconnecting…' });
-	else if (unsaved.length) lines.push(unsavedLine(unsaved));
-	else if (security) lines.push(securityLine(security));
+	const linkDown = lines.length > 0;
+	if (security && !linkDown) lines.push(securityLine(security));
 	return lines;
 }

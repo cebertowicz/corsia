@@ -1,102 +1,59 @@
-import { get } from 'svelte/store';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { comesOnScreen, documentsOnScreen, LEAVING_MS, showsSaveBar } from './docSaveBars';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { docSaveBars, showsSaveBar } from './docSaveBars';
 
-let see: (node: Element, isIntersecting: boolean) => void;
-beforeEach(() => {
-	vi.useFakeTimers();
-	const seers = new Map<Element, (isIntersecting: boolean) => void>();
-	vi.stubGlobal('IntersectionObserver', class {
-		constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
-		observe(node: Element) { seers.set(node, (isIntersecting) => this.callback([{ isIntersecting }])); }
-		disconnect() {}
-	});
-	see = (node, isIntersecting) => seers.get(node)!(isIntersecting);
-});
+function bar(rect: Partial<DOMRect> = {}): Element {
+	const element = document.createElement('div');
+	element.getBoundingClientRect = () => ({ left: 10, top: 10, right: 410, bottom: 310, width: 400, height: 300, x: 10, y: 10, toJSON: () => ({}), ...rect }) as DOMRect;
+	return element;
+}
+
 afterEach(() => {
-	vi.runAllTimers();
-	vi.useRealTimers();
+	docSaveBars.reset();
 	vi.unstubAllGlobals();
 });
 
-const editor = () => document.createElement('div');
-const onScreen = () => [...get(documentsOnScreen)];
-const moment = () => vi.advanceTimersByTime(LEAVING_MS);
-
-describe('the documents on screen', () => {
-	it('counts an editor only while it is seen, not while it is only mounted', () => {
-		const node = editor();
-		const action = showsSaveBar(node, 'one');
-		expect(onScreen()).toEqual([]);
-		see(node, true);
-		expect(onScreen()).toEqual(['one']);
-		see(node, false);
-		vi.advanceTimersByTime(LEAVING_MS - 1);
-		expect(onScreen()).toEqual(['one']);
-		vi.advanceTimersByTime(1);
-		expect(onScreen()).toEqual([]);
-		see(node, true);
-		action.destroy();
-		moment();
-		expect(onScreen()).toEqual([]);
+describe('docSaveBars', () => {
+	it('reads a mounted bar as on screen only while it takes room inside the window', () => {
+		const drop = docSaveBars.shown('tab', bar());
+		expect(docSaveBars.onScreen('tab')).toBe(true);
+		expect(docSaveBars.onScreen('other tab')).toBe(false);
+		expect(docSaveBars.onScreen('')).toBe(false);
+		drop();
+		expect(docSaveBars.onScreen('tab')).toBe(false);
 	});
 
-	it('counts a document Open is bringing from the press, and lets it go if its editor never comes', () => {
-		comesOnScreen('one');
-		expect(onScreen()).toEqual(['one']);
-		vi.advanceTimersByTime(LEAVING_MS - 1);
-		const node = editor();
-		const action = showsSaveBar(node, 'one');
-		see(node, true);
-		moment();
-		expect(onScreen()).toEqual(['one']);
-		action.destroy();
-		moment();
-		comesOnScreen('one');
-		moment();
-		expect(onScreen()).toEqual([]);
+	it('does not count a bar that is mounted but hidden: no room, or outside the window', () => {
+		docSaveBars.shown('hidden', bar({ width: 0, height: 0, right: 10, bottom: 10 }));
+		docSaveBars.shown('below', bar({ top: 5000, bottom: 5300 }));
+		docSaveBars.shown('right', bar({ left: 5000, right: 5400 }));
+		expect(docSaveBars.onScreen('hidden')).toBe(false);
+		expect(docSaveBars.onScreen('below')).toBe(false);
+		expect(docSaveBars.onScreen('right')).toBe(false);
 	});
 
-	it('never counts it as gone while the person goes from one view of it to another', () => {
-		const [chat, activity] = [editor(), editor()];
-		const seen: string[][] = [];
-		const stop = documentsOnScreen.subscribe((keys) => seen.push([...keys]));
-		const first = showsSaveBar(chat, 'one');
-		see(chat, true);
-		first.destroy();
-		vi.advanceTimersByTime(LEAVING_MS - 1);
-		const second = showsSaveBar(activity, 'one');
-		see(activity, true);
-		moment();
-		expect(seen).toEqual([[], ['one']]);
-		second.destroy();
-		stop();
+	it('follows the visual viewport, which a phone’s keyboard shrinks', () => {
+		docSaveBars.shown('tab', bar({ top: 500, bottom: 700 }));
+		expect(docSaveBars.onScreen('tab')).toBe(true);
+		vi.stubGlobal('visualViewport', { offsetLeft: 0, offsetTop: 0, width: 400, height: 300 });
+		expect(docSaveBars.onScreen('tab')).toBe(false);
 	});
 
-	it('follows an editor that turns to another document', () => {
-		const node = editor();
+	it('counts the tab as on screen while any of its bars is', () => {
+		docSaveBars.shown('tab', bar({ width: 0, height: 0 }));
+		const drop = docSaveBars.shown('tab', bar());
+		expect(docSaveBars.onScreen('tab')).toBe(true);
+		drop();
+		expect(docSaveBars.onScreen('tab')).toBe(false);
+	});
+
+	it('registers an element under its key while the action is mounted, and moves with a new key', () => {
+		const node = bar();
 		const action = showsSaveBar(node, 'one');
-		see(node, true);
+		expect(docSaveBars.onScreen('one')).toBe(true);
 		action.update('two');
-		expect(onScreen()).toContain('two');
-		moment();
-		expect(onScreen()).toEqual(['two']);
-		action.update('');
-		moment();
-		expect(onScreen()).toEqual([]);
+		expect(docSaveBars.onScreen('one')).toBe(false);
+		expect(docSaveBars.onScreen('two')).toBe(true);
 		action.destroy();
-	});
-
-	it('counts a document while any of its editors is seen', () => {
-		const [first, second] = [editor(), editor()];
-		const actions = [first, second].map((node) => showsSaveBar(node, 'one'));
-		see(first, true);
-		see(second, true);
-		actions[0].destroy();
-		moment();
-		expect(onScreen()).toEqual(['one']);
-		actions[1].destroy();
-		moment();
-		expect(onScreen()).toEqual([]);
+		expect(docSaveBars.onScreen('two')).toBe(false);
 	});
 });

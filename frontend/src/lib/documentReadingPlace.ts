@@ -15,8 +15,7 @@ import { frameLayoutTop, frameTop } from '$lib/documentPlaceFrame';
  * row above it growing, shrinking or inserted in the same table then moves the place with the text.
  *
  * `scrollTop` is the offset it was read at; at 0 or less the reader is at the very start, and the place is the start
- * itself, whatever the header does. Only a notice above the pane, arriving while the person is in the text, turns the
- * start into a line to hold (`startHold`). `end` marks a reader following text appended to the end; the place is the end.
+ * itself, whatever the header does. `end` marks a reader following text appended to the end; the place is the end.
  */
 export interface TextDocumentPlace {
 	from: number;
@@ -88,15 +87,13 @@ interface Keeper {
 	hand: boolean;
 	/** Where the pane was laid out on the page when the place was last taken, set or laid. */
 	edge: number;
-	/** How far a text that fits its pane can scroll, so it stays still while the pane is lower; 0 when nothing is held so. */
-	room: number;
 }
 
 const keepers = new WeakMap<EditorView, Keeper>();
 
 function keeperOf(view: EditorView): Keeper {
 	let keeper = keepers.get(view);
-	if (!keeper) keepers.set(view, keeper = { target: null, applied: Number.NaN, frame: false, width: null, contentWidth: null, hand: false, edge: 0, room: 0 });
+	if (!keeper) keepers.set(view, keeper = { target: null, applied: Number.NaN, frame: false, width: null, contentWidth: null, hand: false, edge: 0 });
 	return keeper;
 }
 
@@ -132,37 +129,6 @@ export function releasePlace(view: EditorView): void {
 	});
 }
 
-/** Where the cursor, or the moving end of a selection, is on screen; null while the person is not in the text. */
-function inTextTop(view: EditorView): number | null {
-	const selection = document.getSelection(), node = selection?.focusNode, content = view.contentDOM;
-	if (!selection || !node || !content.contains(node)) return null;
-	if (selection.isCollapsed && !content.contains(document.activeElement)) return null;
-	const range = document.createRange();
-	range.setStart(node, selection.focusOffset);
-	const rect = range.getClientRects()[0];
-	if (rect) return rect.top;
-	// An empty line has no text to measure.
-	const at = node.childNodes[selection.focusOffset] ?? node;
-	return (at instanceof Element ? at : at.parentElement!).getBoundingClientRect().top;
-}
-
-/**
- * How far the text at the very start scrolls when the pane is laid `lower` px down. Someone only looking at the start keeps
- * its title in view, and the text moves with the pane. Someone typing or selecting keeps the text still and the title goes
- * under the edge, but never so far that the line they are in goes with it.
- */
-function startHold(view: EditorView, lower: number): number {
-	const at = inTextTop(view);
-	if (at === null) return 0;
-	return Math.max(0, Math.min(lower, Math.floor(at - view.scrollDOM.getBoundingClientRect().top)));
-}
-
-/** Lets a text that fits its pane scroll by `room` px (the theme's `--reading-room`); a longer one has its own range. */
-function makeRoom(view: EditorView, keeper: Keeper, room: number): void {
-	keeper.room = Math.max(0, room);
-	view.scrollDOM.style.setProperty('--reading-room', `${keeper.room}px`);
-}
-
 /** Passes over a layout the editor is still measuring: each correction of its estimated heights moves the line. */
 const MAX_PASSES = 4;
 
@@ -171,9 +137,8 @@ const MAX_PASSES = 4;
  * end, a line where the height map puts it less its distance from the frame edge. The offset is worked out whole each
  * time, never added to the one before, so the pixel the browser rounds off one write is not carried into the next.
  * It is clamped to the scroll range and written only when it is half a pixel or more off. When the pane is laid out lower or
- * higher (a status banner above it), the place first moves the other way by as much, or at the start by `startHold`; a page
- * scroll is left alone, since it moves the pane and its text together. A pane that goes back up and leaves the text at
- * offset 0 leaves the reader at the start again. Returns whether it moved.
+ * higher (a status banner above it), the place first moves the other way by as much; a page scroll is left alone, since
+ * it moves the pane and its text together. Returns whether it moved.
  */
 export function applyPlace(view: EditorView): boolean {
 	const keeper = keepers.get(view);
@@ -182,16 +147,7 @@ export function applyPlace(view: EditorView): boolean {
 	const scroller = view.scrollDOM;
 	const edge = frameLayoutTop(view);
 	// A pane laid out at no height (hidden) has no place on the page to hold the line against.
-	const lower = scroller.clientHeight > 0 ? edge - keeper.edge : 0;
-	if (lower) {
-		keeper.edge = edge;
-		const atStart = !target.end && target.scrollTop <= 0;
-		if (atStart) measureNow(view);
-		else target.top -= lower;
-		const hold = atStart && lower > 0 ? startHold(view, lower) : lower;
-		if (atStart && hold > 0) Object.assign(target, { scrollTop: hold, top: placeTop(view, target.from) + scroller.scrollTop - hold });
-		if (keeper.room || (atStart && hold > 0)) makeRoom(view, keeper, keeper.room + hold);
-	}
+	if (scroller.clientHeight > 0 && edge !== keeper.edge) [target.top, keeper.edge] = [target.top - (edge - keeper.edge), edge];
 	let moved = false;
 	for (let pass = 0; pass < MAX_PASSES; pass++) {
 		measureNow(view);
@@ -203,7 +159,6 @@ export function applyPlace(view: EditorView): boolean {
 		moved = true;
 	}
 	keeper.applied = scroller.scrollTop;
-	if (lower < 0 && !target.end && keeper.applied <= 0) Object.assign(target, { scrollTop: 0 });
 	return moved;
 }
 

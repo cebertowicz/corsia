@@ -6,7 +6,8 @@ import { flushPositions } from '$lib/stores/docComments';
 import { toasts } from '$lib/stores/toast';
 import { saveErrorCode, saveErrorMessage } from './docSaveError';
 import { bringGoneIntoView, goneWasRead, saveFailure } from './docSaveGone';
-import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS } from './docSaveBase';
+import { createBaseDigests, EDITOR_STALE_CODE, EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
+import { docSaveBars } from './docSaveBars';
 import { createDocSaveActivityProjection } from './docSaveActivity';
 export { idleDocSaveActivity, type DocSaveActivity } from './docSaveActivity';
 import {
@@ -162,6 +163,8 @@ async function runSave(key: string): Promise<boolean> {
 			// `stale` is only ever set by the file-changed refusal: a failure for another reason (the network) leaves it as it was,
 			// so a person mid-choice keeps the chooser, and a save or a choice is what ends it.
 			if (getDraft(key)) patchDraft(key, { status: 'error', error: message, failure: saveFailure(key, e), ...(stale ? { stale: true } : {}) });
+			// The tab's save bar says it when that bar is on screen; a document closed or hidden behind another tab says it here.
+			if (!docSaveBars.onScreen(key)) toasts.show(stale ? staleToast(draft.target.name) : message, 'error');
 			return false;
 		}
 		return true;

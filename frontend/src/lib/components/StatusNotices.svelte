@@ -8,8 +8,6 @@
 	import { toasts } from '$lib/stores/toast';
 	import { toastTopSurface } from '$lib/stores/toastTop';
 	import { statusNoticeLayout } from '$lib/stores/statusNotices';
-	import { openUnsaved, unsavedDocuments } from '$lib/stores/unsavedDocuments';
-	import { extensionOf } from './ArtifactTabStrip.svelte';
 	import MiddleName, { keptEnd } from './MiddleName.svelte';
 	import { statusNoticeLines } from './statusNoticeLines';
 
@@ -17,24 +15,21 @@
 	let strip: HTMLDivElement;
 	$: updateOwnsDrain = holdsNewWork($updateOperation);
 
-	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, unsaved: $unsavedDocuments, security: $securityAlert });
+	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: $securityAlert });
 
-	// A press repeated as an action goes must not land on the next one: Dismiss deletes the alert for every client, and Open
-	// leaves what the person is reading. So both wait a second after another notice, or another unsaved document, has held
-	// their place, twice the usual 500 ms limit between the presses of a double-click.
-	const ACTION_WAIT_MS = 1000;
-	let actionWaits = false;
-	let actionTimer: ReturnType<typeof setTimeout> | undefined;
-	let inPlace = '';
-	$: holdAction(lines.map((line) => (line.kind === 'unsaved' ? `unsaved ${line.opens.key}` : line.kind)).join());
-	function holdAction(next: string): void {
-		if (next === inPlace) return; // `lines` is new on every poll
-		if (inPlace) actionWaits = true;
-		inPlace = next;
-		clearTimeout(actionTimer);
-		if (actionWaits) actionTimer = setTimeout(() => { actionWaits = false; }, ACTION_WAIT_MS);
+	// A press repeated as Retry goes must not land on Dismiss, which deletes the alert for every client. So Dismiss waits
+	// a second after another notice has held its place, twice the usual 500 ms limit between the presses of a double-click.
+	const DISMISS_WAIT_MS = 1000;
+	let dismissWaits = false;
+	let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+	$: placeTaken = lines.some(({ kind }) => kind !== 'security');
+	$: holdDismiss(placeTaken); // `lines` is new on every poll; the wait restarts only when this changes.
+	function holdDismiss(placeTaken: boolean): void {
+		clearTimeout(dismissTimer);
+		if (placeTaken) dismissWaits = true;
+		else if (dismissWaits) dismissTimer = setTimeout(() => { dismissWaits = false; }, DISMISS_WAIT_MS);
 	}
-	onDestroy(() => clearTimeout(actionTimer));
+	onDestroy(() => clearTimeout(dismissTimer));
 
 	let drainRefreshTimer: ReturnType<typeof setInterval> | null = null;
 	async function refreshDrain(): Promise<void> {
@@ -61,20 +56,16 @@
 	let stripHeight = 0;
 	let publishedHeight = 0;
 	let dismissed = false;
-	let opened = false;
 	// The header band leaves with the capsule. The room under it closes once the capsule has gone (closeRoom), so the
 	// text never rises through the fading words. While a notice shows, both use the strip's measured height.
 	$: publishLayout(lines.length ? stripHeight : 0);
-	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false, atOnce: false }));
+	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false }));
 
 	// Only Dismiss may move the text to close the space. Any other time a notice goes or gets shorter, the text stays put.
-	// Open puts another text there, so the last line goes with its room before that text is drawn.
 	function publishLayout(height: number) {
 		if (lines.length) dismissed = false;
-		const atOnce = opened && !lines.length;
-		opened = false;
 		if (height === publishedHeight) return;
-		statusNoticeLayout.set({ height, readingHeight: atOnce ? 0 : height || $statusNoticeLayout.readingHeight, holdOnShrink: !dismissed && !atOnce, atOnce });
+		statusNoticeLayout.set({ height, readingHeight: height || $statusNoticeLayout.readingHeight, holdOnShrink: !dismissed });
 		publishedHeight = height;
 	}
 
@@ -82,7 +73,7 @@
 	const leaving = new Set<HTMLElement>();
 
 	function closeRoom() {
-		if (!lines.length && !leaving.size && $statusNoticeLayout.readingHeight) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: !dismissed, atOnce: false });
+		if (!lines.length && !leaving.size) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: !dismissed });
 	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -105,7 +96,7 @@
 		return () => {
 			node.classList.add('leaving');
 			leaving.add(node);
-			if ($statusNoticeLayout.atOnce || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
+			if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
 			return { duration: parseFloat(getComputedStyle(node).animationDuration) * 1000 };
 		};
 	}
@@ -135,8 +126,7 @@
 	async function restLeavingFocus(root: HTMLElement, next: typeof lines) {
 		const button = document.activeElement;
 		const outgoing = button?.matches('.notice-action:focus-visible') && root.contains(button) ? button.closest('.notice') : null;
-		// The same line can turn to another document. Its button then waits, and a waiting button can't hold focus.
-		if (!outgoing || (!actionWaits && next.some(({ kind }) => outgoing.classList.contains(kind)))) return;
+		if (!outgoing || next.some(({ kind }) => outgoing.classList.contains(kind))) return;
 		await tick();
 		if (document.activeElement !== document.body && document.activeElement !== button) return;
 		if (!actionsCovered) root.focus({ preventScroll: true });
@@ -189,12 +179,6 @@
 			<span class="notice-text">{line.text}</span>
 			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} onclick={reconnectNow}>Retry</button>
 		</div>
-	{:else if line.kind === 'unsaved'}
-		<div class="notice unsaved" role="alert" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
-			<svg class="notice-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-			<span class="notice-text" class:notice-file={line.name}>{line.text}{#if line.name}&nbsp;<span class="notice-quote"><MiddleName name={line.name} tail={extensionOf(line.name)} /></span>{/if}</span>
-			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={actionWaits} onclick={() => { opened = true; openUnsaved(line.opens); }}>Open</button>
-		</div>
 	{:else}
 		<div class="notice security" role="alert" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
 			<svg class="notice-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
@@ -202,7 +186,7 @@
 				<span class="notice-text">{line.text}</span>
 				{#if line.report}<span class="notice-detail" use:fitReport={[line.report, line.date]}>{#if line.date}<span>{line.date}</span><span aria-hidden="true">·</span>{/if}<span>Report:</span> <code class="notice-path"><MiddleName name={line.report} tail={fileName(line.report)} /></code></span>{/if}
 			</span>
-			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={actionWaits} onclick={dismiss}>Dismiss</button>
+			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} disabled={dismissWaits} onclick={dismiss}>Dismiss</button>
 		</div>
 	{/if}
 {/each}
@@ -248,13 +232,12 @@
 	.notice-mark { flex-shrink: 0; }
 	.connection .notice-mark { color: var(--amber); }
 	.restart .notice-mark { color: var(--accent); }
-	.security .notice-mark, .unsaved .notice-mark { color: var(--red-text); }
+	.security .notice-mark { color: var(--red-text); }
 	.notice-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-px-2); }
 	.notice-text { flex: 1; min-width: 0; }
 	.notice-body .notice-text { flex: none; }
 	.notice-waits { display: flex; flex-wrap: wrap; gap: 0 var(--space-1); }
 	.notice-quote { display: flex; flex: 1 1 var(--touch-target); min-width: 0; max-width: 100%; }
-	.notice-file { display: flex; white-space: nowrap; }
 	/* The date and shortened report share a row; it can extend under Dismiss. */
 	.notice-detail {
 		display: flex; gap: var(--space-1); min-width: 0; white-space: nowrap;

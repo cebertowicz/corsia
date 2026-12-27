@@ -12,7 +12,8 @@ vi.mock('$lib/stores/docComments', () => ({ flushPositions: mocks.flushPositions
 vi.mock('$lib/stores/toast', () => ({ toasts: { show: mocks.toastShow } }));
 
 import { clearDraft, draftKey, existingDraft, flushDraft, keepMyText, seedDraft, setDraftText, useFileText } from './docSaveQueue';
-import { EDITOR_STALE_STATUS } from './docSaveBase';
+import { EDITOR_STALE_STATUS, staleToast } from './docSaveBase';
+import { docSaveBars } from './docSaveBars';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
 let seq = 0;
@@ -32,6 +33,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	mocks.writeContent.mockReset();
 	mocks.toastShow.mockReset();
+	docSaveBars.reset();
 });
 
 describe('the choice after a stale refusal', () => {
@@ -188,5 +190,55 @@ describe('the choice after a stale refusal', () => {
 			expect(mocks.writeContent).toHaveBeenCalledTimes(1);
 			clearDraft(doc);
 		} finally { vi.useRealTimers(); }
+	});
+});
+
+describe('where a save error is said', () => {
+	function bar(rect: Partial<DOMRect>): Element {
+		const element = document.createElement('div');
+		element.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}), ...rect }) as DOMRect;
+		return element;
+	}
+	async function failOnce(doc: DocViewerTarget, error: Error) {
+		mocks.writeContent.mockRejectedValueOnce(error);
+		seedDraft(doc, 'base');
+		setDraftText(doc, 'typed');
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		expect(await flushDraft(doc)).toBe(false);
+	}
+
+	it('says it in the bar alone when that document’s bar is on screen, for a stale refusal and any other failure', async () => {
+		for (const error of [staleRefusal(), new Error('network failed')]) {
+			const doc = target();
+			const drop = docSaveBars.shown(draftKey(doc), bar({}));
+			await failOnce(doc, error);
+			expect(mocks.toastShow).not.toHaveBeenCalled();
+			drop();
+			clearDraft(doc);
+		}
+	});
+
+	it('toasts when the document is closed, so no bar is registered', async () => {
+		const doc = target();
+		await failOnce(doc, new Error('network failed'));
+		expect(mocks.toastShow).toHaveBeenCalledTimes(1);
+		clearDraft(doc);
+	});
+
+	it('toasts when the tab is open but hidden behind another tab: its bar takes no room', async () => {
+		const doc = target();
+		docSaveBars.shown(draftKey(doc), bar({ width: 0, height: 0, right: 0, bottom: 0 }));
+		await failOnce(doc, staleRefusal());
+		expect(mocks.toastShow).toHaveBeenCalledWith('Couldn’t save note.md because it changed after you started editing. Open it to choose which text to keep.', 'error');
+		expect(staleToast('')).toBe('Couldn’t save a document because it changed after you started editing. Open it to choose which text to keep.');
+		clearDraft(doc);
+	});
+
+	it('toasts for a tab whose bar is on screen only for another document', async () => {
+		const doc = target();
+		docSaveBars.shown(draftKey(target()), bar({}));
+		await failOnce(doc, new Error('network failed'));
+		expect(mocks.toastShow).toHaveBeenCalledTimes(1);
+		clearDraft(doc);
 	});
 });

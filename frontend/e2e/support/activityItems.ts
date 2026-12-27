@@ -12,7 +12,6 @@ export const TYPED = ' Typed on the way out.';
 
 export const isPhone = () => test.info().project.name === 'chromium-mobile';
 export const size = () => (isPhone() ? { width: 393, height: 852 } : { width: 1440, height: 900 });
-export const line = (page: Page) => page.locator('.status-notices .notice.unsaved:not(.leaving)');
 export const row = (page: Page, text: string) => page.locator('[data-activity-row]').filter({ hasText: text });
 
 export async function openActivity(page: Page) {
@@ -58,14 +57,6 @@ export async function chatWithItem(page: Page, request: APIRequestContext, name:
 		}));
 	}, [threadId, { kind: 'document', instanceId: 'own', artifactId: own.artifactId, path: own.docPath, title: own.name, threadId: null, loadedRevision: null, latestRevision: null, status: 'ready' }] as const);
 	return { title, own, item };
-}
-
-/** Another chat's item, to go on to. */
-export async function nextItem(page: Page, request: APIRequestContext, name: string) {
-	const thread = await createThread(request, `${name}-${Date.now()}`);
-	const doc = await createDocument(request, thread, `${name}-${Date.now()}.md`);
-	raiseAsk(thread, doc.artifactId, `Check ${name}`);
-	return doc;
 }
 
 const refused = new Set<TestDocument>();
