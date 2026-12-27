@@ -249,7 +249,13 @@ async def communicate_fork(
             try:
                 await asyncio.wait_for(asyncio.shield(operation), _PROCESS_EXIT_TIMEOUT)
             except TimeoutError:
-                boundary.failure = "Claude fork output drain timed out after process exit"
+                # A check the limit ran out on still ends first, so its refusal is the outcome.
+                async with boundary.checking:
+                    pass
+                if operation.done():
+                    await operation
+                else:
+                    boundary.failure = "Claude fork output drain timed out after process exit"
         elif operation.done():
             await operation
     finally:

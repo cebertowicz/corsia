@@ -417,6 +417,34 @@ async def test_an_exit_during_a_refused_write_check_still_raises_the_refusal(cla
     assert process.sent == []
 
 
+async def test_a_refusal_from_a_check_the_exit_limit_ran_out_on_is_still_raised(claude, write, monkeypatch):
+    """The exit is seen while the input is still being prepared, so the limit is running when the check starts."""
+    process, request, prepared = ExitedProcess(), await _admitted(claude.request), asyncio.Event()
+
+    async def prepare(*_args):
+        await prepared.wait()
+        return PAYLOAD
+
+    monkeypatch.setattr("core.fork_cc_cold.prepare_cold_payload", prepare)
+    write.held, write.error = 1, AccountAdmissionError("account_login_unverified")
+    monkeypatch.setattr(fork_cc_io, "_PROCESS_EXIT_TIMEOUT", 0.5)
+    task = asyncio.create_task(fork_cc_io.communicate_fork(process, request, asyncio.Event(), spawned_at=0.0))
+    await asyncio.sleep(0)
+    process._finish(1)
+    for _ in range(10):  # the exit is seen and its limit started, with no check running yet
+        await asyncio.sleep(0)
+    prepared.set()
+    await write.reached()
+    await asyncio.sleep(1.0)  # the limit has run out while the check is held
+    assert not task.done()
+    write.release.set()
+
+    with pytest.raises(AccountAdmissionError) as refused:
+        await asyncio.wait_for(task, 10)
+    assert refused.value is write.error
+    assert process.sent == []
+
+
 @pytest.mark.parametrize("error", [None, AccountAdmissionError("account_login_unverified")], ids=["passes", "refuses"])
 async def test_a_stop_after_an_exit_during_the_write_check_ends_as_a_stop(claude, write, monkeypatch, error):
     stop, write.error = asyncio.Event(), error
