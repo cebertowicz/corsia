@@ -761,10 +761,10 @@ async def test_actual_checkpoint_claude_exchange_rechecks_login_after_context_aw
     process = Process()
     if supersede:
         with pytest.raises(AccountAdmissionError):
-            await communicate_fork(process, request, asyncio.Event(), spawned_at=time.monotonic())
+            await communicate_fork(process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=time.monotonic())
         assert [frame['type'] for frame in frames] == ['control_request']
     else:
-        result = await communicate_fork(process, request, asyncio.Event(), spawned_at=time.monotonic())
+        result = await communicate_fork(process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=time.monotonic())
         assert b'body' in result.stdout
         assert [frame['type'] for frame in frames] == ['control_request', 'user']
     assert process.returncode == 0
