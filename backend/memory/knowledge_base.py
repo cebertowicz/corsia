@@ -10,6 +10,8 @@ from infra.time import utc_now_iso
 from pathlib import Path
 from typing import Any
 
+import yaml
+from frontmatter import YAMLHandler
 from loguru import logger
 
 from infra.config import WORKSPACE
@@ -82,56 +84,19 @@ def _slugify(text: str) -> str:
     return slug[:80] or "entry"
 
 
-def _normalize_frontmatter_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    for key in ("created_at", "updated_at"):
-        if key in meta and not isinstance(meta[key], str):
-            meta[key] = str(meta[key])
-    tags = meta.get("tags", [])
-    if isinstance(tags, list):
-        meta["tags"] = [str(tag) for tag in tags]
-    elif tags:
-        meta["tags"] = [str(tags)]
-    else:
-        meta["tags"] = []
-    return meta
-
-
-def _parse_frontmatter_fallback(content: str) -> tuple[dict[str, Any], str]:
-    if not content.startswith("---\n"):
-        return {}, content
-    marker = "\n---\n"
-    end = content.find(marker, 4)
-    if end == -1:
-        return {}, content
-    meta: dict[str, Any] = {}
-    for line in content[4:end].splitlines():
-        if ":" not in line:
-            continue
-        key, raw = line.split(":", 1)
-        key = key.strip()
-        value = raw.strip()
-        if value.startswith("[") and value.endswith("]"):
-            meta[key] = [
-                part.strip().strip("\"'")
-                for part in value[1:-1].split(",")
-                if part.strip()
-            ]
-        else:
-            meta[key] = value.strip("\"'")
-    body = content[end + len(marker):]
-    return _normalize_frontmatter_meta(meta), body.strip()
-
-
 def _parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
-    """Parse YAML frontmatter from a knowledge entry."""
+    """An entry's header and body. Every value is text, as written: an id of digits or a tag like yes stays that."""
+    text, header = content.strip(), YAMLHandler()
+    if not header.detect(text):
+        return {"tags": []}, text
     try:
-        import frontmatter
-        post = frontmatter.loads(content)
-        return _normalize_frontmatter_meta(dict(post.metadata)), post.content.strip()
-    except ModuleNotFoundError:
-        return _parse_frontmatter_fallback(content)
-    except Exception:
+        block, body = header.split(text)
+        meta = yaml.load(block, Loader=yaml.BaseLoader) or {}
+        tags = meta.get("tags") or []
+        meta["tags"] = [str(tag) for tag in tags] if isinstance(tags, list) else [str(tags)]
+    except (ValueError, AttributeError, yaml.YAMLError):  # no end, not a list of names, or not YAML
         return {}, content
+    return meta, body.strip()
 
 
 def entry_target(title: str, category: str, thread_id: str | None) -> Path:
@@ -198,22 +163,15 @@ def write_entry(
             pass
         else:
             existing_meta, _ = _parse_frontmatter(existing_content)
-            entry_id = existing_meta.get("id", entry_id)
-            created_at = existing_meta.get("created_at", now)
+            entry_id = existing_meta.get("id") or entry_id
+            created_at = existing_meta.get("created_at") or now
             action = "updated"
 
-        tag_str = ", ".join(tags) if tags else ""
-        frontmatter = (
-            f"---\n"
-            f"id: {entry_id}\n"
-            f"category: {category}\n"
-            f"tags: [{tag_str}]\n"
-            f"created_at: {created_at}\n"
-            f"updated_at: {now}\n"
-            f"---\n\n"
+        header = yaml.safe_dump(
+            {"id": entry_id, "category": category, "tags": tags, "created_at": created_at, "updated_at": now},
+            sort_keys=False, allow_unicode=True, default_flow_style=None, width=float("inf"),  # the tags stay on one line
         )
-
-        write_bound_bytes(target, (frontmatter + f"# {title}\n\n{body}\n").encode("utf-8"))
+        write_bound_bytes(target, f"---\n{header}---\n\n# {title}\n\n{body}\n".encode("utf-8"))
     logger.debug("Knowledge entry {} ({}): {}", action, category, file_path.name)
 
     return {
