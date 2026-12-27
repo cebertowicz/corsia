@@ -26,13 +26,13 @@ from core.workspace_layout import THREADS_DIR, thread_tray_owners
 from tools.filesystem_effects import expanded_globs
 from infra.tool_result_errors import ToolResultText
 from tools.grep_content import SEPARATOR, GrepLine, SourceLines, no_matches, read_source, render
+from tools.ripgrep_program import ripgrep_command
 from tools.search_scope import (
     SKIPPED_NAMES, SearchScope, included_filter, keep_path, path_components,
 )
 
 TIMEOUT_SECONDS = 30
 _ERROR_CHARS = 1_000
-_RIPGREP = ("rg", "--no-config", "--no-follow", "--hidden")
 _SKIP_GLOBS = ("!.*", *(f"!{name}" for name in sorted(SKIPPED_NAMES)))
 _GLOB_ESCAPE = str.maketrans({char: f"\\{char}" for char in "\\*?[]{}!"})
 # After the NUL that ends the path: the line number, then ':' for a match or
@@ -70,7 +70,7 @@ async def search_ripgrep(
             exclusions = await asyncio.to_thread(scope.fence.ripgrep_globs, cwd) if cwd and scope.fence else []
             roots, listing = await _search_roots(search_dir, glob_filter, scope, cwd, exclusions)
             search = await _run([
-                *_RIPGREP,
+                *ripgrep_command(),
                 "--no-heading",
                 *_mode_arguments(output_mode, case_insensitive, context),
                 *_glob_arguments(_search_globs(glob_filter) + exclusions),
@@ -170,7 +170,7 @@ async def _search_roots(
     if not scope.current_thread_id and not scope.all_threads:
         return roots, _Ripgrep("")
     listing = await _run([
-        *_RIPGREP,
+        *ripgrep_command(),
         "--files",
         *_glob_arguments(_thread_listing_globs(glob_filter, scope) + exclusions),
         "--", str(search_dir),

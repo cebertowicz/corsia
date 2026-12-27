@@ -221,10 +221,11 @@ def test_flagged_new_checkpoint_entry_records_an_overridden_trial_check(env: Env
         text="On 2026-10-15, run the check.",
         trial={"incident_detail_reason": "needed for the test"},
     ))
+    entry = {"history_epoch": 0, "entry_id": 999, "revision": None}
     result = placement_answer._stage_trial(
-        env.db, THREAD, {"history_epoch": 0, "entry_id": 999, "revision": None},
-        SimpleNamespace(), decision, SimpleNamespace(), None,
+        env.db, THREAD, entry, SimpleNamespace(), decision, SimpleNamespace(), None,
     )
+    placement_answer.record_flags(env.db, THREAD, entry, result)
 
     assert result["placement_check"]["flags"] == ["date", "id"]
     row = env.db.execute(
