@@ -32,6 +32,7 @@ _KEEP_SIGNIN_NEXT = {
     ),
     "github_executable_missing": "install, then check; the account may be fine, so keep its sign-in",
 }
+_OWN_CLI_NEXT = "ask the person to install GitHub CLI on this computer, then check"
 _CHECK_NEXT = "check, which reads the account again; it may be fine, so keep its sign-in"
 
 
@@ -96,12 +97,14 @@ async def _status(*, verify: bool = False, announce: bool = False) -> dict[str, 
 
 async def _install() -> dict[str, Any]:
     """Install only CORSIA's pinned GitHub CLI, never a user-wide copy."""
-    from tools.managed_runtime import ManagedRuntimeError, ensure_runtime
+    from tools.managed_runtime import ManagedRuntimeError, ensure_runtime, pinned_executable_path
 
     try:
         binary = await asyncio.to_thread(ensure_runtime, "gh")
     except ManagedRuntimeError as error:
-        return {"state": "failed", "reason": str(error)}
+        failed = {"state": "failed", "reason": str(error)}
+        # With no copy pinned for this computer, only one the person installs can work.
+        return failed if pinned_executable_path("gh") else failed | {"next": _OWN_CLI_NEXT}
     return {
         "state": "installed",
         "binary": str(binary.with_name("gh")),

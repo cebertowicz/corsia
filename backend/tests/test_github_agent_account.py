@@ -266,10 +266,26 @@ async def test_install_reports_managed_runtime_failure(agent, monkeypatch):
         raise managed_runtime.ManagedRuntimeError("download failed")
 
     monkeypatch.setattr(managed_runtime, "ensure_runtime", unavailable)
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Darwin")
 
     result = json.loads(await github_agent_account.GitHubAgentAccountTool().execute(action="install"))
 
     assert result == {"state": "failed", "reason": "download failed"}
+
+
+@pytest.mark.asyncio
+async def test_install_names_the_persons_own_copy_where_corsia_has_none(agent, monkeypatch):
+    """On Linux no gh is pinned, so repeating install can't help; the answer says what can."""
+    from tools import github_agent_account, managed_runtime
+
+    monkeypatch.setattr(managed_runtime.platform, "system", lambda: "Linux")
+
+    result = json.loads(await github_agent_account.GitHubAgentAccountTool().execute(action="install"))
+
+    assert result == {
+        "state": "failed", "reason": "CORSIA has no pinned gh runtime for this computer",
+        "next": "ask the person to install GitHub CLI on this computer, then check",
+    }
 
 
 @pytest.mark.asyncio
