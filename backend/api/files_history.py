@@ -20,7 +20,7 @@ _REFUSED = {
     "stale": (409, "Couldn’t restore this version because this document has newer changes. Check the current document, then try again."),
     "history_off": (409, "This document has no recorded history. Nothing was restored."),
     "version_unavailable": (404, "This version is not in the document's history. Nothing was restored."),
-    "failed": (503, "History could not be recorded. Nothing was restored."),
+    "failed": (503, "This version could not be restored. The document is unchanged."),
     "invalid_skill": (422, "This version's text is not a valid skill. Nothing was restored."),
     "context_read_only": (403, "This file is read-only. Nothing was restored."),
 }

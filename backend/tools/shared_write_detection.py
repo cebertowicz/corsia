@@ -216,7 +216,9 @@ def _command_paths(command: str, cwd: Path) -> tuple[set[str], list[str]]:
         words = list(lexer)
     except ValueError:
         words = command.split()
-    bases = {cwd, *(cwd / os.path.expanduser(word) for previous, word in zip(["", *words], words) if previous == "cd")}
+    # The shell drops ".." from a cd folder as text, before it follows any link.
+    bases = {cwd, *(Path(os.path.normpath(cwd / os.path.expanduser(word)))
+                    for previous, word in zip(["", *words], words) if previous == "cd")}
     exact: set[str] = set()
     patterns: set[str] = set()
     for word in set(words):
