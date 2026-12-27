@@ -249,13 +249,20 @@ def port_is_free(port: int) -> bool:
         sock.close()
 
 
-def spawn_process(argv: list[str], log_path: Path) -> subprocess.Popen | dict[str, Any]:
-    """Spawn one supervised process, returning a logged failure if launch fails."""
+def spawn_process(argv: list[str], log_path: Path, api_key: str | None = None) -> subprocess.Popen | dict[str, Any]:
+    """Spawn one supervised process, returning a logged failure if launch fails.
+
+    The server's key goes in its environment, not in ``argv``, which other accounts on the
+    computer can list. oMLX reads the variable over the key in its own settings file.
+    """
+    env = {**os.environ, "OMLX_SUPERVISED": "corsia"}
+    if api_key:
+        env["OMLX_API_KEY"] = api_key
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         log_fh = log_path.open("ab", buffering=0)
         return subprocess.Popen(
-            argv, env={**os.environ, "OMLX_SUPERVISED": "corsia"},
+            argv, env=env,
             stdout=log_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
@@ -305,16 +312,10 @@ def build_argv(
         ("hot_cache_max_size",       "--hot-cache-max-size"),
         ("initial_cache_blocks",     "--initial-cache-blocks"),
         ("base_path",                "--base-path"),
-        ("api_key",                  "--api-key"),
     ]
     for key, flag in flag_map:
         val = settings.get(key)
         if val is None or val == "":
-            continue
-        if key == "api_key":
-            # A generated key can start with '-', which argparse would read
-            # as an option; the joined form always binds it to the flag.
-            argv.append(f"{flag}={val}")
             continue
         argv.extend([flag, str(val)])
 

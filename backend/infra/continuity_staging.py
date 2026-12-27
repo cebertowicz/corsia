@@ -7,7 +7,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from core.continuity_types import ENTRY_FIELDS, MAX_LIST_ITEMS
 from infra.continuity_store import (
@@ -243,8 +243,14 @@ def stage_edit(
     thread_id: str,
     operation: str,
     params: dict[str, Any],
+    answer: Callable[..., dict[str, Any]] | None = None,
+    insert: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
-    """Inspect or stage one edit against the checkpoint's frozen view."""
+    """Inspect or stage one edit against the checkpoint's frozen view.
+
+    ``answer`` gives what a ``select`` verdict's mark stores. ``insert`` replaces the
+    write of a verdict, for a caller that only checks it.
+    """
     checkpoint = _checkpoint(db, checkpoint_id, thread_id)
     prior = _rows(db, checkpoint_id)
     entries = _virtual_entries(_base_entries(checkpoint), prior)
@@ -261,10 +267,12 @@ def stage_edit(
     if operation == "review":
         from infra.placement_marks import stage_checkpoint_review
 
-        insert = functools.partial(_insert, db, str(checkpoint["id"]))
+        assert answer is not None
+        epoch = int(checkpoint["history_epoch"])
         return stage_checkpoint_review(
-            db, thread_id, entries, prior, params, insert=insert,
-            history_epoch=int(checkpoint["history_epoch"]),
+            db, thread_id, entries, prior, params,
+            insert=insert or functools.partial(_insert, db, checkpoint_id),
+            answer=lambda entry, *given: answer({**entry, "history_epoch": epoch}, *given),
         )
     entry_id = int(params["entry_id"])
     target = entries.get(entry_id)
