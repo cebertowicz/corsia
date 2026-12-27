@@ -196,6 +196,39 @@ async def test_a_registered_thread_file_is_kept_wherever_the_tray_line_is_writte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('rule_file', ['.gitignore', 'projects/demo/.gitignore', '.git/info/exclude'])
+@pytest.mark.parametrize(('tray_file', 'line'), [
+    ('projects/demo/.gitignore', '.threads/'),
+    ('projects/demo/.gitignore', '/.threads/*/*'),
+    ('.gitignore', '**/.threads/**'),
+    ('.git/info/exclude', '.threads/'),
+])
+async def test_another_rule_a_tray_line_hides_still_keeps_a_registered_file_out(history_scope, tray_file, line, rule_file):
+    """Git names one rule for a path. A name or folder the person ignores stays out of history though Git names the tray line."""
+    from infra.document_history import history_offered
+
+    workspace, thread_id = history_scope
+    lines: dict[str, list[str]] = {}
+    lines.setdefault(rule_file, []).extend(['*.secret.md', 'private/'])
+    lines.setdefault(tray_file, []).append(line)
+    for name, written in lines.items():
+        placed(workspace / name, '\n'.join(written) + '\n')
+    tray = workspace / 'projects' / 'demo' / '.threads' / thread_id
+    kept = placed(tray / 'reports' / 'notes.md', 'Draft.\n')
+    held = [placed(tray / 'plans.secret.md', 'Mine.\n'), placed(tray / 'reports' / 'old.secret.md', 'Old.\n'), placed(tray / 'private' / 'plan.md', 'Private.\n')]
+    named = _git(['check-ignore', '-v', '--', held[1].relative_to(workspace).as_posix()], cwd=workspace)
+    assert f':{line}\t' in named
+    for path in (kept, *held):
+        register(thread_id, path)
+    before = head(workspace)
+    for path in (kept, *held):
+        await save_document_text(DocumentSave(path=str(path), text='Changed.\n', thread_id=thread_id), owner(thread_id))
+        assert path.read_text() == 'Changed.\n'
+    assert _git(['diff', '--name-only', before, 'HEAD'], cwd=workspace).split() == [kept.relative_to(workspace).as_posix()]
+    assert [history_offered(workspace, (path, history_target(path, workspace))) for path in held] == [False, False, False]
+
+
+@pytest.mark.asyncio
 async def test_a_nested_line_naming_one_threads_folder_keeps_its_registered_file_out(history_scope):
     from infra.document_history import history_offered
 

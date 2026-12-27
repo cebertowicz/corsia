@@ -3,9 +3,13 @@
 Git answers which rule decides each path (``check-ignore -v``). A registered thread-folder file is the
 one exception, and a narrow one: when that rule ignores whole thread trays (``/.threads/*/*``,
 ``projects/*/.threads/``), in whichever ignore file it is written, it is recorded anyway, since registering
-the file is the mark that it is kept. Any other deciding rule keeps it out. Git reports the first excluded
-folder on a path's way down, so under such a line it names the tray line for a file in a tray's
-sub-folder even where another rule would also ignore it.
+the file is the mark that it is kept. Any other deciding rule keeps it out.
+
+Git names one rule, so a tray line can hide another rule that also keeps the file out. Under a tray line
+other than the scaffold's own, the gate therefore asks about the same path with the ``.threads`` folder
+under another name, which only the other rules match. Two things can stay hidden: a rule that spells out
+``.threads`` itself, and the rules of an ignore file inside a tray. Under the scaffold's own lines nothing
+more is asked: a file in a tray's sub-folder is recorded even where another rule also ignores it.
 
 A credential-shaped file name is never recorded, whatever the ignore rules say: history keeps every
 commit, so a key saved once could never be taken back out, and a workspace made before the scaffold
@@ -18,6 +22,8 @@ import re
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
+# The lines the scaffold writes, in the .gitignore at the top; and any line that ignores whole trays.
+_SCAFFOLD_LINE = re.compile(r"/?(projects/\*/)?\.threads(/\*){0,2}/?")
 _TRAY_LINE = re.compile(r"(.*/)?\.threads(/\*\*?){0,2}/?")
 # The workspace scaffold writes these same names into a new workspace's .gitignore.
 CREDENTIAL_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*")
@@ -26,6 +32,11 @@ CREDENTIAL_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_
 def _credential(rel: str) -> bool:
     name = PurePosixPath(rel).name
     return any(fnmatchcase(name, pattern) for pattern in CREDENTIAL_NAMES)
+
+
+def _outside_tray(rel: str) -> str:
+    """``rel`` with its thread-tray folder renamed, so a tray line no longer matches it and every other rule does."""
+    return f"/{rel}".replace("/.threads/", "/.threads-kept/", 1)[1:]
 
 
 def ignored(repo: Path, rels: list[str], *, tray: bool = False) -> set[str]:
@@ -39,10 +50,16 @@ def ignored(repo: Path, rels: list[str], *, tray: bool = False) -> set[str]:
     paths = b"".join(rel.encode(errors="surrogateescape") + b"\0" for rel in rels)
     out = _git_bytes(repo, "check-ignore", "-v", "-z", "--stdin", data=paths, ok=(0, 1))
     fields = out.decode(errors="surrogateescape").split("\0")
-    for _source, _line, pattern, path in zip(*[iter(fields[:-1])] * 4):
+    asked_again = []
+    for source, _line, pattern, path in zip(*[iter(fields[:-1])] * 4):
         if pattern.startswith("!"):
             continue  # a negated rule decided it: not ignored
         if tray and _TRAY_LINE.fullmatch(pattern):
+            if source != ".gitignore" or not _SCAFFOLD_LINE.fullmatch(pattern):
+                asked_again.append(path)
             continue
         found.add(path)
+    if asked_again:
+        others = ignored(repo, [_outside_tray(path) for path in asked_again])
+        found.update(path for path in asked_again if _outside_tray(path) in others)
     return found
