@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 from loguru import logger
 
+from doceditor.feedback_batch_core import utc_now
 from infra.database import write_transaction
 from infra.outcome_events import record_outcome_event
 from registry import models as registry_models
@@ -124,10 +125,6 @@ def answered(db, rows, actor_id, now):
                actor_id, project_id, now.isoformat(), attrs)
 
 
-def _now():
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _today():
     return datetime.now(timezone.utc).date().isoformat()
 
@@ -158,7 +155,7 @@ def _record(db, event, thread_id, keyed):
             new = [key for key in keys if key not in seen]
             if not new:
                 return
-            project_id, now = _project(db, thread_id), _now()
+            project_id, now = _project(db, thread_id), utc_now()
             for key in new:
                 _stamp(db, event, key, thread_id, project_id, now, keyed[key])
     except Exception:
@@ -307,7 +304,7 @@ def save_refused(path, project_id, reason):
         if artifact is not None:
             attrs["artifact_id"] = str(artifact["id"])
         _record(db, "document.save.refused", thread_id,
-                {f"document.save.refused:{thread_id}:{reason}:{_now()}": attrs})
+                {f"document.save.refused:{thread_id}:{reason}:{utc_now()}": attrs})
 
     _record_apart("document.save.refused", work)
 

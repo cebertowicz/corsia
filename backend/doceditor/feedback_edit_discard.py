@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
 
+from doceditor.feedback_batch_core import utc_now
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 
@@ -33,7 +33,7 @@ def discard_new_edit_item(db, artifact_id: str, text: str) -> int:
         if remaining:
             db.execute(
                 "UPDATE doc_feedback_batches SET item_count=?,updated_at=? WHERE id=?",
-                (remaining, datetime.now(timezone.utc).isoformat(), batch_id),
+                (remaining, utc_now(), batch_id),
             )
         else:
             db.execute("DELETE FROM doc_feedback_batches WHERE id=?", (batch_id,))

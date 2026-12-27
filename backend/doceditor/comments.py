@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 from doceditor import comment_acks, comment_closure, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
+from doceditor.feedback_batch_core import utc_now
 from infra.database import get_db, write_transaction
 from registry.keep_store import keep_person_comment
 
@@ -41,10 +41,6 @@ class CrossArtifactIdError(ValueError):
     """Raised when a client_id collides with a comment on a different artifact
     or created by a different author. Maps to HTTP 409 at the API layer so the
     client can re-mint a fresh id and retry."""
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _rows_to_threads(rows: list[dict]) -> list[dict]:
@@ -217,7 +213,7 @@ def create_with_status(
     on its image, counting resolved comments too, so a number is never reused.
     """
     cid = client_id or str(uuid.uuid4())[:12]
-    now = _now()
+    now = utc_now()
     x, y, w, h = region if region is not None else (None, None, None, None)
     with write_transaction(db, scope="create_doc_comment") as connection:
         root_id = thread_root_on(connection, parent_id, artifact_id) if parent_id else parent_id
@@ -292,7 +288,7 @@ def update(comment_id: str, fields: dict[str, Any], *, db=None) -> dict | None:
         params.append(int(v) if k in ("resolved", "decided_in_bulk", "closed_by_decision", "closed_by_agreement") and isinstance(v, bool) else v)
     if not sets:
         return None
-    now = _now()
+    now = utc_now()
     sets.append("updated_at=?")
     params.extend([now, comment_id])
     with write_transaction(db, scope="update_doc_comment") as connection:
@@ -331,7 +327,7 @@ def set_stranded_notice(comment_id: str, at: str | None, *, db=None) -> None:
 
 def update_positions(artifact_id: str, updates: list[dict], *, db=None) -> int:
     """Batch-persist remapped anchor offsets and optionally refreshed context and quote."""
-    now = _now()
+    now = utc_now()
     with write_transaction(db, scope="update_doc_comment_positions") as connection:
         n = 0
         for u in updates:

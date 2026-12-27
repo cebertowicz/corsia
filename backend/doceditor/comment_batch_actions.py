@@ -12,10 +12,10 @@ import hashlib
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 from typing import Any
 
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
+from doceditor.feedback_batch_core import utc_now
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.comment_actions import (
     DECISIONS, DocumentWriter, _record_decision_row, accept_lock, insertion_position, splice_suggestion, suggestion_span,
@@ -195,7 +195,7 @@ def _record_batch(
     db = db or get_db()
     try:
         with write_transaction(db, scope="record_suggestion_decisions") as connection:
-            decided_at = datetime.now(timezone.utc).isoformat()
+            decided_at = utc_now()
             decision_event_id = uuid.uuid4().hex
             decided_rows = [
                 _record_decision_row(

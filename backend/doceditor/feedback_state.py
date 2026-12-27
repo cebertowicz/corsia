@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from registry import models as registry_models
 
 USER_AUTHOR_ID = "ui"
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def undelivered_for_document(db, *, author_kind: str, author_id: str, artifact_id: str) -> list[dict]:
