@@ -262,25 +262,26 @@ _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
     _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_ASSIGNMENT_RE,
 }
-# The label alone, for the rules whose value can run on over further labels.
-_LABEL_RES = {_ASSIGNMENT_RE: _ASSIGNMENT_LABEL_RE, _COOKIE_ASSIGNMENT_RE: _COOKIE_LABEL_RE}
+# The label alone, and the quote its value may open with, for the rules whose value can run on over further labels.
+_LABEL_RES = {
+    _ASSIGNMENT_RE: (_ASSIGNMENT_LABEL_RE, re.compile(r"\\?[\"']")),
+    _COOKIE_ASSIGNMENT_RE: (_COOKIE_LABEL_RE, re.compile(r"[\"']")),
+}
 
 
 def _labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
     """Each label with its value, in order, also a label that stands inside the value before it."""
-    label_re = _LABEL_RES.get(pattern, pattern)
+    label_re, quote_re = _LABEL_RES.get(pattern, (pattern, None))
     at = bare_end = 0
     while label := label_re.search(text, at):
         at = label.end("prefix")
-        if at < bare_end and text[at] not in "\\\"'":
+        if at < bare_end and not (quote_re and quote_re.match(text, at)):
             continue  # Its value ends where the one it stands in ends, which is hidden already.
         match = pattern.match(text, label.start())
         if match is None:
             continue
         if match.groupdict().get("quote") is None:
             bare_end = match.end()
-        elif not label_re.match(text, at):
-            at = match.end()
         yield match
 
 

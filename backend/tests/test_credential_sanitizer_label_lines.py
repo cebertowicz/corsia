@@ -1,5 +1,6 @@
 """A label may stand where another label's value would: then the value after it is hidden too."""
 from itertools import product
+import json
 import time
 
 import pytest
@@ -71,6 +72,20 @@ def test_every_way_of_writing_one_label_under_another_is_hidden():
     assert left == []
 
 
+@pytest.mark.parametrize("inner", [
+    json.dumps({NAME: SHOWN}),
+    json.dumps({"user": "ann", NAME: SHOWN}),
+    json.dumps({"list": [{NAME: f"{SHOWN} {SHOWN}"}]}),
+    f'say {NAME}: "{SHOWN}" twice',
+], ids=["label_first", "label_second", "in_a_list", "in_words"])
+def test_a_label_inside_a_quoted_value_hides_its_own_value(inner):
+    under_a_group = json.dumps({"credentials": {WORD: inner}})
+    under_a_yaml_group = f"credentials:\n  {WORD}: {json.dumps(inner)}\n"
+    for text in (under_a_group, under_a_yaml_group, json.dumps({WORD: inner})):
+        assert SHOWN not in sanitize_credential_text(text)
+        assert _is_hidden(text)
+
+
 @pytest.mark.parametrize(("before", "value"), [
     (f"{WORD}:\n", SHOWN),
     (f"{WORD}: ", f"token:{SHOWN}"),
@@ -112,7 +127,9 @@ def test_text_without_a_second_label_keeps_what_is_around_the_value():
 
 @pytest.mark.parametrize("unit", [
     '{"token": ', '{"token":', "token:{{{{{{{{", "token:\n", "token:", "cookie=", "authorization bearer ",
-], ids=["nested_json", "nested_json_tight", "open_brackets", "empty_labels", "glued_labels", "cookies", "bearer"])
+    f"{WORD}:\\", f"{WORD}=x\\", "cookie=\\\\\"",
+], ids=["nested_json", "nested_json_tight", "open_brackets", "empty_labels", "glued_labels", "cookies", "bearer",
+        "backslashes", "backslashes_after_a_value", "escaped_cookies"])
 def test_the_time_for_label_after_label_grows_with_the_text_not_its_square(unit):
     # 200,000 characters take under 0.2 s; reading on from every label again takes over 20 s.
     text = unit * (200_000 // len(unit))
