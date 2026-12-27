@@ -37,7 +37,7 @@ function open(answer: Record<string, unknown>) {
 	return opening;
 }
 
-/** A document the server opens without live editing, as it does for a file CORSIA hasn't registered. */
+/** A document the server opens without live editing, as it does for a skill or context file. */
 async function openWithoutLiveEditing() {
 	connectionState.set('connected'); stop = startLiveDocuments();
 	await open({ live: false });
