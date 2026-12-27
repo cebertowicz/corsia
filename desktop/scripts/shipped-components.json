@@ -528,7 +528,7 @@
           {"name": "PDFium", "version": "156.0.8076.0"}
         ],
         "version_not_read": [
-          "Abseil", "Anti-Grain Geometry", "FreeType", "HarfBuzz", "ICU 78, minor version not shown",
+          "Abseil", "Anti-Grain Geometry", "FreeType", "HarfBuzz", "ICU 78, minor version not shown", "libc++",
           "libjpeg-turbo", "Little CMS", "OpenJPEG", "zlib"
         ]
       }
@@ -545,7 +545,7 @@
         ],
         "version_not_read": [
           "Abseil", "Anti-Grain Geometry", "Brotli", "FreeType", "HarfBuzz", "Highway",
-          "ICU 78, minor version not shown", "libjpeg-turbo", "libyuv", "Little CMS", "OpenJPEG", "zlib"
+          "ICU 78, minor version not shown", "libc++", "libjpeg-turbo", "libyuv", "Little CMS", "OpenJPEG", "zlib"
         ]
       }
     },
@@ -581,8 +581,13 @@
         {"file": "backend/llm/omlx_requirements.lock", "pattern": "^scipy==(?P<version>\\S+)$", "read_at": "1.17.1"}
       ],
       "contains": {
+        "libraries": [
+          {"name": "GCC runtime libraries", "version": "13.4.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/gcc-mirror/gcc", "version": "releases/gcc-13.4.0"}]},
+          {"name": "HiGHS", "version": "1.12.0"},
+          {"name": "Qhull", "version": "2020.2"}
+        ],
         "version_not_read": [
-          "GCC runtime libraries"
+          "ARPACK", "Boost", "Cephes", "PocketFFT", "PROPACK", "SuperLU", "UNU.RAN"
         ]
       }
     },
@@ -595,7 +600,7 @@
       ],
       "contains": {
         "version_not_read": [
-          "Highway"
+          "Highway", "PocketFFT"
         ]
       }
     },
@@ -655,10 +660,14 @@
           {"name": "xz", "version": "5.8.4", "osv": [{"ecosystem": "GIT", "name": "https://github.com/tukaani-project/xz", "version": "v5.8.4"}]},
           {"name": "HarfBuzz", "version": "14.2.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/harfbuzz/harfbuzz", "version": "14.2.1"}]},
           {"name": "KleidiCV", "version": "26.09"},
-          {"name": "carotene", "version": "0.0.1"}
+          {"name": "carotene", "version": "0.0.1"},
+          {"name": "libX11", "version": "1.8.14", "osv": [
+            {"ecosystem": "GIT", "name": "https://github.com/mirror/libx11", "version": "libX11-1.8.14"},
+            {"ecosystem": "GIT", "name": "https://gitlab.freedesktop.org/xorg/lib/libx11", "version": "libX11-1.8.14"}
+          ]}
         ],
         "version_not_read": [
-          "FlatBuffers", "ITT API", "libwebp", "X11 libraries"
+          "FlatBuffers", "ITT API", "libwebp", "libXau", "libxcb", "libXdmcp"
         ]
       }
     },
@@ -695,11 +704,13 @@
             {"ecosystem": "GIT", "name": "https://github.com/gnome/libxml2", "version": "v2.15.4"},
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/GNOME/libxml2", "version": "v2.15.4"},
             {"ecosystem": "GIT", "name": "https://gitlab.gnome.org/gnome/libxml2", "version": "v2.15.4"}
-          ]}
+          ]},
+          {"name": "JSON for Modern C++", "version": "3.12.0"}
         ],
         "version_not_read": [
-          "Brotli", "c-ares", "LZ4", "mimalloc", "numpydoc", "ORC", "packaging", "RE2", "simdjson", "Snappy",
-          "Thrift", "utf8proc", "Zstandard"
+          "aws-checksums", "Brotli", "c-ares", "crc32c", "date", "double-conversion", "fast_float", "FlatBuffers",
+          "LZ4", "mimalloc", "nanoarrow", "numpydoc", "ORC", "packaging", "PCG", "RE2", "simdjson", "Snappy",
+          "Thrift", "TinyXML-2", "uriparser", "utf8proc", "xxHash", "Zstandard"
         ]
       }
     },
@@ -725,10 +736,13 @@
       "contains": {
         "libraries": [
           {"name": "Abseil", "version": "20250814.0"},
-          {"name": "Protocol Buffers", "version": "33.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/protocolbuffers/protobuf", "version": "v33.6"}]}
+          {"name": "Protocol Buffers", "version": "33.6", "osv": [{"ecosystem": "GIT", "name": "https://github.com/protocolbuffers/protobuf", "version": "v33.6"}]},
+          {"name": "ONNX", "version": "1.22.0", "osv": [{"ecosystem": "GIT", "name": "https://github.com/onnx/onnx", "version": "v1.22.0"}]},
+          {"name": "ONNX", "version": "1.23.2", "osv": [{"ecosystem": "GIT", "name": "https://github.com/onnx/onnx", "version": "v1.23.2"}]},
+          {"name": "JSON for Modern C++", "version": "3.12.0"}
         ],
         "version_not_read": [
-          "RE2"
+          "cpuinfo", "date", "Eigen", "FlatBuffers", "KleidiAI", "RE2", "SafeInt"
         ]
       }
     },
@@ -791,7 +805,7 @@
       ],
       "contains": {
         "version_not_read": [
-          "llhttp"
+          "http-parser", "llhttp"
         ]
       }
     },
@@ -818,7 +832,9 @@
           {"name": "ICU", "version": "66.1", "osv": [{"ecosystem": "GIT", "name": "https://github.com/unicode-org/icu", "version": "release-66-1"}]}
         ],
         "version_not_read": [
-          "Brotli", "cpp-httplib", "LZ4", "Mbed TLS", "miniz", "RE2", "Snappy", "Thrift", "utf8proc", "Zstandard"
+          "Brotli", "ConcurrentQueue", "cpp-httplib", "FastPFor", "fmt 6, minor version not shown", "FSST",
+          "HyperLogLog from Redis", "libpg_query", "LZ4", "Mbed TLS", "miniz", "nanoarrow", "RE2", "ska_sort",
+          "SkipList", "Snappy", "Thrift", "utf8proc", "yyjson", "Zstandard"
         ]
       }
     },
@@ -833,7 +849,7 @@
           {"name": "Abseil", "version": "20260817"}
         ],
         "version_not_read": [
-          "Protocol Buffers"
+          "Darts-clone", "FlatBuffers", "Protocol Buffers"
         ]
       }
     },
@@ -849,7 +865,7 @@
           {"name": "JSON for Modern C++", "version": "3.11.3"}
         ],
         "version_not_read": [
-          "gguf-tools"
+          "fmt 12, minor version not shown", "gguf-tools", "PocketFFT"
         ]
       }
     },
@@ -1298,10 +1314,11 @@
         ],
         "libraries": [
           {"name": "ONNX Runtime", "version": "1.24.2"},
-          {"name": "Abseil", "version": "20250814"}
+          {"name": "Abseil", "version": "20250814"},
+          {"name": "JSON for Modern C++", "version": "3.11.3"}
         ],
         "version_not_read": [
-          "ONNX", "Protocol Buffers", "RE2"
+          "cpuinfo", "Eigen", "FlatBuffers", "ONNX", "Protocol Buffers", "RE2"
         ]
       }
     },
