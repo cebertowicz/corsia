@@ -103,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
 @contextlib.asynccontextmanager
 async def running_browser():
     """The endpoint of a browser the product launched, with its own settings, and `attached`: a wait for agent-browser
-    to finish attaching to every tab opened so far.
+    to finish attaching to every tab opened so far. Given a command, `attached` runs that one as the agent.
 
     Await it before anything here closes a tab, a clear included. Chrome drops the reply to a command still pending on
     a tab that closes, and agent-browser then answers nothing for about 30 s (#3776), longer than `close_thread` waits.
@@ -113,7 +113,7 @@ async def running_browser():
     try:
         await owner.run(name, ("open", "about:blank"), session="new")
         yield (await browser_session_commands.browser_endpoint(owner, name),
-               lambda: owner.run(name, ("get", "url"), session="existing"))
+               lambda *command: owner.run(name, command or ("get", "url"), session="existing"))
     finally:
         await owner.close_thread(name)
 

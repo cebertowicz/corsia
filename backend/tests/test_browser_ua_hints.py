@@ -8,6 +8,7 @@ import logging
 import pytest
 
 from host_access import browser_chrome, browser_ua_hints
+from host_access.browser_cdp_targets import SETTINGS_PAGE
 from host_access.browser_ua_hints import PageKeeper
 
 BRANDS = [{"brand": "Not?A_Brand", "version": "24"}, {"brand": "Google Chrome", "version": "159"},
@@ -130,6 +131,52 @@ async def test_every_new_page_is_filled_then_released(chrome):
     override = next(m for m in socket.sent if m.get("sessionId") == "popup")["params"]
     assert override["userAgent"] == "UA" and override["userAgentMetadata"]["platformVersion"] == "26.1.0"
     assert socket.closed
+
+
+class _Frames:
+    """Stands in for FrameWatch and keeps all the keeper hands over."""
+
+    def __init__(self) -> None:
+        self.told: list[dict] = []
+
+    def connected(self, _cdp: object) -> None: ...
+
+    def lost(self) -> None: ...
+
+    def attached_to(self, _session: str) -> bool:
+        return True
+
+    async def attached(self, target: dict, _around: str | None = None) -> None:
+        self.told.append(target)
+
+    async def message(self, message: dict) -> None:
+        self.told.append(message)
+
+
+async def test_the_settings_page_a_clear_opens_is_let_go_at_once_and_kept_nowhere(chrome, caplog):
+    socket, frames = _Chrome(), _Frames()
+    chrome["socket"] = socket
+    keeper = await PageKeeper.start("ws://browser", "UA", frames)  # type: ignore[arg-type]
+    assert keeper is not None
+    before = len(socket.sent)
+    with caplog.at_level(logging.DEBUG):
+        page = {"type": "page", "targetId": "settings", "url": SETTINGS_PAGE}
+        socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "chromes", "targetInfo": page, "waitingForDebugger": True}})
+        await _drained(socket, lambda: len(socket.sent) > before)
+        # What was on its way when the keeper let go, a frame inside the page included.
+        socket.push({"method": "Page.frameNavigated", "sessionId": "chromes", "params": {"frame": {"url": SETTINGS_PAGE}}})
+        socket.push({"method": "Target.attachedToTarget", "sessionId": "chromes", "params": {"sessionId": "inside", "targetInfo": page}})
+        socket.push({"method": "Target.detachedFromTarget", "params": {"sessionId": "chromes", "targetId": "settings"}})
+        await _drained(socket)
+        assert [(m["method"], m.get("sessionId"), m["params"]) for m in socket.sent[before:]] == [
+            ("Target.detachFromTarget", None, {"sessionId": "chromes"})]
+        # The next page is filled as ever, also when it is settings a person opened.
+        for url in ("https://next.test/", "chrome://settings/content", "chrome://settings/content/siteDetails?site=https%3A%2F%2Fnext.test"):
+            socket.push({"method": "Target.attachedToTarget", "params": {
+                "sessionId": url, "targetInfo": {"type": "page", "targetId": url, "url": url}, "waitingForDebugger": False}})
+            await _drained(socket, lambda url=url: "Target.setAutoAttach" in socket.to(url))
+    await keeper.stop()
+    assert SETTINGS_PAGE not in str(frames.told) and "chromes" not in str(frames.told) and "chrome:" not in caplog.text
 
 
 @pytest.mark.parametrize("kind", ["worker", "worklet", "service_worker"])

@@ -224,13 +224,14 @@ def mark_readings_stale(*, provider: str, account_id: str, db=None) -> None:
 def write_release(
     subject: LimitSubject, resets_at: str, state: str, *, at: str,
     thread_id: str | None = None, error: str | None = None,
-    owner_thread_id: str | None = None, db=None,
+    owner_thread_id: str | None = None, owned_only: bool = False, db=None,
 ) -> bool:
     """Compare-and-set the release marker of one limited verdict's reset window.
 
     It writes only while the verdict is still ``limited`` with ``resets_at`` and
     the window is unowned (no marker, or ``failed``), or ``owner_thread_id``
-    names the ``started`` probe that owns it. Returns whether it wrote.
+    names the ``started`` probe that owns it. ``owned_only`` leaves an unowned
+    window alone: the probe has already handed it back. Returns whether it wrote.
     """
     with write_transaction(db, scope="usage_release") as connection:
         if not subject_is_current(subject, db=connection):
@@ -249,7 +250,8 @@ def write_release(
             owner_thread_id is not None and current is not None
             and current.get("state") == "started" and current.get("thread_id") == owner_thread_id
         )
-        if current is not None and current.get("state") != "failed" and not owned:
+        unowned = current is None or current.get("state") == "failed"
+        if not owned and (owned_only or not unowned):
             return False
         verdict_map[subject.scope_key] = {
             **verdict,

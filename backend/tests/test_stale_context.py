@@ -12,7 +12,7 @@ from subagents import codex_dispatch
 from subagents.cc_runtime_errors import CCPreparedDestinationStale
 from subagents.codex_runtime_errors import CodexPreparedContextStale
 
-THREAD = "af204877-aaaa-bbbb-cccc-000000000000"
+THREAD = "7c31d0e8-aaaa-bbbb-cccc-000000000000"
 TURN = "7cd5f4ec-aaaa-bbbb-cccc-000000000000"
 
 
@@ -54,7 +54,7 @@ async def test_claude_code_rejection_logs_site_thread_and_turn(monkeypatch, reco
     line = "".join(records)
     assert "harness=claude-code" in line
     assert "site=test_stale_context.py:_epoch_check:" in line
-    assert "thread=af204877" in line and "turn=7cd5f4ec" in line
+    assert "thread=7c31d0e8" in line and "turn=7cd5f4ec" in line
     assert "older runtime" not in line
 
 
@@ -71,7 +71,7 @@ async def test_codex_rejection_logs_site_thread_and_turn(monkeypatch, records):
     line = "".join(records)
     assert "harness=codex" in line
     assert "site=test_stale_context.py:invoke:" in line
-    assert "thread=af204877" in line and "turn=7cd5f4ec" in line
+    assert "thread=7c31d0e8" in line and "turn=7cd5f4ec" in line
 
 
 def _wrapper(message: str) -> None:

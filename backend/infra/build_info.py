@@ -7,6 +7,7 @@ import logging
 import subprocess
 from pathlib import Path
 
+from infra.backend_git import git_argv
 from infra.config import FRONTEND_DIR
 from infra.platform_paths import app_bundle_root
 
@@ -48,7 +49,7 @@ def _git_read(args: list[str]) -> str | None:
     """
     try:
         output = subprocess.check_output(
-            ["git", "--no-optional-locks", *args],
+            git_argv("--no-optional-locks", *args),
             cwd=_REPO_ROOT,
             stderr=subprocess.DEVNULL,
             timeout=2,

@@ -54,3 +54,27 @@ def test_a_linked_repository_is_not_followed_and_an_entry_named_git_counts(tmp_p
     (entry / "link").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     assert entry_facts(entry).repository is False
     assert entry_facts(tmp_path / "elsewhere" / ".git").repository is True
+
+
+LINKED = {
+    "a linked copy": ({".git": "gitdir: /repo"}, True),
+    "one deep in a folder, in other capitals": ({"one/two/.GIT": "gitdir: /repo"}, True),
+    "one below a package cache": ({"CACHEDIR.TAG": "x", "pkg/.git": "gitdir: /repo"}, True),
+    "an empty file, as package caches carry": ({"pkg/.git": ""}, False),
+    "a full clone": ({"clone/.git/HEAD": "ref"}, False),
+    "a clone beside a linked copy": ({"clone/.git/HEAD": "ref", "copy/.git": "gitdir: /repo"}, True),
+}
+
+
+@pytest.mark.parametrize("name", LINKED)
+def test_a_linked_copy_is_told_by_the_file_git_puts_at_its_top(tmp_path, name):
+    files, expected = LINKED[name]
+    entry = tmp_path / "entry"
+    for file, text in files.items():
+        make_file(entry / file, text)
+    parent = os.open(tmp_path, DIRECTORY_FLAGS)
+    try:
+        walked = walked_facts("entry", walk_at(parent, "entry"))
+    finally:
+        os.close(parent)
+    assert entry_facts(entry).linked_copy is walked.linked_copy is expected

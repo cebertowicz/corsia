@@ -103,6 +103,11 @@ class KpiRead:
             return table.get((index, "*"), [])
         return table.get((index, version or ""), [])
 
+    def counted_rows(self) -> list[Event]:
+        """The numerator rows whose time falls in some period of this read."""
+        table = self._buckets.get(id(self.selected["num"]), {})
+        return [row for (_, rule), found in table.items() if rule == "*" for row in found]
+
     def _members_for(self, version: str | None) -> Mapping[tuple[Any, ...], list[Event]]:
         if version not in self._members:
             keys = list(self.num_spec.get("per") or [])

@@ -62,7 +62,7 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
     with background_disk_io():
-        due = _due(entries, standing, now, wait, report)
+        due = _due(areas, entries, standing, now, wait, report)
     hold_unwarned(db, due, now, report)
     registry = Registry(db, {entry: found.facts for entry, found in due.items()}, now, warnings_of(due))
     for entry in due:
@@ -96,7 +96,7 @@ def _held_by_a_script(entry: Entry, standing: Standing, now: datetime, wait: Fir
         return False
 
 
-def _due(entries: list[Entry], standing: Standing, now: datetime, wait: FirstWait,
+def _due(areas: WorkAreas, entries: list[Entry], standing: Standing, now: datetime, wait: FirstWait,
          report: CleanupReport) -> dict[Entry, Due]:
     """The entries due by ``now``, each with the facts it was walked with and its date.
 
@@ -111,6 +111,8 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, wait: FirstWai
         report.walked += 1
         try:
             facts = entry_facts(entry.path)
+            if areas.may_be_unlisted_copy(entry.path, facts):
+                continue
             leaves = standing.leaves(entry, facts, now, wait)
         except FileNotFoundError:
             continue  # Gone, or changing right now: the next run judges it.

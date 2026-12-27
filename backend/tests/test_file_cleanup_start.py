@@ -182,7 +182,15 @@ async def test_the_app_hands_the_start_to_its_child_and_never_runs_it_itself(fre
 
 # --- what puts it off -------------------------------------------------------------
 
-@pytest.mark.parametrize("broken", ["the project list", "a repository", "documents", "instructions", "every agent"])
+def _register_missing_repository(db, workspace, *, name):  # noqa: F811
+    """Register a folder without its Git folder; a hidden ``name`` is a registration nobody can read."""
+    (workspace / "repo").mkdir()
+    db.execute("INSERT INTO project_repo_policies(project_id,repo_name,repo_path) VALUES ('g',?,?)",
+               (name, str(workspace / "repo")))
+    db.commit()
+
+
+@pytest.mark.parametrize("broken", ["the project list", "a registration", "documents", "instructions", "every agent"])
 def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden, broken):  # noqa: F811
     make_file(agent / "scratch" / "a.md")
     make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
@@ -191,11 +199,8 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
               "every agent": workspace / ".threads"}.get(broken)
     if broken == "the project list":
         fresh.execute("ALTER TABLE projects RENAME TO projects_away")
-    elif broken == "a repository":
-        (workspace / "repo").mkdir()  # Registered, and without its Git folder.
-        fresh.execute("INSERT INTO project_repo_policies(project_id,repo_name,repo_path) VALUES ('g','repo',?)",
-                      (str(workspace / "repo"),))
-        fresh.commit()
+    elif broken == "a registration":
+        _register_missing_repository(fresh, workspace, name=".hidden")
     else:
         locked.chmod(0)
     try:
@@ -208,12 +213,20 @@ def test_what_cannot_be_read_puts_the_start_off(fresh, workspace, agent, garden,
     finally:
         if broken == "the project list":
             fresh.execute("ALTER TABLE projects_away RENAME TO projects")
-        elif broken == "a repository":
+        elif broken == "a registration":
             fresh.execute("DELETE FROM project_repo_policies")
         else:
             locked.chmod(0o755)
         fresh.commit()
     assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {str(agent / "scratch" / "a.md")}
+
+
+def test_a_repository_without_its_git_folder_does_not_put_the_start_off(fresh, workspace, agent, garden):  # noqa: F811
+    """The start removes nothing, and each night leaves what may be one of that repository's working copies."""
+    entry = make_file(agent / "scratch" / "a.md")
+    make_file(workspace / "shared" / "page.md", f".threads/{AGENT}/scratch/a.md")
+    _register_missing_repository(fresh, workspace, name="repo")
+    assert starter.start(fresh, NOW, everything=True) and marked(fresh) == {str(entry)}
 
 
 def test_a_start_that_was_put_off_is_tried_at_every_check_and_recorded_once_a_day(
