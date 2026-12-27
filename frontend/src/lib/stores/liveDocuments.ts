@@ -5,7 +5,7 @@ import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { connectionState } from './connection';
 import { on } from '$lib/ws/events';
 import { ws } from '$lib/ws/state';
-import { docSaveDrafts } from './docSaveDrafts';
+import { unsavedDraftKeys } from './docSaveActivity';
 import { DeviceDocument } from './deviceDocument';
 import { readDeviceRecovery, type DeviceRecovery } from './deviceRecovery';
 import { decodeUpdate, type DocumentFrame } from './documentWire';
@@ -271,7 +271,7 @@ export function closeLiveDocument(instanceId: string): void {
 
 /** Text in a tab without live editing is only in this page until it is saved; a live tab answers through its session. */
 function unsavedWithoutLive(): boolean {
-	return Object.entries(get(docSaveDrafts)).some(([id, draft]) => !bindings.get(id)?.session && draft.editText !== draft.savedText);
+	return unsavedDraftKeys().some(id => !bindings.get(id)?.session);
 }
 
 function leaving(event: BeforeUnloadEvent): void {

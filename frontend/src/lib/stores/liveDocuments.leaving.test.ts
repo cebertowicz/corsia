@@ -72,6 +72,26 @@ describe('leaving the page with a document that has no live editing', () => {
 		expect(leavingAsks()).toBe(false);
 	});
 
+	it('asks while an older save is on its way, even with the text put back, until the file has that text', async () => {
+		await openWithoutLiveEditing();
+		const writes: Array<() => void> = [];
+		vi.mocked(writeContent).mockImplementation(() => new Promise(done => {
+			writes.push(() => done({} as Awaited<ReturnType<typeof writeContent>>));
+		}));
+		setDraftText(target, 'file text, typed');
+		const saving = flushDraft(target);
+		await vi.waitFor(() => expect(writes).toHaveLength(1));
+		setDraftText(target, 'file text');
+		expect(leavingAsks()).toBe(true);
+		writes[0]();
+		await vi.waitFor(() => expect(writes).toHaveLength(2));
+		expect(vi.mocked(writeContent).mock.calls[1][1]).toBe('file text');
+		expect(leavingAsks()).toBe(true);
+		writes[1]();
+		expect(await saving).toBe(true);
+		expect(leavingAsks()).toBe(false);
+	});
+
 	it('does not ask about text the person let go by closing its tab', async () => {
 		await openWithoutLiveEditing();
 		setDraftText(target, 'file text, typed');
