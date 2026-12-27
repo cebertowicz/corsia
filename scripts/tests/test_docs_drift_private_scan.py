@@ -188,6 +188,24 @@ def test_check_private_names_scans_the_whole_tracked_tree_not_just_docs(tmp_path
     assert result.owner_hits == {"scripts/helper.py": ["Alice Anderson"]}
 
 
+@pytest.mark.parametrize("name", ["\u674e\u660e.md", "my notes.md", 'a"b.md'])
+def test_check_private_names_reads_a_file_whatever_its_name(tmp_path, name):
+    """Git quotes some file names in its plain listing; the scan reads the file anyway."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / name).write_text(
+        f"{_not_a_placeholder_home('/src')} by Alice Anderson\n", encoding="utf-8"
+    )
+    _git_add_all(tmp_path)
+
+    result = scan.check_private_names(
+        tmp_path, internal_names_file=None, owner_tokens=["Alice Anderson"]
+    )
+
+    assert result.home_dir_hits == {f"docs/{name}": [_not_a_placeholder_home()]}
+    assert result.owner_hits == {f"docs/{name}": ["Alice Anderson"]}
+
+
 def test_check_private_names_exempts_a_placeholder_segment_anywhere(tmp_path):
     """A placeholder word is exempt by segment, not because its file is a test."""
     tests_dir = tmp_path / "backend" / "tests"

@@ -51,6 +51,7 @@ plain clone.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -146,16 +147,19 @@ def _home_dir_hits(text: str) -> list[str]:
 
 
 def _public_files(repo_root: Path) -> list[Path]:
-    """Every git-tracked text file in the repo (the whole repo is public)."""
+    """Every git-tracked text file in the repo (the whole repo is public).
+
+    ``-z`` keeps each file name as it is on disk; without it Git quotes a name
+    that has non-ASCII letters, and the quoted form is not a path.
+    """
     proc = subprocess.run(
-        ["git", "ls-files"],
+        ["git", "ls-files", "-z"],
         cwd=repo_root,
         capture_output=True,
-        text=True,
         check=True,
     )
     files = []
-    for rel in proc.stdout.splitlines():
+    for rel in os.fsdecode(proc.stdout).split("\0"):
         if not rel:
             continue
         path = repo_root / rel
