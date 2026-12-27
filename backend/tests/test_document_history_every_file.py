@@ -183,6 +183,33 @@ async def test_history_is_offered_only_once_a_version_is_recorded(history_scope)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('relative', 'text'), [
+    ('skills/demo-skill/SKILL.md', SKILL_BODY), ('context/NOTES.md', '# Notes\n')])
+async def test_an_instruction_file_offers_history_only_once_a_version_is_recorded(
+        history_scope, monkeypatch, relative, text):
+    from api import files, files_history
+    from infra.guidance_targets import guidance_target
+
+    workspace, thread_id = history_scope
+    user_id = owner(thread_id)
+    async def _auth_stub(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
+    path = placed(workspace / relative, text)
+    assert guidance_target(path, workspace) is not None
+
+    async def opened() -> tuple[bool, int]:
+        offered = (await files.content('test', str(path), thread_id=thread_id))['history']
+        return offered, len(files_history.history(str(path), user_id, None, thread_id)['versions'])
+
+    # Written outside CORSIA and not recorded yet: nothing to list, so no History control (VH7).
+    assert await opened() == (False, 0)
+    await save_document_text(DocumentSave(path=str(path), text=text + '\nMore.\n', thread_id=thread_id), user_id)
+    offered, versions = await opened()
+    assert offered is True and versions >= 1
+
+
+@pytest.mark.asyncio
 async def test_a_fault_offers_history_so_its_panel_shows_it(history_scope, monkeypatch):
     from fastapi import HTTPException
 

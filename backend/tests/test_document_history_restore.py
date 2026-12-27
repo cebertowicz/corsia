@@ -229,7 +229,7 @@ async def test_a_workspace_with_no_repository_of_its_own_is_history_off(skill, s
 
     assert list_versions(workspace, path.relative_to(workspace).as_posix()) == ([], False)
     # The open's own read asks no Git; the route decides history, off the database pool.
-    assert read_document(str(path), user_id, None, thread_id)["_recorded"] is True
+    assert read_document(str(path), user_id, None, thread_id)["_history"] is not None
     assert (await files.content("test", str(path), thread_id=thread_id))["history"] is False
     assert refusal(await restore(skill, first, sha(current))) == (409, "history_off")
     assert path.read_text() == current
@@ -299,9 +299,9 @@ def test_document_open_says_whether_the_file_is_recorded(history_scope):
     plain = workspace / '.threads' / thread_id / 'scratch' / 'notes.md'
     plain.parent.mkdir(parents=True)
     plain.write_text('notes')
-    assert read_document(str(path), user_id, None, thread_id)['_recorded'] is True
+    assert read_document(str(path), user_id, None, thread_id)['_history'] is not None
     # Opened with no thread, the tray file stays unregistered (a thread's open registers it, and records it).
-    assert read_document(str(plain), user_id, None, None)['_recorded'] is False
+    assert read_document(str(plain), user_id, None, None)['_history'] is None
 
 
 @pytest.mark.asyncio
@@ -311,6 +311,7 @@ async def test_document_open_asks_git_only_off_the_database_pool(skill, monkeypa
     from infra import db_async, document_history
 
     _workspace, thread_id, path, user_id = skill
+    await recorded(skill, SKILL_BODY + '\nRecorded.\n')
     asked = []
     monkeypatch.setattr(document_history, 'repository', lambda workspace: asked.append(workspace) or workspace)
     files_load.read_document(str(path), user_id, None, thread_id)
