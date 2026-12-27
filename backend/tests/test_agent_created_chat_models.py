@@ -53,8 +53,10 @@ def _leads() -> list[tuple]:
         "WHERE p.name='Garden'")]
 
 
-def _folders(root) -> set[str]:
-    return {path.name for path in (root / "projects").iterdir()}
+def _made(root) -> tuple:
+    """Every project folder, project and chat there is."""
+    return ({path.name for path in (root / "projects").iterdir()},
+            _rows("SELECT id FROM projects ORDER BY id"), _rows("SELECT id FROM threads ORDER BY id"))
 
 
 async def _start_chat(caller: str, **body):
@@ -156,11 +158,26 @@ async def test_a_project_an_agent_creates_starts_its_lead_on_that_agents_model_a
 async def test_a_refused_project_leaves_nothing_behind(root, caller, limit, how):
     _limit(caller, limit)
     _write("UPDATE threads SET model=? WHERE id=?", CLOUD, caller)
-    before = _folders(root), _rows("SELECT id FROM projects ORDER BY id"), _rows("SELECT id FROM threads ORDER BY id")
+    before = _made(root)
 
     assert not await _start_project(caller, how)
-    assert before == (
-        _folders(root), _rows("SELECT id FROM projects ORDER BY id"), _rows("SELECT id FROM threads ORDER BY id"))
+    assert _made(root) == before
+
+
+@pytest.mark.parametrize("how", ["route", "tool"])
+async def test_a_project_whose_lead_has_no_allowed_account_is_refused_and_leaves_nothing_behind(root, how):
+    """The creating agent's project allows no account for its own model, so the new lead has none either."""
+    set_legacy_policy("beta", "claude-code", allowlist=[])
+    _write("UPDATE threads SET model=? WHERE id='beta-lead'", CLOUD)
+    before = _made(root)
+
+    if how == "tool":
+        result = await CreateProjectTool().execute(name="Garden", description="Beds", _thread_id="beta-lead")
+        assert "account_project_denied" in result
+    else:
+        result = json.loads(await _call("beta-lead", "POST", "/api/projects", body={"name": "Garden"}))
+        assert result["status"] == 400
+    assert _made(root) == before
 
 
 async def test_a_persons_project_still_starts_on_the_corsia_agents_model(root, monkeypatch):

@@ -9,6 +9,7 @@ from infra.time import utc_now_iso
 from fastapi import APIRouter, HTTPException
 
 from api.locality_refusal import agent_locality_refused_response
+from connections.account_policy import AccountAdmissionError
 from infra.auth import authenticate_async
 from infra import config
 from infra.database import get_db, write_transaction
@@ -186,6 +187,8 @@ async def create_project(token: str, body: ProjectCreate):
         raise HTTPException(409, str(exc)) from exc
     except LocalityRefused as exc:
         return agent_locality_refused_response(exc)
+    except AccountAdmissionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if status == "duplicate":
         raise HTTPException(409, f"Project '{body.name}' already exists")
     notify_projects_changed(user["id"])
