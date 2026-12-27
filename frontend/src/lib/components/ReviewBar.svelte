@@ -31,7 +31,6 @@
 	const activityReplies = getContext<(() => string) | undefined>(REVIEW_REPLIES);
 	function answered() { onAnswered?.(); activityAnswered?.(); }
 
-	const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
 	let noteInput = $state<HTMLTextAreaElement>();
 	let requestButton = $state<HTMLButtonElement>();
 	/** The two answers: Approve, and Send back, which asks for another review (named for what it does with the document, so it is never read as the suggestion Reject). */
@@ -44,7 +43,6 @@
 	const read = $derived(bar.read);
 	const asker = $derived(read?.asker?.name ?? 'An agent');
 	const ask = $derived([read?.ask_reason ?? '', activityReplies?.() ?? ''].filter(Boolean).join(' · '));
-	const holdIds = $derived(read?.hold_ids ?? []);
 	const others = $derived(read?.other_askers ?? []);
 	const round = $derived(read?.round_feedback_count ?? 0);
 	const pending = $derived(`${round} comment${round === 1 ? '' : 's'}`);
@@ -121,21 +119,21 @@
 		return true;
 	}
 	/** The answer closes the user's feedback batch on the server; the viewer's pending-batch state re-reads it. */
-	async function settle(verdict: 'approved' | 'changes_requested') {
-		const targetId = artifactId;
-		if (!targetId) return;
-		const targetHoldIds = [...holdIds];
+	async function settle(verdict: 'approved' | 'changes_requested', pressed = bar.pressed()) {
+		if (!pressed) return;
 		const outcome = await bar.answer(
 			verdict,
-			() => answerSubmitted(targetHoldIds, { state: verdict, feedback: bar.read?.round_feedback_counts }),
-			(sent) => answerSubmitted(targetHoldIds, { state: sent.verdict, feedback: sent.feedback_counts }),
+			() => answerSubmitted(pressed.holdIds, { state: verdict, feedback: pressed.feedback }),
+			(sent) => answerSubmitted(pressed.holdIds, { state: sent.verdict, feedback: sent.feedback_counts }),
+			pressed,
 		);
+		const shown = bar.artifactId === pressed.artifactId;
 		if (outcome === 'sent') {
-			if (bar.artifactId === targetId) answered();
+			if (shown) answered();
 			return;
 		}
-		if (outcome === 'failed') answerSubmissionFailed(targetHoldIds);
-		if (outcome === 'ignored') return;
+		if (outcome === 'failed') answerSubmissionFailed(pressed.holdIds);
+		if (outcome === 'ignored' || !shown) return;
 		// A failed send that came back without a receipt leaves focus on the control that sent it.
 		await tick();
 		if (bar.phase === 'noting') noteInput?.focus();
@@ -147,13 +145,16 @@
 	const approveDescription = $derived(acceptFirst ? `Accepts the ${pendingSuggestions} suggestion${pendingSuggestions === 1 ? '' : 's'}, then approves` : approveSends);
 	async function approve() {
 		if (round > 0 && blocked()) return;
+		// The bar may show another document by the time the accept answers: the approval stays with the ask it was pressed on.
+		const pressed = bar.pressed();
 		// The count belongs to the receipt this approve produces, so every approve starts it at zero.
 		acceptedCount = 0;
-		if (acceptFirst) {
-			bar.accepting = true; bar.failure = '';
-			try { acceptedCount = (await onAcceptAll?.()) ?? 0; } catch { bar.failure = ACCEPT_FAILED; return; } finally { bar.accepting = false; }
+		if (pressed && acceptFirst && onAcceptAll) {
+			const accepted = await bar.acceptBefore(pressed, onAcceptAll);
+			if (accepted === null) return;
+			if (bar.artifactId === pressed.artifactId) acceptedCount = accepted;
 		}
-		void settle('approved');
+		void settle('approved', pressed);
 	}
 	export async function requestChanges() {
 		if (blocked()) return;
