@@ -219,7 +219,7 @@
     "backend/core/workflow_verdicts.py::_sample": 17,
     "backend/core/workflow_verdicts.py::measure_call": 32,
     "backend/doceditor/comment_anchoring.py::_edited_place": 17,
-    "backend/doceditor/comment_anchoring.py::anchored_threads": 18,
+    "backend/doceditor/comment_anchoring.py::anchored_threads": 19,
     "backend/doceditor/comment_anchoring.py::resolve_threads": 35,
     "backend/doceditor/comment_batch_actions.py::_batch_text": 16,
     "backend/doceditor/comment_create_db.py::create_in_db": 20,
